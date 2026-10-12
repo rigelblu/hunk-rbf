@@ -424,6 +424,16 @@ export const CONFIG_REFERENCE_OPTIONS: readonly ConfigReferenceOption[] = [
     topLevelOnly: true,
   },
   {
+    key: "history_graph",
+    property: "historyGraph",
+    type: "boolean",
+    accepted: "`true` or `false`",
+    runtimeDefault: false,
+    description:
+      "Start interactive `hunk log` in Graph view instead of the default day-grouped timeline. The View menu can switch it for the current session.",
+    topLevelOnly: true,
+  },
+  {
     key: "exclude_untracked",
     property: "excludeUntracked",
     type: "boolean",
@@ -1154,6 +1164,7 @@ function mergeOptions(
     watch: overrides.watch ?? base.watch,
     historyAutoRefresh: overrides.historyAutoRefresh ?? base.historyAutoRefresh,
     historyWorkspaceNames: overrides.historyWorkspaceNames ?? base.historyWorkspaceNames,
+    historyGraph: overrides.historyGraph ?? base.historyGraph,
     experimental: overrides.experimental ?? base.experimental,
     fast: overrides.fast ?? base.fast,
     excludeUntracked: overrides.excludeUntracked ?? base.excludeUntracked,
@@ -1451,6 +1462,7 @@ export function resolveConfiguredCliInput(
     watch: input.options.watch ?? resolvedOptions.watch ?? false,
     historyAutoRefresh:
       input.options.historyAutoRefresh ?? resolvedOptions.historyAutoRefresh ?? false,
+    historyGraph: input.options.historyGraph ?? resolvedOptions.historyGraph ?? false,
     experimental: input.options.experimental ?? false,
     fast: input.options.fast ?? false,
     excludeUntracked: resolvedOptions.excludeUntracked ?? false,
