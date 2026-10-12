@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getBundledVcsCatalog } from "../../app/vcsCatalog";
-import type { CliInput } from "./commandInputs";
+import type { CliInput, CommonOptions } from "./commandInputs";
 import {
   diffPersistedViewPreferences,
   resolveConfiguredCliInput,
@@ -1122,6 +1122,45 @@ describe("config resolution", () => {
     expect(resolve()).toBe(true);
     writeFileSync(repoConfigPath, 'history_auto_refresh = "yes"\n');
     expect(resolve()).toBe(true);
+  });
+
+  test("layers top-level history graph view without inheriting review tables", () => {
+    const home = createTempDir("hunk-history-graph-config-home-");
+    const repo = createTempDir("hunk-history-graph-config-repo-");
+    createRepo(repo);
+    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
+    mkdirSync(join(repo, ".hunk"), { recursive: true });
+    const userConfigPath = join(home, ".config", "hunk", "config.toml");
+    const repoConfigPath = join(repo, ".hunk", "config.toml");
+    const resolve = (options: CommonOptions = {}) =>
+      resolveConfiguredCliInput(
+        { kind: "show", ref: "HEAD", options },
+        { cwd: repo, env: { HOME: home } },
+      ).input.options.historyGraph;
+
+    expect(resolve()).toBe(false);
+    writeFileSync(userConfigPath, "history_graph = true\n");
+    expect(resolve()).toBe(true);
+    writeFileSync(repoConfigPath, "history_graph = false\n");
+    expect(resolve()).toBe(false);
+    writeFileSync(repoConfigPath, "[show]\nhistory_graph = false\n");
+    expect(resolve()).toBe(true);
+    writeFileSync(repoConfigPath, 'history_graph = "yes"\n');
+    expect(resolve()).toBe(true);
+    writeFileSync(userConfigPath, "history_graph = false\n");
+    writeFileSync(repoConfigPath, "history_graph = true\n");
+    expect(resolve()).toBe(true);
+
+    rmSync(repoConfigPath);
+    writeFileSync(userConfigPath, 'history_graph = "yes"\n');
+    expect(resolve()).toBe(false);
+    writeFileSync(
+      userConfigPath,
+      '[themes.mine]\nbase = "github-dark-default"\nhistory_graph = true\n',
+    );
+    expect(resolve()).toBe(false);
+    writeFileSync(userConfigPath, "[pager]\nhistory_graph = true\n");
+    expect(resolve({ pager: true })).toBe(false);
   });
 
   test("carries an unrecognized vcs id through for extensions to claim", () => {
