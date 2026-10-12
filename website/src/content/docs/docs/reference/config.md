@@ -92,6 +92,17 @@ Start interactive `hunk log` with automatic history refresh enabled where the pr
 
 ---
 
+**`history_graph`**
+
+Start interactive `hunk log` in Graph view instead of the default day-grouped timeline. The View menu can switch it for the current session.
+
+- **Type:** boolean
+- **Accepted:** `true` or `false`
+- **Built-in default:** `false`
+- **Scope:** top-level user or repository config only
+
+---
+
 **`exclude_untracked`**
 
 Hide untracked files from working-tree reviews.

@@ -63,6 +63,8 @@ export interface HistoryBootstrap {
   initialViewPreferences: PersistedViewPreferences;
   viewPreferencesConfigPath?: string;
   promptSaveViewPreferences: boolean;
+  /** Graph view state the history controller starts in; the controller owns later View-menu toggles. */
+  initialGraphView?: boolean;
   planReview(
     commit: ExtensionVcsHistoryCommit,
     options?: ExtensionVcsHistoryReviewOptions,
@@ -223,6 +225,7 @@ export async function loadHistoryBootstrap({
     viewPreferencesConfigPath: resolved.configured.viewPreferencesConfigPath,
     promptSaveViewPreferences:
       resolved.configured.input.options.promptSaveViewPreferences !== false,
+    initialGraphView: resolved.configured.input.options.historyGraph === true,
     notices: [
       ...(mergeStartupNotices(resolved.configured.startupNotices, resolved.extensions) ?? []).map(
         (notice) => sanitizeTerminalLine(notice.message),

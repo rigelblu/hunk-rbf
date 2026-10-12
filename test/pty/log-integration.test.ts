@@ -861,6 +861,105 @@ describe("interactive hunk log", () => {
     }
   });
 
+  test("starts history in Graph view from repository config and keeps the View toggle session-local", async () => {
+    const cwd = createHistoryRepo();
+    const configPath = join(cwd, ".hunk", "config.toml");
+    mkdirSync(join(cwd, ".hunk"), { recursive: true });
+    writeFileSync(configPath, "history_graph = true\n");
+    const session = await harness.launchHunk({
+      args: ["log", "--ascii", "--no-extensions"],
+      cwd,
+      cols: 80,
+      rows: 16,
+      env: { TERM: "dumb", NO_COLOR: "" },
+    });
+    try {
+      const first = await session.waitForText(/Second history commit/, { timeout: 15_000 });
+      expect(first).toContain("*");
+      expect(first).not.toContain("Commits on");
+
+      await harness.pressAndWaitForText(session, "enter", /historyValue = 'second'/, {
+        timeout: 15_000,
+      });
+      const returnedToGraph = await returnToHistory(session);
+      expect(returnedToGraph).toContain("*");
+      expect(returnedToGraph).not.toContain("Commits on");
+
+      await session.press("f10");
+      const checked = await harness.pressAndWaitForText(session, "right", /\[x\] Graph view/, {
+        timeout: 5_000,
+      });
+      expect(checked).toContain("[x] Graph view");
+      await session.press("down");
+      const timeline = await harness.pressAndWaitForText(
+        session,
+        "enter",
+        /o- Commits on Sep 6, 2026/,
+        { timeout: 5_000 },
+      );
+      expect(timeline).toContain("o- Commits on Sep 6, 2026");
+
+      await session.press("f10");
+      const unchecked = await harness.pressAndWaitForText(session, "right", /\[ \] Graph view/, {
+        timeout: 5_000,
+      });
+      expect(unchecked).toContain("[ ] Graph view");
+      await session.press("escape");
+
+      await harness.pressAndWaitForText(session, "enter", /historyValue = 'second'/, {
+        timeout: 15_000,
+      });
+      const returnedToTimeline = await returnToHistory(session);
+      expect(returnedToTimeline).toContain("o- Commits on Sep 6, 2026");
+
+      await session.press("q");
+      await session.waitIdle();
+      expect(readFileSync(configPath, "utf8")).toBe("history_graph = true\n");
+    } finally {
+      session.close();
+    }
+  });
+
+  (Bun.which("jj") ? test : test.skip)(
+    "starts JJ history in Graph view from user config with hidden-ancestor markers",
+    async () => {
+      const { cwd, env } = createHk93PtyTestRepo();
+      mkdirSync(join(env.XDG_CONFIG_HOME, "hunk"), { recursive: true });
+      writeFileSync(join(env.XDG_CONFIG_HOME, "hunk", "config.toml"), "history_graph = true\n");
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
+        cwd,
+        env,
+        cols: 80,
+        rows: 26,
+      });
+      try {
+        const first = await session.waitForText(/~ older history hidden/, { timeout: 15_000 });
+        for (const subject of [
+          "Feature current work",
+          "Mainline boundary",
+          "Old-based branch",
+          "Protected branch",
+        ])
+          expect(first).toContain(subject);
+        expect(first).toMatch(/●\s+Feature current work/);
+        expect(first).not.toContain("Commits on");
+        // The waited-for text is the pinned notice; these are the `~` stubs drawn where history is cut.
+        expect(first.split("\n").filter((line) => /^\s*~(\s+│)?\s*$/.test(line))).toHaveLength(2);
+
+        await session.press("f10");
+        const checked = await harness.pressAndWaitForText(session, "right", /\[x\] Graph view/, {
+          timeout: 5_000,
+        });
+        expect(checked).toContain("[x] Graph view");
+        await session.press("escape");
+        await session.press("q");
+      } finally {
+        session.close();
+      }
+    },
+  );
+
   test("defers refresh while the search prompt is active and keeps the query", async () => {
     const cwd = createHistoryRepo();
     const session = await harness.launchHunk({

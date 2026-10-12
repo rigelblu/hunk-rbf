@@ -65,6 +65,22 @@ Put `history_auto_refresh = true` at the top level of `~/.config/hunk/config.tom
 
 F10 can turn automatic refresh on or off for the current log session without changing either config file. This setting applies only to interactive history; review `watch` is separate. If a history provider cannot report changes, manual Refresh remains available.
 
+# 🔵⋯ Open history in Graph view from config
+
+Put `history_graph = true` at the top level of `~/.config/hunk/config.toml` or a repository's `.hunk/config.toml` to open interactive `hunk log` in Graph view instead of the default day-grouped timeline. The built-in default is off. Repository config takes precedence over user config.
+
+The line must sit above the first `[table]` line. In TOML, every key after a table header belongs to that table. Below most tables Hunk then ignores `history_graph` without a notice. Below `[keybindings]` it shows a startup notice, and below a `[theme]` table Hunk does not start. Write the value as `true` or `false` without quotes: a quoted value is ignored, and a bare word such as `yes` is a TOML error that stops every launch.
+
+```toml
+# Top-level keys go above the first [table] line.
+history_graph = true
+
+[show]
+mode = "split"
+```
+
+The View menu's **Graph view** item still switches the layout for the current session without changing either config file. This setting applies only to interactive history; `hunk log --static` is unchanged.
+
 # 🔵⋯ Follow appearance
 
 `theme = "system"` and `--theme system` choose `github-light-default` for light appearance and `github-dark-default` for dark appearance. On macOS, Hunk treats the system appearance as authoritative and switches an open review live when macOS changes between light and dark. Elsewhere, or when native appearance is unavailable, Hunk follows the controlling terminal background. Existing `auto` values remain accepted as an alias for `system`. If `theme` is absent, Hunk keeps its existing `github-dark-default` default without following appearance.
