@@ -13,6 +13,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-15 - feat (ux) | see Squash From and Into beside the graph, write the combined description in my configured JJ editor, and return to the actual result (#hk-27)
 
 - 2026-10-14 - feat (ux) | select exact revisions with Space or checkmarks after choosing Rebase, inspect the highlighted diff with I, and preview one-source Rebase operations before Apply (#hk-27)
+- 2026-10-12 - feat (ux) | open interactive history in Graph view from a top-level `history_graph = true` config line; the View menu still switches the layout for the current session (#hk-94)
 
 ## 🟠⋯ Added for Technical Users
 

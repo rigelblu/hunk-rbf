@@ -394,3 +394,73 @@ describe("history theme configuration scope", () => {
     });
   }
 });
+
+describe("history Graph view configuration", () => {
+  test("hands the resolved value to the history surface without adding it to the session initialization", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "hunk-history-graph-repo-"));
+    const configHome = mkdtempSync(join(tmpdir(), "hunk-history-graph-config-"));
+    const configPath = join(configHome, "hunk", "config.toml");
+    mkdirSync(join(configHome, "hunk"), { recursive: true });
+    const catalog: VcsCatalog = {
+      defaultAdapterId: "test",
+      reservedIds: new Set(["test"]),
+      adapters: [
+        {
+          id: "test",
+          name: "Test",
+          detect: () => ({ id: "test", repoRoot: cwd }),
+          operations: {},
+          history: {
+            async open() {
+              return {
+                async read() {
+                  return { commits: [], done: true };
+                },
+                async close() {},
+              };
+            },
+            async planReview(commit) {
+              return { kind: "revision-show", revisionId: commit.revisionId };
+            },
+          },
+        },
+      ],
+    };
+    const load = async () => {
+      const bootstrap = await loadHistoryBootstrap({
+        input,
+        cwd,
+        env: { ...process.env, XDG_CONFIG_HOME: configHome },
+        baseVcsCatalog: catalog,
+      });
+      try {
+        return {
+          initialGraphView: bootstrap.initialGraphView,
+          initialization: bootstrap.initialization,
+          viewPreferences: bootstrap.initialViewPreferences,
+        };
+      } finally {
+        await bootstrap.close();
+        await bootstrap.extensionSession.shutdown();
+      }
+    };
+
+    try {
+      writeFileSync(configPath, "history_graph = true\n");
+      const enabled = await load();
+      expect(enabled.initialGraphView).toBe(true);
+      // The session host does not own the graph flag, so the initialization carries no trace of it.
+      expect(enabled.initialization).toEqual({
+        theme: { initialTheme: "github-dark-default", customThemes: [] },
+        viewPreferences: enabled.viewPreferences,
+        historyAutoRefreshEnabled: false,
+      });
+
+      writeFileSync(configPath, "");
+      expect((await load()).initialGraphView).toBe(false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(configHome, { recursive: true, force: true });
+    }
+  });
+});

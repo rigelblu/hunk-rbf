@@ -3479,3 +3479,67 @@ test("aborted query cleanup cannot leave an enabled graph command inert", async 
   expect(candidate.closes).toBe(1);
   await controller.close();
 });
+
+describe("history Graph view start", () => {
+  test("starts in Graph view from the runtime and still toggles for the session", async () => {
+    const { runtime } = createTestRuntime();
+    runtime.initialGraphView = true;
+    const controller = new LogController(runtime);
+
+    expect(controller.getSnapshot().presentation.graph).toBe(true);
+    controller.togglePresentation("graph");
+    expect(controller.getSnapshot().presentation.graph).toBe(false);
+    controller.togglePresentation("graph");
+    expect(controller.getSnapshot().presentation.graph).toBe(true);
+    await controller.close();
+  });
+
+  test("starting in Graph view matches switching to it after the first page loads", async () => {
+    const entries: TestHistoryEntry[] = [
+      { revisionId: "a1", authoredAt: "2026-01-05T00:00:00Z" },
+      { revisionId: "a2", authoredAt: "2026-01-05T01:00:00Z" },
+      { revisionId: "b1", authoredAt: "2026-01-04T00:00:00Z" },
+      { revisionId: "c1", authoredAt: "2026-01-03T00:00:00Z" },
+      { revisionId: "d1", authoredAt: "2026-01-02T00:00:00Z" },
+      { revisionId: "e1", authoredAt: "2026-01-01T00:00:00Z" },
+    ];
+    const height = 8;
+    const settle = async (controller: LogController) => {
+      await controller.loadMore();
+      return controller;
+    };
+    const navigate = async (controller: LogController) => {
+      controller.clampViewport(height);
+      await controller.select(3, height);
+      await controller.last(height);
+      const { presentation, rows, selected, top, entryScroll, historyDone } =
+        controller.getSnapshot();
+      return {
+        graph: presentation.graph,
+        rowIds: rows.map((row) => row.commit.revisionId),
+        selected,
+        top,
+        entryScroll,
+        historyDone,
+      };
+    };
+
+    const startedInGraph = createTestRuntime(entries).runtime;
+    startedInGraph.initialGraphView = true;
+    const controllerA = await settle(new LogController(startedInGraph));
+    const controllerB = await settle(new LogController(createTestRuntime(entries).runtime));
+    controllerB.togglePresentation("graph");
+    const controllerC = await settle(new LogController(createTestRuntime(entries).runtime));
+
+    const a = await navigate(controllerA);
+    const b = await navigate(controllerB);
+    const c = await navigate(controllerC);
+
+    expect(a.graph).toBe(true);
+    expect(a).toEqual(b);
+    expect(c.graph).toBe(false);
+    // Different tops show the geometry was exercised: at this height Graph view and the timeline disagree.
+    expect(a.top).not.toBe(c.top);
+    await Promise.all([controllerA.close(), controllerB.close(), controllerC.close()]);
+  });
+});

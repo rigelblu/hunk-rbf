@@ -62,6 +62,8 @@ export interface HistoryRuntime {
   initialViewPreferences: PersistedViewPreferences;
   viewPreferencesConfigPath?: string;
   promptSaveViewPreferences: boolean;
+  /** Graph view state the history controller starts in; the controller owns later View-menu toggles. */
+  initialGraphView?: boolean;
   /** Command-owned extension authority borrowed by embedded reviews. */
   extensionSession: ExtensionSession;
   /** Theme named by `hunk log --theme`, which reviews opened from history keep as CLI authority. */
