@@ -46,6 +46,8 @@ export interface CommonOptions {
   historyAutoRefresh?: boolean;
   /** Show provider-identified workspace heads in interactive history. */
   historyWorkspaceNames?: boolean;
+  /** Initial Graph view state for interactive history sessions. */
+  historyGraph?: boolean;
   /** Enable launch-scoped experimental review features. */
   experimental?: boolean;
   /** Offload eligible syntax highlighting for this launch. */

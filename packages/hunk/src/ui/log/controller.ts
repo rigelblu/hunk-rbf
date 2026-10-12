@@ -217,7 +217,7 @@ export class LogController {
       stagingGraph: false,
       sourceTransitionPending: false,
       presentation: {
-        graph: false,
+        graph: runtime.initialGraphView ?? false,
         unicode: !runtime.input.ascii && process.env.TERM !== "dumb",
         author: true,
         date: true,
