@@ -13,6 +13,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-15 - feat (ux) | see Squash From and Into beside the graph, write the combined description in my configured JJ editor, and return to the actual result (#hk-27)
 
 - 2026-10-14 - feat (ux) | select exact revisions with Space or checkmarks after choosing Rebase, inspect the highlighted diff with I, and preview one-source Rebase operations before Apply (#hk-27)
+- 2026-10-12 - feat (ux) | edit the complete active JJ revset in `hunk log` with `L`, reuse earlier revsets from this session, and restore launch policy with Reset; completion is not available yet (#hk-19)
 
 ## 🟠⋯ Improved for End Users
 
@@ -22,11 +23,18 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 ## 🟠⋯ Added for Technical Users
 
 - 2026-10-14 - feat (technical) | let opted-in history providers prepare, confirm and report mutation results through extension API 33, with JJ Squash and Rebase using the shared runtime (#hk-27)
+- 2026-10-12 - feat (technical) | let a history provider opt in to complete expression input and report the exact query text through extension API 32; providers without `acceptsExpression` keep today's behavior (#hk-19)
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-10-21 - fix (ux) | keep large unwrapped diffs responsive during their initial render (#hk-27.2)
+- 2026-10-22 - fix (ux) | check only the active graph style in View and select Hunk's graph with Graph view (#hk-98)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-10-22 - fix (ux) | keep grouped-history date dots connected to their revision rails while preserving selection controls (#hk-19)
+
+- 2026-10-21 - fix (ux) | preserve direct graph connections in custom revsets and mark omitted parents without enabling unsafe range review (#hk-19)
+
+- 2026-10-21 - fix (ux) | keep large unwrapped diffs responsive during their initial render (#hk-27.2)
 
 - 2026-10-21 - fix (ux) | return to history with a short revision-count message after a clean Squash that rewrites descendants (#hk-27.2)
 
@@ -43,6 +51,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-15 - fix (ux) | keep Squash actions compact, read contextual messages inline, and open full output only when recovering from a failure (#hk-27)
 - 2026-10-16 - fix (ux) | browse Squash destinations without flashing progress for checks that finish within 200 ms (#hk-27)
 
+- 2026-10-12 - fix (ux) | preserve native revset editing when opening and typing arrive together, block input at unsupported terminal sizes, and move the caret to the end when reusing a previous input (#hk-19)
 - 2026-10-11 - fix (ux) | retain history cursor ownership and the highlighted terminal row while refresh stages replacement pages (#hk-28 dependency for hk-27)
 - 2026-10-11 - fix (ux) | use the configured root theme in history even when revision reviews have a different `[show]` theme (#hk-95)
 - 2026-10-12 - fix (ux) | refresh history automatically without a delay or an error notice when Hunk runs in a secondary JJ workspace (#hk-85)
@@ -53,24 +62,6 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
-
-# 🔵⋯ v0.14.0 (2026-10-22)
-
-Local HK-19.1 release records; remote integration and publication remain pending. This metadata cut is not separately installed; the combined successor is installed once.
-
-## 🟠⋯ Added for End Users
-
-- 2026-10-12 - feat (ux) | edit the complete active JJ revset in `hunk log` with `L`, reuse earlier revsets from this session, and restore launch policy with Reset; completion is not available yet (#hk-19)
-
-## 🟠⋯ Added for Technical Users
-
-- 2026-10-12 - feat (technical) | let a history provider opt in to complete expression input and report the exact query text through extension API 32; providers without `acceptsExpression` keep today's behavior (#hk-19)
-
-## 🟠⋯ Fixed for End Users
-
-- 2026-10-22 - fix (ux) | keep grouped-history date dots connected to their revision rails while preserving selection controls (#hk-19)
-- 2026-10-21 - fix (ux) | preserve direct graph connections in custom revsets and mark omitted parents without enabling unsafe range review (#hk-19)
-- 2026-10-12 - fix (ux) | preserve native revset editing when opening and typing arrive together, block input at unsupported terminal sizes, and move the caret to the end when reusing a previous input (#hk-19)
 
 # 🔵⋯ v0.13.0 (2026-10-16)
 
