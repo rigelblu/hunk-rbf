@@ -61,6 +61,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for Technical Users
 
+- 2026-10-22 - fix (technical) | restore native history parser budget coverage and wait for accepted history state in terminal tests (#hk-98)
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
 
 # 🔵⋯ v0.13.0 (2026-10-16)
