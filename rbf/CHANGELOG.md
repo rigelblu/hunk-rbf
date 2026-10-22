@@ -26,8 +26,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-10-21 - fix (ux) | preserve direct graph connections in custom revsets and mark omitted parents without enabling unsafe range review (#hk-19)
+- 2026-10-22 - fix (ux) | keep grouped-history date dots connected to their revision rails while preserving selection controls (#hk-19)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-10-21 - fix (ux) | preserve direct graph connections in custom revsets and mark omitted parents without enabling unsafe range review (#hk-19)
 
 - 2026-10-21 - fix (ux) | keep large unwrapped diffs responsive during their initial render (#hk-27.2)
 
