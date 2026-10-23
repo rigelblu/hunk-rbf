@@ -192,6 +192,39 @@ async function loadedController(options: Parameters<typeof createTestQueryRuntim
 }
 
 describe("LogController.replaceQuery", () => {
+  test("starts a configured expression in Custom mode and keeps expression identity after Reset", async () => {
+    const fixture = createTestQueryRuntime({
+      queries: { other: { entries: [{ revisionId: "other" }] } },
+    });
+    Object.assign(fixture.runtime, {
+      initialHistoryInput: { kind: "expression", expression: "@" },
+    });
+    const controller = new LogController(fixture.runtime);
+    await controller.loadMore();
+    expect(controller.getSnapshot().query?.mode).toBe("custom");
+    await controller.select(1, 10, { extend: true });
+    expect(controller.getSnapshot().notice).toContain("Multi-commit selection is unavailable");
+    expect(controller.getSnapshot().selectionAnchor).toBeNull();
+    await controller.replaceQuery({ kind: "apply", expression: "other" });
+    await controller.replaceQuery({ kind: "reset" });
+    expect(controller.getSnapshot().query?.mode).toBe("custom");
+    await controller.select(1, 10, { extend: true });
+    expect(controller.getSnapshot().notice).toContain("Multi-commit selection is unavailable");
+    expect(controller.getSnapshot().selectionAnchor).toBeNull();
+    await controller.close();
+  });
+
+  test("keeps startup fallback notices visible when the first page is empty", async () => {
+    const fixture = createTestQueryRuntime({ queries: { launch: { entries: [] } } });
+    fixture.runtime.notices = [
+      "Configured history_revset is unavailable for Test; using its default history.",
+    ];
+    const controller = new LogController(fixture.runtime);
+    await controller.loadMore();
+    expect(controller.getSnapshot().notice).toContain("Configured history_revset is unavailable");
+    await controller.close();
+  });
+
   test("applies an expression: rows, source, accepted input, query state and watch move together", async () => {
     const { controller, log } = await loadedController({
       queries: {

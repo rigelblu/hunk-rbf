@@ -103,6 +103,17 @@ Start interactive `hunk log` in Graph view instead of the default day-grouped ti
 
 ---
 
+**`history_revset`**
+
+Open interactive history with these exact results when the provider supports expressions. Explicit CLI query selectors override it; -n remains a separate limit. Static and piped history ignore it. Reset restores this launch query. No expression is supplied by default.
+
+- **Type:** string
+- **Accepted:** A non-empty provider revset string
+- **Built-in default:** —
+- **Scope:** top-level user or repository config only
+
+---
+
 **`exclude_untracked`**
 
 Hide untracked files from working-tree reviews.
