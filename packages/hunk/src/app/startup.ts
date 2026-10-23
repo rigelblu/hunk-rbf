@@ -452,8 +452,14 @@ export async function prepareStartupPlan(
   if (parsedCliInput.kind === "history") {
     const baseVcsCatalog = await loadBaseVcsCatalog();
     const { loadHistoryBootstrap } = await import("./historyBootstrap");
+    const useInteractiveHistory = shouldUseInteractiveHistory({
+      forceStatic: parsedCliInput.static,
+      stdinIsTTY,
+      stdoutIsTTY,
+    });
     const bootstrap = await loadHistoryBootstrap({
       input: parsedCliInput,
+      interactive: useInteractiveHistory,
       cwd: startupCwd,
       env,
       baseVcsCatalog,
@@ -462,11 +468,6 @@ export async function prepareStartupPlan(
     // The runner owns source/extension retirement; unlike ordinary headless plans, history must
     // retain its provider cursor until every page has been consumed.
     preloadedExtensions = undefined;
-    const useInteractiveHistory = shouldUseInteractiveHistory({
-      forceStatic: parsedCliInput.static,
-      stdinIsTTY,
-      stdoutIsTTY,
-    });
     return {
       kind: useInteractiveHistory ? "history-interactive" : "history-static",
       bootstrap,

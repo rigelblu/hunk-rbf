@@ -434,6 +434,15 @@ export const CONFIG_REFERENCE_OPTIONS: readonly ConfigReferenceOption[] = [
     topLevelOnly: true,
   },
   {
+    key: "history_revset",
+    property: "historyRevset",
+    type: "string",
+    accepted: "A non-empty provider revset string",
+    description:
+      "Open interactive history with these exact results when the provider supports expressions. Explicit CLI query selectors override it; -n remains a separate limit. Static and piped history ignore it. Reset restores this launch query. No expression is supplied by default.",
+    topLevelOnly: true,
+  },
+  {
     key: "exclude_untracked",
     property: "excludeUntracked",
     type: "boolean",
@@ -1095,6 +1104,8 @@ function normalizeConfigReferenceValue(property: keyof CommonOptions, value: unk
       return normalizeWheelScrollLines(value);
     case "sidebar":
       return normalizeSidebarVisibility(value);
+    case "historyRevset":
+      return typeof value === "string" ? normalizeString(value.trim()) : undefined;
     default:
       return normalizeBoolean(value);
   }
@@ -1165,6 +1176,7 @@ function mergeOptions(
     historyAutoRefresh: overrides.historyAutoRefresh ?? base.historyAutoRefresh,
     historyWorkspaceNames: overrides.historyWorkspaceNames ?? base.historyWorkspaceNames,
     historyGraph: overrides.historyGraph ?? base.historyGraph,
+    historyRevset: overrides.historyRevset ?? base.historyRevset,
     experimental: overrides.experimental ?? base.experimental,
     fast: overrides.fast ?? base.fast,
     excludeUntracked: overrides.excludeUntracked ?? base.excludeUntracked,
@@ -1511,6 +1523,12 @@ export function resolveConfiguredCliInput(
   const repoExtensionConfigNotices = repoExtensionConfigNotice ? [repoExtensionConfigNotice] : [];
   const unusableKeybindingNotice = createUnusableKeybindingNotice(keybindingsLayer.unusableIds);
   const keybindingNotices = unusableKeybindingNotice ? [unusableKeybindingNotice] : [];
+  const invalidHistoryRevset = [sources.userConfig, sources.repoConfig].some(
+    (config) =>
+      config &&
+      Object.hasOwn(config, "history_revset") &&
+      normalizeConfigReferenceValue("historyRevset", config.history_revset) === undefined,
+  );
 
   return {
     input: {
@@ -1525,6 +1543,14 @@ export function resolveConfiguredCliInput(
       ...themeNotices.values(),
       ...repoExtensionConfigNotices,
       ...keybindingNotices,
+      ...(invalidHistoryRevset
+        ? [
+            {
+              key: "invalid:history-revset",
+              message: "Ignored history_revset: use a non-empty revset string.",
+            },
+          ]
+        : []),
     ]),
     globalConfigPath: userConfigPath,
     projectRoot: repoRoot,
