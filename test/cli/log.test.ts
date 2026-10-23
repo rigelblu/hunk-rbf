@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -97,6 +97,26 @@ afterEach(() => {
 });
 
 describe("hunk log CLI contract", () => {
+  jjTest("ignores history_revset for automatic piped and forced static output", () => {
+    const { cwd, env } = createJjRepo();
+    mkdirSync(join(env.XDG_CONFIG_HOME, "hunk"), { recursive: true });
+    writeFileSync(
+      join(env.XDG_CONFIG_HOME, "hunk", "config.toml"),
+      'history_revset = "not_a_revset_function()"\n',
+    );
+    for (const flags of [[], ["--static"]]) {
+      const result = run(
+        ["bun", "run", mainPath, "log", "--no-extensions", "--color", "never", ...flags],
+        cwd,
+        env,
+      );
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("JJ second commit");
+      expect(result.stdout).toContain("JJ first commit");
+      expect(result.stderr).not.toContain("history_revset");
+    }
+  });
+
   test("prints deterministic complete static rows without terminal controls", () => {
     const cwd = createRepo();
     const result = run(["bun", "run", mainPath, "log", "--color", "never"], cwd);

@@ -48,6 +48,8 @@ export interface CommonOptions {
   historyWorkspaceNames?: boolean;
   /** Initial Graph view state for interactive history sessions. */
   historyGraph?: boolean;
+  /** Exact initial query for an interactive history provider that accepts expressions. */
+  historyRevset?: string;
   /** Enable launch-scoped experimental review features. */
   experimental?: boolean;
   /** Offload eligible syntax highlighting for this launch. */
