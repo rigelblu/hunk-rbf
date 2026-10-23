@@ -21,7 +21,7 @@ export interface ThemeSnapshot {
  * The committed identity is the launch theme until the picker commits one, and appearance never
  * changes it, so quit prompts and routed surfaces only see what the user chose. Surfaces derive
  * the appearance-following theme they display from `themeMode`. Terminal color updates adopt
- * fresh palette colors while preserving authoritative system appearance.
+ * fresh palette colors while preserving system appearance and live terminal appearance reports.
  */
 export class ThemeController {
   readonly initialThemeId: string;
@@ -30,6 +30,7 @@ export class ThemeController {
   private liveThemeMode: TerminalThemeMode | undefined;
   private pickedThemeId: string | null = null;
   private systemAppearanceAuthoritative: boolean;
+  private terminalAppearanceReported = false;
 
   constructor({
     initialTheme,
@@ -89,6 +90,7 @@ export class ThemeController {
   /** Record one terminal appearance report, which counts only until macOS appearance is read. */
   reportTerminalThemeMode(mode: TerminalThemeMode) {
     if (!this.systemAppearanceAuthoritative) {
+      this.terminalAppearanceReported = true;
       this.applyThemeMode(mode);
     }
   }
@@ -117,7 +119,7 @@ export class ThemeController {
   updateTerminalColors(terminalColors: TerminalColors) {
     if (terminalColors === this.snapshot.terminalColors) return;
     setDetectedTerminalColors(terminalColors);
-    if (!this.systemAppearanceAuthoritative) {
+    if (!this.systemAppearanceAuthoritative && !this.terminalAppearanceReported) {
       const mode = themeModeForTerminalColors(terminalColors);
       if (mode) {
         this.liveThemeMode = mode;
