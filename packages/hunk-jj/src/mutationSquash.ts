@@ -1,12 +1,11 @@
 /**
- * Plans, words and judges squashing one revision into a chosen destination.
+ * Plans, words and judges squashing chosen revisions into a chosen destination.
  *
  * The command is `jj squash --from <source> --into <destination>`:
- * the whole source moves into the destination, the emptied source is removed, and its
+ * each whole source moves into the destination, emptied sources are removed, and their
  * descendants are rebased. JJ opens its configured editor when it needs a combined description. A separate non-integrating
  * preview supplies a provisional message so previewing never opens an editor.
  * Bookmarks are left to jj, which keeps a removed source's bookmarks on the source's parents.
- * Squash takes one source for now; the request carries a list so a later slice can widen it.
  */
 import type {
   ExtensionVcsMutationBookmarkChange,
@@ -74,11 +73,11 @@ function refOf(revision: ExtensionVcsMutationRevision): ExtensionVcsMutationRevi
 
 /** Labels the two revisions the confirm step and the result call out. */
 function nameRevisions(
-  source: ExtensionVcsMutationRevision,
+  sources: readonly ExtensionVcsMutationRevision[],
   destination: ExtensionVcsMutationRevision,
 ): ExtensionVcsMutationNamedRevision[] {
   return [
-    { label: "From", revision: refOf(source) },
+    ...sources.map((source) => ({ label: "From", revision: refOf(source) })),
     { label: "Into", revision: refOf(destination) },
   ];
 }
@@ -102,17 +101,31 @@ function newVersionsOf(entry: ExtensionVcsMutationRevisionChange): ExtensionVcsM
 
 /**
  * True when the exact source version is gone and no new version took its place: the entry holds
- * one version fewer than before. That also holds when the source shares its change id with the
- * destination, where the entry goes from both versions to the rewritten destination.
+ * fewer versions by exactly the number of chosen sources in this native change. Unchosen
+ * divergent versions and a destination sharing that identity remain represented.
  */
 function sourceLeft(
   sourceChange: ExtensionVcsMutationRevisionChange | undefined,
   source: ExtensionVcsMutationRevision,
+  sources: readonly ExtensionVcsMutationRevision[],
+  destination: ExtensionVcsMutationRevision,
 ): sourceChange is ExtensionVcsMutationRevisionChange {
   return (
     sourceChange !== undefined &&
     !sourceChange.after.some((revision) => revision.revisionId === source.revisionId) &&
-    sourceChange.after.length === sourceChange.before.length - 1
+    // Counts alone cannot identify removal when an unselected divergent sibling changed.
+    // Preserve its exact version or leave this effect unproved; Into may be rewritten.
+    sourceChange.before.every(
+      (before) =>
+        before.revisionId === destination.revisionId ||
+        sources.some((chosen) => chosen.revisionId === before.revisionId) ||
+        sourceChange.after.some((after) => after.revisionId === before.revisionId),
+    ) &&
+    sourceChange.after.length ===
+      sourceChange.before.length -
+        sources.filter((chosen) =>
+          sourceChange.before.some((before) => before.revisionId === chosen.revisionId),
+        ).length
   );
 }
 
@@ -123,10 +136,14 @@ function sourceLeft(
 function destinationReplaced(
   destinationChange: ExtensionVcsMutationRevisionChange | undefined,
   destination: ExtensionVcsMutationRevision,
-  sourceChange: ExtensionVcsMutationRevisionChange,
+  sources: readonly ExtensionVcsMutationRevision[],
 ): destinationChange is ExtensionVcsMutationRevisionChange {
   if (!destinationChange) return false;
-  const expected = destinationChange.before.length - (destinationChange === sourceChange ? 1 : 0);
+  const expected =
+    destinationChange.before.length -
+    sources.filter((source) =>
+      destinationChange.before.some((before) => before.revisionId === source.revisionId),
+    ).length;
   return (
     !destinationChange.after.some((revision) => revision.revisionId === destination.revisionId) &&
     newVersionsOf(destinationChange).length > 0 &&
@@ -181,11 +198,11 @@ function isNewlyConflicted(entry: ExtensionVcsMutationRevisionChange): boolean {
  */
 function describeOthers(
   change: ExtensionVcsMutationChange,
-  sourceChange: ExtensionVcsMutationRevisionChange,
+  sourceChanges: readonly ExtensionVcsMutationRevisionChange[],
   destinationChange: ExtensionVcsMutationRevisionChange,
 ) {
   const others = change.revisions.filter(
-    (entry) => entry !== sourceChange && entry !== destinationChange,
+    (entry) => !sourceChanges.includes(entry) && entry !== destinationChange,
   );
   const kept = others.filter((entry) => entry.before.length > 0 && entry.after.length > 0);
   const rebased = kept.filter(wasRebased);
@@ -239,20 +256,39 @@ function describeBookmarks(change: ExtensionVcsMutationChange, tense: "will" | "
 
 export const squashKind: JjMutationKind<"squash"> = {
   kind: "squash",
-  // One source for now, so `facts.revisions` is the source and then the destination.
-  revisions: (request) => [request.sources[0], request.destination],
+  revisions: (request) => [...request.sources, request.destination],
   plan({ request, facts }) {
-    if (request.sources.length > 1) return { refused: "Squash takes one revision for now." };
-    const [source, destination] = facts.revisions;
-    if (!source || !destination) return { refused: "Hunk could not read these revisions." };
-    if (source.revisionId === destination.revisionId)
+    const sources = facts.revisions.slice(0, -1);
+    const destination = facts.revisions.at(-1);
+    if (
+      !request.sources.length ||
+      new Set(request.sources.map((source) => source.revisionId)).size !== request.sources.length
+    )
+      return { refused: "Choose distinct source revisions to squash." };
+    if (request.sources.some((source) => source.revisionId === request.destination.revisionId))
       return { refused: "A revision cannot be squashed into itself." };
-    // Immutability, the root included, is decided by jj's dry run, so the refusal carries jj's own reason and hint.
-    const description = composeSquashDescription(destination.description, source.description);
+    const refs = [...request.sources, request.destination];
+    if (
+      !destination ||
+      facts.revisions.length !== refs.length ||
+      refs.some((ref, index) => {
+        const observed = facts.revisions[index];
+        return (
+          !observed ||
+          observed.revisionId !== ref.revisionId ||
+          (ref.logicalId !== undefined && observed.logicalId !== ref.logicalId)
+        );
+      })
+    )
+      return { refused: "Hunk could not read these revisions." };
+    // JJ's dry run owns immutability and root refusals, retaining its own reason and hint.
+    const description = sources.reduce(
+      (text, source) => composeSquashDescription(text, source.description),
+      destination.description,
+    );
     const args = [
       "squash",
-      "--from",
-      { revision: request.sources[0] },
+      ...request.sources.flatMap((source) => ["--from", { revision: source }]),
       "--into",
       { revision: request.destination },
     ];
@@ -266,12 +302,16 @@ export const squashKind: JjMutationKind<"squash"> = {
     };
   },
   project({ facts, plan, dryRun }) {
-    const [source, destination] = facts.revisions;
+    const sources = facts.revisions.slice(0, -1);
+    const source = sources[0];
+    const destination = facts.revisions.at(-1);
     if (!source || !destination || !dryRun)
       return { refused: "Hunk could not read JJ's preview of this squash." };
     if (dryRun.kind === "failed") return { refused: "JJ will not squash this revision." };
 
-    const named = nameRevisions(source, destination);
+    const named = nameRevisions(sources, destination);
+    const sourceLabel =
+      sources.length === 1 ? describeRevision(source) : countOf(sources.length, "revision");
     if (dryRun.kind === "no-operation") {
       // A reworded jj line must never read as "nothing will change", so only jj's exact text is
       // a no-op. jj prints it alone only when source and destination are one revision, which
@@ -279,18 +319,20 @@ export const squashKind: JjMutationKind<"squash"> = {
       if (dryRun.text.trim() !== JJ_NOTHING_CHANGED)
         return { refused: "Hunk could not read JJ's preview of this squash." };
       return {
-        headline: `Nothing to squash: JJ would change nothing for ${describeRevision(source)}.`,
+        headline: `Nothing to squash: JJ would change nothing for ${sourceLabel}.`,
         notes: [],
         warnings: [],
         named,
       };
     }
 
-    const sourceChange = findChangeOf(dryRun.change, source);
+    const sourceChanges = sources.map((source) => findChangeOf(dryRun.change, source));
     const destinationChange = findChangeOf(dryRun.change, destination);
     if (
-      !sourceLeft(sourceChange, source) ||
-      !destinationReplaced(destinationChange, destination, sourceChange)
+      sources.some(
+        (source, index) => !sourceLeft(sourceChanges[index], source, sources, destination),
+      ) ||
+      !destinationReplaced(destinationChange, destination, sources)
     )
       return { refused: "JJ's preview is not a squash of this revision into this destination." };
     const rewritten = findRewrittenDestination(
@@ -310,24 +352,46 @@ export const squashKind: JjMutationKind<"squash"> = {
 
     const { rebased, newlyConflicted, createdWorkingCopy } = describeOthers(
       dryRun.change,
-      sourceChange,
+      sourceChanges as ExtensionVcsMutationRevisionChange[],
       destinationChange,
     );
     const bookmarks = describeBookmarks(dryRun.change, "will");
-    const hasPendingFiles = source.isWorkingCopy && facts.files.kind === "pending";
+    const hasPendingFiles =
+      sources.some((source) => source.isWorkingCopy) && facts.files.kind === "pending";
     const projection: ExtensionVcsMutationProjection = {
-      headline: `Squash ${describeRevision(source)} into ${describeRevision(destination)}`,
-      notes: ["The source revision is removed."],
+      headline: `Squash ${sourceLabel} into ${describeRevision(destination)}`,
+      notes: [
+        sources.length === 1
+          ? "The source revision is removed."
+          : "The source revisions are removed.",
+      ],
       warnings: [],
       named,
     };
     // `isEmpty` is what jj has recorded, so a working copy with pending files is not empty here.
-    if (source.isEmpty && !hasPendingFiles)
-      projection.notes.push("The source has no changes. Only its description moves.");
+    if (sources.every((source) => source.isEmpty) && !hasPendingFiles)
+      projection.notes.push(
+        sources.length === 1
+          ? "The source has no changes. Only its description moves."
+          : "The sources have no changes. Only their descriptions move.",
+      );
     if (rebased.length > 0)
       projection.notes.push(`${countOf(rebased.length, "other revision")} will be rebased.`);
-    if (source.isDivergent)
-      projection.notes.push("Only this version is squashed. Another version of the change stays.");
+    const selectedIds = new Set(sources.map((source) => source.revisionId));
+    const otherVersionsRemain = sourceChanges.some((entry) =>
+      entry?.before.some(
+        (before) =>
+          before.revisionId !== destination.revisionId &&
+          !selectedIds.has(before.revisionId) &&
+          entry.after.some((after) => after.revisionId === before.revisionId),
+      ),
+    );
+    if (otherVersionsRemain)
+      projection.notes.push(
+        sources.length === 1
+          ? "Only this version is squashed. Another version of the change stays."
+          : "Only the chosen versions are squashed. Other versions of their changes stay.",
+      );
     if (createdWorkingCopy) projection.notes.push("JJ creates a new empty working-copy revision.");
     projection.notes.push(...bookmarks.notes);
     if (addedLines)
@@ -347,8 +411,14 @@ export const squashKind: JjMutationKind<"squash"> = {
     return projection;
   },
   judge({ facts, plan, process, change }) {
-    const [source, destination] = facts.revisions;
-    const named = source && destination ? nameRevisions(source, destination) : [];
+    const sources = facts.revisions.slice(0, -1);
+    const source = sources[0];
+    const destination = facts.revisions.at(-1);
+    const named = source && destination ? nameRevisions(sources, destination) : [];
+    const sourceLabel =
+      sources.length === 1 && source
+        ? describeRevision(source)
+        : countOf(sources.length, "revision");
     const verdict = (
       outcome: ExtensionVcsMutationVerdict["outcome"],
       headline: string,
@@ -369,26 +439,32 @@ export const squashKind: JjMutationKind<"squash"> = {
       return verdict(
         "failed",
         ranOwnOperation
-          ? `JJ reported a failure after it changed the repository while squashing ${describeRevision(source)}.`
-          : `JJ did not squash ${describeRevision(source)}.`,
+          ? `JJ reported a failure after it changed the repository while squashing ${sourceLabel}.`
+          : `JJ did not squash ${sourceLabel}.`,
       );
     if (!ranOwnOperation) return verdict("no-op", "Nothing changed.");
 
     // The source must be gone by the exact version the facts observed. A change with no entry
     // for it is not a squash, whatever else it holds.
-    const sourceChange = findChangeOf(change, source);
+    const sourceChanges = sources.map((source) => findChangeOf(change, source));
     const destinationChange = findChangeOf(change, destination);
     if (
-      !sourceLeft(sourceChange, source) ||
-      !destinationReplaced(destinationChange, destination, sourceChange)
+      sources.some(
+        (source, index) => !sourceLeft(sourceChanges[index], source, sources, destination),
+      ) ||
+      !destinationReplaced(destinationChange, destination, sources)
     )
       return verdict("unexpected", "JJ ran, but the result is not the squash that was confirmed.");
 
-    const { rebased, newlyConflicted } = describeOthers(change, sourceChange, destinationChange);
+    const { rebased, newlyConflicted } = describeOthers(
+      change,
+      sourceChanges as ExtensionVcsMutationRevisionChange[],
+      destinationChange,
+    );
     const bookmarks = describeBookmarks(change, "did");
     const completed = verdict(
       "completed",
-      `Squashed ${describeRevision(source)} into ${describeRevision(destination)}`,
+      `Squashed ${sourceLabel} into ${describeRevision(destination)}`,
     );
     if (rebased.length > 0)
       completed.notes.push(`${countOf(rebased.length, "other revision")} rebased.`);

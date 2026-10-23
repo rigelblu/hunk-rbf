@@ -1281,6 +1281,42 @@ async function prepareMutation(
   session: JjSession,
   request: ExtensionVcsMutationRequest,
 ): Promise<{ preparation: ExtensionVcsMutationPreparation; mutation?: PreparedMutation }> {
+  if (request.kind === "squash") {
+    // Detach the whole request before the first await: neither caller aliases nor a
+    // consumer of the prepared handle may retarget its final checks or native argv.
+    const destination = request.destination;
+    /** Admit complete revision identities before any repository read. */
+    const validRef = (ref: ExtensionVcsMutationRevisionRef | undefined) =>
+      ref !== null &&
+      typeof ref === "object" &&
+      typeof ref.revisionId === "string" &&
+      ref.revisionId.length > 0 &&
+      (ref.logicalId === undefined ||
+        (typeof ref.logicalId === "string" && ref.logicalId.length > 0));
+    if (
+      !Array.isArray(request.sources) ||
+      !request.sources.length ||
+      !Array.from(request.sources).every(validRef) ||
+      !validRef(request.destination) ||
+      new Set(request.sources.map((source) => source.revisionId)).size !== request.sources.length ||
+      request.sources.some((source) => source.revisionId === destination.revisionId)
+    )
+      return refuse("Choose distinct source revisions and a separate destination to squash.");
+    /** Freeze only the small value fields the provider consumes. */
+    const captureRef = (ref: ExtensionVcsMutationRevisionRef) =>
+      Object.freeze({
+        revisionId: ref.revisionId,
+        ...(ref.logicalId === undefined ? {} : { logicalId: ref.logicalId }),
+      });
+    request = Object.freeze({
+      kind: "squash",
+      sources: Object.freeze(request.sources.map(captureRef)) as readonly [
+        ExtensionVcsMutationRevisionRef,
+        ...ExtensionVcsMutationRevisionRef[],
+      ],
+      destination: captureRef(request.destination),
+    });
+  }
   // The registry maps each kind name to its own handler; the request's `kind` picked this one.
   const kind = JJ_MUTATION_KINDS[request.kind] as JjMutationKind | undefined;
   if (!kind) return refuse("This JJ provider cannot do that yet.");

@@ -200,3 +200,199 @@ for (const pair of [
     },
     60000,
   );
+
+jjTest(
+  "provider admission detaches and deeply freezes source and destination aliases before awaiting",
+  async () => {
+    const f = createNativeSquashTestRepo();
+    const original = { ...f.source };
+    const source = { ...f.source };
+    const destination = { ...f.destination };
+    const sources: [ExtensionVcsMutationRevisionRef, ...ExtensionVcsMutationRevisionRef[]] = [
+      source,
+    ];
+    const pending = f.capability.prepare({ kind: "squash", sources, destination }, { cwd: f.dir });
+    source.revisionId = f.destination.revisionId;
+    destination.revisionId = f.source.revisionId;
+    sources.push({ ...f.base });
+    const preparation = await pending;
+    expect(preparation.kind).toBe("ready");
+    if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
+    const request = preparation.prepared.request;
+    if (request.kind !== "squash") throw new Error("Expected Squash");
+    expect(request.sources).toEqual([original]);
+    expect(request.destination).toEqual(f.destination);
+    for (const value of [request, request.sources, ...request.sources, request.destination])
+      expect(Object.isFrozen(value)).toBe(true);
+    expect(Reflect.set(request.sources[0], "revisionId", f.base.revisionId)).toBe(false);
+    const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+      cwd: f.dir,
+    });
+    expect(result.kind).toBe("ran");
+    expect(f.commands).toHaveLength(1);
+  },
+);
+
+for (const mode of ["edit", "abort"] as const)
+  jjTest(
+    `native plural Squash ${mode} keeps an unselected gap outside one whole-set command`,
+    async () => {
+      const f = createNativeSquashTestRepo(mode);
+      f.jj("new", "-r", f.source.revisionId, "-m", "Gap");
+      writeFileSync(join(f.dir, "gap.txt"), "gap\n");
+      f.jj("status");
+      const gap = f.ref("@");
+      f.jj("new", "-m", "C source");
+      writeFileSync(join(f.dir, "c.txt"), "c\n");
+      f.jj("status");
+      const sourceC = f.ref("@");
+      f.jj("new", "-m", "Child");
+      writeFileSync(join(f.dir, "child.txt"), "child\n");
+      f.jj("status");
+      const child = f.ref("@");
+      const preparation = await f.capability.prepare(
+        { kind: "squash", sources: [sourceC, f.source], destination: f.destination },
+        { cwd: f.dir },
+      );
+      expect(preparation.kind).toBe("ready");
+      if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
+      expect(preparation.prepared.facts.revisions.map((r) => r.revisionId)).toEqual([
+        sourceC.revisionId,
+        f.source.revisionId,
+        f.destination.revisionId,
+      ]);
+      expect(existsSync(f.edited)).toBe(false);
+      const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+        cwd: f.dir,
+      });
+      expect(f.commands).toHaveLength(1);
+      expect(f.commands[0]!.filter((arg) => arg === "--from")).toHaveLength(2);
+      expect(f.commands[0]!.filter((arg) => arg === "--into")).toHaveLength(1);
+      expect(f.commands[0]!.some((arg) => /--message|--editor/.test(arg))).toBe(false);
+      if (result.kind !== "ran" || result.change.kind !== "read")
+        throw new Error(JSON.stringify(result));
+      expect(result.verdict.outcome).toBe(mode === "edit" ? "completed" : "failed");
+      if (mode === "edit") {
+        for (const original of [sourceC, f.source])
+          expect(
+            result.change.value.revisions.find((e) =>
+              e.before.some((r) => r.revisionId === original.revisionId),
+            )?.after,
+          ).toEqual([]);
+        for (const survivor of [gap, child])
+          expect(
+            result.change.value.revisions.find((e) =>
+              e.before.some((r) => r.revisionId === survivor.revisionId),
+            )?.after,
+          ).toHaveLength(1);
+        const into = `change_id(${f.destination.logicalId})`;
+        expect(
+          f.jj("--ignore-working-copy", "file", "list", "-r", into).trim().split("\n").sort(),
+        ).toEqual(["a.txt", "b.txt", "base.txt", "c.txt"]);
+        expect(
+          f.jj("--ignore-working-copy", "log", "--no-graph", "-r", into, "-T", "description"),
+        ).toBe("Chosen combined description\n");
+      } else {
+        expect(
+          f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `commit_id(${sourceC.revisionId}) | commit_id(${f.source.revisionId})`,
+              "-T",
+              'commit_id ++ "\n"',
+            )
+            .trim()
+            .split("\n")
+            .sort(),
+        ).toEqual([sourceC.revisionId, f.source.revisionId].sort());
+      }
+    },
+    30_000,
+  );
+
+jjTest(
+  "a changed native preview recaptures a deeply frozen Squash request",
+  async () => {
+    const f = createNativeSquashTestRepo();
+    const initial = await f.capability.prepare(
+      { kind: "squash", sources: [f.source], destination: f.destination },
+      { cwd: f.dir },
+    );
+    if (initial.kind !== "ready") throw new Error(JSON.stringify(initial));
+    f.jj("bookmark", "create", "source-bookmark", "-r", f.source.revisionId);
+    const changed = await f.capability.apply(initial.prepared.handleId, f.execution, {
+      cwd: f.dir,
+    });
+    expect(changed.kind).toBe("not-run");
+    if (
+      changed.kind !== "not-run" ||
+      changed.reason !== "changed" ||
+      changed.refreshed.kind !== "ready"
+    )
+      throw new Error(JSON.stringify(changed));
+    const request = changed.refreshed.prepared.request;
+    if (request.kind !== "squash") throw new Error("Expected Squash");
+    for (const value of [request, request.sources, ...request.sources, request.destination])
+      expect(Object.isFrozen(value)).toBe(true);
+    expect(Reflect.set(request.sources, "0", f.base)).toBe(false);
+    expect(f.commands).toHaveLength(0);
+    await f.capability.dispose(changed.refreshed.prepared.handleId);
+  },
+  30_000,
+);
+
+jjTest(
+  "native Squash of every divergent source version has no false survivor promise",
+  async () => {
+    const f = createNativeSquashTestRepo();
+    const operation = f
+      .jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id")
+      .trim();
+    f.jj("--at-op", operation, "describe", "-r", f.source.revisionId, "-m", "A left");
+    f.jj("--at-op", operation, "describe", "-r", f.source.revisionId, "-m", "A right");
+    f.jj("status");
+    const versions = f
+      .jj(
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        `change_id(${f.source.logicalId})`,
+        "-T",
+        'commit_id ++ " " ++ change_id ++ "\n"',
+      )
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const [revisionId, logicalId] = line.split(" ");
+        return { revisionId: revisionId!, logicalId: logicalId! };
+      });
+    expect(versions).toHaveLength(2);
+    const preparation = await f.capability.prepare(
+      { kind: "squash", sources: [versions[0]!, versions[1]!], destination: f.destination },
+      { cwd: f.dir },
+    );
+    if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
+    expect(preparation.prepared.projection.notes.join("\n")).not.toMatch(
+      /Another version|Other versions/,
+    );
+    const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+      cwd: f.dir,
+    });
+    if (result.kind !== "ran" || result.change.kind !== "read")
+      throw new Error(JSON.stringify(result));
+    expect(result.verdict.outcome).toBe("completed");
+    const group = result.change.value.revisions.find(
+      (entry) => entry.logicalId === f.source.logicalId,
+    )!;
+    expect(group.before.map((version) => version.revisionId).sort()).toEqual(
+      versions.map((version) => version.revisionId).sort(),
+    );
+    expect(group.after).toEqual([]);
+    expect(f.commands).toHaveLength(1);
+  },
+  30_000,
+);
