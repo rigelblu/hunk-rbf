@@ -8,14 +8,11 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
-- 2026-10-23 - feat (ux) | open interactive history with exact results from `history_revset` in config, and restore that query with Reset (#hk-94)
-
 - 2026-10-20 - feat (ux) | select separate history revisions with keyboard or mouse, clear them independently of a review range, and capture them directly for Squash (#hk-27)
 
 - 2026-10-15 - feat (ux) | see Squash From and Into beside the graph, write the combined description in my configured JJ editor, and return to the actual result (#hk-27)
 
 - 2026-10-14 - feat (ux) | select exact revisions with Space or checkmarks after choosing Rebase, inspect the highlighted diff with I, and preview one-source Rebase operations before Apply (#hk-27)
-- 2026-10-12 - feat (ux) | open interactive history in Graph view from a top-level `history_graph = true` config line; the View menu still switches the layout for the current session (#hk-94)
 
 ## 🟠⋯ Added for Technical Users
 
@@ -27,12 +24,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-10-23 - fix (ux) | follow macOS Light appearance when its appearance preference is unset, and retain live terminal appearance through palette refreshes when macOS appearance is unavailable (#hk-3)
-- 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
-
-- 2026-10-23 - fix (ux) | detect history changes during return-from-review refresh without leaving workspace labels stale or interrupting an active prompt (#hk-85)
-
 - 2026-10-21 - fix (ux) | keep large unwrapped diffs responsive during their initial render (#hk-27.2)
+- 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
 - 2026-10-21 - fix (ux) | return to history with a short revision-count message after a clean Squash that rewrites descendants (#hk-27.2)
 
@@ -50,7 +43,6 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-16 - fix (ux) | browse Squash destinations without flashing progress for checks that finish within 200 ms (#hk-27)
 
 - 2026-10-11 - fix (ux) | retain history cursor ownership and the highlighted terminal row while refresh stages replacement pages (#hk-28 dependency for hk-27)
-- 2026-10-11 - fix (ux) | use the configured root theme in history even when revision reviews have a different `[show]` theme (#hk-95)
 - 2026-10-12 - fix (ux) | refresh history automatically without a delay or an error notice when Hunk runs in a secondary JJ workspace (#hk-85)
 - 2026-10-12 - fix (ux) | move the selection on every PageDown and wheel step in a terminal too short to show one history entry (#hk-93)
 - 2026-10-12 - fix (ux) | give a narrow static history row's cells to the subject when its ref list is clipped too far to name any ref (#hk-92)
@@ -59,6 +51,21 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+# 🔵⋯ v0.16.0 (2026-10-23)
+
+Local HK-94.1, HK-94.2 and HK-94.3 release. Includes the verified refresh and appearance repairs below. Remote integration and publication remain pending. Unrelated entries remain Unreleased.
+
+## 🟠⋯ Added for End Users
+
+- 2026-10-23 - feat (ux) | open interactive history with exact results from `history_revset` in config, and restore that query with Reset (#hk-94)
+- 2026-10-12 - feat (ux) | open interactive history in Graph view from a top-level `history_graph = true` config line; the View menu still switches the layout for the current session (#hk-94)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-10-23 - fix (ux) | follow macOS Light appearance when its appearance preference is unset, and retain live terminal appearance through palette refreshes when macOS appearance is unavailable (#hk-3)
+- 2026-10-23 - fix (ux) | detect history changes during return-from-review refresh without leaving workspace labels stale or interrupting an active prompt (#hk-85)
+- 2026-10-11 - fix (ux) | use the configured root theme in history even when revision reviews have a different `[show]` theme (#hk-95)
 
 # 🔵⋯ v0.15.0 (2026-10-22)
 
