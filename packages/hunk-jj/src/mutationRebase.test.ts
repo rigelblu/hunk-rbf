@@ -258,3 +258,107 @@ test("semantic effects name newly conflicted/empty/abandoned revisions and bookm
   expect(verdict.warnings.some((line) => line.includes("conflicts"))).toBe(true);
   expect(verdict.warnings.some((line) => line.includes("Git cannot hold it"))).toBe(true);
 });
+
+/** Read count notes from either consumer of the shared effect wording. */
+function rebaseCountNotesTest(
+  change: ExtensionVcsMutationChange,
+  placement: "onto" | "after" | "before",
+  observed: ExtensionVcsMutationFacts,
+  phase: "preview" | "result",
+) {
+  const request = requestTest(placement);
+  if (phase === "result") {
+    const verdict = judgeTest(change, { request, facts: observed });
+    expect(verdict.outcome).toBe("completed");
+    return verdict.notes.filter((line) => /other revisions? (will be )?rebased\./.test(line));
+  }
+  const plan = rebaseKind.plan({ request, facts: observed });
+  if (isJjMutationRefusal(plan)) throw new Error(plan.refused);
+  const projection = rebaseKind.project({
+    request,
+    facts: observed,
+    plan,
+    dryRun: { kind: "change", text: "", change },
+  });
+  if (isJjMutationRefusal(projection)) throw new Error(projection.refused);
+  return projection.notes.filter((line) => /other revisions? (will be )?rebased\./.test(line));
+}
+
+for (const phase of ["preview", "result"] as const) {
+  for (const shape of [
+    { name: "own child", nodes: [{ id: "B", parent: "A" }] },
+    {
+      name: "own child with a child",
+      nodes: [
+        { id: "B", parent: "A" },
+        { id: "D", parent: "B" },
+      ],
+    },
+    {
+      name: "deeper descendant with a child",
+      nodes: [
+        { id: "D", parent: "A" },
+        { id: "B", parent: "D" },
+        { id: "E", parent: "B" },
+      ],
+    },
+  ]) {
+    test(`After ${shape.name} counts every other rewritten revision in ${phase}`, () => {
+      const nodes = shape.nodes.map(({ id, parent }) => revisionTest(id, id, [parent]));
+      const target = nodes.find((revision) => revision.revisionId === "B")!;
+      const change = changeTest(
+        [source],
+        [revisionTest("A2", "A", ["B"])],
+        nodes.toReversed().map((before) => ({
+          logicalId: before.logicalId,
+          before: [before],
+          after: [
+            revisionTest(
+              `${before.revisionId}2`,
+              before.logicalId,
+              before.parents.map(({ revisionId }) =>
+                revisionId === "A" ? "C" : revisionId === "B" ? "A" : revisionId,
+              ),
+            ),
+          ],
+        })),
+      );
+      const count = nodes.length;
+      expect(
+        rebaseCountNotesTest(change, "after", { ...facts, revisions: [source, target] }, phase),
+      ).toEqual([
+        `${count} other revision${count === 1 ? "" : "s"} ${phase === "preview" ? "will be rebased" : "rebased"}.`,
+      ]);
+    });
+  }
+
+  for (const placement of ["onto", "after"] as const) {
+    test(`${placement} excludes snapshot-only destination and unrelated entries in ${phase}`, () => {
+      const change = changeTest(
+        [source],
+        [revisionTest("A2", "A", ["B"])],
+        [
+          {
+            logicalId: "B",
+            before: [destination],
+            after: [revisionTest("B2", "B")],
+          },
+          {
+            logicalId: "W",
+            before: [revisionTest("W", "W")],
+            after: [revisionTest("W2", "W")],
+          },
+        ],
+      );
+      expect(rebaseCountNotesTest(change, placement, facts, phase)).toEqual([]);
+    });
+  }
+
+  test(`After a divergent sibling never counts the source's own entry in ${phase}`, () => {
+    const sibling = revisionTest("B", "A");
+    const change = changeTest([source, sibling], [sibling]);
+    expect(
+      rebaseCountNotesTest(change, "after", { ...facts, revisions: [source, sibling] }, phase),
+    ).toEqual([]);
+  });
+}

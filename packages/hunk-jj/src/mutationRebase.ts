@@ -96,9 +96,16 @@ function describeEffects(
   const destinationEntry = change.revisions.find((entry) =>
     entry.before.some((r) => r.revisionId === destination.revisionId),
   );
-  const count =
-    descendants.length +
-    (placement === "before" && destinationEntry && !descendants.includes(destinationEntry) ? 1 : 0);
+  // The shared walk omits its starting revisions. After rewrites the destination only
+  // when it descends from the source; a snapshot-only destination must not count.
+  const addDestination =
+    destinationEntry &&
+    !destinationEntry.before.some((r) => r.revisionId === source.revisionId) &&
+    !descendants.includes(destinationEntry) &&
+    (placement === "before" ||
+      (placement === "after" &&
+        findMovedDescendants(change, [source.revisionId]).includes(destinationEntry)));
+  const count = descendants.length + (addDestination ? 1 : 0);
   if (count)
     notes.push(
       `${countOf(count, "other revision")} ${tense === "will" ? "will be rebased" : "rebased"}.`,

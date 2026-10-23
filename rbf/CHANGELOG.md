@@ -31,6 +31,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-27 - fix (ux) | keep exact Squash source identities through renewed previews and distinguish removed versions from surviving divergent revisions (#hk-47)
 
+- 2026-10-23 - fix (ux) | see the complete rewritten-revision count before and after rebasing a revision after its descendant (#hk-46)
+
 - 2026-11-01 - fix (ux) | keep Selected labels and summary columns stable while inline or full-description editing starts (#hk-43.3)
 
 - 2026-10-31 - fix (ux) | keep inline summary focus and selection markers on the revision being edited (#hk-43.3)
