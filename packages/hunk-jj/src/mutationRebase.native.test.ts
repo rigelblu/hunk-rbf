@@ -219,6 +219,81 @@ async function runNativeRebaseTest(
   expect(result.verdict.outcome).toBe("completed");
   return { prepared: preparation.prepared, result };
 }
+
+for (const shape of [
+  { depth: 1, child: false, count: 1 },
+  { depth: 1, child: true, count: 2 },
+  { depth: 2, child: true, count: 3 },
+])
+  jjTest(
+    `native After descendant at depth ${shape.depth} counts ${shape.count} other rewritten revisions`,
+    async () => {
+      const f = createNativeRebaseTestRepo();
+      let parent = f.source;
+      for (let depth = 1; depth <= shape.depth; depth++) {
+        f.jj("new", "-r", parent.revisionId, "-m", `descendant-${depth}`);
+        writeFileSync(join(f.dir, `descendant-${depth}.txt`), `${depth}\n`);
+        f.jj("status");
+        parent = f.ref("@");
+      }
+      f.destination = parent;
+      if (shape.child) {
+        f.jj("new", "-r", parent.revisionId, "-m", "tail");
+        writeFileSync(join(f.dir, "tail.txt"), "tail\n");
+        f.jj("status");
+      }
+      f.jj("new", "-r", f.base.revisionId, "-m", "parked");
+      const { prepared, result } = await runNativeRebaseTest(f, "after");
+      try {
+        expect(result.change.kind).toBe("read");
+        if (result.change.kind !== "read") throw new Error("Missing native readback");
+        expect(
+          result.change.value.revisions.filter((entry) => entry.logicalId !== f.source.logicalId),
+        ).toHaveLength(shape.count);
+        expect(
+          f.jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            `parents(change_id(${f.source.logicalId}))`,
+            "-T",
+            "change_id",
+          ),
+        ).toBe(f.destination.logicalId!);
+        const noun = `other revision${shape.count === 1 ? "" : "s"}`;
+        expect(prepared.projection.notes).toContain(`${shape.count} ${noun} will be rebased.`);
+        expect(result.verdict.notes).toContain(`${shape.count} ${noun} rebased.`);
+      } finally {
+        await f.capability.dispose(prepared.handleId);
+      }
+    },
+    60_000,
+  );
+
+jjTest(
+  "native After a pending working-copy destination excludes its snapshot from the count",
+  async () => {
+    const f = createNativeRebaseTestRepo();
+    f.jj("edit", "-r", f.destination.revisionId);
+    writeFileSync(join(f.dir, "pending.txt"), "pending\n");
+    const { prepared, result } = await runNativeRebaseTest(f, "after");
+    try {
+      expect(prepared.facts.files.kind).toBe("pending");
+      expect(result.change.kind).toBe("read");
+      if (result.change.kind !== "read") throw new Error("Missing native readback");
+      expect(
+        result.change.value.revisions.some((entry) => entry.logicalId === f.destination.logicalId),
+      ).toBe(true);
+      expect(prepared.projection.notes.some((line) => line.includes("other revision"))).toBe(false);
+      expect(result.verdict.notes.some((line) => line.includes("other revision"))).toBe(false);
+    } finally {
+      await f.capability.dispose(prepared.handleId);
+    }
+  },
+  60_000,
+);
+
 for (const skipEmptied of [false, true])
   jjTest(
     `native newly empty source ${skipEmptied ? "leaves" : "stays"} only as previewed`,
