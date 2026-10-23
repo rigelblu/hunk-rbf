@@ -35,6 +35,8 @@ interface SubscribeToSystemAppearanceModeOptions {
 const MACOS_APPEARANCE_READ_TIMEOUT_MS = 500;
 const MISSING_APPEARANCE_PREFERENCE =
   "The domain/default pair of (kCFPreferencesAnyApplication, AppleInterfaceStyle) does not exist";
+const MISSING_APPEARANCE_KEY =
+  "Error: Could not find key 'AppleInterfaceStyle' in domain 'kCFPreferencesAnyApplication'.";
 const GLOBAL_PREFERENCES_FILENAME = ".GlobalPreferences.plist";
 const APPEARANCE_WATCH_DEBOUNCE_MS = 50;
 
@@ -61,7 +63,8 @@ function isMissingAppearancePreference(result: SystemAppearanceCommandResult): b
   return (
     result.status === 1 &&
     result.stdout.trim() === "" &&
-    result.stderr.includes(MISSING_APPEARANCE_PREFERENCE)
+    (result.stderr.includes(MISSING_APPEARANCE_PREFERENCE) ||
+      result.stderr.includes(MISSING_APPEARANCE_KEY))
   );
 }
 
