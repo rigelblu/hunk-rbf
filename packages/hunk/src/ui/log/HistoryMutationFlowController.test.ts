@@ -2625,3 +2625,100 @@ test("ordinary New keeps Space available to history navigation", async () => {
   expect(f.flow.handleKey({ name: "space" } as KeyEvent, f.frame())).toBe(false);
   expect(f.flow.getSnapshot().creation?.before).toEqual([]);
 });
+
+for (const scenario of [
+  "surviving-version",
+  "selected-into",
+  "unselected-into",
+  "uncertain-rewrite",
+] as const)
+  test(`plural Squash reconciles exact removals with ${scenario} in the same logical group`, async () => {
+    const row = (revisionId: string, logicalId: string): ExtensionVcsHistoryCommit => ({
+      revisionId,
+      logicalId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-27T00:00:00Z",
+      decorations: [],
+    });
+    const sharedInto = scenario === "selected-into" || scenario === "unselected-into";
+    let rows = [
+      row("A", "same"),
+      row("C", "same"),
+      row("U", "same"),
+      row("D", sharedInto ? "same" : "dest"),
+    ];
+    const f = await createTestFlow(() => rows);
+    f.controller.toggleMark(0);
+    f.controller.toggleMark(1);
+    if (scenario === "selected-into") f.controller.toggleMark(3);
+    await f.controller.select(3, 20);
+    await f.flow.beginSources("squash");
+    await readySquashTest(f);
+    const prepared = f.flow.getSnapshot().prepared!;
+    const observed = (commit: ExtensionVcsHistoryCommit) => ({
+      ...prepared.facts.revisions[0]!,
+      revisionId: commit.revisionId,
+      logicalId: commit.logicalId,
+      description: commit.subject + "\n",
+    });
+    const [a, c, u, d] = rows.map(observed);
+    const nextD = { ...d!, revisionId: "D2" };
+    const uncertain = scenario === "uncertain-rewrite";
+    const before = sharedInto ? [a!, c!, u!, d!] : [a!, c!, u!];
+    const after = uncertain ? [{ ...a!, revisionId: "A2" }] : sharedInto ? [u!, nextD] : [u!];
+    const refresh = f.controller.refreshAfterMutation.bind(f.controller);
+    let removedIds: readonly string[] = [];
+    f.controller.refreshAfterMutation = async (guard, removed) => {
+      removedIds = removed ?? [];
+      return refresh(guard, removed);
+    };
+    f.runtime.apply = async () => ({
+      kind: "ran",
+      process: {
+        started: true,
+        exitCode: 0,
+        signal: null,
+        wasInterrupted: false,
+        terminal: "captured",
+        terminalRestored: true,
+        text: "",
+      },
+      change: {
+        kind: "read",
+        value: {
+          operations: [],
+          bookmarks: [],
+          revisions: [
+            { logicalId: "same", before, after },
+            ...(sharedInto ? [] : [{ logicalId: "dest", before: [d!], after: [nextD] }]),
+          ],
+        },
+      },
+      verdict: {
+        outcome: uncertain ? "unexpected" : "completed",
+        headline: "Actual Squash",
+        notes: [],
+        warnings: [],
+        named: [],
+        ...(uncertain ? {} : { selectAfter: { revisionId: "D2", logicalId: nextD.logicalId } }),
+      },
+      isWorkingCopyStale: false,
+    });
+    rows = uncertain
+      ? [row("A2", "same"), row("D2", "dest")]
+      : [row("U", "same"), row("D2", nextD.logicalId!)];
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    expect([...removedIds].sort()).toEqual(uncertain ? [] : ["A", "C"]);
+    if (uncertain) expect(f.controller.getSnapshot().marks.length).toBeGreaterThan(0);
+    else if (scenario === "selected-into")
+      // Multiple native versions keep Into intent unresolved rather than guessing a sibling.
+      expect(f.controller.getSnapshot().marks).toMatchObject([
+        { kind: "unresolved", reason: "ambiguous", mark: { revisionId: "D" } },
+      ]);
+    else expect(f.controller.getSnapshot().marks).toEqual([]);
+  });
