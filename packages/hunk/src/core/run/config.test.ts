@@ -58,6 +58,41 @@ afterEach(() => {
   cleanupTempDirs();
 });
 
+describe("configured startup revsets", () => {
+  test("layers an optional exact string only at the top level and notices invalid values", () => {
+    const home = createTempDir("hunk-revset-config-home-");
+    const repo = createTempDir("hunk-revset-config-repo-");
+    createRepo(repo);
+    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
+    mkdirSync(join(repo, ".hunk"), { recursive: true });
+    const userPath = join(home, ".config", "hunk", "config.toml");
+    const repoPath = join(repo, ".hunk", "config.toml");
+    const resolve = () =>
+      resolveConfiguredCliInput(
+        { kind: "show", ref: "HEAD", options: {} },
+        { cwd: repo, env: { HOME: home } },
+      );
+    expect(resolve().input.options.historyRevset).toBeUndefined();
+    writeFileSync(userPath, 'history_revset = "  @  "\n');
+    expect(resolve().input.options.historyRevset).toBe("@");
+    writeFileSync(repoPath, 'history_revset = "@-"\n');
+    expect(resolve().input.options.historyRevset).toBe("@-");
+    writeFileSync(repoPath, '[show]\nhistory_revset = "@-"\n');
+    expect(resolve().input.options.historyRevset).toBe("@");
+    for (const invalid of ['"  "', "false", "23", '["@"]']) {
+      writeFileSync(repoPath, `history_revset = ${invalid}\n`);
+      const configured = resolve();
+      expect(configured.input.options.historyRevset).toBe("@");
+      expect(configured.startupNotices?.map((notice) => notice.message)).toContain(
+        "Ignored history_revset: use a non-empty revset string.",
+      );
+    }
+    rmSync(userPath);
+    rmSync(repoPath);
+    expect(resolve().input.options.historyRevset).toBeUndefined();
+  });
+});
+
 describe("config persistence", () => {
   test("writes accepted view preferences to user config without disturbing tables", () => {
     const home = createTempDir("hunk-save-config-home-");

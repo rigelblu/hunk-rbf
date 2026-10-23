@@ -183,8 +183,8 @@ export class LogController {
 
   constructor(private readonly runtime: HistoryRuntime) {
     this.source = runtime.source;
-    this.acceptedTraversalKey = revisionMarkTraversalKey(runtime.input);
-    this.acceptedInput = runtime.input;
+    this.acceptedInput = runtime.initialHistoryInput ?? runtime.input;
+    this.acceptedTraversalKey = revisionMarkTraversalKey(this.acceptedInput);
     const initialGraphStyle = runtime.source.graphStyle ?? "default";
     this.graphPreference = initialGraphStyle;
     const startupNotices = runtime.notices.map(sanitizeTerminalLine).filter(Boolean);
@@ -204,7 +204,7 @@ export class LogController {
       notice: startupNotices.join(" • "),
       query: {
         editable: Boolean(runtime.queryReplacement),
-        mode: "launch",
+        mode: runtime.initialHistoryInput ? "custom" : "launch",
         ...(runtime.source.expression !== undefined
           ? { expression: runtime.source.expression }
           : {}),
@@ -284,7 +284,10 @@ export class LogController {
           rows,
           scope: source.scope,
           historyDone: page.done,
-          notice: rows.length === 0 && page.done ? "No commits found." : this.snapshot.notice,
+          notice:
+            rows.length === 0 && page.done
+              ? [...this.startupNotices, "No commits found."].join(" • ")
+              : this.snapshot.notice,
         });
         return true;
       } catch (error) {
@@ -1436,7 +1439,8 @@ export class LogController {
       const maxCount = this.runtime.input.maxCount;
       target = { kind: "expression", expression, ...(maxCount !== undefined ? { maxCount } : {}) };
     }
-    const nextInput: HistoryAcceptedInput = target.kind === "launch" ? this.runtime.input : target;
+    const nextInput: HistoryAcceptedInput =
+      target.kind === "launch" ? (this.runtime.initialHistoryInput ?? this.runtime.input) : target;
     if (signal?.aborted) return { status: "aborted" };
 
     this.cancelStagingGraph();
@@ -1509,7 +1513,7 @@ export class LogController {
       const accepted = this.acceptCandidate(candidate, planned.checkpoint, () =>
         replacement.accept(target, opened),
       );
-      const mode = target.kind === "launch" ? "launch" : "custom";
+      const mode = nextInput.kind === "expression" ? "custom" : "launch";
       applied = {
         status: "applied",
         mode,
