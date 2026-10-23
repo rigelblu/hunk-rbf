@@ -169,9 +169,15 @@ export async function moveMouse(session: Session, x: number, y: number) {
 /** Reveal the hover-only add-note badge across fixture-specific row offsets. */
 export async function revealAddNoteAffordance(session: Session, x: number, yCandidates: number[]) {
   for (const y of yCandidates) {
+    const deadline = Date.now() + 1_000;
+    const rendered = session.waitForData({ timeout: 1_000 });
     sendMouseMove(session, x, y);
     try {
-      return await session.waitForText(/\[\+\]/, { timeout: 1_000 });
+      await rendered;
+      await session.waitIdle({ timeout: Math.max(1, deadline - Date.now()) });
+      if (terminalRowIncludes(session, y, "[+]")) {
+        return await session.text({ immediate: true });
+      }
     } catch {
       // Keep trying nearby rows; hunk header visibility changes the diff row offset.
     }

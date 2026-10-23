@@ -25,8 +25,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-10-23 - fix (ux) | detect history changes during return-from-review refresh without leaving workspace labels stale or interrupting an active prompt (#hk-85)
+- 2026-10-23 - fix (ux) | follow macOS Light appearance when its appearance preference is unset, and retain live terminal appearance through palette refreshes when macOS appearance is unavailable (#hk-3)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-10-23 - fix (ux) | detect history changes during return-from-review refresh without leaving workspace labels stale or interrupting an active prompt (#hk-85)
 
 - 2026-10-21 - fix (ux) | keep large unwrapped diffs responsive during their initial render (#hk-27.2)
 
