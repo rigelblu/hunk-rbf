@@ -274,6 +274,41 @@ describe("ThemeController", () => {
     expect(controller.getSnapshot().terminalColors).toBe(lightColors);
   });
 
+  test.each([null, "light"] as const)(
+    "keeps live terminal appearance ahead of palette classification from initial mode %s",
+    (initialThemeMode) => {
+      const controller = new ThemeController({ initialTheme: "auto", initialThemeMode });
+      const boundaryColors = { foreground: "#000000", background: "#00b0e0", palette: [] };
+
+      controller.reportTerminalThemeMode("light");
+      controller.updateTerminalColors(boundaryColors);
+
+      expect(controller.themeMode).toBe("light");
+      expect(controller.getSnapshot().themeMode).toBe("light");
+      expect(controller.getSnapshot().terminalColors).toBe(boundaryColors);
+      expect(getDetectedTerminalColors()).toBe(boundaryColors);
+
+      const lightColors = { foreground: "#000000", background: "#ffffff", palette: [] };
+      controller.reportTerminalThemeMode("dark");
+      controller.updateTerminalColors(lightColors);
+
+      expect(controller.themeMode).toBe("dark");
+      expect(controller.getSnapshot().themeMode).toBe("dark");
+      expect(controller.getSnapshot().terminalColors).toBe(lightColors);
+      expect(getDetectedTerminalColors()).toBe(lightColors);
+    },
+  );
+
+  test("uses palette classification until the first live terminal appearance report", () => {
+    const controller = new ThemeController({ initialTheme: "auto", initialThemeMode: "light" });
+    const boundaryColors = { foreground: "#000000", background: "#00b0e0", palette: [] };
+
+    controller.updateTerminalColors(boundaryColors);
+
+    expect(controller.themeMode).toBe("dark");
+    expect(controller.getSnapshot().terminalColors).toBe(boundaryColors);
+  });
+
   test("retains last valid native mode when later native resolver returns null or errors", () => {
     const renderer = createTestThemeRenderer();
     let systemResolver: () => "light" | "dark" | null = () => "dark";
