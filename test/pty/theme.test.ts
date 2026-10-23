@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { resolveSystemAppearanceMode } from "../../packages/hunk/src/core/theme/systemAppearance";
+import { resolveTheme } from "../../packages/hunk/src/ui/themes";
 import {
   createTestTerminalResponder,
   TEST_TERMINAL_LIGHT_PALETTE_A,
@@ -25,27 +26,31 @@ afterEach(() => {
   harness.cleanup();
 });
 
-/** Send one native notification plus the foreground and background colors OpenTUI queries. */
+/** Answer the color queries triggered by one terminal appearance notification. */
 async function reportTerminalColors(
   session: Awaited<ReturnType<typeof harness.launchHunk>>,
+  terminal: ReturnType<typeof createTestTerminalResponder>,
   foreground: string,
   background: string,
 ) {
+  terminal.setPalette({
+    ...TEST_TERMINAL_LIGHT_PALETTE_A,
+    foreground: `rgb:${foreground}`,
+    background: `rgb:${background}`,
+  });
   session.writeRaw("\x1b[?997;2n");
-  await sleep(10);
-  session.writeRaw(`\x1b]10;rgb:${foreground}\x1b\\`);
-  session.writeRaw(`\x1b]11;rgb:${background}\x1b\\`);
   await session.waitIdle({ timeout: 200 });
 }
 
 /** Report one unambiguous light or dark terminal appearance. */
 async function reportTerminalAppearance(
   session: Awaited<ReturnType<typeof harness.launchHunk>>,
+  terminal: ReturnType<typeof createTestTerminalResponder>,
   mode: "light" | "dark",
 ) {
   const foreground = mode === "light" ? "0000/0000/0000" : "ffff/ffff/ffff";
   const background = mode === "light" ? "ffff/ffff/ffff" : "0000/0000/0000";
-  await reportTerminalColors(session, foreground, background);
+  await reportTerminalColors(session, terminal, foreground, background);
 }
 
 /** Open the selector and wait until one theme row is visibly active. */
@@ -53,12 +58,23 @@ async function activeThemeFrame(
   session: Awaited<ReturnType<typeof harness.launchHunk>>,
   themeId: string,
 ) {
+  const deadline = Date.now() + 5_000;
+  // A palette update must reach the committed surface before opening the picker, which retains
+  // its selected identity while open. Terminal-theme callers already wait for their palette.
+  if (themeId !== "terminal") {
+    await waitForForeground(
+      session,
+      resolveTheme(themeId, null).muted,
+      "File",
+      deadline - Date.now(),
+    );
+  }
   await session.press("t");
   return harness.waitForSnapshot(
     session,
     (text) =>
       text.split("\n").some((line) => line.includes(`›  ${themeId}`) && line.includes("active")),
-    5_000,
+    Math.max(0, deadline - Date.now()),
   );
 }
 
@@ -92,17 +108,17 @@ describe("PTY live terminal theme", () => {
     const configHome = harness.createConfigHome(
       'theme = { light = "catppuccin-latte", dark = "nord" }\n',
     );
+    const terminal = createTestTerminalResponder(TEST_TERMINAL_LIGHT_PALETTE_A);
     const session = await harness.launchHunk({
       args: ["diff", "--mode", "split"],
       cwd: fixture.dir,
       cols: 140,
       rows: 20,
       env: { XDG_CONFIG_HOME: configHome },
+      testTerminalResponder: terminal.respond,
     });
 
     try {
-      // Queue the startup OSC 11 response before Hunk's bounded first-paint probe completes.
-      session.writeRaw("\x1b]11;rgb:ffff/ffff/ffff\x1b\\");
       await session.waitForText(/View\s+Navigate\s+Agent\s+Help/, { timeout: 15_000 });
       await session.press(".");
       await harness.waitForSnapshot(session, (text) => text.includes("betaValue"), 5_000);
@@ -113,14 +129,14 @@ describe("PTY live terminal theme", () => {
       await session.press("escape");
       await harness.waitForSnapshot(session, (text) => text.includes("betaValue"), 5_000);
 
-      await reportTerminalAppearance(session, "dark");
+      await reportTerminalAppearance(session, terminal, "dark");
       expectedTheme = expectedThemeId("dark");
       frame = await activeThemeFrame(session, expectedTheme);
       expect(frame).toContain(expectedTheme);
       await session.press("escape");
       await harness.waitForSnapshot(session, (text) => text.includes("betaValue"), 5_000);
 
-      await reportTerminalAppearance(session, "light");
+      await reportTerminalAppearance(session, terminal, "light");
       expectedTheme = expectedThemeId("light");
       frame = await activeThemeFrame(session, expectedTheme);
       expect(frame).toContain(expectedTheme);
@@ -136,28 +152,34 @@ describe("PTY live terminal theme", () => {
     const configHome = harness.createConfigHome(
       'theme = { light = "catppuccin-latte", dark = "nord" }\n',
     );
+    const terminal = createTestTerminalResponder(TEST_TERMINAL_LIGHT_PALETTE_A);
     const session = await harness.launchHunk({
       args: ["diff", "--mode", "split"],
       cwd: fixture.dir,
       cols: 140,
       rows: 20,
       env: { XDG_CONFIG_HOME: configHome },
+      testTerminalResponder: terminal.respond,
     });
 
     try {
-      session.writeRaw("\x1b]11;rgb:ffff/ffff/ffff\x1b\\");
       await session.waitForText(/View\s+Navigate\s+Agent\s+Help/, { timeout: 15_000 });
 
       // Establish OpenTUI's light mode, then report #00b0e0: OpenTUI stays light while Hunk's
       // startup relative-luminance classifier deliberately names the same boundary color dark.
-      await reportTerminalAppearance(session, "light");
-      await reportTerminalColors(session, "0000/0000/0000", "0000/b0b0/e0e0");
+      await reportTerminalAppearance(session, terminal, "light");
+      await reportTerminalColors(session, terminal, "0000/0000/0000", "0000/b0b0/e0e0");
       let expectedTheme = expectedThemeId("light");
       let frame = await activeThemeFrame(session, expectedTheme);
       expect(frame).toContain(expectedTheme);
       await session.press("escape");
+      await harness.waitForSnapshot(
+        session,
+        (text) => !text.includes("Theme selector") && text.includes("alpha.ts"),
+        5_000,
+      );
 
-      await reportTerminalAppearance(session, "dark");
+      await reportTerminalAppearance(session, terminal, "dark");
       expectedTheme = expectedThemeId("dark");
       frame = await activeThemeFrame(session, expectedTheme);
       expect(frame).toContain(expectedTheme);
@@ -175,22 +197,24 @@ describe("PTY live terminal theme", () => {
     // below must switch away from the startup member the quit prompt compares against.
     const startupMode = resolveSystemAppearanceMode() === "light" ? "dark" : "light";
     const startupTheme = startupMode === "light" ? "catppuccin-latte" : "nord";
+    const terminal = createTestTerminalResponder(
+      startupMode === "light" ? TEST_TERMINAL_LIGHT_PALETTE_A : TEST_TERMINAL_PALETTE_A,
+    );
     const session = await harness.launchHunk({
       args: ["diff", "--mode", "split"],
       cwd: fixture.dir,
       cols: 140,
       rows: 20,
       env: { XDG_CONFIG_HOME: configHome },
+      testTerminalResponder: terminal.respond,
     });
 
     try {
-      const startupBackground = startupMode === "light" ? "ffff/ffff/ffff" : "0000/0000/0000";
-      session.writeRaw(`\x1b]11;rgb:${startupBackground}\x1b\\`);
       await session.waitForText(/View\s+Navigate\s+Agent\s+Help/, { timeout: 15_000 });
       await session.press(".");
       await harness.waitForSnapshot(session, (text) => text.includes("betaValue"), 5_000);
 
-      await reportTerminalAppearance(session, "dark");
+      await reportTerminalAppearance(session, terminal, "dark");
       const expectedTheme = expectedThemeId("dark");
       expect(expectedTheme).not.toBe(startupTheme);
       const frame = await activeThemeFrame(session, expectedTheme);

@@ -49,6 +49,54 @@ describe("resolveSystemAppearanceMode", () => {
       }),
     ).toBeNull();
   });
+
+  test("maps the current macOS missing-key diagnostic to Light", () => {
+    expect(
+      resolveSystemAppearanceMode({
+        platform: "darwin",
+        readMacOSAppearance: () =>
+          createCommandResult({
+            status: 1,
+            stdout: "",
+            stderr:
+              "Error: Could not find key 'AppleInterfaceStyle' in domain 'kCFPreferencesAnyApplication'.\n",
+          }),
+      }),
+    ).toBe("light");
+  });
+
+  for (const [name, overrides] of [
+    [
+      "wrong key",
+      { stderr: "Error: Could not find key 'OtherKey' in domain 'kCFPreferencesAnyApplication'." },
+    ],
+    [
+      "wrong domain",
+      { stderr: "Error: Could not find key 'AppleInterfaceStyle' in domain 'other.domain'." },
+    ],
+    ["unrelated failure", { stderr: "Permission denied" }],
+    ["nonempty stdout", { stdout: "unexpected" }],
+    ["wrong status", { status: 2 }],
+    ["timeout", { error: new Error("spawnSync timed out") }],
+    ["signal", { signal: "SIGTERM" }],
+    ["missing status", { status: null }],
+  ] satisfies Array<[string, Partial<SystemAppearanceCommandResult>]>) {
+    test(`does not treat ${name} as native Light authority`, () => {
+      expect(
+        resolveSystemAppearanceMode({
+          platform: "darwin",
+          readMacOSAppearance: () =>
+            createCommandResult({
+              status: 1,
+              stdout: "",
+              stderr:
+                "Error: Could not find key 'AppleInterfaceStyle' in domain 'kCFPreferencesAnyApplication'.\n",
+              ...(overrides as Partial<SystemAppearanceCommandResult>),
+            }),
+        }),
+      ).toBeNull();
+    });
+  }
 });
 
 describe("subscribeToSystemAppearanceMode", () => {

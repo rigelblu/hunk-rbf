@@ -4,6 +4,7 @@ import {
   createPtyHarness,
   measureKeyScroll,
   measureMouseWheelScroll,
+  revealAddNoteAffordance,
   revealAddNoteOnRow,
 } from "./harness";
 
@@ -183,5 +184,43 @@ describe("PTY transition synchronization", () => {
     const { session, inputs } = createTestHoverSession();
     await revealAddNoteOnRow(session as Session, 6);
     expect(inputs).toHaveLength(2);
+  });
+
+  test("waits for the hovered row instead of accepting the previous add-note badge", async () => {
+    const inputs: string[] = [];
+    let badgeRow: number | null = 5;
+    let onData: (() => void) | undefined;
+    const session = {
+      waitForData() {
+        return new Promise<void>((resolve) => {
+          onData = resolve;
+        });
+      },
+      writeRaw(input: string) {
+        inputs.push(input);
+        setTimeout(() => {
+          badgeRow = inputs.length === 1 ? null : 5;
+          onData?.();
+        }, 0);
+      },
+      async waitForText() {
+        return "previous row [+]";
+      },
+      async waitIdle() {},
+      async text() {
+        return badgeRow === null ? "no badge" : "current row [+]";
+      },
+      getTerminalData() {
+        return {
+          lines: Array.from({ length: 7 }, (_, y) => ({
+            spans: [{ text: y === badgeRow ? "[+]" : "" }],
+          })),
+        };
+      },
+    };
+
+    await revealAddNoteAffordance(session as unknown as Session, 8, [4, 5]);
+    expect(inputs).toHaveLength(2);
+    expect(badgeRow).toBe(5);
   });
 });
