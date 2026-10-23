@@ -8,6 +8,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-10-27 - feat (ux) | squash several exact selected JJ revisions into one destination in a single operation, preserving surviving selections (#hk-47.3)
+
 - 2026-10-31 - feat (ux) | edit the exact selected divergent JJ summary or full description while preserving its other versions (#hk-43.3)
 
 - 2026-10-30 - feat (ux) | recognize native divergent JJ revisions and distinguish their versions in history (#hk-43.2)
@@ -20,6 +22,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-01 - fix (ux) | edit the highlighted JJ revision with e or E while preserving other selected revisions (#hk-43.3)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-10-27 - fix (ux) | keep exact Squash source identities through renewed previews and distinguish removed versions from surviving divergent revisions (#hk-47)
 
 - 2026-11-01 - fix (ux) | keep Selected labels and summary columns stable while inline or full-description editing starts (#hk-43.3)
 
@@ -36,6 +40,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+## 🟠⋯ Added for Builders
+
+- 2026-10-27 - feat (technical) | reuse a private history destination host with placements, actions, found candidates and measured dock rows (#hk-47.2)
 
 # 🔵⋯ v0.20.0 (2026-11-01)
 

@@ -3,6 +3,8 @@ import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { RevisionSourcePanel } from "./RevisionSourcePanel";
+import { planRevisionDestinationPanel } from "./revisionDestination";
+import { RevisionDestinationPanel } from "./RevisionDestinationPanel";
 import {
   ConfirmDialog,
   DialogActionRow,
@@ -365,7 +367,7 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
         ...(!result && s.phase !== "preparing"
           ? (s.prepared?.projection.notes ?? []).filter(
               (note) =>
-                note !== "The source revision is removed." &&
+                !/^The source revisions? (?:is|are) removed\.$/.test(note) &&
                 !/^\d+ other revisions? will be rebased\.$/.test(note),
             )
           : []),
@@ -414,8 +416,6 @@ export function destinationLayout(
   frame: HistoryMutationModalFrame,
 ) {
   const s = flow.getSnapshot();
-  const width = Math.max(1, frame.terminalWidth - 2);
-  const title = fitText(`Choose ${s.operation} destination`, width, "…");
   const refusal = flow.destinationRefusal(frame.highlighted);
   const actions: ConfirmDialogAction[] = [
     ...(!refusal
@@ -447,14 +447,6 @@ export function destinationLayout(
         ]
       : []),
   ];
-  const actionWidth =
-    actions.reduce(
-      (n, action) => n + measureTextWidth(`${action.keyLabel} ${action.label}`) + 2,
-      0,
-    ) +
-    (actions.length - 1) * 3;
-  const split = measureTextWidth(title) + actionWidth + 1 > width;
-  const actionRows = layoutDialogActionRows(actions, width);
   const placements: ConfirmDialogAction[] = (
     [
       ["onto", "o", "Onto"],
@@ -467,18 +459,14 @@ export function destinationLayout(
     label: s.placement === placement ? `[${label}]` : label,
     run: () => flow.choosePlacement(s.visit!, placement, s.attempt),
   }));
-  const placementRows = layoutDialogActionRows(placements, width);
   return {
-    title,
+    ...planRevisionDestinationPanel(
+      s.operation ?? "rebase",
+      frame,
+      actions,
+      s.operation === "rebase" ? placements : [],
+    ),
     actions,
-    actionRows,
-    placementRows,
-    split,
-    actionWidth,
-    rows:
-      3 +
-      (s.operation === "rebase" ? placementRows.length + 1 : 0) +
-      (split ? actionRows.length : 0),
   };
 }
 /** Plan the same provider body bounds for visible rows, scroll cues, mouse and keyboard. */
@@ -731,60 +719,27 @@ export function HistoryOperationView({
     const source = s.sources[0]!;
     const candidate = frame.highlighted;
     const same = candidate?.revisionId === source.revisionId;
-    const line = (text: string) => fitText(sanitizeTerminalLine(text), width, "…");
-
     return (
-      <box
-        style={{
-          width: frame.terminalWidth,
-          height: layout.rows,
-          paddingLeft: 1,
-          paddingRight: 1,
-          flexDirection: "column",
-          backgroundColor: theme.panel,
-        }}
-      >
-        <box style={{ height: 1, flexDirection: "row" }}>
-          <text
-            fg={theme.text}
-            style={{ width: layout.split ? width : Math.max(1, width - layout.actionWidth) }}
-          >
-            {layout.title}
-          </text>
-          {layout.split ? null : (
-            <DialogActionRow actions={layout.actions} theme={theme} primaryMouseOnly />
-          )}
-        </box>
-        {layout.split
-          ? layout.actionRows.map((actions, index) => (
-              <DialogActionRow key={index} actions={actions} theme={theme} primaryMouseOnly />
-            ))
-          : null}
-        <text style={{ height: 1 }} fg={theme.muted}>
-          {line(`Source: ${source.displayId} ${source.subject} · ${source.revisionId.slice(0, 8)}`)}
-        </text>
-        <text style={{ height: 1 }} fg={theme.muted}>
-          {line(
-            `Destination: ${!candidate || same ? "not chosen" : `${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
-          )}
-        </text>
-        {s.operation === "rebase" ? (
-          <>
-            {layout.placementRows.map((actions, index) => (
-              <DialogActionRow key={index} actions={actions} theme={theme} primaryMouseOnly />
-            ))}
-            <text style={{ height: 1 }} fg={theme.muted}>
-              {line(
-                s.placement === "onto"
-                  ? "Source becomes a child of the destination."
-                  : s.placement === "after"
-                    ? "Source goes between the destination and its children."
-                    : "Source goes between the destination and its parents.",
-              )}
-            </text>
-          </>
-        ) : null}
-      </box>
+      <RevisionDestinationPanel
+        layout={layout}
+        width={frame.terminalWidth}
+        source={sanitizeTerminalLine(
+          `Source: ${source.displayId} ${source.subject} · ${source.revisionId.slice(0, 8)}`,
+        )}
+        destination={sanitizeTerminalLine(
+          `Destination: ${!candidate || same ? "not chosen" : `${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
+        )}
+        hint={
+          s.operation !== "rebase"
+            ? undefined
+            : s.placement === "onto"
+              ? "Source becomes a child of the destination."
+              : s.placement === "after"
+                ? "Source goes between the destination and its children."
+                : "Source goes between the destination and its parents."
+        }
+        theme={theme}
+      />
     );
   }
   const busy = s.phase === "preparing" || s.phase === "applying";

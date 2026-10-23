@@ -1791,6 +1791,43 @@ export class HistoryMutationFlowController
             ? result.change.value.revisions.flatMap((change) => {
                 if (change.after.length === 0)
                   return change.before.map((revision) => revision.revisionId);
+                if (prepared.request.kind === "squash") {
+                  const before = new Set(change.before.map((revision) => revision.revisionId));
+                  const after = new Set(change.after.map((revision) => revision.revisionId));
+                  const removed = prepared.request.sources.filter(
+                    (source) => before.has(source.revisionId) && !after.has(source.revisionId),
+                  );
+                  const removedIds = new Set(removed.map((source) => source.revisionId));
+                  const destination = prepared.request.destination.revisionId;
+                  const nextDestination = result.verdict.selectAfter?.revisionId;
+                  // A completed whole-transfer verdict attests the destination replacement;
+                  // actual readback must still show it and preserve every other exact version.
+                  const replacedDestination =
+                    result.verdict.outcome === "completed" &&
+                    before.has(destination) &&
+                    !after.has(destination) &&
+                    nextDestination !== undefined &&
+                    !before.has(nextDestination) &&
+                    after.has(nextDestination);
+                  if (
+                    before.size !== change.before.length ||
+                    after.size !== change.after.length ||
+                    after.size !== before.size - removed.length ||
+                    !change.before.every(
+                      (revision) =>
+                        removedIds.has(revision.revisionId) ||
+                        after.has(revision.revisionId) ||
+                        (replacedDestination && revision.revisionId === destination),
+                    ) ||
+                    !change.after.every(
+                      (revision) =>
+                        before.has(revision.revisionId) ||
+                        (replacedDestination && revision.revisionId === nextDestination),
+                    )
+                  )
+                    return [];
+                  return [...removedIds];
+                }
                 if (prepared.request.kind !== "abandon") return [];
                 // Abandon's provider attests its exact command edge even when a preceding
                 // snapshot rewrote a surviving sibling. Require final aggregate absence too.
