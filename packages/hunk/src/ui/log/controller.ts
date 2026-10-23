@@ -1139,12 +1139,15 @@ export class LogController {
    *
    * `refresh` joins a read already in flight, and that read may have started
    * before a history change recorded its operation. This waits it out first.
+   * An optional signal discards queued automatic work before it opens another source.
    */
   async refreshAfterMutation(
     shouldApply: () => boolean = () => true,
     removedRevisionIds: readonly string[] = [],
+    signal?: AbortSignal,
   ) {
     if (this.refreshPromise) await this.refreshPromise.catch(() => undefined);
+    if (signal?.aborted) return false;
     return this.refresh(shouldApply, removedRevisionIds);
   }
 

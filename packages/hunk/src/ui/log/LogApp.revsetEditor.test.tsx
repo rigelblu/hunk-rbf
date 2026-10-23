@@ -53,6 +53,7 @@ async function createTestEditorHistory({
   watch = false,
   autoRefresh = watch,
   keybindings = {},
+  history,
 }: {
   width?: number;
   height?: number;
@@ -66,12 +67,27 @@ async function createTestEditorHistory({
   /** Whether auto-refresh starts on; defaults to `watch`. */
   autoRefresh?: boolean;
   keybindings?: Record<string, UserKeyBinding>;
+  /** Pin each read before an optional provider change, independently of watch signatures. */
+  history?: {
+    names: string[];
+    signature: string;
+    afterRead?: () => void;
+    signatureError?: Error;
+    signatureGate?: Promise<void>;
+    /** Hold a page after its rows and afterRead hook have been pinned. */
+    readGate?: Promise<void>;
+  };
 } = {}) {
   const launchNames = ["aaa", "bbb", "ccc"];
   const opened: string[] = [];
   const makeSource = (key: string, names: string[], expression: string): VcsHistorySource => ({
     expression,
-    read: async () => ({ commits: commitsFor(names), done: true }),
+    read: async () => {
+      const page = { commits: commitsFor(history?.names ?? names), done: true };
+      history?.afterRead?.();
+      if (history?.readGate) await history.readGate;
+      return page;
+    },
     close: async () => {},
   });
   const preferences = persistedViewPreferencesFromOptions({});
@@ -113,7 +129,9 @@ async function createTestEditorHistory({
       historyWatchPlan: { coverage: "poll-only" as const, targets: [] },
       historyWatchSignature: async () => {
         signatures.push(acceptedKey);
-        return `${acceptedKey}${signatureSuffix}`;
+        await history?.signatureGate;
+        if (history?.signatureError) throw history.signatureError;
+        return history?.signature ?? `${acceptedKey}${signatureSuffix}`;
       },
     }),
     close: async () => {},
@@ -550,6 +568,221 @@ test("an Apply restarts the watch on the accepted query without an extra refresh
     expect(fixture.signatures.at(-1)).toBe("@-");
     expect(fixture.reopens).toEqual(["launch"]);
   } finally {
+    await fixture.close();
+  }
+});
+
+test.each(["idle", "editor"])(
+  "disabling auto-refresh discards a fresh return read waiting behind a manual read (%s)",
+  async (interaction) => {
+    let releaseRead!: () => void;
+    let markReadPinned!: () => void;
+    const readPinned = new Promise<void>((resolve) => {
+      markReadPinned = resolve;
+    });
+    const history = {
+      names: ["before"],
+      signature: "before",
+      afterRead: undefined as (() => void) | undefined,
+      readGate: undefined as Promise<void> | undefined,
+    };
+    const fixture = await createTestEditorHistory({ watch: true, autoRefresh: false, history });
+    let manualRefresh: Promise<boolean> | undefined;
+    try {
+      history.readGate = new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+      history.afterRead = () => {
+        history.afterRead = undefined;
+        markReadPinned();
+      };
+      await act(async () => {
+        manualRefresh = fixture.controller.refresh();
+        await readPinned;
+      });
+      history.names = ["after"];
+      history.signature = "after";
+      if (interaction === "editor") await fixture.press("L");
+      await fixture.setAutoRefresh(true);
+      // The editor path queues its fresh read in the deferred-resume effect while the old read is pending.
+      if (interaction === "editor") await fixture.press("ESCAPE");
+      await fixture.setAutoRefresh(false);
+      await act(async () => {
+        history.readGate = undefined;
+        releaseRead();
+        await manualRefresh;
+      });
+      await flush(fixture.setup);
+      // The manual read may finish, but disabled automatic work must not start another source read.
+      expect(fixture.reopens).toEqual(["launch"]);
+      expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject before");
+    } finally {
+      releaseRead?.();
+      await manualRefresh?.catch(() => false);
+      await fixture.close();
+    }
+  },
+  20_000,
+);
+
+test.each(["idle", "editor"])(
+  "auto-refresh catches a change when return startup joins an older manual read (%s)",
+  async (interaction) => {
+    let releaseRead!: () => void;
+    let markReadPinned!: () => void;
+    const readPinned = new Promise<void>((resolve) => {
+      markReadPinned = resolve;
+    });
+    const history = {
+      names: ["before"],
+      signature: "before",
+      afterRead: undefined as (() => void) | undefined,
+      readGate: undefined as Promise<void> | undefined,
+    };
+    const fixture = await createTestEditorHistory({ watch: true, autoRefresh: false, history });
+    let manualRefresh: Promise<boolean> | undefined;
+    try {
+      history.readGate = new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+      history.afterRead = () => {
+        history.afterRead = undefined;
+        markReadPinned();
+      };
+      // Start a real manual refresh with auto-refresh off. Its page is old before startup samples a baseline.
+      await act(async () => {
+        manualRefresh = fixture.controller.refresh();
+        await readPinned;
+      });
+      history.names = ["after"];
+      history.signature = "after";
+      if (interaction === "editor") await fixture.press("L");
+      await fixture.setAutoRefresh(true);
+      expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject before");
+      if (interaction === "editor") await fixture.press("ESCAPE");
+      await act(async () => {
+        history.readGate = undefined;
+        releaseRead();
+        await manualRefresh;
+      });
+      const deadline = Date.now() + 12_000;
+      while (
+        fixture.controller.getSnapshot().rows[0]?.commit.subject !== "Subject after" &&
+        Date.now() < deadline
+      ) {
+        await act(async () => Bun.sleep(100));
+        await flush(fixture.setup);
+      }
+      expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject after");
+    } finally {
+      releaseRead?.();
+      await manualRefresh?.catch(() => false);
+      await fixture.close();
+    }
+  },
+  20_000,
+);
+
+test("auto-refresh catches a provider change after the return-from-review read", async () => {
+  const history = {
+    names: ["before"],
+    signature: "before",
+    afterRead: undefined as (() => void) | undefined,
+  };
+  const fixture = await createTestEditorHistory({ watch: true, autoRefresh: false, history });
+  try {
+    history.afterRead = () => {
+      history.afterRead = undefined;
+      history.names = ["after"];
+      history.signature = "after";
+    };
+    await fixture.setAutoRefresh(true);
+    // The return read pinned the old rows before the provider changed. Let a real safety check run.
+    expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject before");
+    const deadline = Date.now() + 12_000;
+    while (
+      fixture.controller.getSnapshot().rows[0]?.commit.subject !== "Subject after" &&
+      Date.now() < deadline
+    ) {
+      await act(async () => Bun.sleep(100));
+      await flush(fixture.setup);
+    }
+    expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject after");
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("returning from review still refreshes when the watch signature is unavailable", async () => {
+  const history = {
+    names: ["before"],
+    signature: "before",
+    signatureError: undefined as Error | undefined,
+  };
+  const fixture = await createTestEditorHistory({ watch: true, autoRefresh: false, history });
+  try {
+    history.names = ["after"];
+    history.signatureError = new Error("signature unavailable");
+    await fixture.setAutoRefresh(true);
+    expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject after");
+    expect(fixture.controller.getSnapshot().notice).toBe(
+      "Auto-refresh unavailable: signature unavailable",
+    );
+    history.names = ["manual"];
+    await fixture.press("r");
+    expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject manual");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a return refresh waits for an editor opened during the baseline probe", async () => {
+  let release!: () => void;
+  const history = {
+    names: ["before"],
+    signature: "before",
+    signatureGate: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  };
+  const fixture = await createTestEditorHistory({ watch: true, autoRefresh: false, history });
+  try {
+    history.names = ["after"];
+    await fixture.setAutoRefresh(true);
+    await fixture.press("L");
+    await fixture.type("draft");
+    await act(async () => release());
+    const frame = await flush(fixture.setup);
+    expect(frame).toContain("draft");
+    expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject before");
+    await fixture.press("ESCAPE");
+    expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject after");
+  } finally {
+    release();
+    await fixture.close();
+  }
+});
+
+test("disabling auto-refresh during the baseline probe cancels the return refresh", async () => {
+  let release!: () => void;
+  const history = {
+    names: ["before"],
+    signature: "before",
+    signatureGate: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  };
+  const fixture = await createTestEditorHistory({ watch: true, autoRefresh: false, history });
+  try {
+    history.names = ["after"];
+    await fixture.setAutoRefresh(true);
+    await fixture.setAutoRefresh(false);
+    await act(async () => release());
+    await flush(fixture.setup);
+    expect(fixture.reopens).toEqual([]);
+    expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject before");
+  } finally {
+    release();
     await fixture.close();
   }
 });
