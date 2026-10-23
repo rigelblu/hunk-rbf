@@ -102,6 +102,71 @@ function createNativeRebaseTestRepo() {
   };
 }
 
+for (const placement of ["before", "after"] as const)
+  jjTest(
+    `native ${placement} skipped source excludes destination snapshot effects and children`,
+    async () => {
+      const f = createNativeRebaseTestRepo();
+      f.jj("new", "-r", f.base.revisionId, "-m", "D");
+      writeFileSync(join(f.dir, "a.txt"), "a\n");
+      f.jj("status");
+      const parent = f.ref("@");
+      f.jj("rebase", "-r", f.destination.revisionId, "-o", parent.revisionId);
+      const destination = f.ref(`change_id(${f.destination.logicalId})`);
+      f.jj("new", "-r", destination.revisionId, "-m", "X snapshot child");
+      writeFileSync(join(f.dir, "b.txt"), "child\n");
+      f.jj("status");
+      const child = f.ref("@");
+      f.jj("edit", "-r", destination.revisionId);
+      rmSync(join(f.dir, "b.txt"));
+      const request: ExtensionVcsMutationRequest = {
+        kind: "rebase",
+        sources: [f.source],
+        destination,
+        placement,
+        skipEmptied: true,
+      };
+      const preparation = await f.capability.prepare(request, { cwd: f.dir });
+      expect(preparation.kind).toBe("ready");
+      if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
+      const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+        cwd: f.dir,
+      });
+      expect(result.kind).toBe("ran");
+      if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+      expect(result.verdict.outcome).toBe("completed");
+      expect(preparation.prepared.projection.notes).toEqual([]);
+      expect(result.verdict.notes).toEqual([]);
+      expect(result.verdict.warnings).toEqual([]);
+      expect(result.change.kind).toBe("read");
+      if (result.change.kind !== "read") throw new Error(result.change.reason);
+      expect(
+        result.change.value.revisions.some(
+          (entry) =>
+            entry.before.some((r) => r.revisionId === f.source.revisionId) && !entry.after.length,
+        ),
+      ).toBe(true);
+      expect(
+        result.change.value.revisions.some(
+          (entry) => entry.logicalId === child.logicalId && entry.after.some((r) => r.hasConflict),
+        ),
+      ).toBe(true);
+      expect(
+        f.jj(
+          "--ignore-working-copy",
+          "log",
+          "--no-graph",
+          "-r",
+          `parents(change_id(${destination.logicalId}))`,
+          "-T",
+          "commit_id",
+        ),
+      ).toContain(parent.revisionId);
+      await f.capability.dispose(preparation.prepared.handleId);
+    },
+    60_000,
+  );
+
 for (const placement of ["onto", "after", "before"] as const)
   jjTest(
     `native one-source Rebase ${placement} previews without moving then applies and reads exact placement`,
@@ -155,6 +220,71 @@ for (const placement of ["onto", "after", "before"] as const)
     },
     60_000,
   );
+
+jjTest(
+  "native Rebase excludes an unchosen divergent working-copy sibling's empty snapshot",
+  async () => {
+    const f = createNativeRebaseTestRepo();
+    f.jj("edit", "-r", f.source.revisionId);
+    const earlier = f
+      .jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id")
+      .trim();
+    f.jj("describe", "-m", "A sibling");
+    f.jj(
+      "--ignore-working-copy",
+      "--at-op",
+      earlier,
+      "describe",
+      "-r",
+      `commit_id(${f.source.revisionId})`,
+      "-m",
+      "A source",
+    );
+    f.jj("status");
+    const source = f.ref('description(substring:"A source")');
+    rmSync(join(f.dir, "a.txt"));
+    const request: ExtensionVcsMutationRequest = {
+      kind: "rebase",
+      sources: [source],
+      destination: f.destination,
+      placement: "onto",
+      skipEmptied: false,
+    };
+    const preparation = await f.capability.prepare(request, { cwd: f.dir });
+    expect(preparation.kind).toBe("ready");
+    if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
+    const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+      cwd: f.dir,
+    });
+    expect(result.kind).toBe("ran");
+    if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+    expect(result.verdict.outcome).toBe("completed");
+    expect(preparation.prepared.projection.notes.filter((line) => line.includes("empty"))).toEqual(
+      [],
+    );
+    expect(result.verdict.notes.filter((line) => line.includes("empty"))).toEqual([]);
+    expect(result.change.kind).toBe("read");
+    if (result.change.kind !== "read") throw new Error(result.change.reason);
+    expect(
+      result.change.value.revisions.some((entry) =>
+        entry.after.some((r) => r.isWorkingCopy && r.isEmpty),
+      ),
+    ).toBe(true);
+    expect(
+      f.jj(
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        `parents(commit_id(${result.verdict.selectAfter!.revisionId}))`,
+        "-T",
+        "change_id",
+      ),
+    ).toContain(f.destination.logicalId!);
+    await f.capability.dispose(preparation.prepared.handleId);
+  },
+  60_000,
+);
 jjTest(
   "native Rebase respects immutable destination placement and refuses protected source",
   async () => {

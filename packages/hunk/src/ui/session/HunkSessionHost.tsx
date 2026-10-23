@@ -313,6 +313,7 @@ export function HunkSessionHost({
               ),
           },
           () => activity.active,
+          initialRoute.runtime.destinationLookup,
         )
       : null,
   );

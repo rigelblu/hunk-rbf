@@ -6,6 +6,7 @@ import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { RevisionSourcePanel } from "./RevisionSourcePanel";
 import { planRevisionDestinationPanel } from "./revisionDestination";
 import { RevisionDestinationPanel } from "./RevisionDestinationPanel";
+import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import {
   ConfirmDialog,
   DialogActionRow,
@@ -348,7 +349,7 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
   );
   const chromeRows =
     (result ? 2 : 0) + actionRows.length + (destinationHint && !inlineHint ? 1 : 0);
-  const refusal = flow.destinationRefusal(frame.highlighted);
+  const refusal = flow.destinationRefusal(flow.destinationCandidate(frame.highlighted));
   const outcome = result
     ? squashOutcomePresentation(
         s.result,
@@ -426,7 +427,7 @@ export function destinationLayout(
   frame: HistoryMutationModalFrame,
 ) {
   const s = flow.getSnapshot();
-  const refusal = flow.destinationRefusal(frame.highlighted);
+  const refusal = flow.destinationRefusal(flow.destinationCandidate(frame.highlighted));
   const actions: ConfirmDialogAction[] = [
     ...(!refusal
       ? [
@@ -435,6 +436,16 @@ export function destinationLayout(
             keyLabel: "Enter",
             label: "Preview",
             run: () => flow.previewDestination(s.visit!, s.attempt),
+          },
+        ]
+      : []),
+    ...(flow.canFindDestination()
+      ? [
+          {
+            id: "find",
+            keyLabel: "F",
+            label: "Find",
+            run: () => flow.openDestinationSearch(s.visit!, s.attempt),
           },
         ]
       : []),
@@ -738,8 +749,10 @@ export function HistoryOperationView({
   }
   if (s.phase === "destination" && !s.details) {
     const layout = destinationLayout(flow, frame);
+    if (s.find)
+      return <HistoryDestinationSearchPanel flow={flow} frame={frame} rows={layout.rows} />;
     const source = s.sources[0]!;
-    const candidate = frame.highlighted;
+    const candidate = flow.destinationCandidate(frame.highlighted);
     const same = candidate?.revisionId === source.revisionId;
     return (
       <RevisionDestinationPanel
@@ -749,7 +762,7 @@ export function HistoryOperationView({
           `Source: ${source.displayId} ${source.subject} · ${source.revisionId.slice(0, 8)}`,
         )}
         destination={sanitizeTerminalLine(
-          `Destination: ${!candidate || same ? "not chosen" : `${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
+          `Destination: ${!candidate || same ? "not chosen" : `${s.foundDestination ? "(not in view) " : ""}${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
         )}
         hint={
           s.operation !== "rebase"

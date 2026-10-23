@@ -1,3 +1,4 @@
+import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
 import type { HistoryQueryTarget } from "../../core/history/queryReplacement";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -58,6 +59,7 @@ async function createTestOperationHistory(
     sourceGraph?: string;
     keybindings?: InteractiveHistoryRuntime["keybindings"];
     theme?: "nord" | "github-light-default";
+    destinationLookup?: HistoryDestinationLookup;
     autoRefresh?: boolean;
     commits?: ExtensionVcsHistoryCommit[];
     graph?: boolean;
@@ -151,6 +153,7 @@ async function createTestOperationHistory(
     isInteractive: false,
   });
   const runtime: InteractiveHistoryRuntime = {
+    destinationLookup: options.destinationLookup,
     input: {
       kind: "history",
       color: "never",
@@ -209,7 +212,11 @@ async function createTestOperationHistory(
   };
   const controller = new LogController(runtime);
   await controller.loadMore();
-  const flow = new HistoryMutationFlowController(controller, runtime.mutations);
+  const flow = new HistoryMutationFlowController(
+    controller,
+    runtime.mutations,
+    runtime.destinationLookup,
+  );
   const setup = await testRender(
     <LogApp
       controller={controller}
@@ -624,6 +631,104 @@ test("owner cancellation prevents retained destination actions from starting old
     });
     expect(choices, await f.frame()).toEqual([]);
     expect(f.flow.sourceState().targets).toMatchObject({ revisionIds: ["mode-2"] });
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const width of [80, 120])
+  test(`Find preserves three match rows with actions beside the header at ${width} columns`, async () => {
+    const f = await createTestOperationHistory(width, 18, 12, false, 0, {
+      destinationLookup: {
+        expressions: () => ({ names: "names" }),
+        query: {
+          open: async () => ({
+            read: async () => ({
+              commits: ["First", "Second", "Third"].map((name) => ({
+                revisionId: name,
+                displayId: name,
+                subject: `${name} target`,
+                parentRevisionIds: [],
+                authorName: "Test",
+                authoredAt: "2026-10-27T00:00:00Z",
+                decorations: [],
+              })),
+              done: true,
+            }),
+            close: async () => {},
+          }),
+          accept: async () => {
+            throw new Error("Find must not accept a query");
+          },
+        },
+      },
+    });
+    try {
+      await f.key("R");
+      await f.key("enter");
+      await f.key("F");
+      await f.key("tests");
+      await f.key("enter");
+      const frame = await f.frame();
+      expect(frame, frame).toContain("Third target");
+      expect(
+        frame.split("\n").find((line) => line.includes("Find rebase destination")),
+        frame,
+      ).toContain("Enter Choose");
+    } finally {
+      await f.close();
+    }
+  });
+
+test("Find labels a bookmarked ID match and clicking it focuses the loaded exact row without preview", async () => {
+  const id = "22222222" + "a".repeat(32);
+  const f = await createTestOperationHistory(80, 18, 12, false, 0, {
+    destinationLookup: {
+      expressions: () => ({ names: "names", id: "id" }),
+      query: {
+        open: async (target) => ({
+          read: async () => ({
+            commits:
+              target.kind === "expression" && target.expression === "id"
+                ? [
+                    {
+                      revisionId: id,
+                      displayId: "22222222",
+                      subject: "Bookmarked loaded match",
+                      parentRevisionIds: [],
+                      authorName: "Test",
+                      authoredAt: "2026-10-27T00:00:00Z",
+                      decorations: [{ kind: "ref" as const, label: "tests/loaded" }],
+                    },
+                  ]
+                : [],
+            done: true,
+          }),
+          close: async () => {},
+        }),
+        accept: async () => {
+          throw new Error("Find must not accept a query");
+        },
+      },
+    },
+  });
+  try {
+    const query = f.controller.getSnapshot().query;
+    await f.key("R");
+    await f.key("enter");
+    await f.key("F");
+    await f.key("22222222");
+    await f.key("enter");
+    const frame = await f.frame();
+    expect(frame, frame).toContain("by id");
+    expect(frame, frame).toContain("tests/loaded");
+    await f.click("Bookmarked loaded match");
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(id);
+    expect(f.flow.getSnapshot().foundDestination).toBeNull();
+    expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe(f.originalIds[0]!);
+    expect(f.controller.getSnapshot().query).toBe(query);
+    expect(f.flow.getSnapshot().prepared).toBeNull();
     expect(f.applied).toEqual([]);
   } finally {
     await f.close();
@@ -1235,6 +1340,135 @@ test("keyboard Retry keeps its focus on failure and returns to visible Close on 
     await f.close();
   }
 });
+
+test("ordinary Refresh completes mutation recovery without replaying the action", async () => {
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+    keybindings: { "hunk.history.refresh": "ctrl+r" },
+  });
+  let prepared!: ExtensionVcsMutationPrepared;
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready") prepared = result.prepared;
+    return result;
+  };
+  f.runtime.mutations!.apply = async (handle) => {
+    f.applied.push(handle);
+    return createTestCleanSquashResult(prepared);
+  };
+  let reopens = 0;
+  const reopen = f.runtime.reopenSource!;
+  f.runtime.reopenSource = async () => {
+    reopens++;
+    return reopen();
+  };
+  try {
+    await f.key("\x12");
+    expect(reopens).toBe(1);
+    await f.key("m");
+    await f.key("down");
+    await f.key("m");
+    await f.key("S");
+    expect(f.flow.squashDestinationReady()).toBe(true);
+    f.failRefresh();
+    await f.key("enter");
+    expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+    expect(f.controller.getSnapshot().marks).toHaveLength(2);
+    await f.key("escape");
+    await f.key("\x12");
+    expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+    await act(async () => {
+      expect(await f.flow.beginSources("rebase")).toBe(false);
+    });
+    f.recoverRefresh();
+    await f.key("\x12");
+    expect(f.flow.getSnapshot().refreshFailed).toBe(false);
+    expect(f.controller.getSnapshot().marks.map((mark) => mark.mark.revisionId)).toEqual([
+      f.originalIds[1]!,
+    ]);
+    expect(f.applied).toHaveLength(1);
+    await act(async () => {
+      expect(await f.flow.beginSources("rebase")).toBe(true);
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+for (const width of [33, 40, 80, 120])
+  test(`Find owns native typing, mouse and match choice at ${width} columns`, async () => {
+    const searches: string[] = [];
+    const f = await createTestOperationHistory(width, 18, 12, false, 0, {
+      destinationLookup: {
+        expressions: (text) => ({ names: text }),
+        query: {
+          open: async (target) => {
+            if (target.kind !== "expression") throw new Error("Unexpected launch read");
+            searches.push(target.expression);
+            return {
+              read: async () => ({
+                commits: [
+                  {
+                    revisionId: "off-view",
+                    displayId: "found",
+                    subject: "Outside result",
+                    parentRevisionIds: [],
+                    authorName: "Test",
+                    authoredAt: "2026-10-23T00:00:00Z",
+                    decorations: [],
+                  },
+                ],
+                done: true,
+              }),
+              close: async () => {},
+            };
+          },
+          accept: async () => {
+            throw new Error("Unexpected accept");
+          },
+        },
+      },
+    });
+    try {
+      await f.key("R");
+      await f.key("enter");
+      const before = await f.frame();
+      const historyTop = before.split("\n").findIndex((line) => line.includes("11111111"));
+      const selected = f.controller.getSnapshot().selected;
+      expect(await f.key("F")).toContain("Find rebase destination");
+      for (const char of 'qRoAB /"雪') await f.key(char);
+      expect(f.flow.getSnapshot().find?.draft).toBe('qRoAB /"雪');
+      expect(f.outcomes).toEqual([]);
+      await f.click("22222222");
+      expect(f.controller.getSnapshot().selected).toBe(selected);
+      const idLine = (await f.frame()).split("\n").find((line) => line.includes("22222222"))!;
+      await f.click("22222222", idLine.indexOf("22222222") + 9);
+      expect(f.controller.getSnapshot().selected).toBe(selected);
+      expect(f.copied).toEqual([]);
+      await f.key("enter");
+      expect(searches).toEqual(['qRoAB /"雪']);
+      const matches = await f.frame();
+      expect(matches).toContain("Outside result");
+      expect(
+        matches.split("\n").findIndex((line) => line.includes("11111111")),
+        matches,
+      ).toBe(historyTop);
+      await f.key("enter");
+      const destination = await f.frame();
+      expect(destination).toContain("not in view");
+      expect(destination).toContain("Enter Preview");
+      expect(destination).not.toContain("Confirm rebase");
+      expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("off-view");
+      expect(f.applied).toEqual([]);
+      await f.key("F");
+      await f.key("escape");
+      expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("off-view");
+      await f.key("down");
+      expect(f.flow.getSnapshot().foundDestination).toBeNull();
+    } finally {
+      await f.close();
+    }
+  });
 
 test("ordinary Refresh completes mutation recovery without replaying the action", async () => {
   const f = await createTestOperationHistory(80, 24, 3, false, 0, {

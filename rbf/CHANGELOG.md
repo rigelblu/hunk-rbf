@@ -14,6 +14,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-27 - feat (ux) | squash several exact selected JJ revisions into one destination in a single operation, preserving surviving selections (#hk-47.3)
 
+- 2026-10-27 - feat (ux) | find a Rebase destination by bookmark, tag or revision ID without changing the current history view (#hk-46)
+
 - 2026-10-31 - feat (ux) | edit the exact selected divergent JJ summary or full description while preserving its other versions (#hk-43.3)
 
 - 2026-10-30 - feat (ux) | recognize native divergent JJ revisions and distinguish their versions in history (#hk-43.2)
@@ -40,6 +42,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-11-01 - fix (ux) | report successful Squash with the revision count and no routine bookmark explanation (#hk-47)
 
 - 2026-10-27 - fix (ux) | keep exact Squash source identities through renewed previews and distinguish removed versions from surviving divergent revisions (#hk-47)
+
+- 2026-10-23 - fix (ux) | keep unrelated working-copy snapshot conflicts and empty revisions out of Rebase effect wording (#hk-46)
 
 - 2026-10-23 - fix (ux) | see the complete rewritten-revision count before and after rebasing a revision after its descendant (#hk-46)
 
