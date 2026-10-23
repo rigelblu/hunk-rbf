@@ -1976,6 +1976,165 @@ function createHk19PtyTestRepo() {
 const HK19_LAUNCH_REVSET = "(((trunk()..visible_heads()) | trunk()) ~ root())";
 const HK19_ARGS = ["log", "--vcs", "jj", "--color", "never", "--no-extensions", "-n", "100"];
 
+describe("HK-94.3 configured startup revsets", () => {
+  (Bun.which("jj") ? test : test.skip)(
+    "opens exact current results and retains them through Apply, Reset, refresh and review return",
+    async () => {
+      const { cwd, env } = createHk19PtyTestRepo();
+      const userPath = join(env.XDG_CONFIG_HOME, "hunk", "config.toml");
+      const repoPath = join(cwd, ".hunk", "config.toml");
+      mkdirSync(join(env.XDG_CONFIG_HOME, "hunk"), { recursive: true });
+      mkdirSync(join(cwd, ".hunk"));
+      writeFileSync(userPath, 'history_revset = "none()"\n');
+      const config =
+        'history_revset = "  @  "\nhistory_graph = true\nprompt_save_view_preferences = false\n';
+      writeFileSync(repoPath, config);
+      const session = await harness.launchHunk({ args: HK19_ARGS, cwd, env, cols: 100, rows: 32 });
+      try {
+        const exact = await session.waitForText(/Custom revset · Limit: 100/, { timeout: 15_000 });
+        expect(exact).toContain("Jujutsu · 1 commits");
+        expect(exact).toContain("Merge current work");
+        expect(exact).not.toContain("Feature current work");
+        expect(exact).not.toContain("Old-based sibling");
+        expect(exact).toContain("range review unavailable");
+        session.writeRaw("L");
+        const editor = await session.waitForText(/Edit revset/, { timeout: 5_000 });
+        expect(editor).toContain("No previous inputs yet.");
+        session.writeRaw("\x15@-\x1bOQ");
+        const applied = await harness.waitForSnapshot(
+          session,
+          (text) =>
+            text.includes("Feature current work") &&
+            text.includes("Jujutsu · 2 commits") &&
+            !text.includes("Edit revset") &&
+            !text.includes("[F2] Apply") &&
+            !text.includes("Applying revset…"),
+          15_000,
+        );
+        expect(applied).toContain("Old-based sibling");
+        expect(applied).not.toContain("Merge current work");
+        session.writeRaw("L");
+        await session.waitForText(/Edit revset/, { timeout: 5_000 });
+        session.sendKey("f3");
+        const reset = await harness.waitForSnapshot(
+          session,
+          (text) =>
+            text.includes("Jujutsu · 1 commits") &&
+            !text.includes("Edit revset") &&
+            !text.includes("[F2] Apply") &&
+            !text.includes("Applying revset…"),
+          15_000,
+        );
+        expect(reset).toContain("Custom revset · Limit: 100");
+        expect(reset).toContain("range review unavailable");
+        expect(reset).not.toContain("Feature current work");
+        await harness.pressAndWaitForText(session, "r", /History refreshed/);
+        expect(await session.text({ immediate: true })).not.toContain("Old-based sibling");
+        await harness.pressAndWaitForText(session, "enter", /merge-work.ts/);
+        const returned = await harness.pressAndWaitForSnapshot(
+          session,
+          "q",
+          (text) =>
+            text.includes("Custom revset · Limit: 100") && text.includes("Jujutsu · 1 commits"),
+          15_000,
+        );
+        expect(returned).not.toContain("Feature current work");
+        expect(readFileSync(repoPath, "utf8")).toBe(config);
+        expect(readFileSync(userPath, "utf8")).toBe('history_revset = "none()"\n');
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  (Bun.which("jj") ? test : test.skip)("accepts an empty configured result", async () => {
+    const { cwd, env } = createHk19PtyTestRepo();
+    mkdirSync(join(env.XDG_CONFIG_HOME, "hunk"), { recursive: true });
+    writeFileSync(join(env.XDG_CONFIG_HOME, "hunk", "config.toml"), 'history_revset = "none()"\n');
+    const session = await harness.launchHunk({ args: HK19_ARGS, cwd, env, cols: 100, rows: 26 });
+    try {
+      const empty = await session.waitForText(/No commits found/, { timeout: 15_000 });
+      expect(empty).toContain("Custom revset · Limit: 100");
+      expect(empty).not.toContain("Merge current work");
+    } finally {
+      session.close();
+    }
+  });
+
+  (Bun.which("jj") ? test : test.skip)(
+    "lets an explicit CLI revision override the configured expression",
+    async () => {
+      const { cwd, env } = createHk19PtyTestRepo();
+      mkdirSync(join(env.XDG_CONFIG_HOME, "hunk"), { recursive: true });
+      writeFileSync(
+        join(env.XDG_CONFIG_HOME, "hunk", "config.toml"),
+        'history_revset = "none()"\n',
+      );
+      const session = await harness.launchHunk({
+        args: [...HK19_ARGS, "@"],
+        cwd,
+        env,
+        cols: 100,
+        rows: 26,
+      });
+      try {
+        const launch = await session.waitForText(/Launch policy · Limit: 100/, { timeout: 15_000 });
+        expect(launch).toContain("Merge current work");
+        expect(launch).toContain("Feature current work");
+        expect(launch).not.toContain("Custom revset");
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  test("shows the unsupported-provider notice beside the default history", async () => {
+    const cwd = createHistoryRepo();
+    mkdirSync(join(cwd, ".hunk"));
+    writeFileSync(join(cwd, ".hunk", "config.toml"), 'history_revset = "@"\n');
+    const session = await harness.launchHunk({
+      args: ["log", "--color", "never", "--no-extensions"],
+      cwd,
+      cols: 120,
+      rows: 26,
+    });
+    try {
+      const fallback = await session.waitForText(
+        /Configured history_revset is unavailable for Git/,
+        { timeout: 15_000 },
+      );
+      expect(fallback).toContain("Second history commit");
+      expect(fallback).not.toContain("Custom revset");
+    } finally {
+      session.close();
+    }
+  });
+
+  (Bun.which("jj") ? test : test.skip)(
+    "reports a deferred JJ query failure before rendering history",
+    async () => {
+      const { cwd, env } = createHk19PtyTestRepo();
+      mkdirSync(join(env.XDG_CONFIG_HOME, "hunk"), { recursive: true });
+      writeFileSync(
+        join(env.XDG_CONFIG_HOME, "hunk", "config.toml"),
+        'history_revset = "not_a_revset_function()"\n',
+      );
+      const session = await harness.launchHunk({ args: HK19_ARGS, cwd, env, cols: 120, rows: 26 });
+      try {
+        const error = await session.waitForText(/Configured history_revset could not load:/, {
+          timeout: 15_000,
+        });
+        expect(error).toContain("not_a_revset_function");
+        expect(error).toContain("Correct history_revset in your Hunk config");
+        expect(error).not.toContain("Merge current work");
+        expect(error).not.toContain("Jujutsu ·");
+      } finally {
+        session.close();
+      }
+    },
+  );
+});
+
 describe("HK-19.1 revset editor", () => {
   (Bun.which("jj") ? test : test.skip)(
     "custom revsets connect direct parents, terminate gaps, refresh and Reset in both views",

@@ -1,8 +1,56 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { InteractiveHistoryRuntime } from "../history/types";
+import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import { logSignalExitCode, runInteractiveLog } from "./runInteractiveLog";
 
 describe("interactive log lifecycle", () => {
+  test("rejects a deferred configured-query error before mounting and retires its resources", async () => {
+    const events: string[] = [];
+    const runtime = {
+      input: { kind: "history", ascii: false, static: false, extensionPaths: [] },
+      initialHistoryInput: { kind: "expression", expression: "@" },
+      initialViewPreferences: persistedViewPreferencesFromOptions({}),
+      notices: [],
+      source: {
+        async read() {
+          throw new Error("Controlled first-read failure.");
+        },
+        async close() {
+          events.push("source");
+        },
+      },
+      async close() {
+        events.push("runtime");
+      },
+      extensionSession: {
+        async shutdown() {
+          events.push("extensions");
+        },
+      },
+    } as unknown as InteractiveHistoryRuntime;
+    // The guard may inspect terminal eligibility; touching any renderer input is a test failure.
+    const terminal = new Proxy(
+      { isTTY: true, setRawMode() {} },
+      {
+        get(target, key) {
+          if (key === "isTTY" || key === "setRawMode") return Reflect.get(target, key);
+          throw new Error(`Renderer accessed ${String(key)} before configured history loaded.`);
+        },
+      },
+    );
+    const failure = await runInteractiveLog(runtime, {
+      stdin: terminal as never,
+      stdout: terminal as never,
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      message: "Configured history_revset could not load: Controlled first-read failure.",
+      suggestions: [
+        "Correct history_revset in your Hunk config, or remove it to use the default history.",
+      ],
+    });
+    expect(events).toEqual(["source", "runtime", "extensions"]);
+  });
+
   test("preserves conventional signal exit codes after cleanup", () => {
     expect(logSignalExitCode("SIGINT")).toBe(130);
     expect(logSignalExitCode("SIGHUP")).toBe(129);
