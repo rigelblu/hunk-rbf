@@ -10,12 +10,26 @@ Fork-specific product guidance for Hunk. The upstream project README remains at 
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.15.0)
+hunk 0.23.0 (Hunk RBF 0.16.0)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
 
 If one source is malformed, only that value reads `0.0.0-unknown`. The other still shows its real version, and neither ever substitutes for the other.
+
+## 🟠⋯ HK-94 local release
+
+Hunk RBF `0.16.0` includes configured Graph startup, history root-theme correctness and exact interactive startup revsets. The release also repairs history refresh during return from review and live appearance refresh. Remote integration and publication remain pending.
+
+Put root keys above the first TOML table in user or repository config:
+
+```toml
+history_graph = true
+history_revset = "@"
+theme = "nord"
+```
+
+`history_revset = "@"` opens only the current revision. Explicit CLI query selectors override the saved expression. `L` changes the query for this session; Reset restores the effective launch query. View changes remain session-only. Remove the saved keys to restore the default launch. Static output is unchanged.
 
 ## 🟠⋯ Reading a version from a script
 
