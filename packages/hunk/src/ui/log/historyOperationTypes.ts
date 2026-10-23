@@ -1,5 +1,6 @@
 /** Declare retained operation presentation state without importing its implementation. */
 import type { HistorySummaryState } from "./summaryEditor";
+import type { HistoryDestinationSearchState } from "./HistoryDestinationSearch";
 import type {
   ExtensionVcsHistoryCommit,
   ExtensionVcsMutationPrepared,
@@ -74,6 +75,8 @@ export interface HistoryOperationSnapshot {
   readonly scroll: number;
   readonly refreshFailed: boolean;
   readonly modal: HistoryMutationModal | null;
+  readonly find?: HistoryDestinationSearchState | null;
+  readonly foundDestination?: ExtensionVcsHistoryCommit | null;
 }
 
 /** Let the views issue only the operation transitions they actually expose. */
@@ -82,6 +85,15 @@ export interface HistoryOperationViewFlow {
   sourceState(): RevisionSourcePanelState;
   sourceActions(frame: HistoryMutationModalFrame): RevisionSourcePanelActions;
   destinationRefusal(commit: ExtensionVcsHistoryCommit | null): string | null;
+  destinationCandidate(
+    highlighted: ExtensionVcsHistoryCommit | null,
+  ): ExtensionVcsHistoryCommit | null;
+  canFindDestination(): boolean;
+  openDestinationSearch(visit: symbol, attempt?: number): void;
+  editDestinationSearch(visit: symbol, attempt: number, draft: string): void;
+  submitDestinationSearch(visit: symbol, attempt: number): void;
+  chooseDestinationSearch(visit: symbol, attempt: number, index?: number): void;
+  closeDestinationSearch(visit: symbol, attempt: number): void;
   previewDestination(visit: symbol, attempt?: number): void;
   squashDestinationReady(): boolean;
   choosePlacement(visit: symbol, placement: "onto" | "after" | "before", attempt?: number): void;

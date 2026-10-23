@@ -7,6 +7,11 @@
  * The provider runtime owns processes, freshness and readback; the log controller owns rows,
  * ranges and reading position. Every callback carries its visit and preparation generation.
  */
+import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
+import {
+  HistoryDestinationSearch,
+  historyDestinationSearchStatus,
+} from "./HistoryDestinationSearch";
 import { createElement } from "react";
 import type { KeyEvent } from "@opentui/core";
 import type {
@@ -144,11 +149,14 @@ export class HistoryMutationFlowController
   private summaryQueue = Promise.resolve();
   private summaryCloseIntent: (() => void) | null = null;
   private readonly summaryObservations = new Set<string>();
+  private destinationSearch: HistoryDestinationSearch | null = null;
+  private destinationAnchor: string | undefined;
 
   constructor(
     private readonly controller: LogController,
     private readonly runtime?: HistoryMutationRuntime,
     private readonly canInteract: () => boolean = () => true,
+    private readonly destinationLookup?: HistoryDestinationLookup,
   ) {
     this.sources = new RevisionSourceSelection(controller, (commit) =>
       commit.isImmutable
@@ -195,9 +203,12 @@ export class HistoryMutationFlowController
                         ? destinationLayout(this, frame).rows
                         : 1,
       statusLine: (frame) =>
-        this.snapshot.phase === "destination"
-          ? (this.destinationRefusal(frame.highlighted) ?? "Choose the destination, then preview.")
-          : "",
+        this.snapshot.find
+          ? historyDestinationSearchStatus(this.snapshot.find)
+          : this.snapshot.phase === "destination"
+            ? (this.destinationRefusal(this.destinationCandidate(frame.highlighted)) ??
+              "Choose the destination, then preview.")
+            : "",
       rowMark: (commit, frame) =>
         this.snapshot.operation === "describe" || this.snapshot.operation === "describe-editor"
           ? null
@@ -239,7 +250,8 @@ export class HistoryMutationFlowController
                                     : "source",
                               ]
                             : []),
-                          ...(frame.highlighted?.revisionId === commit.revisionId &&
+                          ...(this.destinationCandidate(frame.highlighted)?.revisionId ===
+                            commit.revisionId &&
                           this.snapshot.operation !== "abandon" &&
                           (!this.snapshot.sources.some(
                             (source) => source.revisionId === commit.revisionId,
@@ -250,7 +262,7 @@ export class HistoryMutationFlowController
                             : []),
                         ],
                 muted:
-                  frame.highlighted?.revisionId === commit.revisionId &&
+                  this.destinationCandidate(frame.highlighted)?.revisionId === commit.revisionId &&
                   this.snapshot.operation !== "create" &&
                   Boolean(this.destinationRefusal(commit)),
               },
@@ -268,6 +280,8 @@ export class HistoryMutationFlowController
       creationEntry: null,
       reviewUnresolved: false,
       placement: "onto",
+      find: null,
+      foundDestination: null,
       prepared: null,
       request: null,
       result: null,
@@ -286,6 +300,13 @@ export class HistoryMutationFlowController
       if (revisionId !== this.highlightRevisionId) {
         this.highlightRevisionId = revisionId;
         this.highlightGeneration += 1;
+      }
+      if (
+        this.snapshot.foundDestination &&
+        this.snapshot.phase === "destination" &&
+        this.controller.getSelectedRow()?.commit.revisionId !== this.destinationAnchor
+      ) {
+        this.publish({ foundDestination: null, reason: "" });
       }
       this.scheduleSquashPreview();
     });
@@ -658,6 +679,8 @@ export class HistoryMutationFlowController
       focus: 0,
       scroll: 0,
       placement: "onto",
+      find: null,
+      foundDestination: null,
     });
     let entered = false;
     let launchEditor = false;
@@ -1329,6 +1352,77 @@ export class HistoryMutationFlowController
     )
       this.publish({ suspended: false });
   }
+  /** Retain an exact off-view destination until ordinary history focus changes. */
+  destinationCandidate(highlighted: ExtensionVcsHistoryCommit | null) {
+    return this.snapshot.operation === "rebase"
+      ? (this.snapshot.foundDestination ?? highlighted)
+      : highlighted;
+  }
+  /** Offer lookup only when app composition supplies both provider syntax and a query reader. */
+  canFindDestination() {
+    return this.snapshot.operation === "rebase" && Boolean(this.destinationLookup);
+  }
+  /** Replace the destination dock while retaining its source, placement and candidate. */
+  openDestinationSearch(visit: symbol, attempt = this.snapshot.attempt) {
+    this.enqueue(visit, () => {
+      if (
+        !this.destinationLookup ||
+        !this.canFindDestination() ||
+        this.snapshot.phase !== "destination" ||
+        this.snapshot.attempt !== attempt ||
+        this.destinationSearch
+      )
+        return;
+      const search = new HistoryDestinationSearch(this.destinationLookup, (find) => {
+        if (this.destinationSearch === search && this.isCurrent(visit, attempt))
+          this.publish({ find });
+      });
+      this.destinationSearch = search;
+      this.publish({ find: search.getSnapshot(), reason: "", focus: 0 });
+    });
+  }
+  /** Let only the current native field edit this visit's draft. */
+  editDestinationSearch(visit: symbol, attempt: number, draft: string) {
+    if (this.isCurrent(visit, attempt)) this.destinationSearch?.edit(draft);
+  }
+  /** Search once; matched rows become candidates only through a later explicit choice. */
+  submitDestinationSearch(visit: symbol, attempt: number) {
+    if (this.isCurrent(visit, attempt)) void this.destinationSearch?.submit();
+  }
+  /** Return from lookup only after its owned cursors settle, without changing the history query. */
+  closeDestinationSearch(visit: symbol, attempt: number) {
+    if (!this.isCurrent(visit, attempt) || !this.destinationSearch) return;
+    const search = this.destinationSearch;
+    const closing = search.close();
+    this.enqueue(visit, async () => {
+      await closing;
+      if (this.isCurrent(visit, attempt) && this.destinationSearch === search) {
+        this.destinationSearch = null;
+        this.publish({ find: null, reason: "" });
+      }
+    });
+  }
+  /** Hold an off-view exact commit until ordinary destination focus changes. Never preview here. */
+  chooseDestinationSearch(visit: symbol, attempt: number, index?: number) {
+    if (!this.isCurrent(visit, attempt) || !this.destinationSearch) return;
+    const search = this.destinationSearch;
+    const commit = search.chosen(index);
+    if (!commit) return;
+    const closing = search.close();
+    this.enqueue(visit, async () => {
+      await closing;
+      if (!this.isCurrent(visit, attempt) || this.destinationSearch !== search) return;
+      this.destinationSearch = null;
+      const loaded = this.controller.highlightLoadedRevision(commit.revisionId);
+      this.destinationAnchor = this.controller.getSelectedRow()?.commit.revisionId;
+      this.publish({
+        find: null,
+        foundDestination: loaded ? null : Object.freeze({ ...commit }),
+        reason: "",
+        focus: 0,
+      });
+    });
+  }
   /** Name destination eligibility without changing provider authority over the actual preview. */
   destinationRefusal(commit: ExtensionVcsHistoryCommit | null): string | null {
     if (!commit) return "No revision is highlighted.";
@@ -1355,8 +1449,13 @@ export class HistoryMutationFlowController
       return;
     }
     this.enqueue(visit, () => {
-      if (this.snapshot.phase !== "destination" || this.snapshot.attempt !== attempt) return;
-      const commit = this.controller.getSelectedRow()?.commit ?? null;
+      if (
+        this.snapshot.phase !== "destination" ||
+        this.snapshot.attempt !== attempt ||
+        this.snapshot.find
+      )
+        return;
+      const commit = this.destinationCandidate(this.controller.getSelectedRow()?.commit ?? null);
       const reason = this.destinationRefusal(commit);
       if (reason) {
         this.publish({ reason });
@@ -2609,7 +2708,7 @@ export class HistoryMutationFlowController
     this.sources.end(visit);
     this.customVisit = false;
     this.customModal = null;
-    this.publish({ visit: null, suspended: false });
+    this.publish({ visit: null, suspended: false, find: null, foundDestination: null });
   }
   /** Await abort/readback/disposal before returning to ordinary history or shutting down. */
   cancelVisit(visit: symbol, attempt?: number, discardSummary = false): Promise<void> {
@@ -2635,6 +2734,8 @@ export class HistoryMutationFlowController
         ? this.snapshot.summary
         : null;
     let resumeSummary = false;
+    const searchClosing = this.destinationSearch?.close();
+    this.destinationSearch = null;
     let settle!: () => void;
     this.ending = new Promise<void>((resolve) => {
       settle = resolve;
@@ -2653,6 +2754,7 @@ export class HistoryMutationFlowController
     void (async () => {
       try {
         await work?.catch(() => undefined);
+        await searchClosing;
         await this.queue;
         if (prepared) await this.disposeHandle(prepared.handleId);
         if (
@@ -3058,6 +3160,20 @@ export class HistoryMutationFlowController
     if (key.eventType === "release") return s.modal?.presentation === "overlay";
     const repeat = key.eventType === "repeat" || key.repeated;
     const plain = !key.ctrl && !key.meta && !key.option && !key.super && !key.hyper;
+    if (s.find) {
+      if (!plain) return false;
+      if (key.name === "escape") {
+        if (!repeat) this.closeDestinationSearch(s.visit!, s.attempt);
+      } else if (key.name === "enter" || key.name === "return") {
+        if (!repeat) {
+          if (s.find.phase === "matches") this.chooseDestinationSearch(s.visit!, s.attempt);
+          else this.submitDestinationSearch(s.visit!, s.attempt);
+        }
+      } else if (key.name === "up" || key.name === "down") {
+        this.destinationSearch?.move(key.name === "up" ? -1 : 1);
+      } else return false;
+      return true;
+    }
     if (this.isInlineCreation()) {
       if (!plain) return s.phase === "applying";
       if (
@@ -3172,6 +3288,10 @@ export class HistoryMutationFlowController
     }
     if (s.phase === "destination" && !s.details) {
       if (!plain) return false;
+      if (s.operation === "rebase" && (key.sequence === "F" || (key.shift && key.name === "f"))) {
+        if (!repeat) this.openDestinationSearch(s.visit!, s.attempt);
+        return true;
+      }
       if (s.operation === "squash" && (key.name === "d" || key.name === "tab")) return true;
       const name =
         key.shift && key.name === "a"

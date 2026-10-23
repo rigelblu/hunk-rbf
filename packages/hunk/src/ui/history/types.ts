@@ -1,3 +1,4 @@
+import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
 import type { HistoryQueryReplacement } from "../../core/history/queryReplacement";
 import type { HistoryMutationHandoffContext } from "../../core/session/mutationHandoff";
 import type {
@@ -110,6 +111,7 @@ export interface HistoryRuntime {
   historyWatchSignature?: (signal?: AbortSignal) => string | Promise<string>;
   /** Present only when the provider accepts expression input. */
   queryReplacement?: HistoryQueryReplacement;
+  destinationLookup?: HistoryDestinationLookup;
   /** Replace the current provider cursor for an explicit interactive refresh. */
   reopenSource(signal?: AbortSignal): Promise<VcsHistorySource>;
   /** Commit a successfully primed replacement cursor and close the prior cursor. */

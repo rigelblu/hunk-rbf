@@ -34,6 +34,19 @@ function parentKey(revision: ExtensionVcsMutationRevision) {
     .sort()
     .join(" ");
 }
+/** Recognize an unchanged version or the same working-copy version after its snapshot. */
+function continuesVersion(
+  before: ExtensionVcsMutationRevision,
+  after: ExtensionVcsMutationRevision,
+) {
+  return (
+    before.revisionId === after.revisionId ||
+    (before.isWorkingCopy &&
+      after.isWorkingCopy &&
+      before.description === after.description &&
+      parentKey(before) === parentKey(after))
+  );
+}
 /** Recognize the exact observed version's end without retargeting a divergent sibling. */
 function revisionEnd(
   change: ExtensionVcsMutationChange,
@@ -47,15 +60,7 @@ function revisionEnd(
   if (retained) return { kind: "stayed", revision: retained };
   const siblings = entry.before.filter((revision) => revision.revisionId !== original.revisionId);
   const remaining = entry.after.filter(
-    (revision) =>
-      !siblings.some((before) => before.revisionId === revision.revisionId) &&
-      !siblings.some(
-        (before) =>
-          before.isWorkingCopy &&
-          revision.isWorkingCopy &&
-          before.description === revision.description &&
-          parentKey(before) === parentKey(revision),
-      ),
+    (revision) => !siblings.some((before) => continuesVersion(before, revision)),
   );
   if (remaining.length === 1 && entry.after.length === entry.before.length)
     return { kind: "moved", revision: remaining[0]! };
@@ -88,9 +93,26 @@ function describeEffects(
 ) {
   const notes: string[] = [];
   const warnings: string[] = [];
+  // A skipped source is never inserted at the destination. Only its original
+  // descendants move; destination snapshots must not seed unrelated effects.
+  const insertsSource = revisionEnd(change, source).kind !== "left";
   const starts =
-    placement === "onto" ? [source.revisionId] : [source.revisionId, destination.revisionId];
-  const descendants = findMovedDescendants(change, starts).filter(
+    placement === "onto" || !insertsSource
+      ? [source.revisionId]
+      : [source.revisionId, destination.revisionId];
+  // Walk exact before-versions independently: reaching one divergent version must
+  // not make its unrelated snapshot sibling or that sibling's children causal.
+  const versions = change.revisions.flatMap((entry) =>
+    entry.before.map((before) => ({
+      entry,
+      before,
+      walk: { ...entry, before: [before] },
+    })),
+  );
+  const versionChange = { ...change, revisions: versions.map((version) => version.walk) };
+  const moved = new Set(findMovedDescendants(versionChange, starts));
+  const reached = versions.filter((version) => moved.has(version.walk));
+  const descendants = [...new Set(reached.map((version) => version.entry))].filter(
     (entry) => !entry.before.some((r) => r.revisionId === source.revisionId),
   );
   const destinationEntry = change.revisions.find((entry) =>
@@ -99,30 +121,55 @@ function describeEffects(
   // The shared walk omits its starting revisions. After rewrites the destination only
   // when it descends from the source; a snapshot-only destination must not count.
   const addDestination =
+    insertsSource &&
     destinationEntry &&
     !destinationEntry.before.some((r) => r.revisionId === source.revisionId) &&
     !descendants.includes(destinationEntry) &&
     (placement === "before" ||
       (placement === "after" &&
-        findMovedDescendants(change, [source.revisionId]).includes(destinationEntry)));
-  const count = descendants.length + (addDestination ? 1 : 0);
+        findMovedDescendants(versionChange, [source.revisionId]).some(
+          (entry) => entry.before[0]?.revisionId === destination.revisionId,
+        )));
+  if (addDestination) descendants.push(destinationEntry);
+  const count = descendants.length;
   if (count)
     notes.push(
       `${countOf(count, "other revision")} ${tense === "will" ? "will be rebased" : "rebased"}.`,
     );
-  const entries = [...change.revisions].sort((a, b) => {
-    const ar = a.after[0] ?? a.before[0];
-    const br = b.after[0] ?? b.before[0];
-    return (
-      (ar?.description.split("\n", 1)[0]?.trim() ?? "").localeCompare(
-        br?.description.split("\n", 1)[0]?.trim() ?? "",
-      ) || (a.logicalId ?? ar?.revisionId ?? "").localeCompare(b.logicalId ?? br?.revisionId ?? "")
-    );
-  });
+  // Attribute prose to the source and revisions this move rewrites. The shared
+  // readback still displays snapshot-only and competing-writer entries as facts.
+  const affected = new Set(descendants);
+  const attributedBeforeIds = new Set([
+    source.revisionId,
+    ...reached.map((version) => version.before.revisionId),
+    ...(addDestination ? [destination.revisionId] : []),
+  ]);
+  const entries = change.revisions
+    .filter(
+      (entry) =>
+        affected.has(entry) || entry.before.some((r) => r.revisionId === source.revisionId),
+    )
+    .sort((a, b) => {
+      const ar = a.after[0] ?? a.before[0];
+      const br = b.after[0] ?? b.before[0];
+      return (
+        (ar?.description.split("\n", 1)[0]?.trim() ?? "").localeCompare(
+          br?.description.split("\n", 1)[0]?.trim() ?? "",
+        ) ||
+        (a.logicalId ?? ar?.revisionId ?? "").localeCompare(b.logicalId ?? br?.revisionId ?? "")
+      );
+    });
   for (const entry of entries) {
-    const revision = entry.after[0] ?? entry.before[0];
+    const attributedBefore = entry.before.filter((before) =>
+      attributedBeforeIds.has(before.revisionId),
+    );
+    const unselected = entry.before.filter((before) => !attributedBeforeIds.has(before.revisionId));
+    const attributedAfter = entry.after.filter(
+      (after) => !unselected.some((before) => continuesVersion(before, after)),
+    );
+    const revision = attributedAfter[0] ?? attributedBefore[0];
     if (!revision) continue;
-    const endedVersions = entry.before.map((before) => ({
+    const endedVersions = attributedBefore.map((before) => ({
       before,
       end: revisionEnd(change, before),
     }));
@@ -140,8 +187,8 @@ function describeEffects(
     if (endedVersions.some(({ end }) => end.kind === "unrecognized")) {
       // Several divergent versions can be rewritten together. Their flags remain observable
       // even when no exact before/after pairing is justified; never hide those consequences.
-      const conflicted = entry.after.filter((after) => after.hasConflict).length;
-      const empty = entry.after.filter((after) => after.isEmpty).length;
+      const conflicted = attributedAfter.filter((after) => after.hasConflict).length;
+      const empty = attributedAfter.filter((after) => after.isEmpty).length;
       if (conflicted)
         warnings.push(
           `${countOf(conflicted, "resulting version")} of ${describeRevision(revision)} ${tense === "will" ? "will have" : conflicted === 1 ? "has" : "have"} conflicts. Their individual prior versions cannot be matched.`,
