@@ -500,6 +500,143 @@ process.exit(await child.exited);
 );
 
 describe("real operation selection PTY", () => {
+  for (const placement of ["onto", "before"] as const)
+    jjTest(
+      `real Rebase ${placement} applies once and reports its exact native placement`,
+      async () => {
+        const f = createOperationPtyTestRepo();
+        const session = await launchOperationPtyTest(f, 80, 18);
+        try {
+          await beginOperationPtyTest(session, "rebase");
+          await session.press("enter");
+          await session.waitForText(/Choose rebase destination/);
+          await session.click("B destination");
+          if (placement === "before") session.writeRaw("B");
+          await session.press("enter");
+          await session.waitForText(/Confirm rebase/, { timeout: 20_000 });
+          await session.click("Apply");
+          const text = await session.waitForText(/Moved /, { timeout: 25_000 });
+          expect(text).toContain("Operation result");
+          const child = placement === "onto" ? f.source[1] : f.destination[1];
+          const parent = placement === "onto" ? f.destination[1] : f.source[1];
+          expect(
+            f
+              .jj(
+                "--ignore-working-copy",
+                "log",
+                "--no-graph",
+                "-r",
+                `parents(change_id(${child}))`,
+                "-T",
+                "change_id",
+              )
+              .trim(),
+          ).toBe(parent);
+          expect(
+            f
+              .jj(
+                "--ignore-working-copy",
+                "op",
+                "log",
+                "--no-graph",
+                "-n",
+                "4",
+                "-T",
+                'description ++ "\\n"',
+              )
+              .split("\n")
+              .filter((line) => line.startsWith("rebase ")),
+          ).toHaveLength(1);
+          await session.press("escape");
+          expect(session.isDead).toBe(false);
+        } finally {
+          session.close();
+        }
+      },
+    );
+  for (const cols of [80, 120])
+    jjTest(
+      `real Find keeps a narrowed query and previews an off-view exact destination at ${cols} columns`,
+      async () => {
+        const f = createOperationPtyTestRepo();
+        f.jj("bookmark", "create", "FeatureTarget", "-r", f.destination[0]);
+        const session = await harness.launchHunk({
+          args: [
+            "log",
+            `change_id(${f.source[1]})`,
+            "--vcs",
+            "jj",
+            "--color",
+            "never",
+            "--no-extensions",
+          ],
+          cwd: f.cwd,
+          env: f.env,
+          cols,
+          rows: 18,
+        });
+        try {
+          await session.waitForText(/A source/);
+          await beginOperationPtyTest(session, "rebase");
+          await session.press("enter");
+          await session.waitForText(/Choose rebase destination/);
+          session.writeRaw("A");
+          await session.waitForText(/\[After\]/);
+          const before = f.jj(
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            "1",
+            "-T",
+            "id",
+          );
+          session.writeRaw("F");
+          await session.waitForText(/Find rebase destination/);
+          session.writeRaw('qR" /雪');
+          await session.press("enter");
+          await session.waitForText(/No bookmark, tag or revision matches/, { timeout: 20_000 });
+          expect(session.isDead).toBe(false);
+          await session.press("escape");
+          await session.waitForText(/Choose rebase destination/);
+          session.writeRaw("F");
+          await session.waitForText(/Find rebase destination/);
+          session.writeRaw("featuretarget");
+          await session.press("enter");
+          await session.waitForText(/FeatureTarget/, { timeout: 20_000 });
+          await session.press("enter");
+          let text = await session.waitForText(/not in view/);
+          expect(text).toContain("Enter Preview");
+          expect(text).toContain("[After]");
+          expect(text).toContain(`change_id(${f.source[1]})`);
+          expect(text).toContain("Launch policy");
+          expect(text).not.toContain("Confirm rebase");
+          expect(
+            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+          ).toBe(before);
+          await session.press("enter");
+          await session.waitForText(/Confirm rebase/, { timeout: 20_000 });
+          await session.click("Details");
+          text = await session.waitForText(/Action details/);
+          await session.press("end");
+          text = await session.waitForText(/Provider preview/);
+          expect(text).toContain("Provider preview");
+          await session.press("escape");
+          await session.press("escape");
+          text = await session.waitForText(/Choose rebase destination/);
+          expect(text).toContain("not in view");
+          expect(text).toContain("[After]");
+          await session.press("escape");
+          expect(session.isDead).toBe(false);
+          expect(
+            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+          ).toBe(before);
+        } finally {
+          session.close();
+        }
+      },
+    );
   for (const cols of [80, 120])
     jjTest(
       `Space/checkmark input and I inspection retain exact selection at ${cols} columns`,

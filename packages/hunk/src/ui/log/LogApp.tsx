@@ -195,7 +195,14 @@ export function LogApp({
 }) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [localMutationFlow] = useState(
-    () => mutationFlow ?? new HistoryMutationFlowController(controller, runtime.mutations),
+    () =>
+      mutationFlow ??
+      new HistoryMutationFlowController(
+        controller,
+        runtime.mutations,
+        undefined,
+        runtime.destinationLookup,
+      ),
   );
   const operations = mutationFlow ?? localMutationFlow;
   const operation = useSyncExternalStore(operations.subscribe, operations.getSnapshot);
@@ -1380,6 +1387,11 @@ export function LogApp({
       consume();
       return;
     }
+    if (operation.find && operation.modal) {
+      // Find owns typing; unmatched editing keys continue only to its focused native field.
+      if (operation.modal.handleKey(key, operationFrame())) consume();
+      return;
+    }
     if (operation.modal?.presentation === "overlay") {
       operation.modal.handleKey(key, operationFrame());
       consume();
@@ -1620,6 +1632,7 @@ export function LogApp({
   }
   /** Scroll history from its rows or breathing space in very short terminals. */
   const scrollHistory = (event: TuiMouseEvent) => {
+    if (operations.getSnapshot().find) return;
     menu.closeMenu();
     const direction = event.scroll?.direction;
     const delta = direction === "up" ? -3 : direction === "down" ? 3 : 0;
@@ -1794,6 +1807,7 @@ export function LogApp({
             const handleRevisionMouseUp = (event: TuiMouseEvent) => {
               event.stopPropagation();
               if (!activity.active) return;
+              if (operations.getSnapshot().find) return;
               if (event.button !== MouseButton.LEFT) return;
               clearTransientNotice();
               if (event.modifiers.ctrl) {
@@ -1931,6 +1945,7 @@ export function LogApp({
                       clearTransientNotice();
                       if (
                         event.button !== MouseButton.LEFT ||
+                        operations.getSnapshot().find ||
                         operation.modal?.presentation === "overlay"
                       )
                         return;
@@ -2115,6 +2130,7 @@ export function LogApp({
                             copyColor={logPalette.copyAction}
                             copyIcon={projected.copyIcon}
                             onRevisionClick={() => {
+                              if (operations.getSnapshot().find) return;
                               clearTransientNotice();
                               selectCapturedRow(() => {
                                 if (!operations.getSnapshot().visit) void openSelected();
@@ -2138,6 +2154,7 @@ export function LogApp({
                               selectCapturedRow(undefined, true);
                             }}
                             onCopy={() => {
+                              if (operations.getSnapshot().find) return;
                               clearTransientNotice();
                               if (
                                 controller.getSelectedRow()?.commit.revisionId ===

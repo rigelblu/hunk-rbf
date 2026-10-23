@@ -259,6 +259,213 @@ test("semantic effects name newly conflicted/empty/abandoned revisions and bookm
   expect(verdict.warnings.some((line) => line.includes("Git cannot hold it"))).toBe(true);
 });
 
+for (const phase of ["preview", "result"] as const) {
+  for (const placement of ["after", "before"] as const) {
+    test(`${placement} skipped source excludes snapshot-only destination descendants in ${phase}`, () => {
+      const wcDestination = { ...destination, isWorkingCopy: true };
+      const change = changeTest(
+        [source],
+        [],
+        [
+          {
+            logicalId: "B",
+            before: [wcDestination],
+            after: [{ ...wcDestination, revisionId: "B2", isEmpty: true }],
+          },
+          {
+            logicalId: "X",
+            before: [revisionTest("X", "X", ["B"])],
+            after: [{ ...revisionTest("X2", "X", ["B2"]), hasConflict: true }],
+          },
+          {
+            logicalId: "D",
+            before: [revisionTest("D", "D", ["A"])],
+            after: [{ ...revisionTest("D2", "D"), hasConflict: true }],
+          },
+        ],
+      );
+      const observed = { ...facts, revisions: [source, wcDestination] };
+      const request = requestTest(placement, true);
+      const plan = { args: [], preview: "dry-run" as const, interactive: false };
+      const output =
+        phase === "preview"
+          ? rebaseKind.project({
+              request,
+              facts: observed,
+              plan,
+              dryRun: { kind: "change", change, text: "Abandoned an emptied source." },
+            })
+          : rebaseKind.judge({ request, facts: observed, plan, process, change, preview: change });
+      if (isJjMutationRefusal(output)) throw new Error(output.refused);
+      expect(output.notes).toEqual([
+        `1 other revision ${phase === "preview" ? "will be rebased" : "rebased"}.`,
+      ]);
+      expect(
+        output.warnings.some((line) => line.includes('D "D2"') && line.includes("conflicts")),
+      ).toBe(true);
+      expect(output.warnings.some((line) => /[BX] "/.test(line))).toBe(false);
+    });
+  }
+  for (const role of ["source", "descendant", "unrecognized descendant"] as const) {
+    test(`${role} excludes its divergent snapshot sibling and that sibling's children in ${phase}`, () => {
+      const original =
+        role === "source" ? { ...source, isDivergent: true } : revisionTest("D", "D", ["A"]);
+      const sibling = {
+        ...revisionTest("S", original.logicalId),
+        isDivergent: true,
+        isWorkingCopy: true,
+      };
+      const snapshot = { ...sibling, revisionId: "S2", isEmpty: true };
+      const moved = role === "source" ? revisionTest("A2", "A", ["B"]) : revisionTest("D2", "D");
+      const entry = {
+        logicalId: original.logicalId,
+        before: [original, sibling],
+        after: [
+          snapshot,
+          moved,
+          ...(role === "unrecognized descendant" ? [revisionTest("D3", "D")] : []),
+        ],
+      };
+      const unrelatedChild = {
+        logicalId: "X",
+        before: [revisionTest("X", "X", ["S"])],
+        after: [{ ...revisionTest("X2", "X", ["S2"]), hasConflict: true }],
+      };
+      const change =
+        role === "source"
+          ? { ...changeTest([], []), revisions: [entry, unrelatedChild] }
+          : changeTest([source], [revisionTest("A2", "A", ["B"])], [entry, unrelatedChild]);
+      const observed = {
+        ...facts,
+        revisions: [role === "source" ? original : source, destination],
+      };
+      const request = requestTest();
+      const plan = { args: [], preview: "dry-run" as const, interactive: false };
+      const output =
+        phase === "preview"
+          ? rebaseKind.project({
+              request,
+              facts: observed,
+              plan,
+              dryRun: { kind: "change", change, text: "Rebased revisions." },
+            })
+          : rebaseKind.judge({ request, facts: observed, plan, process, change, preview: change });
+      if (isJjMutationRefusal(output)) throw new Error(output.refused);
+      expect(output.notes.filter((line) => line.includes("empty"))).toEqual([]);
+      expect(output.warnings).toEqual(
+        role === "unrecognized descendant"
+          ? [`D "D2" ${phase === "preview" ? "will have" : "has"} additional visible versions.`]
+          : [],
+      );
+      expect(output.notes.filter((line) => /other revision/.test(line))).toEqual(
+        role === "source"
+          ? []
+          : [`1 other revision ${phase === "preview" ? "will be rebased" : "rebased"}.`],
+      );
+    });
+  }
+  for (const placement of ["onto", "after", "before"] as const) {
+    test(`${placement} excludes unrelated snapshot effects but retains moved-child warnings in ${phase}`, () => {
+      const child = revisionTest("D", "D", ["A"]);
+      const workingCopy = { ...revisionTest("W"), isWorkingCopy: true };
+      const workingChild = revisionTest("X", "X", ["W"]);
+      const change = changeTest(
+        [source],
+        [revisionTest("A2", "A", placement === "before" ? ["C"] : ["B"])],
+        [
+          {
+            logicalId: "D",
+            before: [child],
+            after: [{ ...revisionTest("D2", "D"), hasConflict: true, isEmpty: true }],
+          },
+          {
+            logicalId: "W",
+            before: [workingCopy],
+            after: [{ ...revisionTest("W2", "W"), isWorkingCopy: true, isEmpty: true }],
+          },
+          {
+            logicalId: "X",
+            before: [workingChild],
+            after: [{ ...revisionTest("X2", "X", ["W2"]), hasConflict: true }],
+          },
+          ...(placement === "before"
+            ? [
+                {
+                  logicalId: "B",
+                  before: [destination],
+                  after: [
+                    { ...revisionTest("B2", "B"), parents: [{ revisionId: "A2", logicalId: "A" }] },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      );
+      const request = requestTest(placement);
+      const output =
+        phase === "preview"
+          ? rebaseKind.project({
+              request,
+              facts,
+              dryRun: { kind: "change", change, text: "Rebased revisions." },
+              plan: { args: [], preview: "dry-run", interactive: false },
+            })
+          : rebaseKind.judge({
+              request,
+              facts,
+              process,
+              change,
+              preview: change,
+              plan: { args: [], preview: "dry-run", interactive: false },
+            });
+      if (isJjMutationRefusal(output)) throw new Error(output.refused);
+      expect(output.warnings).toEqual([
+        `D "D2" ${phase === "preview" ? "will have" : "now has"} conflicts.`,
+      ]);
+      expect(output.notes.some((line) => line.includes('D "D2"') && line.includes("empty"))).toBe(
+        true,
+      );
+      expect([...output.notes, ...output.warnings].some((line) => /[WX] "/.test(line))).toBe(false);
+      expect(change.revisions).toHaveLength(placement === "before" ? 5 : 4);
+    });
+  }
+  for (const placement of ["onto", "after"] as const) {
+    test(`${placement} does not attribute a snapshot-only destination's empty state in ${phase}`, () => {
+      const change = changeTest(
+        [source],
+        [revisionTest("A2", "A", ["B"])],
+        [
+          {
+            logicalId: "B",
+            before: [destination],
+            after: [{ ...revisionTest("B2", "B"), isWorkingCopy: true, isEmpty: true }],
+          },
+        ],
+      );
+      const request = requestTest(placement);
+      const output =
+        phase === "preview"
+          ? rebaseKind.project({
+              request,
+              facts,
+              dryRun: { kind: "change", change, text: "Rebased revisions." },
+              plan: { args: [], preview: "dry-run", interactive: false },
+            })
+          : rebaseKind.judge({
+              request,
+              facts,
+              process,
+              change,
+              preview: change,
+              plan: { args: [], preview: "dry-run", interactive: false },
+            });
+      if (isJjMutationRefusal(output)) throw new Error(output.refused);
+      expect(output.notes).toEqual([]);
+      expect(output.warnings).toEqual([]);
+    });
+  }
+}
+
 /** Read count notes from either consumer of the shared effect wording. */
 function rebaseCountNotesTest(
   change: ExtensionVcsMutationChange,

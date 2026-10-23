@@ -1,3 +1,4 @@
+import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
 import { creationPickerLayout } from "./HistoryCreationPicker";
 import {
   createTestCleanSquashResult,
@@ -6,7 +7,8 @@ import {
 import { isValidElement } from "react";
 import type { ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
 import { afterEach, expect, jest, test } from "bun:test";
-import type { KeyEvent } from "@opentui/core";
+import { MouseButton, type KeyEvent } from "@opentui/core";
+import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import type {
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationRequest,
@@ -86,6 +88,7 @@ function deferredTestFlow<T>() {
 /** Observe the real controller and inject only the provider boundary. */
 async function createTestFlow(
   revisions?: () => ExtensionVcsHistoryCommit[] | Promise<ExtensionVcsHistoryCommit[]>,
+  lookup?: HistoryDestinationLookup,
 ) {
   const controller = await createTestRevisionSourcePanelController(revisions);
   const disposed: string[] = [];
@@ -141,7 +144,7 @@ async function createTestFlow(
       disposed.push(id);
     },
   };
-  const flow = new HistoryMutationFlowController(controller, runtime);
+  const flow = new HistoryMutationFlowController(controller, runtime, undefined, lookup);
   retained.push({ flow, controller });
   const frame = (width = 80, height = 24) => ({
     terminalWidth: width,
@@ -160,6 +163,206 @@ async function createTestFlow(
   };
   return { controller, flow, runtime, disposed, applied, frame, confirm, prepareTest };
 }
+
+test("Find chooses exact off-view destinations without accepting the query or preparing until Preview", async () => {
+  const queries: string[] = [];
+  const closed: string[] = [];
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      async open(target) {
+        if (target.kind !== "expression") throw new Error("Unexpected launch read");
+        queries.push(target.expression);
+        return {
+          read: async () => ({
+            commits: [
+              {
+                revisionId: target.expression,
+                displayId: target.expression,
+                subject: "Found destination",
+                parentRevisionIds: [],
+                authorName: "Test",
+                authoredAt: "2026-10-23T00:00:00Z",
+                decorations: [],
+              },
+            ],
+            done: true,
+          }),
+          close: async () => {
+            closed.push(target.expression);
+          },
+        };
+      },
+      async accept() {
+        throw new Error("Find must never accept a query");
+      },
+    },
+  });
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.continueSources(visit);
+  await tickTestFlow();
+  f.flow.choosePlacement(visit, "after");
+  await tickTestFlow();
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.editDestinationSearch(visit, attempt, "outside");
+  f.flow.submitDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().find?.phase).toBe("matches");
+  f.flow.chooseDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({
+    phase: "destination",
+    placement: "after",
+    find: null,
+    foundDestination: { revisionId: "outside" },
+    prepared: null,
+  });
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  expect(f.flow.getSnapshot().sources.map((commit) => commit.revisionId)).toEqual(["A"]);
+  expect(queries).toEqual(["outside"]);
+  expect(closed).toEqual(["outside"]);
+  f.flow.previewDestination(visit, attempt);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().request).toMatchObject({
+    destination: { revisionId: "outside" },
+    placement: "after",
+  });
+  expect(f.applied).toEqual([]);
+  await f.flow.cancelConfirmation(visit, f.flow.getSnapshot().attempt);
+  expect(
+    f.flow.destinationCandidate(f.controller.getSelectedRow()?.commit ?? null)?.revisionId,
+  ).toBe("outside");
+  await f.controller.select(1, 20);
+  expect(f.flow.getSnapshot().foundDestination).toBeNull();
+  expect(
+    f.flow.destinationCandidate(f.controller.getSelectedRow()?.commit ?? null)?.revisionId,
+  ).toBe("B");
+});
+
+for (const pointer of ["match", "choose"] as const) {
+  test(`Find ignores a retained ${pointer} control after a newer query completes`, async () => {
+    const f = await createTestFlow(undefined, {
+      expressions: (text) => ({ names: text }),
+      query: {
+        async open(target) {
+          if (target.kind !== "expression") throw new Error("Unexpected launch read");
+          return {
+            read: async () => ({
+              commits: [
+                {
+                  revisionId: target.expression,
+                  displayId: target.expression,
+                  subject: "Found destination",
+                  parentRevisionIds: [],
+                  authorName: "Test",
+                  authoredAt: "2026-10-27T00:00:00Z",
+                  decorations: [],
+                },
+              ],
+              done: true,
+            }),
+            close: async () => {},
+          };
+        },
+        async accept() {
+          throw new Error("Unexpected accept");
+        },
+      },
+    });
+    await f.flow.beginSources("rebase");
+    const visit = f.flow.getSnapshot().visit!;
+    f.flow.continueSources(visit);
+    await tickTestFlow();
+    const attempt = f.flow.getSnapshot().attempt;
+    f.flow.openDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    f.flow.editDestinationSearch(visit, attempt, "rendered-old");
+    f.flow.submitDestinationSearch(visit, attempt);
+    await tickTestFlow();
+
+    /** Retain the real rendered pointer route without rendering the next query. */
+    function retainedTestAction(tree: unknown): (() => void) | undefined {
+      if (Array.isArray(tree)) return tree.map(retainedTestAction).find(Boolean);
+      if (!isValidElement<Record<string, unknown>>(tree)) return undefined;
+      const props = tree.props;
+      if (pointer === "match" && typeof props.onMouseUp === "function") {
+        const handler = props.onMouseUp as (event: unknown) => void;
+        return () => handler({ button: MouseButton.LEFT, stopPropagation() {} });
+      }
+      if (pointer === "choose" && Array.isArray(props.actions)) {
+        const action = (props.actions as ConfirmDialogAction[]).find(
+          (item) => item.id === "search",
+        );
+        if (action) return action.run;
+      }
+      return retainedTestAction(props.children);
+    }
+    const stale = retainedTestAction(
+      HistoryDestinationSearchPanel({ flow: f.flow, frame: f.frame(), rows: 5 }),
+    );
+    expect(stale).toBeDefined();
+    f.flow.editDestinationSearch(visit, attempt, "unpainted-new");
+    f.flow.submitDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    stale!();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().find?.matches[0]?.commit.revisionId).toBe("unpainted-new");
+    expect(f.flow.getSnapshot().foundDestination).toBeNull();
+    expect(f.flow.getSnapshot().prepared).toBeNull();
+    expect(f.applied).toEqual([]);
+    const fresh = retainedTestAction(
+      HistoryDestinationSearchPanel({ flow: f.flow, frame: f.frame(), rows: 5 }),
+    );
+    fresh!();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("unpainted-new");
+  });
+}
+
+test("Find Back waits for late cursor cleanup and never leaks a result into a later visit", async () => {
+  const page = deferredTestFlow<Awaited<ReturnType<HistoryDestinationLookup["query"]["open"]>>>();
+  let closed = 0;
+  const f = await createTestFlow(undefined, {
+    expressions: () => ({ names: "pending" }),
+    query: {
+      open: async () => page.promise,
+      accept: async () => {
+        throw new Error("Unexpected accept");
+      },
+    },
+  });
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.continueSources(visit);
+  await tickTestFlow();
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.editDestinationSearch(visit, attempt, "pending");
+  f.flow.submitDestinationSearch(visit, attempt);
+  f.flow.closeDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().find).not.toBeNull();
+  page.resolve({
+    read: async () => {
+      throw new Error("Aborted read must not run");
+    },
+    close: async () => {
+      closed += 1;
+    },
+  });
+  await tickTestFlow();
+  expect(closed).toBe(1);
+  expect(f.flow.getSnapshot().find).toBeNull();
+  expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe("A");
+  await f.flow.cancelVisit(visit);
+  await f.flow.beginSources("rebase");
+  f.flow.chooseDestinationSearch(visit, attempt);
+  expect(f.flow.getSnapshot().foundDestination).toBeNull();
+});
 
 test("explicit operation entry seeds highlight; empty and multiple intent never fall back", async () => {
   const f = await createTestFlow();

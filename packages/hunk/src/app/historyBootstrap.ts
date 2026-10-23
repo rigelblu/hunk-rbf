@@ -17,6 +17,8 @@ import {
   type InteractiveSessionInitialization,
 } from "../core/session/initialization";
 import type { HistoryQueryReplacement, HistoryQueryTarget } from "../core/history/queryReplacement";
+import type { HistoryDestinationLookup } from "../core/history/destinationLookup";
+import { buildJjFindDestinationExpressions } from "@hunk/jj";
 import type {
   ExtensionVcsHistoryCommit,
   ExtensionVcsHistoryInput,
@@ -97,6 +99,8 @@ export interface HistoryBootstrap {
   readonly historyWatchSignature?: (signal?: AbortSignal) => string | Promise<string>;
   /** Present only when the selected provider accepts expression input. */
   queryReplacement?: HistoryQueryReplacement;
+  /** Provider-composed lookup that never accepts a replacement history query. */
+  destinationLookup?: HistoryDestinationLookup;
   reopenSource(signal?: AbortSignal): Promise<VcsHistorySource>;
   acceptSource(source: VcsHistorySource): Promise<void>;
   mutations?: HistoryMutationCoordinator;
@@ -352,6 +356,43 @@ export async function loadHistoryBootstrap({
   });
   let closing: Promise<void> | undefined;
   let cleanupComplete = false;
+  const queryReplacement: HistoryQueryReplacement | undefined = adapter.history?.acceptsExpression
+    ? {
+        open(target, signal) {
+          if (closed) return Promise.reject(new Error("History session is closed."));
+          return nativeRead(async () =>
+            guardSource(
+              await openVcsHistory(
+                adapter,
+                historyInputFor(target),
+                { cwd: repoRoot, signal },
+                catalog,
+              ),
+            ),
+          );
+        },
+        async accept(target, replacement) {
+          if (closed) {
+            await replacement.close();
+            throw new Error("History session is closed.");
+          }
+          const previous = source;
+          source = guardSource(replacement);
+          acceptedHistoryInput = historyInputFor(target);
+          try {
+            historyWatchPlan = getVcsHistoryWatchPlan(adapter, acceptedHistoryInput, {
+              cwd: repoRoot,
+            });
+          } catch {
+            // Polling still follows the accepted query when the event plan cannot be built.
+            historyWatchPlan = adapter.history?.watchSignature
+              ? { coverage: "poll-only", targets: [] }
+              : undefined;
+          }
+          await previous.close();
+        },
+      }
+    : undefined;
   return {
     input: resolvedTheme ? { ...input, theme: resolvedTheme } : input,
     source,
@@ -421,42 +462,14 @@ export async function loadHistoryBootstrap({
             )
         : undefined;
     },
-    ...(adapter.history?.acceptsExpression && {
-      queryReplacement: {
-        open(target, signal) {
-          return nativeRead(async () =>
-            guardSource(
-              await openVcsHistory(
-                adapter,
-                historyInputFor(target),
-                { cwd: repoRoot, signal },
-                catalog,
-              ),
-            ),
-          );
+    ...(queryReplacement && { queryReplacement }),
+    ...(adapter.id === "jj" &&
+      queryReplacement && {
+        destinationLookup: {
+          expressions: buildJjFindDestinationExpressions,
+          query: queryReplacement,
         },
-        async accept(target, replacement) {
-          if (closed) {
-            await replacement.close();
-            throw new Error("History session is closed.");
-          }
-          const previous = source;
-          source = guardSource(replacement);
-          acceptedHistoryInput = historyInputFor(target);
-          try {
-            historyWatchPlan = getVcsHistoryWatchPlan(adapter, acceptedHistoryInput, {
-              cwd: repoRoot,
-            });
-          } catch {
-            // Polling still follows the accepted query when the event plan cannot be built.
-            historyWatchPlan = adapter.history?.watchSignature
-              ? { coverage: "poll-only", targets: [] }
-              : undefined;
-          }
-          await previous.close();
-        },
-      } satisfies HistoryQueryReplacement,
-    }),
+      }),
     async reopenSource(signal) {
       if (closed) throw new Error("History session is closed.");
       await mutations?.settlePending();

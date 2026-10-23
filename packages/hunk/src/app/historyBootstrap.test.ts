@@ -471,7 +471,7 @@ describe("history bootstrap cursor ownership", () => {
 
 describe("history bootstrap query replacement", () => {
   /** Build a provider that records the input every open and watch call receives. */
-  function createQueryAdapter(cwd: string, acceptsExpression: boolean) {
+  function createQueryAdapter(cwd: string, acceptsExpression: boolean, id = "test") {
     const calls = {
       open: [] as unknown[],
       closed: [] as string[],
@@ -480,9 +480,9 @@ describe("history bootstrap query replacement", () => {
     };
     let serial = 0;
     const adapter: VcsAdapter = {
-      id: "test",
+      id,
       name: "Test",
-      detect: () => ({ id: "test", repoRoot: cwd }),
+      detect: () => ({ id, repoRoot: cwd }),
       operations: {},
       history: {
         ...(acceptsExpression && { acceptsExpression: true as const }),
@@ -518,18 +518,18 @@ describe("history bootstrap query replacement", () => {
     };
     const catalog: VcsCatalog = {
       adapters: [adapter],
-      defaultAdapterId: "test",
-      reservedIds: new Set(["test"]),
+      defaultAdapterId: id,
+      reservedIds: new Set([id]),
     };
     return { adapter, catalog, calls };
   }
 
-  async function load(acceptsExpression: boolean, historyInput = input) {
+  async function load(acceptsExpression: boolean, historyInput = input, id = "test") {
     const cwd = mkdtempSync(join(tmpdir(), "hunk-history-query-"));
     const configHome = mkdtempSync(join(tmpdir(), "hunk-history-query-config-"));
-    const fixture = createQueryAdapter(cwd, acceptsExpression);
+    const fixture = createQueryAdapter(cwd, acceptsExpression, id);
     const bootstrap = await loadHistoryBootstrap({
-      input: historyInput,
+      input: { ...historyInput, vcs: id },
       cwd,
       env: { ...process.env, XDG_CONFIG_HOME: configHome },
       baseVcsCatalog: fixture.catalog,
@@ -546,12 +546,42 @@ describe("history bootstrap query replacement", () => {
     };
   }
 
+  test("Find composes only JJ expression reads and never accepts its one-shot query", async () => {
+    const f = await load(true, input, "jj");
+    const without = await load(false, input, "jj");
+    try {
+      expect(without.bootstrap.destinationLookup).toBeUndefined();
+      const lookup = f.bootstrap.destinationLookup!;
+      expect(lookup.expressions("Main")).toMatchObject({
+        names: 'bookmarks(substring-i:"Main") | tags(substring-i:"Main")',
+      });
+      const cursor = await lookup.query.open({
+        kind: "expression",
+        expression: "present(target)",
+        maxCount: 21,
+      });
+      await cursor.read({ limit: 21 });
+      await cursor.close();
+      await f.bootstrap.reopenSource();
+      expect(f.calls.open.at(-1)).toEqual({});
+      expect(f.calls.closed).toContain("source-2");
+      await f.bootstrap.close();
+      await expect(lookup.query.open({ kind: "expression", expression: "all()" })).rejects.toThrow(
+        "closed",
+      );
+    } finally {
+      await f.cleanup();
+      await without.cleanup();
+    }
+  });
+
   test("offers query replacement only for a provider that accepts expressions", async () => {
     const without = await load(false);
     const withFlag = await load(true);
     try {
       expect(without.bootstrap.queryReplacement).toBeUndefined();
       expect(withFlag.bootstrap.queryReplacement).toBeDefined();
+      expect(withFlag.bootstrap.destinationLookup).toBeUndefined();
     } finally {
       await without.cleanup();
       await withFlag.cleanup();
