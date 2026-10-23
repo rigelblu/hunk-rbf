@@ -42,7 +42,13 @@ export async function runInteractiveLog(
 
   let runnerOwnsCleanup = false;
   try {
-    await controller.loadMore();
+    const loaded = await controller.loadMore();
+    if (!loaded && runtime.initialHistoryInput) {
+      throw new HunkUserError(
+        `Configured history_revset could not load: ${controller.getSnapshot().notice}`,
+        ["Correct history_revset in your Hunk config, or remove it to use the default history."],
+      );
+    }
     runnerOwnsCleanup = true;
     const exitCode = await runHunkSession({
       stdin,

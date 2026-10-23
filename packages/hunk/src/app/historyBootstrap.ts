@@ -1,4 +1,5 @@
-import type { HistoryCommandInput } from "../core/run/commandInputs";
+import type { HistoryCommandInput, HistoryExpressionInput } from "../core/run/commandInputs";
+import { HunkUserError } from "../core/run/errors";
 import {
   persistedViewPreferencesFromOptions,
   type PersistedViewPreferences,
@@ -65,6 +66,8 @@ export interface HistoryBootstrap {
   promptSaveViewPreferences: boolean;
   /** Graph view state the history controller starts in; the controller owns later View-menu toggles. */
   initialGraphView?: boolean;
+  /** Effective configured launch expression, also used by Reset and traversal guards. */
+  initialHistoryInput?: HistoryExpressionInput;
   planReview(
     commit: ExtensionVcsHistoryCommit,
     options?: ExtensionVcsHistoryReviewOptions,
@@ -88,12 +91,15 @@ export interface HistoryBootstrap {
 /** Resolve configured/user VCS adapters and open the selected history capability. */
 export async function loadHistoryBootstrap({
   input,
+  interactive = false,
   cwd = process.cwd(),
   env = process.env,
   baseVcsCatalog,
   previousLoad,
 }: {
   input: HistoryCommandInput;
+  /** The startup route has already resolved both terminal streams and --static. */
+  interactive?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   baseVcsCatalog: VcsCatalog;
@@ -149,7 +155,31 @@ export async function loadHistoryBootstrap({
   }
   const repoRoot = selectedDetection?.repoRoot ?? cwd;
 
-  const launchHistoryInput: ExtensionVcsHistoryInput = {
+  const configuredOptions = resolved.configured.input.options;
+  const hasCliQuery =
+    input.revision !== undefined ||
+    input.all ||
+    input.firstParent ||
+    input.author !== undefined ||
+    input.grep !== undefined ||
+    input.since !== undefined ||
+    input.until !== undefined ||
+    Boolean(input.pathspecs?.length);
+  const configuredRevset =
+    interactive && !hasCliQuery ? configuredOptions.historyRevset : undefined;
+  const initialHistoryInput: HistoryExpressionInput | undefined =
+    configuredRevset && adapter.history?.acceptsExpression
+      ? {
+          kind: "expression",
+          expression: configuredRevset,
+          ...(input.maxCount !== undefined ? { maxCount: input.maxCount } : {}),
+        }
+      : undefined;
+  const configuredRevsetNotice =
+    configuredRevset && !initialHistoryInput
+      ? `Configured history_revset is unavailable for ${sanitizeTerminalLine(adapter.name)}; using its default history.`
+      : undefined;
+  const launchHistoryInput: ExtensionVcsHistoryInput = initialHistoryInput ?? {
     ...(input.revision ? { revision: input.revision } : {}),
     ...(input.all ? { all: true } : {}),
     ...(input.firstParent ? { firstParent: true } : {}),
@@ -188,12 +218,17 @@ export async function loadHistoryBootstrap({
     extensionSession.startCurrent(cwd);
   } catch (error) {
     await extensionSession.shutdown();
+    if (initialHistoryInput) {
+      throw new HunkUserError(
+        `Configured history_revset could not load: ${error instanceof Error ? error.message : String(error)}`,
+        ["Correct history_revset in your Hunk config, or remove it to use the default history."],
+      );
+    }
     throw error;
   }
 
   // History startup never queries terminal appearance, so a light/dark pair falls back to its
   // dark member; scalar themes pass through, so `auto` and `system` still follow the renderer.
-  const configuredOptions = resolved.configured.input.options;
   const resolvedTheme = isThemePairPreference(configuredOptions.theme)
     ? resolveThemePreference(configuredOptions.theme, null)
     : configuredOptions.theme;
@@ -226,11 +261,13 @@ export async function loadHistoryBootstrap({
     promptSaveViewPreferences:
       resolved.configured.input.options.promptSaveViewPreferences !== false,
     initialGraphView: resolved.configured.input.options.historyGraph === true,
+    ...(initialHistoryInput ? { initialHistoryInput } : {}),
     notices: [
       ...(mergeStartupNotices(resolved.configured.startupNotices, resolved.extensions) ?? []).map(
         (notice) => sanitizeTerminalLine(notice.message),
       ),
       ...(historyWatchPlanNotice ? [historyWatchPlanNotice] : []),
+      ...(configuredRevsetNotice ? [configuredRevsetNotice] : []),
       ...sessionThemes.notices.map((notice) => sanitizeTerminalLine(notice.message)),
       ...extensionAdapters.issues.map((issue) => sanitizeTerminalLine(issue.message)),
       ...(settledVcs.unknownVcsId

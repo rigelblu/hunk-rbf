@@ -81,6 +81,22 @@ mode = "split"
 
 The View menu's **Graph view** item still switches the layout for the current session without changing either config file. This setting applies only to interactive history; `hunk log --static` is unchanged.
 
+# 🔵⋯ Start history with an exact revset
+
+Add `history_revset` above the first `[table]` header in your user or repository config:
+
+```toml
+history_revset = "@"
+```
+
+Interactive `hunk log --vcs jj` now opens only the current revision. The expression selects exact results, just like the `L` editor. Repository config overrides user config. Without this key, history keeps its existing launch query.
+
+An explicit CLI revision, `--all`, `--first-parent`, `--author`, `--grep`, `--since`, `--until` or path filter overrides the saved query. `-n` remains a separate result limit. Forced static and piped output keep their existing behavior. Providers without expression support show their normal history with a notice.
+
+`L` can apply another expression for the session. Reset restores the saved launch expression, and refresh and return from a review keep the accepted query. These actions leave your config files unchanged. Custom revsets keep range review unavailable.
+
+Blank or non-string values are ignored with a notice; a valid lower config layer still applies. If a selected expression cannot load, startup reports the reason. Correct `history_revset` or remove it to return to the default query.
+
 # 🔵⋯ Follow appearance
 
 `theme = "system"` and `--theme system` choose `github-light-default` for light appearance and `github-dark-default` for dark appearance. On macOS, Hunk treats the system appearance as authoritative and switches an open review live when macOS changes between light and dark. Elsewhere, or when native appearance is unavailable, Hunk follows the controlling terminal background. Existing `auto` values remain accepted as an alias for `system`. If `theme` is absent, Hunk keeps its existing `github-dark-default` default without following appearance.
