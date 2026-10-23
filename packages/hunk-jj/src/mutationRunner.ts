@@ -1,7 +1,7 @@
 /**
  * Prepares and applies history changes by running plain `jj` processes.
  *
- * A history command asks to abandon, squash, rebase, split or recover an operation. `prepare` reads
+ * A history command asks to abandon, create, describe, squash, rebase, split or recover an operation. `prepare` reads
  * the facts, asks the kind for a plan, previews it with a dry run that jj
  * never makes current, and returns the kind's words for the confirm step.
  * `apply` checks that nothing moved since that preview, lets the host run the
@@ -1439,6 +1439,10 @@ function followRecordedRevisions(
   switch (request.kind) {
     case "describe":
       return request;
+    case "create":
+      return request.mode === "on-top"
+        ? { ...request, parents: followAll(request.parents) }
+        : { ...request, after: request.after.map(follow), before: request.before.map(follow) };
     case "abandon":
       return { ...request, sources: followAll(request.sources) };
     case "squash":

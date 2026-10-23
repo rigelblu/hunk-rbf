@@ -744,7 +744,7 @@ The capability has four methods:
 - `dispose(handleId)` discards an unused preparation and may return a promise. It runs on
   cancellation and superseded/late preparations too; retain no durable draft or handle store.
 
-`ExtensionVcsMutationRequest` covers Abandon, Squash, Rebase, Split, Undo, Redo and captured Describe. API 34
+`ExtensionVcsMutationRequest` covers Abandon, Create, Squash, Rebase, Split, Undo, Redo and captured Describe. API 34
 adds the provider-selected `{ kind: "undo" }` and `{ kind: "redo" }` branches. They name no
 revision or caller-supplied operation; `facts.revisions` is empty. Advertise them only when
 the provider implements recovery. Unsupported providers retain their unavailable reason.
@@ -762,7 +762,11 @@ Redo both refuse pending snapshot-relevant edits/additions/deletions and unreada
 recording new work may invalidate Redo. There is no preserve-files fallback or automatic repair.
 Native execution retains the accepted after-final-check writer race; no atomic guard is claimed.
 
-The host supplies
+Create uses `mode: "on-top"` with non-empty `parents` to start editing the new revision, or
+`mode: "between"` with `after` and `before` arrays to preserve the logical working copy.
+At least one boundary is required; a revision cannot appear in both boundary sets. Standard bundled
+New between (Alt+N) captures fixed starting revisions and requires explicit Before selection with Space before preparing. It uses exact-ready in-history execution with inline actual feedback;
+private descriptor-owned consumers retain their presentation. The host supplies
 `execution.signal` and owns the captured command or terminal handoff declared by the
 invocation. Actual dispatch uses the user's provider configuration. The bundled JJ provider
 requires JJ 0.46.0 or newer and drops signing for inert reads/previews only.
@@ -772,8 +776,9 @@ Keep process outcome, repository readback and verdict separate in
 Read back exact before/after revisions, complete bookmark target sets and oldest-first
 operations; distinguish `isOwn` from another writer's operations. Preserve native diagnostics
 as untrusted text. Unknown readback must remain `unread`, not guessed success. The host then
-refreshes history and treats refresh/terminal restoration failures separately. Settled result
-facts clear with the current attempt; unresolved cleanup/refresh retains its recovery state. No cross-process lock, automatic rollback or atomic exclusion
+refreshes history and shows the current attempt’s actual outcome. Closing settled attention
+clears it; unresolved refresh/cleanup recovery remains available without replaying the command.
+Refresh and terminal-restoration failures remain separate. No cross-process lock, automatic rollback or atomic exclusion
 of other writers is promised. Use the generated extension reference for the complete type shapes.
 
 ### Captured descriptions (API 35)

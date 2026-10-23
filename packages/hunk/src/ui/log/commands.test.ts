@@ -383,3 +383,66 @@ test("recovery defaults distinguish case/modifiers and follow effective remaps a
   expect(help).toContainEqual({ keys: "Ctrl+L", description: "refresh history" });
   expect(help.some((row) => row.description === "redo")).toBe(false);
 });
+
+test("n and Ctrl+N create directly while Next match remains remappable", () => {
+  expect(matchCommand(key("n"))).toBe("hunk.history.create");
+  expect(matchCommand(key("n", "", true))).toBe("hunk.history.create");
+  expect(historyCommand("hunk.history.create").title).toBe("New revision");
+  expect(historyCommand("hunk.history.nextMatch").defaultKeys).toEqual([]);
+  expect(matchCommand(key("n"), { "hunk.history.nextMatch": "n" })).toBe("hunk.history.nextMatch");
+});
+
+test("both creation commands share transition and active-visit guards", () => {
+  const visit = Symbol("insert");
+  const commands = buildHistoryCommands({
+    getSnapshot: () => snapshot(),
+    handlers: noopHandlers,
+    getOperation: () => ({ visit, phase: "preparing" }),
+  });
+  for (const id of ["hunk.history.create", "hunk.history.createBetween"] as const) {
+    expect(historyCommand(id).publicToExtensions).toBe(false);
+    expect(isHistoryCommandEnabled(id, { ...snapshot(), sourceTransitionPending: true })).toBe(
+      false,
+    );
+    expect(commands.find((c) => c.id === id)!.isEnabled!()).toBe(false);
+  }
+  expect(historyCommand("hunk.history.createBetween").defaultKeys).toEqual(["alt+n"]);
+});
+
+test("Alt+N opens New between through the shared remappable command", () => {
+  expect(matchCommand(Object.assign(key("n"), { meta: true }))).toBe("hunk.history.createBetween");
+  expect(historyCommand("hunk.history.createBetween").title).toBe("New between…");
+  expect(
+    matchCommand(Object.assign(key("n"), { meta: true }), { "hunk.history.createBetween": false }),
+  ).toBeUndefined();
+});
+
+for (const phase of ["creation", "preparing", "confirmation"] as const)
+  test(`New between ${phase} help reserves Space and retains effective paging alternatives`, () => {
+    const { keys } = resolveCommandKeys({
+      defaults: historyCommandKeyDefaults(),
+      userBindings: { "hunk.history.pageDown": ["space", "ctrl+f"] },
+    });
+    const commands = buildHistoryCommands({
+      getSnapshot: snapshot,
+      handlers: noopHandlers,
+      resolvedKeys: keys,
+    });
+    const sections = buildHistoryHelpSections(commands, {
+      phase,
+      operation: "create",
+      creationEntry: "insert",
+    });
+    const rows = sections.flatMap((section) => section.rows);
+    expect(sections[0]?.title).toBe("New between");
+    expect(rows).toContainEqual({ keys: "Space", description: "select/unselect Before" });
+    expect(rows).toContainEqual({ keys: "Enter", description: "create when ready" });
+    expect(rows.find((row) => row.description === "page down")?.keys).toBe("Ctrl+F");
+    expect(rows.find((row) => row.description === "page up")?.keys).toContain("Shift+Space");
+    expect(rows.some((row) => row.description === "edit summary…")).toBe(false);
+    expect(
+      buildHistoryHelpSections(commands)
+        .flatMap((section) => section.rows)
+        .find((row) => row.description === "page down")?.keys,
+    ).toContain("Space");
+  });

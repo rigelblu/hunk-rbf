@@ -40,6 +40,11 @@ Local release of HK-44.1: open the configured JJ editor with E and return direct
 
 - 2026-10-29 - feat (ux) | edit a full JJ description in the configured editor with E and return directly to history (#hk-44.1)
 
+- 2026-10-31 - feat (ux) | place New between beside New revision, open it with Alt+N, and select Before with Space while starting revisions stay fixed (#hk-40)
+- 2026-10-29 - feat (ux) | create and start editing a revision immediately with n, Ctrl+N or New revision; choose New between for placement (#hk-40)
+
+- 2026-10-28 - feat (ux) | create a child or merge and start editing it, or insert between chosen graph boundaries, using in-history controls and inline feedback (#hk-40)
+
 - 2026-10-29 - feat (ux) | edit one highlighted JJ summary in history with e, keeping its description body and protecting an unsaved draft (#hk-43.1)
 
 - 2026-10-27 - feat (ux) | preview and confirm native JJ Undo/Redo from history's File menu, refusing unrecorded or unreadable file state to protect work (#hk-35)
@@ -47,6 +52,12 @@ Local release of HK-44.1: open the configured JJ editor with E and return direct
 ## 🟠⋯ Fixed for End Users
 
 - 2026-10-29 - fix (ux) | honor one explicitly selected revision for summary and full-description editing, preserving plural selections and review ranges on refusal (#hk-44.1)
+
+- 2026-10-31 - fix (ux) | keep routine revision creation quiet and show conflict warnings without repeating the completed action (#hk-40)
+
+- 2026-10-31 - fix (ux) | keep New between targets in the graph, show only placement actions, and confirm creation with the actual revision ID (#hk-40)
+
+- 2026-10-30 - fix (ux) | confirm direct creation concisely with Create revision at the actual revision ID (#hk-40)
 
 - 2026-10-29 - fix (ux) | keep summary typing quiet and shortcuts fixed; show real problems inline and retry a changed revision without losing the draft or editing history (#hk-43.1)
 

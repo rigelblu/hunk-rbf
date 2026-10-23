@@ -1,4 +1,8 @@
-import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
+import { creationPickerLayout } from "./HistoryCreationPicker";
+import {
+  createTestCleanSquashResult,
+  createTestCleanCreationResult,
+} from "../../../../../test/helpers/mutation-result";
 import { isValidElement } from "react";
 import type { ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
 import { afterEach, expect, jest, test } from "bun:test";
@@ -125,7 +129,7 @@ async function createTestFlow(
   const runtime: HistoryMutationRuntime = {
     availability: async () => ({
       kind: "supported",
-      kinds: ["squash", "rebase"],
+      kinds: ["squash", "rebase", "create"],
       providerVersion: "test",
     }),
     prepare: async (request) => ({ kind: "ready", prepared: prepareTest(request) }),
@@ -1884,4 +1888,721 @@ test("custom recovery descriptors retain explicit confirmation instead of standa
   expect(f.flow.getSnapshot()).toMatchObject({ phase: "confirmation", directRecovery: false });
   expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
   expect(f.applied).toHaveLength(0);
+});
+
+/** Choose an explicit Before through the same retained actions as the live dock. */
+async function chooseTestCreationBefore(f: Awaited<ReturnType<typeof createTestFlow>>, index = 1) {
+  await f.controller.select(index, 20);
+  f.flow.creationActions(f.frame()).selectBefore();
+  await tickTestFlow();
+}
+
+test("New between opens with fixed After and no incomplete preparation or Create", async () => {
+  const f = await createTestFlow();
+  expect(await f.flow.beginCreation()).toBe(true);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(f.flow.creationActions(f.frame()).ready).toBe(false);
+  const layout = creationPickerLayout(
+    f.flow.getSnapshot(),
+    f.frame(),
+    f.flow.creationActions(f.frame()),
+  );
+  expect(layout.title).toBe("");
+  expect(layout.lines).toEqual([]);
+  expect(layout.rows).toBe(1);
+  expect(layout.actionRows.flat().map((a) => a.label)).toEqual(["Select Before", "Cancel"]);
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  f.flow.handleKey({ name: "space" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().reason).toBe("Choose another revision.");
+  expect(f.flow.getSnapshot().creation?.after).toEqual([{ revisionId: "A" }]);
+  expect(f.applied).toEqual([]);
+});
+
+test("insertion captures After once and edits independent Before boundaries inline", async () => {
+  const f = await createTestFlow();
+  expect(await f.flow.beginCreation()).toBe(true);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().creation?.after.map((r) => r.revisionId)).toEqual(["A"]);
+  await f.controller.select(1, 20);
+  await f.controller.select(1, 20);
+  f.flow.creationActions(f.frame()).selectBefore();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().request).toMatchObject({
+    kind: "create",
+    mode: "between",
+    after: [{ revisionId: "A" }],
+    before: [{ revisionId: "B" }],
+  });
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  expect(f.flow.getSnapshot().creation?.before.map((r) => r.revisionId)).toEqual(["B"]);
+  const resized = f.frame();
+  const stale = f.flow.creationActions(resized);
+  resized.terminalWidth = 24;
+  stale.create();
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+});
+
+test("cancelling pending creation disposes late preparation and exits before fresh entry", async () => {
+  const f = await createTestFlow();
+  const delayed = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  f.runtime.prepare = async () => delayed.promise;
+  expect(await f.flow.beginCreation()).toBe(true);
+  await tickTestFlow();
+  await chooseTestCreationBefore(f);
+  expect(f.flow.getSnapshot().phase).toBe("preparing");
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  const cancelled = f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  delayed.resolve({
+    kind: "ready",
+    prepared: f.prepareTest({ kind: "create", mode: "on-top", parents: [{ revisionId: "A" }] }),
+  });
+  await cancelled;
+  expect(f.disposed).toHaveLength(1);
+  expect(f.applied).toEqual([]);
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  await f.controller.select(1, 20);
+  f.runtime.prepare = async (request) => ({ kind: "ready", prepared: f.prepareTest(request) });
+  expect(await f.flow.beginCreation()).toBe(true);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().creation?.after.map((r) => r.revisionId)).toEqual(["B"]);
+});
+
+test("creation captures plural persistent marks and never clears them with local draft edits", async () => {
+  const f = await createTestFlow();
+  await f.controller.queueRevisionSelection();
+  await f.controller.select(1, 20);
+  await f.controller.queueRevisionSelection();
+  const marks = f.controller.getSnapshot().marks;
+  expect(await f.flow.beginCreation()).toBe(true);
+  const s = f.flow.getSnapshot(),
+    oldActions = f.flow.creationActions(f.frame());
+  expect(s.creation?.after.map((r) => r.revisionId)).toEqual(["A", "B"]);
+  await f.controller.select(2, 20);
+  oldActions.selectBefore();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().creation?.after.map((r) => r.revisionId)).toEqual(["A", "B"]);
+  expect(f.flow.getSnapshot().creation?.before.map((r) => r.revisionId)).toEqual(["C"]);
+  expect(f.controller.getSnapshot().marks).toBe(marks);
+  await f.flow.cancelVisit(s.visit!);
+  expect(f.controller.getSnapshot().marks).toBe(marks);
+  expect(await f.flow.beginCreation()).toBe(true);
+  oldActions.selectBefore();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().creation?.after).toHaveLength(2);
+});
+
+test("cancelling creation entry cannot resurrect an earlier visit's targets", async () => {
+  const f = await createTestFlow();
+  expect(await f.flow.beginCreation()).toBe(true);
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  const availability =
+    deferredTestFlow<Awaited<ReturnType<HistoryMutationRuntime["availability"]>>>();
+  f.runtime.availability = async () => availability.promise;
+  const entry = f.flow.beginCreation();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().creation).toBeNull();
+  const cancelled = f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  availability.resolve({ kind: "supported", kinds: ["create"], providerVersion: "test" });
+  await entry;
+  await cancelled;
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  expect(f.flow.getSnapshot().creation).toBeNull();
+});
+
+test("creation automatically prepares in history and executes once on ready Enter", async () => {
+  const f = await createTestFlow();
+  expect(await f.flow.beginCreation()).toBe(true);
+  await tickTestFlow();
+  await chooseTestCreationBefore(f);
+  expect(f.flow.getSnapshot().prepared?.request.kind).toBe("create");
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  expect(f.applied).toEqual([]);
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
+});
+
+test("Enter while creation is checking never becomes a later command", async () => {
+  const f = await createTestFlow();
+  const delayed = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  let request!: ExtensionVcsMutationRequest;
+  f.runtime.prepare = async (r) => {
+    request = r;
+    return delayed.promise;
+  };
+  await f.flow.beginCreation();
+  await tickTestFlow();
+  await chooseTestCreationBefore(f);
+  const checking = creationPickerLayout(
+    f.flow.getSnapshot(),
+    f.frame(),
+    f.flow.creationActions(f.frame()),
+  );
+  expect(checking.lines).toContain("Checking…");
+  expect(checking.actionRows.flat().some((a) => a.label === "Create")).toBe(false);
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  delayed.resolve({ kind: "ready", prepared: f.prepareTest(request) });
+  await tickTestFlow();
+  expect(f.flow.creationActions(f.frame()).ready).toBe(true);
+  expect(f.applied).toEqual([]);
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
+});
+
+test("creation role changes invalidate ready callbacks and dispose obsolete preparation", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginCreation();
+  await tickTestFlow();
+  await chooseTestCreationBefore(f);
+  const stale = f.flow.creationActions(f.frame());
+  const old = f.flow.getSnapshot().prepared!.handleId;
+  await f.controller.select(2, 20);
+  stale.selectBefore();
+  await tickTestFlow();
+  expect(f.disposed.filter((id) => id === old)).toHaveLength(1);
+  stale.create();
+  stale.selectBefore();
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  expect(f.flow.getSnapshot().creation?.after.map((r) => r.revisionId)).toEqual(["A"]);
+  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({ kind: "create", mode: "between" });
+});
+
+test("editing insertion during pending preparation disposes the late handle before preparing new boundaries", async () => {
+  const f = await createTestFlow();
+  const delayed = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  const requests: ExtensionVcsMutationRequest[] = [];
+  f.runtime.prepare = async (request) => {
+    requests.push(request);
+    return requests.length === 1
+      ? delayed.promise
+      : { kind: "ready", prepared: f.prepareTest(request) };
+  };
+  await f.flow.beginCreation();
+  await tickTestFlow();
+  await chooseTestCreationBefore(f);
+  await f.controller.select(1, 20);
+  f.flow.creationActions(f.frame()).selectBefore();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(f.flow.creationActions(f.frame()).ready).toBe(false);
+  const old = f.prepareTest(requests[0]!);
+  delayed.resolve({ kind: "ready", prepared: old });
+  await tickTestFlow();
+  expect(f.disposed.filter((id) => id === old.handleId)).toHaveLength(1);
+  expect(requests).toMatchObject([{ mode: "between", before: [{ revisionId: "B" }] }]);
+  expect(f.flow.getSnapshot().creation?.before).toEqual([]);
+  expect(f.flow.creationActions(f.frame()).ready).toBe(false);
+  await chooseTestCreationBefore(f);
+  expect(requests).toHaveLength(2);
+  expect(f.flow.creationActions(f.frame()).ready).toBe(true);
+  expect(f.applied).toEqual([]);
+});
+
+test("creation keeps overflowing warnings inline with fixed actions", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginCreation();
+  await tickTestFlow();
+  await chooseTestCreationBefore(f);
+  const base = f.flow.getSnapshot();
+  const parents = Array.from({ length: 16 }, (_, i) => ({
+    revisionId: `target${String(i).padStart(2, "0")}`,
+  }));
+  const state = {
+    ...base,
+    creation: { ...base.creation!, after: parents },
+    prepared: {
+      ...base.prepared!,
+      projection: {
+        ...base.prepared!.projection,
+        warnings: parents.map((ref) => `Native conflict warning for ${ref.revisionId}.`),
+      },
+    },
+  };
+  const actions = f.flow.creationActions(f.frame());
+  const first = creationPickerLayout(state, f.frame(), actions);
+  expect(first.overflow).toBe(true);
+  expect(first.actionRows.flat().map((a) => a.label)).toContain("Create");
+  const seen = new Set<string>();
+  for (let scroll = 0; scroll <= first.maxScroll; scroll++) {
+    const page = creationPickerLayout({ ...state, scroll }, f.frame(), actions);
+    for (const line of page.lines) seen.add(line);
+    expect(page.actionRows.flat().map((a) => a.label)).toContain("Create");
+  }
+  const all = [...seen].join("\n");
+  for (const parent of parents) expect(all).toContain(parent.revisionId);
+  expect(all).toContain("Native conflict warning");
+  const narrow = creationPickerLayout(state, f.frame(24, 12), actions);
+  expect(narrow.tooSmall).toBe(true);
+  expect(narrow.actionRows.flat().map((a) => a.label)).toEqual(["Cancel"]);
+});
+
+test("creation omits routine placement prose while keeping bookmark consequences and warnings", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginCreation();
+  await chooseTestCreationBefore(f);
+  const base = f.flow.getSnapshot();
+  const state = {
+    ...base,
+    prepared: {
+      ...base.prepared!,
+      projection: {
+        ...base.prepared!.projection,
+        notes: [
+          "Keeps your current logical working copy.",
+          "1 existing revision will be rewritten.",
+          "2 existing revisions will be rewritten.",
+          "Bookmark topic will change.",
+        ],
+        warnings: ["JJ will leave conflicts in 1 revision."],
+      },
+    },
+  };
+  const layout = creationPickerLayout(state, f.frame(), f.flow.creationActions(f.frame()));
+  expect(layout.title).toBe("");
+  expect(layout.lines).toEqual([
+    "Bookmark topic will change.",
+    "JJ will leave conflicts in 1 revision.",
+  ]);
+  expect(layout.actionRows.flat().map((action) => action.label)).toEqual([
+    "Remove Before",
+    "Create",
+    "Cancel",
+  ]);
+});
+
+test("private creation descriptors retain the generic confirmation presentation", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  f.flow.openModal(testCustomModal());
+  f.flow.start(
+    { kind: "create", mode: "on-top", parents: [{ revisionId: "A" }] },
+    { reopen: () => undefined },
+  );
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
+  expect(f.flow.confirmationToggles()).toEqual([]);
+});
+
+for (const conflict of [false, true])
+  test(`creation settles into browsing or inline conflict attention (${conflict})`, async () => {
+    const f = await createTestFlow();
+    let prepared!: ExtensionVcsMutationPrepared;
+    f.runtime.prepare = async (r) => ({ kind: "ready", prepared: (prepared = f.prepareTest(r)) });
+    f.runtime.apply = async (id) => {
+      f.applied.push(id);
+      const result = createTestCleanCreationResult(prepared);
+      result.verdict.notes.push("2 existing revisions rewritten.");
+      if (conflict) result.verdict.warnings.push("JJ left conflicts in 1 revision.");
+      return result;
+    };
+    await f.flow.beginCreation();
+    await chooseTestCreationBefore(f);
+    f.flow.creationActions(f.frame()).create();
+    await tickTestFlow();
+    expect(f.applied).toHaveLength(1);
+    expect(f.flow.getSnapshot().phase).toBe(conflict ? "result" : "idle");
+    if (conflict) {
+      expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+      const lines = creationPickerLayout(
+        f.flow.getSnapshot(),
+        f.frame(),
+        f.flow.creationActions(f.frame()),
+      ).lines.join("\n");
+      expect(lines).toBe("JJ left conflicts in 1 revision.");
+      expect(
+        creationPickerLayout(f.flow.getSnapshot(), f.frame(), f.flow.creationActions(f.frame()))
+          .title,
+      ).toBe("");
+      expect(f.flow.getSnapshot().resultNotice).toBeNull();
+    } else {
+      expect(f.flow.getSnapshot().modal).toBeNull();
+      expect(f.flow.getSnapshot().resultNotice).toBeNull();
+    }
+  });
+
+for (const entry of ["direct", "insert"] as const)
+  for (const evidence of ["note", "bookmark", "both", "headline"] as const)
+    test(`${entry} preserves non-routine completion attention from ${evidence}`, async () => {
+      const f = await createTestFlow();
+      let prepared!: ExtensionVcsMutationPrepared;
+      f.runtime.prepare = async (r) => ({ kind: "ready", prepared: (prepared = f.prepareTest(r)) });
+      f.runtime.apply = async (id) => {
+        f.applied.push(id);
+        const result = createTestCleanCreationResult(prepared);
+        if (evidence === "note" || evidence === "both")
+          result.verdict.notes.push("Bookmark topic changed.");
+        if ((evidence === "bookmark" || evidence === "both") && result.change.kind === "read")
+          result.change.value.bookmarks.push({
+            name: "topic",
+            before: [{ revisionId: "A", logicalId: "a-logical" }],
+            after: [{ revisionId: "B", logicalId: "b-logical" }],
+            followsRevision: false,
+            isConflicted: false,
+          });
+        if (evidence === "headline")
+          result.verdict.headline =
+            "Creation completed; inspect the retained bookmark consequence.";
+        return result;
+      };
+      if (entry === "direct") {
+        await f.flow.createRevision();
+        await tickTestFlow();
+        await tickTestFlow();
+      } else {
+        await f.flow.beginCreation();
+        await chooseTestCreationBefore(f);
+        f.flow.creationActions(f.frame()).create();
+      }
+      await tickTestFlow();
+      expect(f.applied).toHaveLength(1);
+      expect(f.flow.getSnapshot().phase).toBe("result");
+      expect(f.flow.getSnapshot().resultNotice).toBeNull();
+      if (evidence === "headline")
+        expect(
+          creationPickerLayout(
+            f.flow.getSnapshot(),
+            f.frame(),
+            f.flow.creationActions(f.frame()),
+          ).lines.join(" "),
+        ).toContain("inspect the retained bookmark consequence");
+      if (evidence === "note" || evidence === "both")
+        expect(
+          creationPickerLayout(
+            f.flow.getSnapshot(),
+            f.frame(),
+            f.flow.creationActions(f.frame()),
+          ).lines.join(" "),
+        ).toContain("Bookmark topic changed.");
+    });
+
+test("creation refresh retry and Close never redispatch and retain unresolved recovery", async () => {
+  const f = await createTestFlow();
+  let prepared!: ExtensionVcsMutationPrepared;
+  let refresh = false;
+  f.runtime.prepare = async (r) => ({ kind: "ready", prepared: (prepared = f.prepareTest(r)) });
+  f.runtime.apply = async (id) => {
+    f.applied.push(id);
+    return createTestCleanCreationResult(prepared);
+  };
+  f.controller.refreshAfterMutation = async () => refresh;
+  await f.flow.beginCreation();
+  await tickTestFlow();
+  await chooseTestCreationBefore(f);
+  f.flow.creationActions(f.frame()).create();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  await f.flow.retryRefresh();
+  expect(f.applied).toHaveLength(1);
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().result).toBeNull();
+  expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+  refresh = true;
+  await f.flow.retryRefresh();
+  expect(f.flow.getSnapshot().refreshFailed).toBe(false);
+  expect(f.applied).toHaveLength(1);
+});
+
+test("creation cleanup failure during target replacement blocks new preparation and execution", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginCreation();
+  await tickTestFlow();
+  await chooseTestCreationBefore(f);
+  let prepares = 0;
+  f.runtime.prepare = async (r) => {
+    prepares++;
+    return { kind: "ready", prepared: f.prepareTest(r) };
+  };
+  f.runtime.dispose = async () => {
+    throw new Error("cleanup is still pending");
+  };
+  await f.controller.select(2, 20);
+  f.flow.creationActions(f.frame()).selectBefore();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+  expect(f.flow.getSnapshot().reason).toContain("cleanup is still pending");
+  f.flow.creationActions(f.frame()).create();
+  await tickTestFlow();
+  expect(prepares).toBe(0);
+  expect(f.applied).toEqual([]);
+  f.runtime.dispose = async () => undefined;
+});
+
+test("ordered Space toggles keep fixed sources and never queue Enter for removed targets", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginCreation();
+  await tickTestFlow();
+  await f.controller.select(1, 20);
+  f.flow.handleKey({ name: "space" } as KeyEvent, f.frame());
+  f.flow.handleKey({ name: "space" } as KeyEvent, f.frame());
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().creation).toMatchObject({
+    mode: "between",
+    after: [{ revisionId: "A" }],
+    before: [],
+    parents: [{ revisionId: "A" }],
+  });
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(f.flow.creationActions(f.frame()).ready).toBe(false);
+  expect(f.applied).toEqual([]);
+});
+
+for (const phase of ["preparation", "stale-handle", "cancelled"] as const) {
+  test(`inline creation ${phase} recovery names an available action`, async () => {
+    const f = await createTestFlow();
+    const prepare = f.runtime.prepare;
+    if (phase === "preparation") f.runtime.prepare = async () => ({ kind: "cancelled" });
+    else f.runtime.apply = async () => ({ kind: "not-run", reason: phase });
+    await f.flow.beginCreation();
+    await chooseTestCreationBefore(f);
+    if (phase !== "preparation") {
+      f.flow.creationActions(f.frame()).create();
+      await tickTestFlow();
+    }
+    const snapshot = f.flow.getSnapshot();
+    const layout = creationPickerLayout(snapshot, f.frame(), f.flow.creationActions(f.frame()));
+    expect(snapshot.phase).toBe("creation");
+    expect(layout.lines.join(" ")).toContain("Change the targets to check again.");
+    expect(layout.lines.join(" ")).not.toContain("Preview again");
+    expect(f.flow.creationActions(f.frame()).ready).toBe(false);
+    f.runtime.prepare = prepare;
+    await chooseTestCreationBefore(f, 2);
+    expect(f.flow.creationActions(f.frame()).ready).toBe(true);
+    expect(f.applied).toEqual([]);
+  });
+}
+
+test("ordinary New revision applies once without a second Create action", async () => {
+  const f = await createTestFlow();
+  let prepared!: ExtensionVcsMutationPrepared;
+  f.runtime.prepare = async (request) => ({
+    kind: "ready",
+    prepared: (prepared = f.prepareTest(request)),
+  });
+  f.runtime.apply = async (id) => {
+    f.applied.push(id);
+    return createTestCleanCreationResult(prepared);
+  };
+  expect(await f.flow.createRevision()).toBe(true);
+  await tickTestFlow();
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().result).toBeNull();
+  expect(f.flow.getSnapshot().resultNotice).toBeNull();
+  expect(f.controller.getSnapshot().notice).toContain(
+    "Revision createdlogical is outside this history view.",
+  );
+});
+
+test("direct creation captures plural parents once and ignores repeated entry while preparing", async () => {
+  const f = await createTestFlow();
+  await f.controller.queueRevisionSelection();
+  await f.controller.select(1, 20);
+  await f.controller.queueRevisionSelection();
+  const marks = f.controller.getSnapshot().marks;
+  const delayed = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  let request!: ExtensionVcsMutationRequest;
+  let prepared!: ExtensionVcsMutationPrepared;
+  f.runtime.prepare = async (r) => {
+    request = r;
+    return delayed.promise;
+  };
+  f.runtime.apply = async (id) => {
+    f.applied.push(id);
+    return createTestCleanCreationResult(prepared);
+  };
+  expect(await f.flow.createRevision()).toBe(true);
+  await tickTestFlow();
+  expect(await f.flow.createRevision()).toBe(false);
+  expect(await f.flow.beginCreation()).toBe(false);
+  const layout = creationPickerLayout(
+    f.flow.getSnapshot(),
+    f.frame(24, 12),
+    f.flow.creationActions(f.frame()),
+  );
+  expect(layout.title).toBe("Creating revision…");
+  expect(layout.tooSmall).toBe(false);
+  expect(layout.actionRows.flat().map((a) => a.label)).toEqual(["Cancel"]);
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  f.flow.handleKey({ name: "x" } as KeyEvent, f.frame());
+  await f.controller.select(0, 20);
+  expect(request).toMatchObject({
+    kind: "create",
+    mode: "on-top",
+    parents: [{ revisionId: "A" }, { revisionId: "B" }],
+  });
+  prepared = f.prepareTest(request);
+  delayed.resolve({ kind: "ready", prepared });
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.applied).toEqual([prepared.handleId]);
+  expect(f.controller.getSnapshot().marks).toEqual(marks);
+});
+
+test("Escape during direct preparation joins and disposes its late handle without creating", async () => {
+  const f = await createTestFlow();
+  const delayed = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  let request!: ExtensionVcsMutationRequest;
+  f.runtime.prepare = async (r) => {
+    request = r;
+    return delayed.promise;
+  };
+  await f.flow.createRevision();
+  await tickTestFlow();
+  const cancelled = f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  const prepared = f.prepareTest(request);
+  delayed.resolve({ kind: "ready", prepared });
+  await cancelled;
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  expect(f.disposed).toEqual([prepared.handleId]);
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", visit: null });
+});
+
+for (const reason of ["stale-handle", "cancelled", "changed"] as const)
+  test(`direct ${reason} dispatch requires a fresh invocation and never applies a refreshed plan`, async () => {
+    const f = await createTestFlow();
+    let prepared!: ExtensionVcsMutationPrepared;
+    let refreshed!: ExtensionVcsMutationPrepared;
+    f.runtime.prepare = async (request) => ({
+      kind: "ready",
+      prepared: (prepared = f.prepareTest(request)),
+    });
+    f.runtime.apply = async (id) => {
+      f.applied.push(id);
+      return reason === "changed"
+        ? {
+            kind: "not-run",
+            reason,
+            detail: "Review the updated preview.",
+            revisions: [],
+            refreshed: { kind: "ready", prepared: (refreshed = f.prepareTest(prepared.request)) },
+          }
+        : { kind: "not-run", reason };
+    };
+    await f.flow.createRevision();
+    await tickTestFlow();
+    await tickTestFlow();
+    const snapshot = f.flow.getSnapshot();
+    const layout = creationPickerLayout(snapshot, f.frame(), f.flow.creationActions(f.frame()));
+    expect(snapshot).toMatchObject({ phase: "result", visit: null });
+    expect(layout.lines.join(" ")).toContain("Close, then choose New revision again.");
+    expect(layout.lines.join(" ")).not.toContain("preview");
+    expect(layout.actionRows.flat().map((a) => a.label)).toEqual(["Close"]);
+    expect(f.applied).toEqual([prepared.handleId]);
+    if (reason === "changed")
+      expect(f.disposed.filter((id) => id === refreshed.handleId)).toHaveLength(1);
+    if (reason !== "changed") {
+      f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+      await tickTestFlow();
+    }
+    expect(f.applied).toHaveLength(1);
+    await f.controller.select(1, 20);
+    f.runtime.apply = async (id) => {
+      f.applied.push(id);
+      return createTestCleanCreationResult(prepared);
+    };
+    expect(await f.flow.createRevision()).toBe(true);
+    await tickTestFlow();
+    await tickTestFlow();
+    expect(prepared.request).toMatchObject({ kind: "create", parents: [{ revisionId: "B" }] });
+    expect(f.applied).toHaveLength(2);
+  });
+
+test("cancelled direct preparation exits; a permanent refusal retains its concrete reason", async () => {
+  const f = await createTestFlow();
+  f.runtime.prepare = async () => ({ kind: "cancelled" });
+  await f.flow.createRevision();
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", visit: null });
+  f.runtime.prepare = async () => ({ kind: "refused", reason: "This repository is read-only." });
+  await f.flow.createRevision();
+  await tickTestFlow();
+  await tickTestFlow();
+  const layout = creationPickerLayout(
+    f.flow.getSnapshot(),
+    f.frame(),
+    f.flow.creationActions(f.frame()),
+  );
+  expect(layout.lines).toContain("This repository is read-only.");
+  expect(layout.actionRows.flat().map((a) => a.label)).toEqual(["Close"]);
+  expect(f.applied).toEqual([]);
+});
+
+test("direct changed-plan cleanup failure stays recoverable without applying either plan", async () => {
+  const f = await createTestFlow();
+  let original!: ExtensionVcsMutationPrepared;
+  let refreshed!: ExtensionVcsMutationPrepared;
+  f.runtime.prepare = async (r) => ({ kind: "ready", prepared: (original = f.prepareTest(r)) });
+  f.runtime.apply = async (id) => {
+    f.applied.push(id);
+    return {
+      kind: "not-run",
+      reason: "changed",
+      detail: "History changed.",
+      revisions: [],
+      refreshed: { kind: "ready", prepared: (refreshed = f.prepareTest(original.request)) },
+    };
+  };
+  let canDispose = false;
+  f.runtime.dispose = async (id) => {
+    if (id === refreshed.handleId && !canDispose) throw new Error("cleanup unavailable");
+    f.disposed.push(id);
+  };
+  await f.flow.createRevision();
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", visit: null, refreshFailed: true });
+  const layout = creationPickerLayout(
+    f.flow.getSnapshot(),
+    f.frame(),
+    f.flow.creationActions(f.frame()),
+  );
+  expect(layout.lines.join(" ")).toContain("cleanup unavailable");
+  expect(layout.actionRows.flat().map((a) => a.label)).toContain("Retry refresh");
+  expect(await f.flow.createRevision()).toBe(false);
+  canDispose = true;
+  await f.flow.retryRefresh();
+  expect(f.disposed.filter((id) => id === refreshed.handleId)).toHaveLength(1);
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", refreshFailed: false });
+  expect(f.applied).toEqual([original.handleId]);
+});
+
+test("New between reserves unmodified Space and passes Shift+Space to history paging", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginCreation();
+  await f.controller.select(1, 20);
+  expect(f.flow.handleKey({ name: "space", shift: true } as KeyEvent, f.frame())).toBe(false);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().creation?.before).toEqual([]);
+  expect(f.flow.handleKey({ name: "space" } as KeyEvent, f.frame())).toBe(true);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().creation?.before.map((r) => r.revisionId)).toEqual(["B"]);
+});
+
+test("ordinary New keeps Space available to history navigation", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("create", "direct");
+  expect(f.flow.handleKey({ name: "space" } as KeyEvent, f.frame())).toBe(false);
+  expect(f.flow.getSnapshot().creation?.before).toEqual([]);
 });

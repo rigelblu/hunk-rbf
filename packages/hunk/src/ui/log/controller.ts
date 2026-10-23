@@ -514,13 +514,26 @@ export class LogController {
     return true;
   }
 
-  /** Queue ordinary selection against the accepted identity, with Clear invalidating late edits. */
-  queueRevisionSelection(expected?: { revisionId: string | null }) {
-    const epoch = this.markEditGeneration;
+  /** Capture an exact navigation target now and resolve it after queued navigation settles. */
+  captureRevisionTarget(expected?: { revisionId: string | null }) {
     const navigation = this.selectionGeneration;
     const revisionId = expected
       ? expected.revisionId
       : this.snapshot.rows[this.navigationTarget ?? this.snapshot.selected]?.commit.revisionId;
+    return () => {
+      if (this.closed) return null;
+      const identity =
+        revisionId === undefined && navigation === this.selectionGeneration
+          ? this.getSelectedRow()?.commit.revisionId
+          : revisionId;
+      return this.snapshot.rows.find((row) => row.commit.revisionId === identity)?.commit ?? null;
+    };
+  }
+
+  /** Queue ordinary selection against the accepted identity, with Clear invalidating late edits. */
+  queueRevisionSelection(expected?: { revisionId: string | null }) {
+    const epoch = this.markEditGeneration;
+    const resolveTarget = this.captureRevisionTarget(expected);
     this.publish({ pendingMarkEdits: (this.snapshot.pendingMarkEdits ?? 0) + 1 });
     const task = this.markEditQueue
       .then(async (): Promise<"changed" | "cancelled" | "unavailable"> => {
@@ -531,10 +544,7 @@ export class LogController {
           this.snapshot.marks.some((mark) => mark.kind === "unresolved")
         )
           return "unavailable";
-        const identity =
-          revisionId === undefined && navigation === this.selectionGeneration
-            ? this.getSelectedRow()?.commit.revisionId
-            : revisionId;
+        const identity = resolveTarget()?.revisionId;
         const index = this.snapshot.rows.findIndex((row) => row.commit.revisionId === identity);
         return index >= 0 && this.toggleMark(index) ? "changed" : "unavailable";
       })
