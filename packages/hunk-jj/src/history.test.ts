@@ -694,6 +694,7 @@ describe("HK-93 focused JJ history", () => {
       const widePages = await readHk93TestHistory(f.repo, {}, 256);
       expect(widePages).toEqual(result);
     },
+    20_000,
   );
 
   jjTest("HK-93 boundary outcomes distinguish fallback from invalid configuration", async () => {

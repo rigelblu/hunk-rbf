@@ -148,6 +148,30 @@ async function beginOperationPtyTest(session: Session, kind: "squash" | "rebase"
   });
 }
 
+/** Wait for native creation and its actual row instead of a routine success notice. */
+async function waitForCreatedRevisionTest(
+  session: Session,
+  f: ReturnType<typeof createOperationPtyTestRepo>,
+  previousOperation: string,
+  query: string,
+) {
+  const deadline = Date.now() + 20000;
+  while (
+    f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id") ===
+    previousOperation
+  ) {
+    if (Date.now() > deadline) throw new Error("Creation recorded no native operation");
+    await Bun.sleep(50);
+  }
+  const id = f
+    .jj("--ignore-working-copy", "log", "--no-graph", "-r", query, "-T", "change_id")
+    .trim()
+    .slice(0, 8);
+  await session.waitForText(new RegExp(id), { timeout: 20000 });
+  await session.waitForText(/m Select/);
+  return id;
+}
+
 /** Use the actual enabled Commit menu alongside Abandon's default keyboard entry. */
 async function beginAbandonPtyTest(session: Session) {
   await session.press("f10");
@@ -1178,4 +1202,303 @@ jjTest(
       session.close();
     }
   },
+);
+
+jjTest(
+  "filtered quiet creation retains actual outside-view orientation",
+  async () => {
+    const f = createOperationPtyTestRepo();
+    const working = f.jj("log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
+    const query = [f.source[1].slice(0, 8), f.destination[1].slice(0, 8), working.slice(0, 8)].join(
+      " | ",
+    );
+    const session = await harness.launchHunk({
+      cwd: f.cwd,
+      env: f.env,
+      cols: 100,
+      rows: 24,
+      args: ["log", query, "--vcs", "jj", "--color", "never", "--no-extensions"],
+    });
+    try {
+      await session.waitForText(/A source/);
+      const initial = await session.text();
+      const initialCount = initial.match(/Jujutsu · \d+ commits/)![0];
+      const initialRevset = initial.split("\n").find((line) => line.includes("Revset:"))!;
+      await session.click("A source");
+      session.writeRaw("n");
+      await session.waitForText(/outside this history view/, { timeout: 20000 });
+      const created = f
+        .jj("--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "change_id")
+        .trim();
+      const text = await session.text();
+      expect(text).toContain(created);
+      expect(text).toContain(initialCount);
+      expect(text).toContain(initialRevset);
+      expect(text).toContain(query);
+      expect(text).not.toMatch(/Create revision at|Created revision|Esc Close/);
+      expect(f.jj("log", "--no-graph", "-r", "@-", "-T", "commit_id").trim()).toBe(f.source[0]);
+    } finally {
+      await session.close();
+    }
+  },
+  60000,
+);
+
+jjTest(
+  "actual creation conflict shows only its warning and Close",
+  async () => {
+    const f = createOperationPtyTestRepo();
+    const working = f.jj("log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
+    f.jj("new", "root()", "-m", "X conflict");
+    writeFileSync(join(f.cwd, "a.ts"), "export const source = false;\n");
+    f.jj("bookmark", "create", "x");
+    f.jj("edit", working);
+    const session = await launchOperationPtyTest(f, 80);
+    try {
+      await session.click("A source");
+      await session.press("m");
+      await session.click("X conflict");
+      await session.press("m");
+      session.writeRaw("n");
+      await session.waitForText(/JJ left conflicts in 1 revision/, { timeout: 20000 });
+      const text = await session.text();
+      expect(text).toContain("Esc Close");
+      expect(text).not.toMatch(
+        /Created revision|Started editing|Create revision at|\(no description\)\.|^\s*New revision\s*$/m,
+      );
+      expect(f.jj("log", "--no-graph", "-r", "@", "-T", "conflict").trim()).toBe("true");
+    } finally {
+      await session.close();
+    }
+  },
+  60000,
+);
+
+describe("real revision creation PTY", () => {
+  for (const cols of [80, 100, 120])
+    jjTest(
+      "creates on top directly in history at " + cols + " columns",
+      async () => {
+        const f = createOperationPtyTestRepo();
+        const session = await launchOperationPtyTest(f, cols);
+        try {
+          await session.click("A source");
+          const before = f.jj(
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            "1",
+            "-T",
+            "id",
+          );
+          if (cols === 120) {
+            await session.click("Commit", { first: true });
+            await session.click("New revision");
+          } else session.writeRaw(cols === 100 ? "\x0e" : "n");
+          await waitForCreatedRevisionTest(session, f, before, "@");
+          expect(f.jj("log", "--no-graph", "-r", "@-", "-T", "commit_id").trim()).toBe(f.source[0]);
+          const createdId = f
+            .jj("--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "change_id")
+            .trim()
+            .slice(0, 8);
+          expect(await session.text()).toContain(createdId);
+          expect(await session.text()).not.toMatch(/Create revision at|Esc Dismiss|Esc Close/);
+          expect(await session.text()).not.toContain("Started editing the new revision.");
+          expect(
+            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+          ).not.toBe(before);
+          expect(await session.text()).not.toMatch(/On top|Between|Parents \(1\)|Enter Create/);
+          expect(await session.text()).not.toMatch(/Operation result|Confirm create|Esc Close/);
+        } finally {
+          await session.close();
+        }
+      },
+      60000,
+    );
+  jjTest(
+    "New between menu and Before clicks keep fixed sources and preserve working copy",
+    async () => {
+      const f = createOperationPtyTestRepo();
+      const session = await launchOperationPtyTest(f, 80);
+      const working = f.jj("log", "--no-graph", "-r", "@", "-T", "change_id").trim();
+      try {
+        await session.click("A source");
+        await session.click("Commit", { first: true });
+        await session.click("New between…");
+        await session.waitForText(/\[After\]/);
+        const entry = await session.text();
+        expect(entry).toContain("Space Select Before · Esc Cancel");
+        expect(entry).not.toMatch(
+          /New between|Keeps current revision|After \(1\)|Before \(0\)|Choose Before/,
+        );
+        await session.click("Select Before");
+        await session.waitForText(/Choose another revision/);
+        expect(await session.text()).not.toContain("[Before]");
+        await session.click("B destination");
+        expect(await session.text()).not.toContain("[Before]");
+        await session.click("Select Before");
+        await session.waitForText(/\[Before\]/);
+        expect(await session.text()).toContain("[After]");
+        expect(await session.text()).toContain("[Before]");
+        session.resize({ cols: 24, rows: 10 });
+        await session.waitForText(/Enlarge terminal/);
+        await session.press("enter");
+        expect(await session.text()).not.toMatch(/Confirm create|Enter Create/);
+        session.resize({ cols: 80, rows: 24 });
+        await session.waitForText(/\[Before\]/);
+        await session.waitForText(/Enter Create/, { timeout: 20000 });
+        expect(await session.text()).not.toMatch(
+          /Keeps current revision|existing revisions? will be rewritten/,
+        );
+        const operationBeforeCreate = f.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        await session.click("Create");
+        const createdId = await waitForCreatedRevisionTest(
+          session,
+          f,
+          operationBeforeCreate,
+          f.destination[1] + "-",
+        );
+        const completed = await session.text();
+        expect(completed).toContain(createdId);
+        expect(completed).not.toMatch(/Create revision at|Esc Dismiss|Esc Close/);
+        expect(completed).not.toMatch(
+          /Created revision|Kept your current|existing revisions rewritten|\(no description\)\./,
+        );
+        expect(f.jj("log", "--no-graph", "-r", "@", "-T", "change_id").trim()).toBe(working);
+        expect(
+          f
+            .jj(
+              "log",
+              "--no-graph",
+              "-r",
+              f.destination[1] + "-",
+              "-T",
+              'parents.map(|p|p.change_id()).join(",")',
+            )
+            .trim(),
+        ).toContain(f.source[1]);
+      } finally {
+        await session.close();
+      }
+    },
+    60000,
+  );
+  jjTest(
+    "Alt+N and same-burst Space toggles never create from removed targets",
+    async () => {
+      const f = createOperationPtyTestRepo();
+      const session = await launchOperationPtyTest(f, 80);
+      try {
+        await session.click("A source");
+        session.writeRaw("\x1bn");
+        await session.waitForText(/Space Select Before/);
+        expect(await session.text()).toContain("Space Select Before");
+        expect(await session.text()).not.toContain("Enter Create");
+        await session.click("B destination");
+        const before = f.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        session.writeRaw("  \r");
+        await session.waitForText(/\[After\]/);
+        expect(await session.text()).not.toContain("[Before]");
+        expect(await session.text()).not.toMatch(
+          /Enter Create|Created revision|Create revision at|Confirm create/,
+        );
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+        await session.press("escape");
+        expect(await session.text()).not.toContain("Select Before");
+      } finally {
+        await session.close();
+      }
+    },
+    60000,
+  );
+});
+
+jjTest(
+  "New between binds Space before later navigation in one terminal input burst",
+  async () => {
+    const f = createOperationPtyTestRepo();
+    const session = await launchOperationPtyTest(f, 80);
+    try {
+      await session.click("A source");
+      session.writeRaw("\x1bn");
+      await session.waitForText(/Space Select Before/);
+      await session.click("B destination");
+      const before = f.jj(
+        "--ignore-working-copy",
+        "op",
+        "log",
+        "--no-graph",
+        "-n",
+        "1",
+        "-T",
+        "id",
+      );
+      session.writeRaw(" \x1b[H ");
+      await session.waitForText(/Space Remove Before/);
+      expect((await session.text()).match(/\[Before\]/g)).toHaveLength(2);
+      expect(await session.text()).toContain("[After]");
+      expect(f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id")).toBe(
+        before,
+      );
+      await session.press("escape");
+    } finally {
+      await session.close();
+    }
+  },
+  60000,
+);
+
+jjTest(
+  "typed n belongs to search and revset editors; Navigate keeps Next match",
+  async () => {
+    const f = createOperationPtyTestRepo();
+    const session = await launchOperationPtyTest(f, 120);
+    const operation = () =>
+      f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+    try {
+      const before = operation();
+      await session.press("/");
+      await session.waitForText(/search commits/);
+      await session.type("n");
+      expect(await session.text()).toContain("/ n");
+      await session.press("enter");
+      await session.click("Navigate", { first: true });
+      await session.click("Next match");
+      expect(operation()).toBe(before);
+      session.writeRaw("L");
+      await session.waitForText(/Edit revset/);
+      await session.type("n");
+      expect(await session.text()).toContain("Edit revset");
+      expect(operation()).toBe(before);
+      await session.press("escape");
+      expect(await session.text()).not.toMatch(
+        /Created revision|Create revision at|New between|Creating revision/,
+      );
+    } finally {
+      await session.close();
+    }
+  },
+  60000,
 );

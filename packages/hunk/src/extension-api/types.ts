@@ -1279,6 +1279,7 @@ export interface ExtensionVcsOperations {
 /** Kinds of history change a provider may offer. */
 export type ExtensionVcsMutationKind =
   | "abandon"
+  | "create"
   | "describe"
   | "squash"
   | "rebase"
@@ -1506,6 +1507,17 @@ export type ExtensionVcsMutationRequest =
       skipEmptied: boolean;
     }
   | { kind: "split"; source: ExtensionVcsMutationRevisionRef }
+  | {
+      kind: "create";
+      mode: "on-top";
+      parents: readonly [ExtensionVcsMutationRevisionRef, ...ExtensionVcsMutationRevisionRef[]];
+    }
+  | {
+      kind: "create";
+      mode: "between";
+      after: readonly ExtensionVcsMutationRevisionRef[];
+      before: readonly ExtensionVcsMutationRevisionRef[];
+    }
   | { kind: "undo" }
   | { kind: "redo" }
   | ExtensionVcsDescribeRequest;

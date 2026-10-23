@@ -1289,11 +1289,17 @@ describe("editor rules each pinned by a test", () => {
     for (const editable of [true, false]) {
       const fixture = await createTestEditorHistory({ editable, height: 40 });
       try {
-        const initial = await fixture.press("?");
-        const scrolled = await fixture.press("END");
-        const frame = initial + scrolled;
-        expect(frame.includes("edit revset…")).toBe(editable);
-        expect(frame).toContain("refresh");
+        let frame = await fixture.press("?");
+        let seen = frame;
+        // Scan the existing help scrollbox; another bound command can push this row below the viewport.
+        for (let page = 0; page < 4; page++) {
+          const next = await fixture.press(PAGE_DOWN);
+          seen += next;
+          if (next === frame) break;
+          frame = next;
+        }
+        expect(seen.includes("edit revset…")).toBe(editable);
+        expect(seen).toContain("refresh");
       } finally {
         await fixture.close();
       }
