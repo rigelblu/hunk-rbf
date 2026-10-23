@@ -208,6 +208,7 @@ export function LogApp({
   const reviewQuitEnabled = useRef(false);
   const interactionActive = useRef(false);
   const deferredAutoRefresh = useRef(false);
+  const historyWatchSignal = useRef<AbortSignal | undefined>(undefined);
   const deferredRefreshResolvers = useRef<Array<(applied: boolean) => void>>([]);
   const quitRequestCaptured = useRef(false);
   const pendingExitCode = useRef<number | undefined>(undefined);
@@ -979,49 +980,60 @@ export function LogApp({
     }
     const abort = new AbortController();
     let closed = false;
+    historyWatchSignal.current = abort.signal;
     let watchController: ReturnType<typeof createWatchController> | undefined;
+    /** Start a fresh automatic read after the baseline, deferring it during history interaction. */
+    const refreshWhenIdle = () => {
+      if (closed) return Promise.resolve(false);
+      if (!interactionActive.current) {
+        let deferred = false;
+        return controller
+          .refreshAfterMutation(
+            () => {
+              if (closed) return false;
+              if (!interactionActive.current) return true;
+              deferred = true;
+              deferredAutoRefresh.current = true;
+              controller.setNotice(
+                "History changed; refresh will run when the current interaction ends.",
+              );
+              return false;
+            },
+            [],
+            abort.signal,
+          )
+          .then((applied) =>
+            !closed && deferred
+              ? new Promise<boolean>((resolve) => deferredRefreshResolvers.current.push(resolve))
+              : applied,
+          );
+      }
+      deferredAutoRefresh.current = true;
+      controller.setNotice("History changed; refresh will run when the current interaction ends.");
+      return new Promise<boolean>((resolve) => deferredRefreshResolvers.current.push(resolve));
+    };
     const start = async () => {
       try {
+        // Cover changes after the return read pins its rows with a pre-load watch baseline.
+        let baseline: { signature: string } | { error: unknown };
+        try {
+          baseline = { signature: await runtime.historyWatchSignature!(abort.signal) };
+        } catch (error) {
+          // A failed watch probe must not skip the independent return-from-review refresh.
+          baseline = { error };
+        }
+        if (closed) return;
         // A new accepted query restarts the watch without a refresh: Apply already read it.
         const returnedFromReview = refreshOnMountGeneration > 0 && !queryRestart;
-        const refreshedOnReturn = returnedFromReview ? await controller.refresh() : true;
-        const initialSignature = refreshedOnReturn
-          ? await runtime.historyWatchSignature!(abort.signal)
-          : undefined;
+        const refreshedOnReturn = returnedFromReview ? await refreshWhenIdle() : true;
+        if ("error" in baseline) throw baseline.error;
+        const initialSignature = refreshedOnReturn ? baseline.signature : undefined;
         if (closed) return;
         watchController = createWatchController({
           initialSignature,
           getSignature: (signal) => runtime.historyWatchSignature!(signal),
           createEventSource: createWatchEventSource(runtime.historyWatchPlan!),
-          refresh: () => {
-            if (!interactionActive.current) {
-              let deferred = false;
-              return controller
-                .refresh(() => {
-                  if (!interactionActive.current) return true;
-                  deferred = true;
-                  deferredAutoRefresh.current = true;
-                  controller.setNotice(
-                    "History changed; refresh will run when the current interaction ends.",
-                  );
-                  return false;
-                })
-                .then((applied) =>
-                  deferred
-                    ? new Promise<boolean>((resolve) =>
-                        deferredRefreshResolvers.current.push(resolve),
-                      )
-                    : applied,
-                );
-            }
-            deferredAutoRefresh.current = true;
-            controller.setNotice(
-              "History changed; refresh will run when the current interaction ends.",
-            );
-            return new Promise<boolean>((resolve) =>
-              deferredRefreshResolvers.current.push(resolve),
-            );
-          },
+          refresh: refreshWhenIdle,
           reportError: (error) => {
             if (!closed) {
               controller.setNotice(
@@ -1042,6 +1054,7 @@ export function LogApp({
     return () => {
       closed = true;
       abort.abort();
+      if (historyWatchSignal.current === abort.signal) historyWatchSignal.current = undefined;
       watchController?.close();
       deferredAutoRefresh.current = false;
       for (const resolve of deferredRefreshResolvers.current.splice(0)) resolve(false);
@@ -1057,11 +1070,24 @@ export function LogApp({
 
   useEffect(() => {
     if (activeInteraction || !deferredAutoRefresh.current) return;
+    const signal = historyWatchSignal.current;
+    if (!signal || signal.aborted) return;
     deferredAutoRefresh.current = false;
     const resolvers = deferredRefreshResolvers.current.splice(0);
-    void controller.refresh().then((applied) => {
-      for (const resolve of resolvers) resolve(applied);
-    });
+    void controller
+      .refreshAfterMutation(
+        () => {
+          if (signal.aborted) return false;
+          if (!interactionActive.current) return true;
+          deferredAutoRefresh.current = true;
+          return false;
+        },
+        [],
+        signal,
+      )
+      .then((applied) => {
+        for (const resolve of resolvers) resolve(applied);
+      });
   }, [activeInteraction, controller]);
 
   useEffect(() => {
