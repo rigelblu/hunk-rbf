@@ -829,6 +829,12 @@ export function LogApp({
       });
     },
     "hunk.history.startVisualSelection": () => controller.beginVisualSelection(),
+    "hunk.history.create": () => {
+      void operations.createRevision();
+    },
+    "hunk.history.createBetween": () => {
+      void operations.beginCreation();
+    },
     "hunk.history.squash": () => {
       void operations.beginSources("squash");
     },
@@ -1009,6 +1015,8 @@ export function LogApp({
       commandItem("hunk.history.editSummary"),
       commandItem("hunk.history.squash"),
       commandItem("hunk.history.rebase"),
+      commandItem("hunk.history.create"),
+      commandItem("hunk.history.createBetween"),
       { kind: "separator" },
       commandItem("hunk.history.openSelection"),
       commandItem("hunk.history.copyRevision"),
@@ -1635,6 +1643,7 @@ export function LogApp({
             });
             const operationMark =
               (operation.operation === "abandon" && !operation.details) ||
+              (operation.operation === "create" && !operation.details) ||
               operation.phase === "destination" ||
               (operation.operation === "squash" && operation.phase === "preparing")
                 ? operation.modal?.rowMark?.(row.commit, operationFrame())

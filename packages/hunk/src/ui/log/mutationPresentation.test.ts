@@ -11,6 +11,7 @@ import {
   mutationEffectKey,
   mutationResultLines,
   mutationOutcomeLines,
+  creationOutcomeLines,
   abandonStaleRefusalText,
 } from "./mutationPresentation";
 
@@ -504,4 +505,49 @@ test("Abandon clean notice trusts owned exact completion despite unrelated opera
   expect(mutationResultLines(f.result, prepared, true).join("\n")).toContain(
     "Action cleanup failed.",
   );
+});
+
+test("creation attention removes completed narration while retaining warnings and unknown consequences", () => {
+  const result = createTestMutationResult();
+  result.verdict.headline = "Created revision actual (no description).";
+  result.verdict.selectAfter = { revisionId: "actual" };
+  result.verdict.notes = [
+    "Started editing the new revision.",
+    "Kept your current logical working copy.",
+    "2 existing revisions rewritten.",
+    "Bookmark topic changed.",
+  ];
+  result.verdict.warnings = ["JJ left conflicts in 1 revision."];
+  expect(creationOutcomeLines(result)).toEqual([
+    "JJ left conflicts in 1 revision.",
+    "Bookmark topic changed.",
+  ]);
+  expect(result.verdict.headline).toBe("Created revision actual (no description).");
+  result.process.terminalRestored = false;
+  expect(creationOutcomeLines(result, ["History couldn’t be refreshed."])).toEqual([
+    "JJ left conflicts in 1 revision.",
+    "Bookmark topic changed.",
+    "Action cleanup failed.",
+    "diagnostic text",
+    "History couldn’t be refreshed.",
+  ]);
+});
+
+test("creation failure retains native errors, interruption, unknown consequences and refresh recovery", () => {
+  const result = createTestMutationResult();
+  result.verdict.outcome = "failed";
+  result.verdict.headline = "Creation did not finish.";
+  result.verdict.selectAfter = { revisionId: "actual" };
+  result.verdict.notes = ["Bookmark topic changed."];
+  result.process.wasInterrupted = true;
+  result.process.text = "Error: native creation failed.";
+  const lines = creationOutcomeLines(result, ["History couldn’t be refreshed."]);
+  for (const text of [
+    "Creation did not finish.",
+    "Bookmark topic changed.",
+    "The action was interrupted.",
+    "Error: native creation failed.",
+    "History couldn’t be refreshed.",
+  ])
+    expect(lines).toContain(text);
 });

@@ -161,6 +161,45 @@ Extension API **36** adds the separate `describe-editor` request with `source` a
 saved verdict. Captured `describe` keeps its exact UTF-8 input contract, including an empty string
 to clear the description. The environment and terminal cleanup context remain private host data.
 
+# 🔵⋯ Create a JJ revision from history (unreleased candidate)
+
+Press **n**, **Ctrl+N**, or choose **Commit > New revision** in interactive JJ history.
+Hunk creates the revision immediately and starts editing it. Existing marked revisions
+supply its parents; otherwise the highlighted revision does. A review range is separate:
+clear it before creating without marks. JJ records pending file changes in the previous
+working-copy revision before switching. There is no secondary Create action.
+
+Press **Alt+N** or choose **Commit > New between…** to insert while keeping the
+current logical working copy. Descendant rewrites can still change that revision's files.
+Targets are marked in the graph. The bottom row shows selection, Create when ready, and Cancel.
+Routine creation returns quietly to history. Warnings and required recovery remain inline; an outside-view notice retains the actual created identity when needed.
+The captured revisions stay fixed in **After**. Browse to the other boundary and press
+**Space Select Before** or click **Select Before**. Space toggles that Before selection;
+row clicks only move the highlight. Both boundaries are required. The same revision cannot
+be both; choose another revision if prompted. There are no separate Before/After commands.
+
+Insertion prepares the exact targets automatically and shows their effects beside history.
+Read the checkout consequence, rewrites and conflicts, then press **Enter Create** or click
+**Create** once ready. Enter while checking runs nothing and is never queued. Editing targets
+discards obsolete preparation. **Esc Cancel** waits for cleanup and exits. Small terminals
+withhold hidden insertion actions; long target sets and diagnostics scroll inline with
+**PgUp/PgDn** or the mouse wheel. Ordinary creation can be cancelled while preparation is pending.
+If its final validation finds changed history, close the feedback and choose New revision
+again; the refreshed plan is never applied automatically.
+
+The history shortcut **n** now creates a revision. **Next match** remains in Navigate and
+can be remapped through `hunk.history.nextMatch`; **N** still selects the previous match.
+Search, revset and text editors keep typed **n** as input.
+
+Clean completion returns to browsing with the created identity and checkout notice.
+Errors and conflicts stay inline with **Esc Close** and necessary **r Retry refresh**.
+There is no separate creation confirmation, Details or result overlay.
+
+After refresh, the actual created revision is selected when present. An active filter
+stays in place; an excluded created revision is identified in the notice. Native
+conflicts remain visible inline. Refresh recovery never reruns creation.
+This candidate is separate from the installed release; no release is cut by this change.
+
 # 🔵⋯ Abandon one JJ revision from history
 
 In interactive JJ history, press **a** or choose **Commit > Abandon revision…** to remove one revision

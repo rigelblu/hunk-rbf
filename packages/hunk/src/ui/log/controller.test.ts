@@ -3621,3 +3621,47 @@ describe("history Graph view start", () => {
     await Promise.all([controllerA.close(), controllerB.close(), controllerC.close()]);
   });
 });
+
+for (const superseded of [false, true])
+  test(`captured pending revision target ${superseded ? "refuses later navigation" : "resolves its settled navigation"}`, async () => {
+    const { runtime } = createTestRuntime();
+    const read = runtime.source.read.bind(runtime.source);
+    let release!: () => void;
+    const page = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    runtime.source.read = async (options) => {
+      if (++reads > 1) await page;
+      return read(options);
+    };
+    const controller = new LogController(runtime);
+    try {
+      await controller.loadMore();
+      const navigation = controller.select(2, 1);
+      const resolve = controller.captureRevisionTarget();
+      if (superseded) await controller.select(0, 1);
+      release();
+      await navigation;
+      await controller.settleNavigation();
+      expect(resolve()?.revisionId ?? null).toBe(superseded ? null : "third");
+    } finally {
+      release();
+      await controller.close();
+    }
+  });
+
+test("captured loaded target refuses its disappearance instead of borrowing another row", async () => {
+  const f = createTestRuntime();
+  const controller = new LogController(f.runtime);
+  try {
+    await controller.loadMore();
+    await controller.select(1, 1);
+    const resolve = controller.captureRevisionTarget();
+    f.setHistory(["first", "third"]);
+    await controller.refresh();
+    expect(resolve()).toBeNull();
+  } finally {
+    await controller.close();
+  }
+});

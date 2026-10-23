@@ -11,8 +11,16 @@ import type {
   HistoryMutationModalFrame,
   HistoryMutationToggle,
 } from "./mutationFlow";
+import type { CreationDraft } from "./creationDraft";
 import type { RevisionSourcePanelActions, RevisionSourcePanelState } from "./RevisionSourcePanel";
-export type HistoryOperationKind = "squash" | "rebase" | "abandon" | "undo" | "redo" | "describe";
+export type HistoryOperationKind =
+  | "squash"
+  | "rebase"
+  | "abandon"
+  | "create"
+  | "undo"
+  | "redo"
+  | "describe";
 
 /** Identify repository recovery without requiring any revision selection. */
 export function isHistoryRecoveryOperation(
@@ -26,6 +34,7 @@ export interface HistoryInspectionToken {
 }
 export type HistoryOperationPhase =
   | "idle"
+  | "creation"
   | "sources"
   | "destination"
   | "preparing"
@@ -47,6 +56,9 @@ export interface HistoryOperationSnapshot {
   readonly squashCheckingVisible: boolean;
   /** Offer the existing marks recovery after ending a refused Abandon attempt. */
   readonly reviewUnresolved?: boolean;
+  readonly creation: CreationDraft | null;
+  /** Distinguish direct invocation from editable insertion without changing the provider request. */
+  readonly creationEntry: "direct" | "insert" | null;
   readonly sources: readonly ExtensionVcsHistoryCommit[];
   readonly placement: "onto" | "after" | "before";
   readonly prepared: ExtensionVcsMutationPrepared | null;

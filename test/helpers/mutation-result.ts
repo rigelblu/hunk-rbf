@@ -60,3 +60,53 @@ export function createTestCleanSquashResult(
     isWorkingCopyStale: false,
   };
 }
+
+/** Supply a provider-attested child creation for inline host outcome and recovery tests. */
+export function createTestCleanCreationResult(
+  prepared: ExtensionVcsMutationPrepared,
+): Extract<ExtensionVcsMutationResult, { kind: "ran" }> {
+  if (prepared.request.kind !== "create") throw new Error("Expected creation");
+  const created = {
+    ...prepared.facts.revisions[0]!,
+    revisionId: "created-exact",
+    logicalId: "createdlogical",
+    description: "",
+    isEmpty: true,
+    isWorkingCopy: prepared.request.mode === "on-top",
+  };
+  return {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [
+          { operationId: "create-operation", description: "new", isOwn: true, isSnapshot: false },
+        ],
+        revisions: [{ logicalId: created.logicalId, before: [], after: [created] }],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "completed",
+      headline: "Created revision createdl (no description).",
+      notes: [
+        prepared.request.mode === "on-top"
+          ? "Started editing the new revision."
+          : "Kept your current logical working copy.",
+      ],
+      warnings: [],
+      named: [{ label: "New revision", revision: created }],
+      selectAfter: created,
+    },
+    isWorkingCopyStale: false,
+  };
+}

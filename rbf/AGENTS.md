@@ -32,6 +32,8 @@ rb-drive — not in this repo. Don't start cold; resume.
 
 - **Project Workblock Plan:** `project-wb-plan.md`
 
+---
+
 # 🔵⋯ Repo-specific release ownership
 
 - Run `docs-to-changelog <scope> rbf/CHANGELOG.md` for RBF user-facing changes; never omit the changelog path
