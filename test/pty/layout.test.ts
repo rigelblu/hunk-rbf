@@ -203,7 +203,7 @@ describe("PTY layout", () => {
       });
       const snapshot = await harness.waitForSnapshot(
         session,
-        (text) => (text.match(/@@/g) ?? []).length >= 2,
+        (text) => text.split("\n").filter((line) => line.includes("@@")).length >= 2,
         8_000,
       );
       const lines = snapshot.split("\n");
@@ -418,9 +418,11 @@ describe("PTY layout", () => {
     });
 
     try {
-      const wide = await session.waitForText(/View\s+Navigate\s+Agent\s+Help/, {
-        timeout: 15_000,
-      });
+      const wide = await harness.waitForSnapshot(
+        session,
+        (text) => /View\s+Navigate\s+Agent\s+Help/.test(text) && text.includes("betaValue = 1"),
+        15_000,
+      );
 
       expect(harness.countMatches(wide, /alpha\.ts/g)).toBeGreaterThanOrEqual(2);
       expect(sidebarFrame(wide)).not.toContain("src/ui/");
@@ -511,9 +513,14 @@ describe("PTY layout", () => {
     });
 
     try {
-      const initial = await session.waitForText(/View\s+Navigate\s+Agent\s+Help/, {
-        timeout: 15_000,
-      });
+      const initial = await harness.waitForSnapshot(
+        session,
+        (text) => {
+          const divider = sidebarDividerColumn(text);
+          return divider > 0 && rightmostColumnOf(text, "alpha.ts") > divider;
+        },
+        15_000,
+      );
       const initialMainColumn = rightmostColumnOf(initial, "alpha.ts");
       const initialDividerColumn = sidebarDividerColumn(initial);
 
@@ -660,9 +667,11 @@ describe("PTY layout", () => {
     });
 
     try {
-      const wide = await session.waitForText(/View\s+Navigate\s+Agent\s+Help/, {
-        timeout: 15_000,
-      });
+      const wide = await harness.waitForSnapshot(
+        session,
+        (text) => harness.countMatches(text, /alpha\.ts/g) >= 2 && /▌.*▌/.test(text),
+        15_000,
+      );
 
       expect(harness.countMatches(wide, /alpha\.ts/g)).toBeGreaterThanOrEqual(2);
       expect(wide).toMatch(/▌.*▌/);
