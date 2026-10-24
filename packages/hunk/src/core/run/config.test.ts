@@ -6,6 +6,7 @@ import { getBundledVcsCatalog } from "../../app/vcsCatalog";
 import type { CliInput, CommonOptions } from "./commandInputs";
 import {
   diffPersistedViewPreferences,
+  persistedViewPreferencesFromOptions,
   resolveConfiguredCliInput,
   resolveExtensionBootstrapConfig,
   saveGlobalViewPreferences,
@@ -56,6 +57,99 @@ function createPatchPagerInput(overrides: Partial<CliInput["options"]> = {}): Cl
 
 afterEach(() => {
   cleanupTempDirs();
+});
+
+describe("HK-94.4 startup appearance", () => {
+  /** Resolve isolated user/repository preferences through the ordinary config boundary. */
+  function createAppearanceConfigTest() {
+    const home = createTempDir("hunk-appearance-config-home-");
+    const repo = createTempDir("hunk-appearance-config-repo-");
+    createRepo(repo);
+    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
+    mkdirSync(join(repo, ".hunk"), { recursive: true });
+    const userPath = join(home, ".config", "hunk", "config.toml");
+    const repoPath = join(repo, ".hunk", "config.toml");
+    return {
+      userPath,
+      repoPath,
+      resolve: () =>
+        resolveConfiguredCliInput(
+          { kind: "show", ref: "HEAD", options: {} },
+          { cwd: repo, env: { HOME: home } },
+        ),
+    };
+  }
+
+  test("HK-94.4 accepts all views and strict author booleans without changing defaults", () => {
+    const fixture = createAppearanceConfigTest();
+    expect(fixture.resolve().input.options.historyView).toBe("timeline");
+    expect(fixture.resolve().input.options.historyShowAuthor).toBe(true);
+    for (const view of ["timeline", "graph", "jj"] as const)
+      for (const author of [true, false]) {
+        writeFileSync(
+          fixture.userPath,
+          `history_view = "${view}"\nhistory_show_author = ${author}\n`,
+        );
+        const result = fixture.resolve();
+        expect(result.input.options.historyView).toBe(view);
+        expect(result.input.options.historyShowAuthor).toBe(author);
+        expect(result.startupNotices).toBeUndefined();
+      }
+  });
+
+  test.each([
+    ['history_view = "jj"', "history_graph = false", "timeline"],
+    ['history_view = "jj"', "history_graph = true", "graph"],
+    ["history_graph = true", 'history_view = "timeline"', "timeline"],
+    ["history_graph = false", 'history_view = "jj"', "jj"],
+    ["", 'history_view = "jj"\nhistory_graph = false', "jj"],
+    ["", 'history_view = "timeline"\nhistory_graph = true', "timeline"],
+    ['history_view = "jj"', "history_show_author = false", "jj"],
+    ["history_graph = true", "history_show_author = false", "graph"],
+    ['history_view = "jj"', 'history_view = "invalid"\nhistory_graph = false', "timeline"],
+  ] as const)("HK-94.4 layers user %s and repository %s as %s", (user, repo, expected) => {
+    const fixture = createAppearanceConfigTest();
+    writeFileSync(fixture.userPath, user);
+    writeFileSync(fixture.repoPath, repo);
+    expect(fixture.resolve().input.options.historyView).toBe(expected);
+  });
+
+  test("HK-94.4 invalid new values notice once and retain the valid lower layer", () => {
+    const fixture = createAppearanceConfigTest();
+    writeFileSync(fixture.userPath, 'history_view = "jj"\nhistory_show_author = false\n');
+    for (const invalid of ['"JJ"', '" graph "', "true", "23", '["jj"]']) {
+      writeFileSync(fixture.repoPath, `history_view = ${invalid}\nhistory_show_author = "false"\n`);
+      const result = fixture.resolve();
+      expect(result.input.options.historyView).toBe("jj");
+      expect(result.input.options.historyShowAuthor).toBe(false);
+      expect(result.startupNotices?.map((notice) => notice.message)).toEqual([
+        'Ignored history_view: use "timeline", "graph" or "jj".',
+        "Ignored history_show_author: use a boolean.",
+      ]);
+    }
+    writeFileSync(fixture.userPath, 'history_view = "bad"\nhistory_show_author = 1\n');
+    const result = fixture.resolve();
+    expect(result.input.options.historyView).toBe("timeline");
+    expect(result.input.options.historyShowAuthor).toBe(true);
+    expect(result.startupNotices).toHaveLength(2);
+  });
+
+  test("HK-94.4 command and pager tables cannot override root appearance or persist it", () => {
+    const fixture = createAppearanceConfigTest();
+    const original =
+      'history_view = "jj"\nhistory_show_author = false\n\n[show]\nhistory_view = "timeline"\nhistory_show_author = true\n\n[pager]\nhistory_view = "graph"\nhistory_show_author = true\n';
+    writeFileSync(fixture.userPath, original);
+    const result = fixture.resolve();
+    expect(result.input.options.historyView).toBe("jj");
+    expect(result.input.options.historyShowAuthor).toBe(false);
+    expect(
+      diffPersistedViewPreferences(
+        persistedViewPreferencesFromOptions({}),
+        persistedViewPreferencesFromOptions({ historyView: "jj", historyShowAuthor: false }),
+      ),
+    ).toEqual([]);
+    expect(readFileSync(fixture.userPath, "utf8")).toBe(original);
+  });
 });
 
 describe("configured startup revsets", () => {

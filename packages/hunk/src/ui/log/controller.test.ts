@@ -104,6 +104,28 @@ function createTestRuntime(
 }
 
 describe("LogController", () => {
+  test.each([true, false])(
+    "HK-94.4 initializes author %s and keeps session changes through refresh",
+    async (author) => {
+      const { runtime } = createTestRuntime();
+      runtime.initialShowAuthor = author;
+      const c = new LogController(runtime);
+      try {
+        await c.loadMore();
+        const ids = c.getSnapshot().rows.map((row) => row.commit.revisionId);
+        expect(c.getSnapshot().presentation.author).toBe(author);
+        c.togglePresentation("author");
+        expect(c.getSnapshot().presentation.author).toBe(!author);
+        await c.refresh();
+        expect(c.getSnapshot().presentation.author).toBe(!author);
+        expect(c.getSnapshot().rows.map((row) => row.commit.revisionId)).toEqual(ids);
+        expect(c.getSnapshot().presentation).toMatchObject({ date: true, decorations: true });
+      } finally {
+        await c.close();
+      }
+    },
+  );
+
   test("preserves bootstrap notices when keymap diagnostics arrive after mount", async () => {
     const { runtime } = createTestRuntime(undefined, [
       "Configured VCS is unavailable.",

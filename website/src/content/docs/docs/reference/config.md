@@ -103,6 +103,28 @@ Start interactive `hunk log` in Graph view instead of the default day-grouped ti
 
 ---
 
+**`history_view`**
+
+Choose the initial interactive history view. "graph" uses Hunk lanes; "jj" uses the provider's native JJ-style graph. An unavailable style falls back to the supplied graph with a notice. A valid value wins over history_graph in the same file; repository settings still override user settings. View changes stay session-only. Static and piped history ignore it.
+
+- **Type:** string
+- **Accepted:** `"timeline"`, `"graph"`, or `"jj"`
+- **Built-in default:** `"timeline"` (or the legacy `history_graph` preference)
+- **Scope:** top-level user or repository config only
+
+---
+
+**`history_show_author`**
+
+Show author metadata when interactive history opens. The View menu overrides it for this session without saving config. This does not filter revisions or change static and piped output.
+
+- **Type:** boolean
+- **Accepted:** `true` or `false`
+- **Built-in default:** `true`
+- **Scope:** top-level user or repository config only
+
+---
+
 **`history_revset`**
 
 Open interactive history with these exact results when the provider supports expressions. Explicit CLI query selectors override it; -n remains a separate limit. Static and piped history ignore it. Reset restores this launch query. No expression is supplied by default.

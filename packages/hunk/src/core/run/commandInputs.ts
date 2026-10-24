@@ -33,6 +33,7 @@ export function normalizeLayoutModeInput(value: LayoutModeInput): LayoutMode {
 export type CursorLine = "row" | "number" | "off";
 export type SidebarVisibility = boolean | "auto";
 export type VcsMode = string;
+export type HistoryView = "timeline" | "graph" | "jj";
 
 export interface CommonOptions {
   mode?: LayoutMode;
@@ -48,6 +49,10 @@ export interface CommonOptions {
   historyWorkspaceNames?: boolean;
   /** Initial Graph view state for interactive history sessions. */
   historyGraph?: boolean;
+  /** Initial interactive history layout; supersedes the legacy graph flag within one config layer. */
+  historyView?: HistoryView;
+  /** Initial author metadata visibility, independent of the CLI author filter. */
+  historyShowAuthor?: boolean;
   /** Exact initial query for an interactive history provider that accepts expressions. */
   historyRevset?: string;
   /** Enable launch-scoped experimental review features. */
