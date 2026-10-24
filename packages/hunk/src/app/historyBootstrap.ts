@@ -1,4 +1,8 @@
-import type { HistoryCommandInput, HistoryExpressionInput } from "../core/run/commandInputs";
+import type {
+  HistoryCommandInput,
+  HistoryExpressionInput,
+  HistoryView,
+} from "../core/run/commandInputs";
 import { HunkUserError } from "../core/run/errors";
 import {
   persistedViewPreferencesFromOptions,
@@ -66,6 +70,10 @@ export interface HistoryBootstrap {
   promptSaveViewPreferences: boolean;
   /** Graph view state the history controller starts in; the controller owns later View-menu toggles. */
   initialGraphView?: boolean;
+  /** Effective configured view, after any unavailable-native fallback; history owns this startup state. */
+  initialHistoryView?: HistoryView;
+  /** Initial author metadata visibility; later session toggles stay with the controller. */
+  initialShowAuthor?: boolean;
   /** Effective configured launch expression, also used by Reset and traversal guards. */
   initialHistoryInput?: HistoryExpressionInput;
   planReview(
@@ -156,6 +164,8 @@ export async function loadHistoryBootstrap({
   const repoRoot = selectedDetection?.repoRoot ?? cwd;
 
   const configuredOptions = resolved.configured.input.options;
+  let initialHistoryView = interactive ? configuredOptions.historyView : undefined;
+  let configuredViewNotice: string | undefined;
   const hasCliQuery =
     input.revision !== undefined ||
     input.all ||
@@ -213,11 +223,44 @@ export async function loadHistoryBootstrap({
     }
   }
   let source: VcsHistorySource;
+  let openedSource: VcsHistorySource | undefined;
+  let openingConfiguredGraph = false;
   try {
     source = await openSource();
+    openedSource = source;
+    if (initialHistoryView === "jj" || initialHistoryView === "graph") {
+      const previous = source;
+      const targetStyle = initialHistoryView === "jj" ? "native" : "default";
+      if ((previous.graphStyle ?? "default") !== targetStyle && previous.openGraph) {
+        openingConfiguredGraph = true;
+        source = await previous.openGraph(targetStyle);
+        openedSource = source;
+        await previous.close();
+        openingConfiguredGraph = false;
+      } else if ((previous.graphStyle ?? "default") !== targetStyle) {
+        const requested = initialHistoryView;
+        initialHistoryView = targetStyle === "native" ? "graph" : "jj";
+        const fallback = initialHistoryView === "jj" ? "Graph view (jj style)" : "Graph view";
+        configuredViewNotice = `Configured history_view "${requested}" is unavailable for ${sanitizeTerminalLine(adapter.name)}; using ${fallback}.`;
+      }
+    }
     extensionSession.startCurrent(cwd);
   } catch (error) {
-    await extensionSession.shutdown();
+    try {
+      try {
+        await openedSource?.close();
+      } finally {
+        await extensionSession.shutdown();
+      }
+    } catch {
+      // Both owners must retire; cleanup errors cannot replace the acquisition failure.
+    }
+    if (openingConfiguredGraph) {
+      throw new HunkUserError(
+        `Configured history_view could not load: ${sanitizeTerminalLine(error instanceof Error ? error.message : String(error))}`,
+        ["Correct history_view in your Hunk config, or remove it to use the default view."],
+      );
+    }
     if (initialHistoryInput) {
       throw new HunkUserError(
         `Configured history_revset could not load: ${error instanceof Error ? error.message : String(error)}`,
@@ -260,7 +303,12 @@ export async function loadHistoryBootstrap({
     viewPreferencesConfigPath: resolved.configured.viewPreferencesConfigPath,
     promptSaveViewPreferences:
       resolved.configured.input.options.promptSaveViewPreferences !== false,
-    initialGraphView: resolved.configured.input.options.historyGraph === true,
+    initialGraphView: initialHistoryView
+      ? initialHistoryView !== "timeline"
+      : configuredOptions.historyGraph === true,
+    ...(interactive
+      ? { initialHistoryView, initialShowAuthor: configuredOptions.historyShowAuthor }
+      : {}),
     ...(initialHistoryInput ? { initialHistoryInput } : {}),
     notices: [
       ...(mergeStartupNotices(resolved.configured.startupNotices, resolved.extensions) ?? []).map(
@@ -268,6 +316,7 @@ export async function loadHistoryBootstrap({
       ),
       ...(historyWatchPlanNotice ? [historyWatchPlanNotice] : []),
       ...(configuredRevsetNotice ? [configuredRevsetNotice] : []),
+      ...(configuredViewNotice ? [configuredViewNotice] : []),
       ...sessionThemes.notices.map((notice) => sanitizeTerminalLine(notice.message)),
       ...extensionAdapters.issues.map((issue) => sanitizeTerminalLine(issue.message)),
       ...(settledVcs.unknownVcsId

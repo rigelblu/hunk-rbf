@@ -434,6 +434,26 @@ export const CONFIG_REFERENCE_OPTIONS: readonly ConfigReferenceOption[] = [
     topLevelOnly: true,
   },
   {
+    key: "history_view",
+    property: "historyView",
+    type: "string",
+    accepted: '`"timeline"`, `"graph"`, or `"jj"`',
+    defaultValue: '`"timeline"` (or the legacy `history_graph` preference)',
+    description:
+      'Choose the initial interactive history view. "graph" uses Hunk lanes; "jj" uses the provider\'s native JJ-style graph. An unavailable style falls back to the supplied graph with a notice. A valid value wins over history_graph in the same file; repository settings still override user settings. View changes stay session-only. Static and piped history ignore it.',
+    topLevelOnly: true,
+  },
+  {
+    key: "history_show_author",
+    property: "historyShowAuthor",
+    type: "boolean",
+    accepted: "`true` or `false`",
+    runtimeDefault: true,
+    description:
+      "Show author metadata when interactive history opens. The View menu overrides it for this session without saving config. This does not filter revisions or change static and piped output.",
+    topLevelOnly: true,
+  },
+  {
     key: "history_revset",
     property: "historyRevset",
     type: "string",
@@ -1106,6 +1126,8 @@ function normalizeConfigReferenceValue(property: keyof CommonOptions, value: unk
       return normalizeSidebarVisibility(value);
     case "historyRevset":
       return typeof value === "string" ? normalizeString(value.trim()) : undefined;
+    case "historyView":
+      return value === "timeline" || value === "graph" || value === "jj" ? value : undefined;
     default:
       return normalizeBoolean(value);
   }
@@ -1141,6 +1163,10 @@ function readConfigPreferences(
     mutable[option.property] = normalized;
   }
 
+  // Resolve the legacy/new choice before merging files; absence must not erase a lower layer.
+  if (preferences.historyView === undefined && preferences.historyGraph !== undefined) {
+    preferences.historyView = preferences.historyGraph ? "graph" : "timeline";
+  }
   return preferences;
 }
 
@@ -1176,6 +1202,8 @@ function mergeOptions(
     historyAutoRefresh: overrides.historyAutoRefresh ?? base.historyAutoRefresh,
     historyWorkspaceNames: overrides.historyWorkspaceNames ?? base.historyWorkspaceNames,
     historyGraph: overrides.historyGraph ?? base.historyGraph,
+    historyView: overrides.historyView ?? base.historyView,
+    historyShowAuthor: overrides.historyShowAuthor ?? base.historyShowAuthor,
     historyRevset: overrides.historyRevset ?? base.historyRevset,
     experimental: overrides.experimental ?? base.experimental,
     fast: overrides.fast ?? base.fast,
@@ -1475,6 +1503,14 @@ export function resolveConfiguredCliInput(
     historyAutoRefresh:
       input.options.historyAutoRefresh ?? resolvedOptions.historyAutoRefresh ?? false,
     historyGraph: input.options.historyGraph ?? resolvedOptions.historyGraph ?? false,
+    historyView:
+      input.options.historyView ??
+      (input.options.historyGraph !== undefined
+        ? input.options.historyGraph
+          ? "graph"
+          : "timeline"
+        : resolvedOptions.historyView) ??
+      (resolvedOptions.historyGraph ? "graph" : "timeline"),
     experimental: input.options.experimental ?? false,
     fast: input.options.fast ?? false,
     excludeUntracked: resolvedOptions.excludeUntracked ?? false,
@@ -1529,6 +1565,18 @@ export function resolveConfiguredCliInput(
       Object.hasOwn(config, "history_revset") &&
       normalizeConfigReferenceValue("historyRevset", config.history_revset) === undefined,
   );
+  const invalidHistoryView = [sources.userConfig, sources.repoConfig].some(
+    (config) =>
+      config &&
+      Object.hasOwn(config, "history_view") &&
+      normalizeConfigReferenceValue("historyView", config.history_view) === undefined,
+  );
+  const invalidHistoryShowAuthor = [sources.userConfig, sources.repoConfig].some(
+    (config) =>
+      config &&
+      Object.hasOwn(config, "history_show_author") &&
+      normalizeConfigReferenceValue("historyShowAuthor", config.history_show_author) === undefined,
+  );
 
   return {
     input: {
@@ -1543,6 +1591,22 @@ export function resolveConfiguredCliInput(
       ...themeNotices.values(),
       ...repoExtensionConfigNotices,
       ...keybindingNotices,
+      ...(invalidHistoryView
+        ? [
+            {
+              key: "invalid:history-view",
+              message: 'Ignored history_view: use "timeline", "graph" or "jj".',
+            },
+          ]
+        : []),
+      ...(invalidHistoryShowAuthor
+        ? [
+            {
+              key: "invalid:history-show-author",
+              message: "Ignored history_show_author: use a boolean.",
+            },
+          ]
+        : []),
       ...(invalidHistoryRevset
         ? [
             {
