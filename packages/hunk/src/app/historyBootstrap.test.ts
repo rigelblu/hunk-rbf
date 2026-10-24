@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,8 @@ import type { HistoryCommandInput } from "../core/run/commandInputs";
 import type { VcsAdapter, VcsCatalog, VcsHistorySource } from "../core/vcs/types";
 import { loadHistoryBootstrap } from "./historyBootstrap";
 import { getBundledVcsCatalog } from "./vcsCatalog";
+import * as extensionSessions from "../extensions/session";
+import { LogController } from "../ui/log/controller";
 
 const input: HistoryCommandInput = {
   kind: "history",
@@ -17,6 +19,258 @@ const input: HistoryCommandInput = {
   extensionsEnabled: false,
   extensionPaths: [],
 };
+
+describe("HK-94.4 initial graph ownership", () => {
+  /** Observe actual bootstrap adoption and cursor retirement through a controlled provider. */
+  function createAppearanceBootstrapTest({
+    config = 'history_view = "jj"\nhistory_show_author = false\n',
+    native = true,
+    rejectNative = false,
+    rejectDefaultClose = false,
+    initialStyle = "default" as "default" | "native",
+  } = {}) {
+    const cwd = mkdtempSync(join(tmpdir(), "hunk-appearance-bootstrap-"));
+    const configHome = mkdtempSync(join(tmpdir(), "hunk-appearance-config-"));
+    mkdirSync(join(configHome, "hunk"), { recursive: true });
+    writeFileSync(join(configHome, "hunk", "config.toml"), config);
+    const events: string[] = [];
+    const openedInputs: unknown[] = [];
+    const createSession = extensionSessions.createExtensionSession;
+    const factory = spyOn(extensionSessions, "createExtensionSession").mockImplementation(
+      (...args) => {
+        const session = createSession(...args);
+        const shutdown = session.shutdown.bind(session);
+        session.shutdown = async () => {
+          events.push("extensions:close");
+          await shutdown();
+        };
+        return session;
+      },
+    );
+    /** Preserve the captured query and snapshot when the provider opens another graph cursor. */
+    function source(style: "default" | "native", expression?: string): VcsHistorySource {
+      events.push(`open:${style}`);
+      return {
+        graphStyle: style,
+        graphSnapshotId: "appearance-snapshot",
+        ...(expression ? { expression } : {}),
+        ...(native
+          ? {
+              async openGraph(next: "default" | "native") {
+                if (rejectNative) throw new Error("Controlled native open failure.");
+                return source(next, expression);
+              },
+            }
+          : {}),
+        async read() {
+          events.push(`read:${style}`);
+          return { commits: [], done: true };
+        },
+        async close() {
+          events.push(`close:${style}`);
+          if (style === "default" && rejectDefaultClose)
+            throw new Error("Controlled cleanup failure.");
+        },
+      };
+    }
+    const adapter: VcsAdapter = {
+      id: "test",
+      name: "Test provider",
+      detect: () => ({ id: "test", repoRoot: cwd }),
+      operations: {},
+      history: {
+        acceptsExpression: true,
+        async open(query) {
+          openedInputs.push(query);
+          return source(initialStyle, query.kind === "expression" ? query.expression : undefined);
+        },
+        async planReview(commit) {
+          return { kind: "revision-show", revisionId: commit.revisionId };
+        },
+      },
+    };
+    const catalog: VcsCatalog = {
+      adapters: [adapter],
+      defaultAdapterId: "test",
+      reservedIds: new Set(["test"]),
+    };
+    return {
+      events,
+      openedInputs,
+      load: (interactive = true) =>
+        loadHistoryBootstrap({
+          input,
+          interactive,
+          cwd,
+          env: { ...process.env, XDG_CONFIG_HOME: configHome },
+          baseVcsCatalog: catalog,
+        }),
+      dispose() {
+        factory.mockRestore();
+        rmSync(cwd, { recursive: true, force: true });
+        rmSync(configHome, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("HK-94.4 opens capability-based native cursor before the first read and closes each owner once", async () => {
+    const f = createAppearanceBootstrapTest({
+      config: 'history_view = "jj"\nhistory_show_author = false\nhistory_revset = "all()"\n',
+    });
+    try {
+      const bootstrap = await f.load();
+      expect(f.events).toEqual(["open:default", "open:native", "close:default"]);
+      expect(bootstrap).toMatchObject({
+        initialHistoryView: "jj",
+        initialGraphView: true,
+        initialShowAuthor: false,
+        source: { graphStyle: "native", expression: "all()" },
+      });
+      expect(f.openedInputs).toEqual([{ kind: "expression", expression: "all()" }]);
+      expect(bootstrap.initialization).not.toHaveProperty("initialShowAuthor");
+      expect(bootstrap.initialViewPreferences).not.toHaveProperty("historyShowAuthor");
+      await bootstrap.source.read({ limit: 1 });
+      await bootstrap.close();
+      await bootstrap.close();
+      await bootstrap.extensionSession.shutdown();
+      expect(f.events).toEqual([
+        "open:default",
+        "open:native",
+        "close:default",
+        "read:native",
+        "close:native",
+        "extensions:close",
+      ]);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test("HK-94.4 missing native capability opens noticed Hunk Graph and retains author visibility", async () => {
+    const f = createAppearanceBootstrapTest({ native: false });
+    try {
+      const bootstrap = await f.load();
+      expect(bootstrap).toMatchObject({
+        initialHistoryView: "graph",
+        initialGraphView: true,
+        initialShowAuthor: false,
+      });
+      expect(bootstrap.notices).toContain(
+        'Configured history_view "jj" is unavailable for Test provider; using Graph view.',
+      );
+      await bootstrap.close();
+      await bootstrap.extensionSession.shutdown();
+      expect(f.events).toEqual(["open:default", "close:default", "extensions:close"]);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test.each([false, true])(
+    "HK-94.4 accepts an already-native cursor with reopening capability %s",
+    async (native) => {
+      const f = createAppearanceBootstrapTest({ initialStyle: "native", native });
+      const bootstrap = await f.load();
+      const controller = new LogController(bootstrap);
+      try {
+        expect(f.events).toEqual(["open:native"]);
+        expect(bootstrap.initialHistoryView).toBe("jj");
+        expect(bootstrap.notices).toEqual([]);
+        await controller.loadMore();
+        expect(controller.getSnapshot()).toMatchObject({
+          graphStyle: "native",
+          presentation: { graph: true, author: false },
+        });
+      } finally {
+        await controller.close();
+        await bootstrap.extensionSession.shutdown();
+        f.dispose();
+      }
+    },
+  );
+
+  test.each([
+    { native: false, legacy: false },
+    { native: true, legacy: false },
+    { native: false, legacy: true },
+  ])(
+    "HK-94.4 keeps Hunk Graph honest on a default-native provider %j",
+    async ({ native, legacy }) => {
+      const f = createAppearanceBootstrapTest({
+        initialStyle: "native",
+        native,
+        config: `${legacy ? "history_graph = true" : 'history_view = "graph"'}\nhistory_show_author = false\n`,
+      });
+      const bootstrap = await f.load();
+      const controller = new LogController(bootstrap);
+      try {
+        const style = native ? "default" : "native";
+        expect(bootstrap.initialHistoryView).toBe(native ? "graph" : "jj");
+        expect(f.events).toEqual(
+          native ? ["open:native", "open:default", "close:native"] : ["open:native"],
+        );
+        expect(bootstrap.notices).toEqual(
+          native
+            ? []
+            : [
+                'Configured history_view "graph" is unavailable for Test provider; using Graph view (jj style).',
+              ],
+        );
+        await controller.loadMore();
+        expect(controller.getSnapshot().graphStyle).toBe(style);
+        expect(await controller.refresh()).toBe(true);
+        expect(controller.getSnapshot().graphStyle).toBe(style);
+        expect((await controller.replaceQuery({ kind: "apply", expression: "all()" })).status).toBe(
+          "applied",
+        );
+        expect(controller.getSnapshot().graphStyle).toBe(style);
+        expect(controller.getSnapshot().presentation).toMatchObject({ graph: true, author: false });
+      } finally {
+        await controller.close();
+        await bootstrap.extensionSession.shutdown();
+        f.dispose();
+      }
+    },
+  );
+
+  test.each([false, true])(
+    "HK-94.4 native-open failure preserves its reason despite cleanup rejection %s",
+    async (rejectDefaultClose) => {
+      const f = createAppearanceBootstrapTest({
+        rejectNative: true,
+        rejectDefaultClose,
+        config: 'history_view = "jj"\nhistory_revset = "all()"\n',
+      });
+      try {
+        const failure = await f.load().catch((error: unknown) => error);
+        expect(failure).toMatchObject({
+          message: "Configured history_view could not load: Controlled native open failure.",
+          suggestions: [
+            "Correct history_view in your Hunk config, or remove it to use the default view.",
+          ],
+        });
+        expect(f.events).toEqual(["open:default", "close:default", "extensions:close"]);
+      } finally {
+        f.dispose();
+      }
+    },
+  );
+
+  test("HK-94.4 static startup never opens native graph or applies the new author preference", async () => {
+    const f = createAppearanceBootstrapTest();
+    try {
+      const bootstrap = await f.load(false);
+      expect(f.events).toEqual(["open:default"]);
+      expect(bootstrap.initialHistoryView).toBeUndefined();
+      expect(bootstrap.initialShowAuthor).toBeUndefined();
+      expect(bootstrap.notices).toEqual([]);
+      await bootstrap.close();
+      await bootstrap.extensionSession.shutdown();
+    } finally {
+      f.dispose();
+    }
+  });
+});
 
 describe("history bootstrap cursor ownership", () => {
   test("cancels refresh before opening and closes each active provider cursor once", async () => {
