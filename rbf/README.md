@@ -10,7 +10,7 @@ Fork-specific product guidance for Hunk. The upstream project README remains at 
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.16.0)
+hunk 0.23.0 (Hunk RBF 0.16.1)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
@@ -19,12 +19,13 @@ If one source is malformed, only that value reads `0.0.0-unknown`. The other sti
 
 ## 🟠⋯ HK-94 local release
 
-Hunk RBF `0.16.0` includes configured Graph startup, history root-theme correctness and exact interactive startup revsets. The release also repairs history refresh during return from review and live appearance refresh. Remote integration and publication remain pending.
+Hunk RBF `0.16.1` adds startup selection of timeline, Hunk Graph or JJ-style Graph, plus initial author visibility. It retains the configured root theme, exact interactive startup revset and refresh repairs from `0.16.0`. Remote integration and publication remain pending.
 
 Put root keys above the first TOML table in user or repository config:
 
 ```toml
-history_graph = true
+history_view = "jj"
+history_show_author = false
 history_revset = "@"
 theme = "nord"
 ```
@@ -97,7 +98,7 @@ The View menu's **Graph view** item still switches the layout for the current se
 
 # 🔵⋯ Choose the startup view and author visibility
 
-In the Unreleased HK-94.4 candidate, choose the history layout and hide authors without opening the View menu on every launch. Add these root keys above the first `[table]` header in `~/.config/hunk/config.toml` or your repository's `.hunk/config.toml`:
+Since Hunk RBF `0.16.1`, choose the history layout and hide authors without opening the View menu on every launch. Add these root keys above the first `[table]` header in `~/.config/hunk/config.toml` or your repository's `.hunk/config.toml`:
 
 ```toml
 history_view = "jj"

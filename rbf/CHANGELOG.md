@@ -8,8 +8,6 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
-- 2026-10-23 - feat (ux) | open history in my configured timeline, Hunk Graph or JJ Graph, with authors shown or hidden (#hk-94)
-
 - 2026-10-20 - feat (ux) | select separate history revisions with keyboard or mouse, clear them independently of a review range, and capture them directly for Squash (#hk-27)
 
 - 2026-10-15 - feat (ux) | see Squash From and Into beside the graph, write the combined description in my configured JJ editor, and return to the actual result (#hk-27)
@@ -53,6 +51,16 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+# 🔵⋯ v0.16.1 (2026-10-23)
+
+## 🟠⋯ Added for End Users
+
+- 2026-10-23 - feat (ux) | open history in my configured timeline, Hunk Graph or JJ Graph, with authors shown or hidden (#hk-94)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-10-23 - fix (ux) | report the original graph startup failure when closing a rejected source also fails (#hk-94)
 
 # 🔵⋯ v0.16.0 (2026-10-23)
 
