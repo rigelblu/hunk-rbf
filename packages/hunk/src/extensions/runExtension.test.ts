@@ -2609,6 +2609,64 @@ describe("native graph boundary regressions", () => {
       await source.close();
     }
   });
+  test.each([
+    { label: "style", mismatch: { graphStyle: "default" }, expected: "graphStyle did not match" },
+    {
+      label: "snapshot",
+      mismatch: { graphSnapshotId: "wrong" },
+      expected: "graphSnapshotId did not match",
+    },
+    {
+      label: "expression",
+      mismatch: { expression: "wrong" },
+      expected: "expression did not match",
+    },
+    {
+      label: "scope",
+      mismatch: { scope: { kind: "bounded", boundaryRevisionId: "other" } },
+      expected: "scope did not match",
+    },
+    { label: "inactive", mismatch: {}, expected: "History graph request is no longer active" },
+  ])(
+    "HK-94.4 preserves graph $label rejection when candidate cleanup rejects",
+    async ({ label, mismatch, expected }) => {
+      let candidateCloses = 0;
+      const abort = new AbortController();
+      const candidate = {
+        graphStyle: "native",
+        graphSnapshotId: "snapshot",
+        expression: "@",
+        scope: { kind: "bounded", boundaryRevisionId: "base" },
+        ...mismatch,
+        read: async () => ({ commits: [], done: true }),
+        close() {
+          candidateCloses++;
+          throw new Error("Secondary candidate cleanup failure.");
+        },
+      };
+      const source = await createTestGraphAdapter({
+        graphStyle: "default",
+        graphSnapshotId: "snapshot",
+        expression: "@",
+        scope: { kind: "bounded", boundaryRevisionId: "base" },
+        read: async () => ({ commits: [], done: true }),
+        close() {},
+        openGraph: async () => {
+          if (label === "inactive") abort.abort();
+          return candidate;
+        },
+      }).open({}, hk191Context);
+      try {
+        await expect(source.openGraph!("native", { signal: abort.signal })).rejects.toThrow(
+          expected,
+        );
+        expect(candidateCloses).toBe(1);
+      } finally {
+        await source.close();
+      }
+    },
+  );
+
   test("rejects physical line breaks/tabs/C1/Unicode separators in every graph position", async () => {
     for (const control of ["\n", "\r", "\t", "\u0085", "\u2028", "\u2029", "\x1b"])
       for (const position of ["body", "after"]) {

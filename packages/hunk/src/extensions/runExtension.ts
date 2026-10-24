@@ -787,7 +787,11 @@ async function toInternalHistorySource(
                 throw new Error("VCS history replacement source scope did not match.");
               }
             } catch (err) {
-              await candidateInternal.close();
+              try {
+                await candidateInternal.close();
+              } catch {
+                // Retire the rejected cursor without replacing the attestation failure.
+              }
               throw err;
             }
             return candidateInternal;
