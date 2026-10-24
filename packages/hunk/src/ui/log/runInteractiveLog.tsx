@@ -1,4 +1,5 @@
 import { HunkUserError } from "../../core/run/errors";
+import { sanitizeTerminalLine } from "../../lib/terminalText";
 import {
   resolveSystemAppearanceMode,
   subscribeToSystemAppearanceMode,
@@ -42,11 +43,23 @@ export async function runInteractiveLog(
 
   let runnerOwnsCleanup = false;
   try {
-    const loaded = await controller.loadMore();
-    if (!loaded && runtime.initialHistoryInput) {
+    const startupSetting = runtime.initialHistoryInput
+      ? "history_revset"
+      : runtime.initialHistoryView === "jj"
+        ? "history_view"
+        : undefined;
+    try {
+      const loaded = await controller.loadMore({ throwOnError: startupSetting !== undefined });
+      if (!loaded && startupSetting) throw new Error(controller.getSnapshot().notice);
+    } catch (error) {
+      if (!startupSetting) throw error;
       throw new HunkUserError(
-        `Configured history_revset could not load: ${controller.getSnapshot().notice}`,
-        ["Correct history_revset in your Hunk config, or remove it to use the default history."],
+        `Configured ${startupSetting} could not load: ${sanitizeTerminalLine(error instanceof Error ? error.message : String(error))}`,
+        [
+          startupSetting === "history_revset"
+            ? "Correct history_revset in your Hunk config, or remove it to use the default history."
+            : "Correct history_view in your Hunk config, or remove it to use the default view.",
+        ],
       );
     }
     runnerOwnsCleanup = true;
@@ -77,13 +90,18 @@ export async function runInteractiveLog(
       ),
     });
     if (exitCode !== undefined) process.exitCode = exitCode;
-  } finally {
+  } catch (error) {
     if (!runnerOwnsCleanup) {
       try {
-        await controller.close();
-      } finally {
-        await runtime.extensionSession.shutdown();
+        try {
+          await controller.close();
+        } finally {
+          await runtime.extensionSession.shutdown();
+        }
+      } catch {
+        // Both owners must retire; cleanup errors cannot replace the startup failure.
       }
     }
+    throw error;
   }
 }
