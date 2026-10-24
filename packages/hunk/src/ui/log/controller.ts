@@ -219,7 +219,7 @@ export class LogController {
       presentation: {
         graph: runtime.initialGraphView ?? false,
         unicode: !runtime.input.ascii && process.env.TERM !== "dumb",
-        author: true,
+        author: runtime.initialShowAuthor ?? true,
         date: true,
         decorations: true,
         workspaceNames: runtime.initialViewPreferences.historyWorkspaceNames ?? true,
@@ -262,8 +262,8 @@ export class LogController {
     }
   }
 
-  /** Load one bounded page, preserving symbolic graph state across page boundaries. */
-  async loadMore() {
+  /** Load a bounded page; startup can reject the raw error, while later pages retain their notice. */
+  async loadMore({ throwOnError = false }: { throwOnError?: boolean } = {}) {
     if (this.loadingPromise) return this.loadingPromise;
     if (this.closed) return false;
     if (this.snapshot.historyDone) return true;
@@ -301,6 +301,7 @@ export class LogController {
             historyDone: true,
             notice: sanitizeTerminalLine(notice),
           });
+          if (throwOnError) throw error;
           return false;
         }
         return false;
@@ -1194,15 +1195,17 @@ export class LogController {
       let replacement = await this.runtime.reopenSource(candidate.abort.signal);
       candidate.source = replacement;
       if (
-        this.snapshot.graphStyle === "native" &&
         replacement.openGraph &&
-        replacement.graphStyle !== "native"
+        (replacement.graphStyle ?? "default") !== this.snapshot.graphStyle
       ) {
-        const nativeReplacement = await replacement.openGraph("native", {
-          signal: candidate.abort.signal,
-        });
+        const graphReplacement = await replacement.openGraph(
+          this.snapshot.graphStyle ?? "default",
+          {
+            signal: candidate.abort.signal,
+          },
+        );
         const intermediate = replacement;
-        replacement = nativeReplacement;
+        replacement = graphReplacement;
         candidate.source = replacement;
         await intermediate.close().catch(() => {});
       }
@@ -1464,14 +1467,12 @@ export class LogController {
       if (!current()) return unfinished();
       let opened = await replacement.open(target, candidate.abort.signal);
       candidate.source = opened;
-      if (
-        this.snapshot.graphStyle === "native" &&
-        opened.openGraph &&
-        opened.graphStyle !== "native"
-      ) {
-        const nativeOpened = await opened.openGraph("native", { signal: candidate.abort.signal });
+      if (opened.openGraph && (opened.graphStyle ?? "default") !== this.snapshot.graphStyle) {
+        const graphOpened = await opened.openGraph(this.snapshot.graphStyle ?? "default", {
+          signal: candidate.abort.signal,
+        });
         const intermediate = opened;
-        opened = nativeOpened;
+        opened = graphOpened;
         candidate.source = opened;
         await intermediate.close().catch(() => {});
       }

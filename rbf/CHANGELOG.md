@@ -8,6 +8,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-10-23 - feat (ux) | open history in my configured timeline, Hunk Graph or JJ Graph, with authors shown or hidden (#hk-94)
+
 - 2026-10-20 - feat (ux) | select separate history revisions with keyboard or mouse, clear them independently of a review range, and capture them directly for Squash (#hk-27)
 
 - 2026-10-15 - feat (ux) | see Squash From and Into beside the graph, write the combined description in my configured JJ editor, and return to the actual result (#hk-27)

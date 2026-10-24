@@ -1976,6 +1976,309 @@ function createHk19PtyTestRepo() {
 const HK19_LAUNCH_REVSET = "(((trunk()..visible_heads()) | trunk()) ~ root())";
 const HK19_ARGS = ["log", "--vcs", "jj", "--color", "never", "--no-extensions", "-n", "100"];
 
+/** Build a branch/merge fixture with a distinctive displayed author and exact startup alias. */
+function createHk944PtyTestRepo() {
+  const cwd = mkdtempSync(join(tmpdir(), "hunk-hk944-pty-"));
+  const configHome = mkdtempSync(join(tmpdir(), "hunk-hk944-config-"));
+  tempDirs.push(cwd, configHome);
+  const env = {
+    ...process.env,
+    XDG_CONFIG_HOME: configHome,
+    XDG_CACHE_HOME: join(configHome, "cache"),
+  };
+  /** Keep fixture identity/configuration independent of the host's JJ settings. */
+  const runJj = (...args: string[]) => {
+    const result = Bun.spawnSync(
+      [
+        "jj",
+        "--config",
+        'user.name="Author Fixture"',
+        "--config",
+        'user.email="author-fixture@example.com"',
+        ...args,
+      ],
+      { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+    );
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  };
+  runJj("git", "init", "--no-colocate", ".");
+  runJj("config", "set", "--repo", 'revset-aliases."trunk()"', "none()");
+  writeFileSync(join(cwd, "base.ts"), "export const base = true;\n");
+  runJj("describe", "-m", "Mainline base");
+  runJj("bookmark", "create", "main");
+  runJj("new", "main");
+  writeFileSync(join(cwd, "left.ts"), "export const left = true;\n");
+  runJj("describe", "-m", "Left branch");
+  runJj("bookmark", "create", "left");
+  runJj("new", "main");
+  writeFileSync(join(cwd, "right.ts"), "export const right = true;\n");
+  runJj("describe", "-m", "Right branch");
+  runJj("bookmark", "create", "right");
+  runJj("new", "left", "right");
+  writeFileSync(join(cwd, "current.ts"), "export const current = true;\n");
+  runJj("describe", "-m", "Current merge");
+  runJj("config", "set", "--repo", 'revset-aliases."trunk()"', "main");
+  runJj("config", "set", "--repo", 'revset-aliases."log_ours()"', "all()");
+  mkdirSync(join(configHome, "hunk"), { recursive: true });
+  return { cwd, env, configPath: join(configHome, "hunk", "config.toml") };
+}
+
+describe("HK-94.4 configured startup appearance", () => {
+  for (const view of ["timeline", "graph", "jj"])
+    for (const author of [true, false]) {
+      (Bun.which("jj") ? test : test.skip)(
+        `HK-94.4 starts ${view} with authors ${author ? "shown" : "hidden"}`,
+        async () => {
+          const { cwd, env, configPath } = createHk944PtyTestRepo();
+          const config = `history_view = "${view}"\nhistory_show_author = ${author}\nhistory_revset = "log_ours()"\nprompt_save_view_preferences = false\n`;
+          writeFileSync(configPath, config);
+          const session = await harness.launchHunk({
+            args: ["log", "--vcs", "jj", "--no-extensions"],
+            cwd,
+            env,
+            cols: 80,
+            rows: 24,
+          });
+          try {
+            const first = await session.waitForText(/Current merge/, { timeout: 15_000 });
+            expect(first.includes("author-fixture")).toBe(author);
+            expect(first.includes("Commits on")).toBe(view === "timeline");
+            expect(first).toContain("Right branch");
+            expect(first).toContain("Left branch");
+            if (view === "jj") expect(first).toContain("├─╮");
+            if (view === "graph") expect(first).toContain("●─┬");
+            await session.press("f10");
+            await session.press("right");
+            const menu = await session.waitForText(/Show author/, { timeout: 5000 });
+            expect(menu).toContain(`[${author ? "x" : " "}] Show author`);
+            expect(menu.includes("[x] Graph view (jj style)")).toBe(view === "jj");
+            expect(/\[x\] Graph view\s+│/.test(menu)).toBe(view === "graph");
+            await session.press("escape");
+            await session.press("q");
+            expect(await session.waitForExit(5000)).toBeTrue();
+            expect(readFileSync(configPath, "utf8")).toBe(config);
+          } finally {
+            session.close();
+          }
+        },
+      );
+    }
+
+  (Bun.which("jj") ? test : test.skip)(
+    "HK-94.4 retains session author/native state through refresh, Apply, Reset and review return",
+    async () => {
+      const { cwd, env, configPath } = createHk944PtyTestRepo();
+      const config =
+        'history_view = "jj"\nhistory_show_author = false\nhistory_revset = "log_ours()"\nprompt_save_view_preferences = false\n';
+      writeFileSync(configPath, config);
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--no-extensions"],
+        cwd,
+        env,
+        cols: 120,
+        rows: 30,
+      });
+      try {
+        const first = await session.waitForText(/Current merge/, { timeout: 15_000 });
+        expect(first).not.toContain("author-fixture");
+        expect(first).toContain("├─╮");
+        await session.press("f10");
+        await session.press("right");
+        await session.waitForText(/\[ \] Show author/, { timeout: 5000 });
+        await harness.clickAndWaitForText(session, /Show author/, /author-fixture/);
+        const refreshed = await harness.pressAndWaitForText(session, "r", /History refreshed/, {
+          timeout: 15_000,
+        });
+        expect(refreshed).toContain("author-fixture");
+        expect(refreshed).toContain("├─╮");
+        session.writeRaw("L");
+        await session.waitForText(/Edit revset/, { timeout: 5000 });
+        session.writeRaw("\x15@\x1bOQ");
+        const applied = await harness.waitForSnapshot(
+          session,
+          (text) =>
+            text.includes("Revset: @") &&
+            text.includes("Current merge") &&
+            !text.includes("Edit revset") &&
+            !text.includes("[F2] Apply"),
+          15_000,
+        );
+        expect(applied).toContain("author-fixture");
+        expect(applied).not.toContain("Commits on");
+        expect(applied).not.toContain("Right branch");
+        session.writeRaw("L");
+        await session.waitForText(/Edit revset/, { timeout: 5000 });
+        session.sendKey("f3");
+        const reset = await harness.waitForSnapshot(
+          session,
+          (text) =>
+            text.includes("Revset: log_ours()") &&
+            text.includes("Right branch") &&
+            !text.includes("Edit revset") &&
+            !text.includes("[F2] Apply"),
+          15_000,
+        );
+        expect(reset).toContain("author-fixture");
+        expect(reset).toContain("├─╮");
+        await harness.pressAndWaitForText(session, "enter", /current.ts/, { timeout: 15_000 });
+        const returned = await harness.pressAndWaitForSnapshot(
+          session,
+          "q",
+          (text) =>
+            text.includes("Jujutsu history") &&
+            text.includes("Revset: log_ours()") &&
+            text.includes("Enter Open"),
+          15_000,
+        );
+        expect(returned).toContain("author-fixture");
+        expect(returned).toContain("├─╮");
+        await session.press("q");
+        expect(await session.waitForExit(5000)).toBeTrue();
+        expect(readFileSync(configPath, "utf8")).toBe(config);
+      } finally {
+        session.close();
+      }
+      const relaunched = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--no-extensions"],
+        cwd,
+        env,
+        cols: 80,
+        rows: 24,
+      });
+      try {
+        const first = await relaunched.waitForText(/Current merge/, { timeout: 15_000 });
+        expect(first).not.toContain("author-fixture");
+        expect(first).toContain("├─╮");
+      } finally {
+        relaunched.close();
+      }
+    },
+  );
+
+  (Bun.which("jj") ? test : test.skip)(
+    "HK-94.4 mixed layers and invalid values retain the explicit fallback",
+    async () => {
+      const { cwd, env, configPath } = createHk944PtyTestRepo();
+      const repoPath = join(cwd, ".hunk", "config.toml");
+      mkdirSync(join(cwd, ".hunk"));
+      writeFileSync(
+        configPath,
+        'history_view = "jj"\nhistory_show_author = false\nhistory_revset = "log_ours()"\n',
+      );
+      for (const [override, expected] of [
+        ["history_graph = false\n", "timeline"],
+        ['history_graph = false\nhistory_view = "jj"\n', "jj"],
+        ['history_view = "invalid"\nhistory_show_author = "false"\n', "invalid"],
+      ]) {
+        writeFileSync(repoPath, override!);
+        const session = await harness.launchHunk({
+          args: ["log", "--vcs", "jj", "--no-extensions"],
+          cwd,
+          env,
+          cols: 120,
+          rows: 28,
+        });
+        try {
+          const first = await session.waitForText(/Current merge/, { timeout: 15_000 });
+          expect(first).not.toContain("author-fixture");
+          expect(first.includes("Commits on")).toBe(expected === "timeline");
+          if (expected !== "timeline") expect(first).toContain("├─╮");
+          if (expected === "invalid") {
+            expect(first).toContain('Ignored history_view: use "timeline", "graph" or "jj".');
+            expect(first).toContain("Ignored history_show_author: use a boolean.");
+          }
+        } finally {
+          session.close();
+        }
+      }
+    },
+  );
+
+  (Bun.which("jj") ? test : test.skip)(
+    "HK-94.4 valid empty native startup keeps menu agreement",
+    async () => {
+      const { cwd, env, configPath } = createHk944PtyTestRepo();
+      writeFileSync(
+        configPath,
+        'history_view = "jj"\nhistory_show_author = false\nhistory_revset = "none()"\n',
+      );
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--no-extensions"],
+        cwd,
+        env,
+        cols: 80,
+        rows: 24,
+      });
+      try {
+        const empty = await session.waitForText(/No revisions match this revset./, {
+          timeout: 15_000,
+        });
+        expect(empty).not.toContain("Current merge");
+        expect(empty).not.toContain("Configured history_view could not load");
+        await session.press("f10");
+        await session.press("right");
+        const menu = await session.waitForText(/Show author/, { timeout: 5000 });
+        expect(menu).toContain("[x] Graph view (jj style)");
+        expect(menu).toContain("[ ] Show author");
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  test("HK-94.4 unsupported Git uses noticed Hunk Graph and hides authors", async () => {
+    const cwd = createHistoryRepo();
+    mkdirSync(join(cwd, ".hunk"));
+    writeFileSync(
+      join(cwd, ".hunk", "config.toml"),
+      'history_view = "jj"\nhistory_show_author = false\n',
+    );
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "git", "--no-extensions"],
+      cwd,
+      cols: 120,
+      rows: 20,
+    });
+    try {
+      const frame = await session.waitForText(/Second history commit/, { timeout: 15_000 });
+      expect(frame).toContain(
+        'Configured history_view "jj" is unavailable for Git; using Graph view.',
+      );
+      expect(frame).toContain("●");
+      expect(frame).not.toContain("Commits on");
+      expect(frame).not.toMatch(/history ·/);
+    } finally {
+      session.close();
+    }
+  });
+
+  (Bun.which("jj") ? test : test.skip)(
+    "HK-94.4 static output ignores every valid startup appearance setting",
+    () => {
+      const { cwd, env, configPath } = createHk944PtyTestRepo();
+      /** Run the same source/private executable as the PTY harness with non-TTY output. */
+      const staticOutput = () => {
+        const command = process.env.HUNK_TEST_EXECUTABLE
+          ? [process.env.HUNK_TEST_EXECUTABLE]
+          : [process.execPath, join(import.meta.dir, "../../packages/hunk/src/main.tsx")];
+        const result = Bun.spawnSync(
+          [...command, "log", "--static", "--vcs", "jj", "--color", "never", "--no-extensions"],
+          { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+        );
+        expect(result.exitCode).toBe(0);
+        return { stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+      };
+      const before = staticOutput();
+      expect(before.stdout).toContain("author-fixture");
+      for (const view of ["timeline", "graph", "jj"])
+        for (const author of [true, false]) {
+          writeFileSync(configPath, `history_view = "${view}"\nhistory_show_author = ${author}\n`);
+          expect(staticOutput()).toEqual(before);
+        }
+    },
+  );
+});
+
 describe("HK-94.3 configured startup revsets", () => {
   (Bun.which("jj") ? test : test.skip)(
     "opens exact current results and retains them through Apply, Reset, refresh and review return",
