@@ -12,8 +12,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-10-27 - fix (ux) | explain immutable Abandon refusal once while retaining the captured revision's identity (#hk-50)
+- 2026-10-27 - fix (ux) | show JJ's stale-working-copy error and repair hint before Abandon without the operation reference or documentation link (#hk-50)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-10-27 - fix (ux) | explain immutable Abandon refusal once while retaining the captured revision's identity (#hk-50)
 
 ## 🟠⋯ Fixed for Technical Users
 

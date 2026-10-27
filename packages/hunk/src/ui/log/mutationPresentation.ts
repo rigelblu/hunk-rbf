@@ -24,6 +24,23 @@ function identity(ref: ExtensionVcsMutationRevisionRef, full: boolean) {
 export function mutationSafeLines(lines: readonly string[]): string[] {
   return lines.flatMap((line) => line.split(/\r?\n/).map(sanitizeTerminalLine));
 }
+/** Omit native stale-reference details from the standard Abandon refusal. */
+export function abandonStaleRefusalText(text: string): string {
+  return mutationSafeLines([text])
+    .filter(
+      (line) =>
+        line.trim() !==
+        "See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.",
+    )
+    .map((line) =>
+      line.replace(
+        /^(Error: The working copy is stale) \(not updated since operation [0-9a-f]+\)(\.?)$/i,
+        "$1$2",
+      ),
+    )
+    .join("\n")
+    .trim();
+}
 /** Include the revision properties that determine whether the action is acceptable. */
 function revisionLines(label: string, revision: ExtensionVcsMutationRevision, full: boolean) {
   return [
