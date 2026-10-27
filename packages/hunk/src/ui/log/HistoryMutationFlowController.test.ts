@@ -891,6 +891,37 @@ test("Squash refuses unresolved intent inline without falling back to a ready hi
   expect(f.applied).toHaveLength(0);
 });
 
+test("Squash preserves preview mismatch after releasing preparation without mutating provider facts", async () => {
+  const f = await createTestFlow();
+  let prepared!: ExtensionVcsMutationPrepared;
+  let actual!: ReturnType<typeof createTestCleanSquashResult>;
+  f.runtime.prepare = async (request) => ({
+    kind: "ready",
+    prepared: (prepared = {
+      ...f.prepareTest(request),
+      preview: { operations: [], revisions: [], bookmarks: [] },
+    }),
+  });
+  f.runtime.apply = async () => {
+    actual = createTestCleanSquashResult(prepared);
+    actual.verdict.warnings.push("Original provider warning");
+    return actual;
+  };
+  await f.flow.beginSources("squash");
+  await f.controller.select(1, 20);
+  await tickTestFlow();
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(f.flow.getSnapshot().request).toBeNull();
+  expect(actual.verdict.warnings).toEqual(["Original provider warning"]);
+  const text = squashDockLayout(f.flow, f.frame()).lines.join("\n");
+  expect(text).toContain("Original provider warning");
+  expect(text).toContain("The actual changes differ from the preview.");
+  expect(text).not.toContain("Read the actual result above");
+});
+
 for (const cleanupFails of [false, true])
   test(`clean Squash notice waits for cleanup and keeps only active recovery (${cleanupFails})`, async () => {
     const f = await createTestFlow();
@@ -926,7 +957,9 @@ for (const cleanupFails of [false, true])
       expect(f.flow.getSnapshot().resultNotice).toBeNull();
       f.flow.closeResult();
       expect(f.flow.getSnapshot().phase).toBe("idle");
-      expect(f.flow.getSnapshot().result).toBeTruthy();
+      expect(f.flow.getSnapshot().result).toBeNull();
+      expect(f.flow.getSnapshot().prepared).toBeNull();
+      expect(f.flow.getSnapshot().request).toBeNull();
       f.runtime.dispose = async () => {};
       await f.flow.retryRefresh();
       expect(f.flow.getSnapshot().refreshFailed).toBe(false);
@@ -1104,7 +1137,7 @@ test("current failed and unread diagnostics clear on settled Close", async () =>
     if (actual.kind !== "ran") throw Error("Expected a started command");
     actual.process.exitCode = 1;
     actual.process.wasInterrupted = false;
-    actual.process.text = `${outcome} full native diagnostic`;
+    actual.process.text = `${outcome} full native diagnostic\nrepeated stack frame\nrepeated stack frame`;
     actual.verdict.outcome = outcome === "unread" ? "unexpected" : "failed";
     actual.verdict.headline = `${outcome} actual command`;
     if (outcome === "unread") actual.change = { kind: "unread", reason: "Effects unavailable" };
@@ -1114,12 +1147,16 @@ test("current failed and unread diagnostics clear on settled Close", async () =>
     await tickTestFlow();
     expect(f.flow.getSnapshot().phase).toBe("result");
     expect(f.flow.getSnapshot().result).toBe(actual);
+    expect(f.flow.getSnapshot().prepared).toBeNull();
+    expect(f.flow.getSnapshot().request).toBeNull();
+    expect(f.flow.getSnapshot().sources).toEqual([]);
     f.flow.updateView({ details: true });
-    const plan = planHistoryOperationOverlay(f.flow, f.frame());
+    expect(f.flow.getSnapshot().details).toBe(false);
+    const plan = abandonDockLayout(f.flow, f.frame());
     expect(plan.lines.join("\n")).toContain(actual.process.text);
+    expect(plan.lines.filter((line) => line === "repeated stack frame")).toHaveLength(2);
     if (outcome === "unread") expect(plan.lines.join("\n")).toContain("Effects unavailable");
-    expect(plan.actions.map((a) => a.id)).toEqual(["back"]);
-    f.flow.updateView({ details: false });
+    expect(plan.actions.map((a) => a.id)).toEqual(["cancel"]);
     f.flow.closeResult();
     expect(f.flow.getSnapshot().result).toBeNull();
     expect(f.flow.getSnapshot().prepared).toBeNull();
@@ -1228,7 +1265,9 @@ test("closed recovery rejects a new action without losing its attempt or focus h
   expect(await f.flow.beginSources("rebase")).toBe(false);
   expect(f.flow.getSnapshot().attempt).toBe(pending.attempt);
   expect(f.flow.getSnapshot().operation).toBe("abandon");
-  expect(f.flow.getSnapshot().result).toBe(actual);
+  expect(f.flow.getSnapshot().result).toBeNull();
+  expect(f.flow.getSnapshot().request).toBeNull();
+  expect(f.flow.getSnapshot().sources).toEqual([]);
   await f.flow.retryRefresh();
   expect(f.controller.getSnapshot().marks).toEqual([]);
   expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("B");
@@ -1262,7 +1301,9 @@ test("captured interruption waits for actual result and failed refresh, then rem
   expect(f.flow.getSnapshot().refreshFailed).toBe(true);
   expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
   f.flow.closeResult();
-  expect(f.flow.getSnapshot().result?.kind).toBe("ran");
+  expect(f.flow.getSnapshot().result).toBeNull();
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(f.flow.getSnapshot().request).toBeNull();
   expect(await f.flow.beginSources("abandon")).toBe(false);
 });
 
@@ -1771,9 +1812,7 @@ test("Abandon cleanup failure remains explicit and exposes its native diagnostic
   await tickTestFlow();
   const layout = abandonDockLayout(f.flow, f.frame());
   expect(layout.lines).toContain("Action cleanup failed.");
-  expect(layout.actions.map((a) => a.id)).toContain("output");
-  layout.actions.find((a) => a.id === "output")!.run();
-  const full = planHistoryOperationOverlay(f.flow, f.frame()).lines.join("\n");
-  expect(full).toContain("owned helper did not settle");
-  expect(full).toContain("Cleanup complete: no");
+  expect(layout.actions.map((a) => a.id)).not.toContain("output");
+  expect(layout.lines.join("\n")).toContain("owned helper did not settle");
+  expect(layout.lines.join("\n")).not.toContain("Cleanup complete:");
 });

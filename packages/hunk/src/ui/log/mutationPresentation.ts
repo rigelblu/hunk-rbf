@@ -25,22 +25,17 @@ export function mutationSafeLines(lines: readonly string[]): string[] {
   return lines.flatMap((line) => line.split(/\r?\n/).map(sanitizeTerminalLine));
 }
 /** Include the revision properties that determine whether the action is acceptable. */
-function revisionLines(
-  label: string,
-  revision: ExtensionVcsMutationRevision,
-  full: boolean,
-  description = full,
-) {
+function revisionLines(label: string, revision: ExtensionVcsMutationRevision, full: boolean) {
   return [
     `${label}: ${identity(revision, full)} · ${revision.description.split("\n")[0] || "(no description)"}`,
-    ...(description ? ["Full description:", revision.description || "(no description)"] : []),
+    ...(full ? ["Full description:", revision.description || "(no description)"] : []),
     `Parents: ${revision.parents.map((parent) => identity(parent, full)).join(", ") || "none"}`,
     `Bookmarks: ${revision.bookmarks.map((bookmark) => (bookmark.remote ? `${bookmark.name}@${bookmark.remote}` : bookmark.name)).join(", ") || "none"}`,
     `Empty: ${revision.isEmpty ? "yes" : "no"} · Conflict: ${revision.hasConflict ? "yes" : "no"} · Divergent: ${revision.isDivergent ? "yes" : "no"} · Working copy: ${revision.isWorkingCopy ? "yes" : "no"}`,
   ];
 }
 /** Project actual changed revisions and bookmark moves, excluding bookmarks that only follow. */
-function changeLines(change: ExtensionVcsMutationChange, full: boolean, omitOperationId?: string) {
+function changeLines(change: ExtensionVcsMutationChange, full: boolean) {
   return [
     ...change.revisions.flatMap((entry) => [
       `Change ${entry.logicalId ?? entry.before[0]?.revisionId ?? entry.after[0]?.revisionId ?? "unknown"}:`,
@@ -61,12 +56,10 @@ function changeLines(change: ExtensionVcsMutationChange, full: boolean, omitOper
           `Bookmark ${bookmark.name}${bookmark.remote ? `@${bookmark.remote}` : ""}: ${bookmark.before.map((ref) => identity(ref, full)).join(", ") || "none"} → ${bookmark.after.map((ref) => identity(ref, full)).join(", ") || "none"}${bookmark.isConflicted ? " (conflicted)" : ""}`,
       ),
     ...(full
-      ? change.operations
-          .filter((operation) => operation.operationId !== omitOperationId)
-          .map(
-            (operation) =>
-              `Operation ${operation.operationId}: ${operation.description}${operation.isSnapshot ? " (snapshot)" : ""}${operation.isOwn ? " (this action)" : " (another writer)"}`,
-          )
+      ? change.operations.map(
+          (operation) =>
+            `Operation ${operation.operationId}: ${operation.description}${operation.isSnapshot ? " (snapshot)" : ""}${operation.isOwn ? " (this action)" : " (another writer)"}`,
+        )
       : []),
   ];
 }
@@ -117,10 +110,7 @@ export function mutationConfirmationLines(
     const revision = prepared.facts.revisions.find(
       (revision) => revision.revisionId === named.revision.revisionId,
     );
-    if (revision)
-      lines.push(
-        ...revisionLines(named.label, revision, full, full || prepared.request.kind === "abandon"),
-      );
+    if (revision) lines.push(...revisionLines(named.label, revision, full));
     else lines.push(`${named.label}: ${identity(named.revision, full)}`);
   }
   lines.push(...prepared.projection.warnings.map((warning) => `Warning: ${warning}`));
@@ -147,7 +137,9 @@ export function mutationConfirmationLines(
     lines.push(
       `Abandon the moved revision if this empties it: ${prepared.request.skipEmptied ? "on" : "off"}`,
     );
-  lines.push(MUTATION_UNDO_NOTICE, MUTATION_OTHER_TOOLS_NOTICE);
+  if (prepared.request.kind !== "squash" && prepared.request.kind !== "abandon")
+    lines.push(MUTATION_UNDO_NOTICE);
+  lines.push(MUTATION_OTHER_TOOLS_NOTICE);
   if (prepared.isInteractive)
     lines.push("JJ opens your editor when a combined description is needed.");
   if (full)
@@ -241,42 +233,63 @@ export function cleanAbandonResultNotice(
     return null;
   return result.verdict.headline;
 }
-/** Build a result from actual readback, keeping failures and unknown effects inspectable. */
+/** Show the current outcome and actual errors without constructing an operation report. */
+export function mutationOutcomeLines(
+  result: ExtensionVcsMutationResult | null,
+  diagnostics: readonly string[] = [],
+) {
+  if (!result) return mutationSafeLines([...new Set(diagnostics.filter(Boolean))]);
+  if (result.kind === "not-run")
+    return mutationSafeLines([
+      ...new Set(
+        [
+          result.reason === "start-failed"
+            ? "The command could not be started. Nothing ran."
+            : "The command did not run.",
+          ...(result.reason === "start-failed"
+            ? [result.text]
+            : result.reason === "changed"
+              ? [result.detail]
+              : [result.reason]),
+          ...diagnostics,
+        ].filter(Boolean),
+      ),
+    ]);
+  const lines = [result.verdict.headline, ...result.verdict.warnings, ...result.verdict.notes];
+  if (result.change.kind === "unread") lines.push(result.change.reason);
+  else {
+    if (result.change.value.operations.some((operation) => operation.isOwn && operation.isSnapshot))
+      lines.push("JJ recorded your pending file changes first.");
+    if (result.change.value.operations.some((operation) => !operation.isOwn))
+      lines.push("Another writer recorded changes while this action ran.");
+  }
+  if (!result.process.terminalRestored) lines.push("Action cleanup failed.");
+  if (result.process.wasInterrupted) lines.push("The action was interrupted.");
+  if (result.isWorkingCopyStale) lines.push(MUTATION_STALE_NOTICE);
+  if (
+    result.verdict.outcome === "failed" ||
+    result.verdict.outcome === "unexpected" ||
+    result.change.kind === "unread" ||
+    result.process.exitCode !== 0 ||
+    result.process.signal ||
+    result.process.wasInterrupted ||
+    !result.process.terminalRestored
+  )
+    lines.push(result.process.text);
+  return mutationSafeLines([...new Set([...lines, ...diagnostics].filter(Boolean))]);
+}
+/** Keep the shared Rebase/custom Details projection outside Squash and Abandon outcomes. */
 export function mutationResultLines(
   result: ExtensionVcsMutationResult | null,
   prepared: ExtensionVcsMutationPrepared | null,
   full = false,
-  options: { compact?: boolean } = {},
 ) {
-  if (!result) return [];
-  if (result.kind === "not-run")
-    return mutationSafeLines([
-      result.reason === "start-failed"
-        ? "The command could not be started. Nothing ran."
-        : "The command did not run.",
-      ...(result.reason === "start-failed"
-        ? [result.text]
-        : result.reason === "changed"
-          ? [result.detail]
-          : [result.reason]),
-    ]);
+  if (!prepared || prepared.request.kind === "squash" || prepared.request.kind === "abandon")
+    return mutationOutcomeLines(result);
+  if (!result || result.kind === "not-run") return mutationOutcomeLines(result);
   const lines = [result.verdict.headline];
-  if (full && prepared?.request.kind === "abandon")
-    lines.push(
-      ...prepared.facts.revisions.flatMap((revision) => revisionLines("Source", revision, true)),
-      `Command exit: ${result.process.exitCode ?? "unavailable"} · Signal: ${result.process.signal ?? "none"}`,
-      `Interrupted: ${result.process.wasInterrupted ? "yes" : "no"} · Cleanup complete: ${result.process.terminalRestored ? "yes" : "no"}`,
-    );
-  const squashFull = full && prepared?.request.kind === "squash";
-  if (squashFull && prepared.request.kind === "squash")
-    lines.push(
-      ...prepared.request.sources.map((source) => `Source: ${identity(source, true)}`),
-      `Destination before: ${identity(prepared.request.destination, true)}`,
-    );
   lines.push(
-    ...(options.compact
-      ? []
-      : result.verdict.named.map((named) => `${named.label}: ${identity(named.revision, full)}`)),
+    ...result.verdict.named.map((named) => `${named.label}: ${identity(named.revision, full)}`),
     ...result.verdict.warnings.map((warning) => `Warning: ${warning}`),
     ...result.verdict.notes,
   );
@@ -286,14 +299,11 @@ export function mutationResultLines(
     const operation = result.change.value.operations.findLast(
       (operation) => operation.isOwn && !operation.isSnapshot,
     );
-    if (!options.compact)
-      lines.push(
-        ...changeLines(result.change.value, full, squashFull ? operation?.operationId : undefined),
-      );
+    lines.push(...changeLines(result.change.value, full));
     if (result.change.value.operations.some((operation) => operation.isOwn && operation.isSnapshot))
       lines.push("JJ recorded your pending file changes first.");
     if (
-      prepared?.preview &&
+      prepared.preview &&
       mutationEffectKey(prepared.preview) !== mutationEffectKey(result.change.value)
     )
       lines.push("The actual changes differ from the preview. Read the actual result above.");
@@ -302,26 +312,15 @@ export function mutationResultLines(
         "Another writer recorded changes while this action ran.",
         "The changes shown may include theirs.",
       );
-    if (operation && prepared?.request.kind !== "abandon") {
+    if (operation)
       lines.push(
-        ...(squashFull
-          ? ["Revert this recorded operation:"]
-          : [`Recorded as operation ${operation.operationId}.`]),
-        squashFull
-          ? `jj op revert ${operation.operationId}`
-          : `To reverse this operation, run: jj op revert ${operation.operationId}`,
-        squashFull
-          ? "Later repository changes may cause conflicts or divergence. Inspect the result carefully."
-          : "That stays clean only while nothing since has rewritten a revision this operation moved. After that it leaves that revision in two versions.",
+        `Recorded as operation ${operation.operationId}.`,
+        `To reverse this operation, run: jj op revert ${operation.operationId}`,
+        "That stays clean only while nothing since has rewritten a revision this operation moved. After that it leaves that revision in two versions.",
       );
-    }
   }
   if (result.isWorkingCopyStale) lines.push(MUTATION_STALE_NOTICE);
-  if (
-    full ||
-    (!options.compact &&
-      (result.verdict.outcome === "failed" || result.verdict.outcome === "unexpected"))
-  )
+  if (full || result.verdict.outcome === "failed" || result.verdict.outcome === "unexpected")
     lines.push("Provider output:", result.process.text || "(no output)");
   return mutationSafeLines(lines);
 }
