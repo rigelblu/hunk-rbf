@@ -34,8 +34,6 @@ import {
   destinationLayout,
   squashDockLayout,
   abandonDockLayout,
-  abandonErrorOutputAvailable,
-  squashErrorOutputAvailable,
   squashDockTooSmall,
   planHistoryOperationOverlay,
 } from "./HistoryOperationView";
@@ -55,6 +53,7 @@ export type {
 import {
   cleanSquashResultNotice,
   cleanAbandonResultNotice,
+  mutationEffectKey,
   MUTATION_STALE_NOTICE,
 } from "./mutationPresentation";
 
@@ -113,7 +112,7 @@ export class HistoryMutationFlowController
       presentation: "docked",
       render: (frame) => createElement(HistoryOperationView, { flow: this, frame }),
       rows: (frame) =>
-        this.snapshot.operation === "abandon" && !this.snapshot.details
+        this.snapshot.operation === "abandon"
           ? abandonDockLayout(this, frame).rows
           : this.snapshot.operation === "squash" &&
               ["destination", "preparing", "result"].includes(this.snapshot.phase)
@@ -138,8 +137,7 @@ export class HistoryMutationFlowController
           !(
             this.snapshot.operation === "abandon" &&
             this.snapshot.phase === "result" &&
-            !this.snapshot.result &&
-            !this.snapshot.details
+            !this.snapshot.result
           )
             ? []
             : [
@@ -679,7 +677,6 @@ export class HistoryMutationFlowController
       !this.work &&
       !this.ending &&
       !this.closed &&
-      !s.details &&
       Boolean(s.prepared) &&
       s.prepared?.request.kind === "squash" &&
       s.prepared.request.destination.revisionId === current?.revisionId &&
@@ -693,7 +690,6 @@ export class HistoryMutationFlowController
       !s.visit ||
       s.sources.length < 1 ||
       s.operation !== "squash" ||
-      s.details ||
       this.ending ||
       this.closed ||
       !["destination", "preparing"].includes(s.phase)
@@ -1074,7 +1070,24 @@ export class HistoryMutationFlowController
     void this.track(async () => {
       let disposed = false;
       try {
-        const result = await this.runtime!.apply(prepared.handleId, abort.signal);
+        const actual = await this.runtime!.apply(prepared.handleId, abort.signal);
+        const result =
+          prepared.request.kind === "squash" &&
+          actual.kind === "ran" &&
+          actual.change.kind === "read" &&
+          prepared.preview &&
+          mutationEffectKey(prepared.preview) !== mutationEffectKey(actual.change.value)
+            ? {
+                ...actual,
+                verdict: {
+                  ...actual.verdict,
+                  warnings: [
+                    ...actual.verdict.warnings,
+                    "The actual changes differ from the preview.",
+                  ],
+                },
+              }
+            : actual;
         this.publish({ result, prepared });
         this.visitRan = result.kind === "ran" && result.process.started;
         if (this.snapshot.visit !== visit) return;
@@ -1173,7 +1186,8 @@ export class HistoryMutationFlowController
               : null;
           const update = {
             result,
-            prepared,
+            prepared: this.snapshot.operation === "rebase" ? prepared : null,
+            ...(this.snapshot.operation !== "rebase" ? { request: null, sources: [] } : {}),
             providerText: this.refreshDiagnostic,
             reason: cleaned ? "" : this.cleanupReason,
             refreshFailed: !refreshed || !cleaned,
@@ -1201,14 +1215,16 @@ export class HistoryMutationFlowController
         this.finish(visit);
         const reason = `The action's result could not be read: ${String(error)}${cleaned ? "" : `\n${this.cleanupReason}`}`;
         this.publish({
-          prepared,
+          prepared: this.snapshot.operation === "rebase" ? prepared : null,
+          ...(this.snapshot.operation !== "rebase" ? { request: null, sources: [] } : {}),
           reason,
           refreshFailed: true,
         });
         if (!this.closed && !this.ending)
           this.show({
             phase: "result",
-            prepared,
+            prepared: this.snapshot.operation === "rebase" ? prepared : null,
+            ...(this.snapshot.operation !== "rebase" ? { request: null, sources: [] } : {}),
             reason,
             refreshFailed: true,
             focus: 0,
@@ -1277,6 +1293,9 @@ export class HistoryMutationFlowController
               resultNotice: null,
               focus: 0,
               scroll: 0,
+              ...(this.snapshot.operation !== "rebase"
+                ? { prepared: null, request: null, sources: [] }
+                : {}),
             });
           else
             this.publish({
@@ -1335,16 +1354,15 @@ export class HistoryMutationFlowController
         phase: "idle",
         modal: null,
         details: false,
-        ...(this.snapshot.refreshFailed
-          ? {}
-          : {
+        ...(!this.snapshot.refreshFailed || this.snapshot.operation !== "rebase"
+          ? {
               result: null,
               prepared: null,
               request: null,
               sources: [],
-              reason: "",
-              providerText: "",
-            }),
+              ...(!this.snapshot.refreshFailed ? { reason: "", providerText: "" } : {}),
+            }
+          : {}),
       });
   }
   /** Retry a failed post-run refresh without replaying the mutation. */
@@ -1501,17 +1519,11 @@ export class HistoryMutationFlowController
       return;
     if (
       update.details &&
-      this.snapshot.operation === "abandon" &&
-      !(
-        this.snapshot.phase === "result" &&
-        (abandonErrorOutputAvailable(this.snapshot.result) || this.snapshot.refreshFailed)
-      )
-    )
-      return;
-    if (
-      update.details &&
-      this.snapshot.operation === "squash" &&
-      !squashErrorOutputAvailable(this.snapshot.result)
+      (this.snapshot.operation === "squash" ||
+        this.snapshot.operation === "abandon" ||
+        ["squash", "abandon"].includes(
+          this.snapshot.prepared?.request.kind ?? this.snapshot.request?.kind ?? "",
+        ))
     )
       return;
     this.show(update);
@@ -1531,7 +1543,7 @@ export class HistoryMutationFlowController
     if (key.eventType === "release") return s.modal?.presentation === "overlay";
     const repeat = key.eventType === "repeat" || key.repeated;
     const plain = !key.ctrl && !key.meta && !key.option && !key.super && !key.hyper;
-    if (s.operation === "abandon" && !s.details) {
+    if (s.operation === "abandon") {
       const layout = abandonDockLayout(this, frame);
       if (!plain || repeat) return true;
       if (s.phase === "result" && s.result && ["enter", "return"].includes(key.name)) {
@@ -1569,7 +1581,6 @@ export class HistoryMutationFlowController
     }
     if (
       s.operation === "squash" &&
-      !s.details &&
       ["destination", "preparing", "result"].includes(s.phase) &&
       plain
     ) {
@@ -1587,15 +1598,9 @@ export class HistoryMutationFlowController
         return true;
       }
     }
-    if (s.operation === "squash" && s.phase === "result" && !s.details) {
+    if (s.operation === "squash" && s.phase === "result") {
       if (!plain || repeat) return true;
-      if (
-        key.name === "o" &&
-        squashErrorOutputAvailable(s.result) &&
-        !squashDockLayout(this, frame).tooSmall
-      )
-        this.updateView({ details: true, scroll: 0 }, s);
-      else if (key.name === "escape" || key.name === "enter" || key.name === "return")
+      if (key.name === "escape" || key.name === "enter" || key.name === "return")
         this.closeResult(s.attempt);
       else if (key.name === "r" && s.refreshFailed) void this.retryRefresh(s.attempt);
       return true;
@@ -1665,21 +1670,11 @@ export class HistoryMutationFlowController
         else this.closeResult();
       } else if (key.name === "tab" && !s.details)
         this.updateView({
-          focus:
-            (s.focus +
-              (key.shift ? -1 : 1) +
-              (s.phase === "confirmation" ? 3 : s.refreshFailed ? 3 : 2)) %
-            (s.phase === "confirmation" ? 3 : s.refreshFailed ? 3 : 2),
+          focus: (s.focus + (key.shift ? -1 : 1) + layout.actions.length) % layout.actions.length,
         });
       else if (key.name === "return" || key.name === "enter") {
         if (s.details) this.updateView({ details: false, scroll: 0 });
-        else if (s.focus === 0) {
-          if (s.phase === "result") this.closeResult(s.attempt);
-          else if (s.visit) void this.cancelConfirmation(s.visit, s.attempt);
-          else this.closeResult();
-        } else if (s.phase === "confirmation" && s.focus === 1) this.apply(s.visit!, s.attempt);
-        else if (s.phase === "result" && s.focus === 2) void this.retryRefresh();
-        else this.updateView({ details: true, scroll: 0 });
+        else layout.actions.find((action) => action.focused)?.run();
       } else if (
         !key.shift &&
         !s.details &&
