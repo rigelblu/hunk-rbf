@@ -10,8 +10,8 @@ import {
   cleanAbandonResultNotice,
   mutationEffectKey,
   mutationResultLines,
+  mutationOutcomeLines,
 } from "./mutationPresentation";
-import { squashErrorOutputAvailable } from "./HistoryOperationView";
 
 /** Supply actual provider facts without running a command or inferring its verdict. */
 function createTestMutationResult(): Extract<ExtensionVcsMutationResult, { kind: "ran" }> {
@@ -52,47 +52,55 @@ function createTestMutationResult(): Extract<ExtensionVcsMutationResult, { kind:
   };
 }
 
-test("compact result preserves actual warnings, notes and conditional reversal without routine diagnostic metadata", () => {
+test("inline outcome preserves qualifiers without revision or operation reports", () => {
   const result = createTestMutationResult();
-  const text = mutationResultLines(result, null, false, { compact: true }).join("\n");
+  const text = mutationOutcomeLines(result).join("\n");
   expect(text).toContain("Squashed exact source");
-  expect(text).toContain("Warning: Read this warning");
+  expect(text).toContain("Read this warning");
   expect(text).toContain("Provider consequence");
-  expect(text).toContain("jj op revert actual-operation");
-  expect(text).toContain("nothing since has rewritten");
-  expect(text).not.toContain("Destination:");
-  expect(text).not.toContain("Provider output:");
-  expect(squashErrorOutputAvailable(result)).toBe(false);
+  expect(text).not.toMatch(/Destination:|Operation |jj op revert|Provider output:|diagnostic text/);
 });
-
 for (const outcome of ["failed", "unexpected"] as const)
-  test(`${outcome} provides sanitized full output while its inline summary stays compact`, () => {
+  test(`${outcome} exposes sanitized native errors directly`, () => {
     const result = createTestMutationResult();
     result.verdict.outcome = outcome;
-    expect(squashErrorOutputAvailable(result)).toBe(true);
-    const full = mutationResultLines(result, null, true).join("\n");
-    expect(full).toContain("Provider output:");
-    expect(full).toContain("diagnostic text");
-    expect(full).not.toContain("\x1b");
-    expect(mutationResultLines(result, null, false, { compact: true }).join("\n")).not.toContain(
-      "Provider output:",
-    );
+    const text = mutationOutcomeLines(result).join("\n");
+    expect(text).toContain("diagnostic text");
+    expect(text).not.toMatch(/\x1b|Provider output:|jj op revert/);
   });
-
-test("unread and start-failed retain output access without reinterpreting provider success", () => {
+test("inline unread and start-failed errors preserve known effects without report state", () => {
   const result = createTestMutationResult();
   result.change = { kind: "unread", reason: "readback unavailable" };
-  expect(squashErrorOutputAvailable(result)).toBe(true);
-  expect(result.verdict.outcome).toBe("completed");
-  expect(mutationResultLines(result, null, false, { compact: true }).join("\n")).toContain(
-    "readback unavailable",
-  );
+  expect(mutationOutcomeLines(result)).toContain("readback unavailable");
+  expect(mutationOutcomeLines(result)).toContain("Squashed exact source");
   expect(
-    squashErrorOutputAvailable({ kind: "not-run", reason: "start-failed", text: "spawn failure" }),
-  ).toBe(true);
-  expect(squashErrorOutputAvailable({ kind: "not-run", reason: "cancelled" })).toBe(false);
-  expect(squashErrorOutputAvailable(null)).toBe(false);
+    mutationOutcomeLines({ kind: "not-run", reason: "start-failed", text: "spawn failure" }),
+  ).toContain("spawn failure");
+  expect(mutationOutcomeLines(null)).toEqual([]);
 });
+test("inline diagnostics deduplicate complete messages without losing repeated native lines", () => {
+  const result = createTestMutationResult();
+  result.verdict.outcome = "failed";
+  result.process.text = "repeated stack frame\nrepeated stack frame";
+  const lines = mutationOutcomeLines(result, [result.process.text, "refresh diagnostic"]);
+  expect(lines.filter((line) => line === "repeated stack frame")).toHaveLength(2);
+  expect(lines.filter((line) => line === "refresh diagnostic")).toHaveLength(1);
+});
+/** Retain a real Rebase owner for the shared Details contract. */
+function createTestRebasePrepared(): ExtensionVcsMutationPrepared {
+  const { prepared } = createTestNoticeReceipt();
+  if (prepared.request.kind !== "squash") throw Error("Expected fixture");
+  return {
+    ...prepared,
+    request: {
+      kind: "rebase",
+      sources: prepared.request.sources,
+      destination: prepared.request.destination,
+      placement: "onto",
+      skipEmptied: false,
+    },
+  };
+}
 
 /** Make a plural-capable provider specimen, without changing the bundled JJ provider's arity. */
 function createTestNoticeReceipt(count = 1, includeInto = false) {
@@ -252,16 +260,22 @@ for (const [name, change] of Object.entries(attentionCases))
     change(f);
     expect(cleanSquashResultNotice(f.result, f.prepared)).toBeNull();
   });
-test("full Squash result retains exact request/readback/recovery once without the blanket safety claim", () => {
-  const { result, prepared } = createTestNoticeReceipt(4);
-  const text = mutationResultLines(result, prepared, true).join("\n");
-  expect(text).toContain("Source: source0logical · source0");
-  expect(text).toContain("Destination before: destinationlogical · destination");
-  expect(text).toContain("After destinationlogical · rewritten-destination");
-  expect(text.split("exact-operation")).toHaveLength(2);
-  expect(text).toContain("jj op revert exact-operation");
-  expect(text).toContain("Later repository changes may cause conflicts or divergence");
-  expect(text).not.toContain("That stays clean only");
+test("Squash and Abandon cannot produce a report even through the generic full formatter", () => {
+  const { result, prepared } = createTestNoticeReceipt();
+  if (prepared.request.kind !== "squash") throw Error("Expected fixture");
+  result.verdict.outcome = "failed";
+  result.process.text = "actual native failure";
+  for (const request of [
+    prepared.request,
+    { kind: "abandon" as const, sources: prepared.request.sources },
+  ]) {
+    const text = mutationResultLines(result, { ...prepared, request }, true).join("\n");
+    expect(text).toContain("actual native failure");
+    expect(text).not.toMatch(
+      /Source:|Destination before:|Operation |Command exit:|Full description:|jj op revert|Revert this/,
+    );
+  }
+  expect(mutationResultLines(result, null, true).join("\n")).not.toContain("Operation ");
 });
 
 for (const note of ["2 other revisions rebased.", "12 other revisions rebased."])
@@ -292,13 +306,13 @@ test("the summary reverses only the last owned non-snapshot operation while Deta
     { operationId: "last-own", description: "second", isOwn: true, isSnapshot: false },
     { operationId: "foreign-later", description: "other writer", isOwn: false, isSnapshot: false },
   ];
-  const summary = mutationResultLines(result, null).join("\n");
+  const summary = mutationResultLines(result, createTestRebasePrepared()).join("\n");
   expect(summary).toContain("Recorded as operation last-own.");
   expect(summary).toContain("jj op revert last-own");
   expect(summary).not.toContain("first-own");
   expect(summary).not.toContain("jj op revert own-snapshot");
   expect(summary).not.toContain("jj op revert foreign-later");
-  const details = mutationResultLines(result, null, true).join("\n");
+  const details = mutationResultLines(result, createTestRebasePrepared(), true).join("\n");
   for (const id of ["first-own", "own-snapshot", "last-own", "foreign-later"])
     expect(details).toContain(`Operation ${id}:`);
   expect(details.match(/jj op revert /g)).toHaveLength(1);
@@ -317,30 +331,16 @@ for (const outcome of ["completed", "failed", "unexpected", "no-op"] as const)
     };
     result.change.value.operations.unshift(snapshot);
     const sentence = "JJ recorded your pending file changes first.";
-    expect(mutationResultLines(result, null)).not.toContain(sentence);
+    expect(mutationResultLines(result, createTestRebasePrepared())).not.toContain(sentence);
     snapshot.isOwn = true;
-    expect(mutationResultLines(result, null)).toContain(sentence);
-    expect(mutationResultLines(result, null, true)).toContain(sentence);
-    expect(mutationResultLines(result, null, false, { compact: true })).toContain(sentence);
+    expect(mutationResultLines(result, createTestRebasePrepared())).toContain(sentence);
+    expect(mutationResultLines(result, createTestRebasePrepared(), true)).toContain(sentence);
+    expect(mutationOutcomeLines(result)).toContain(sentence);
     result.change.value.operations = [snapshot];
-    expect(mutationResultLines(result, null).join("\n")).not.toContain("jj op revert");
+    expect(mutationResultLines(result, createTestRebasePrepared()).join("\n")).not.toContain(
+      "jj op revert",
+    );
   });
-
-test("full Squash Details retains earlier owned operations and one last-operation reversal", () => {
-  const { prepared, result } = createTestNoticeReceipt();
-  if (result.change.kind !== "read") throw new Error("Expected readback");
-  result.change.value.operations.unshift({
-    operationId: "earlier-own",
-    description: "earlier squash",
-    isOwn: true,
-    isSnapshot: false,
-  });
-  const details = mutationResultLines(result, prepared, true).join("\n");
-  expect(details).toContain("Operation earlier-own: earlier squash (this action)");
-  expect(details.match(/jj op revert /g)).toHaveLength(1);
-  expect(details).not.toContain("jj op revert earlier-own");
-  expect(details).toContain(`jj op revert ${result.change.value.operations.at(-1)!.operationId}`);
-});
 
 test("a foreign snapshot is attributed in the result and prevents a clean Squash shortcut", () => {
   const { prepared, result } = createTestNoticeReceipt();
@@ -436,7 +436,7 @@ test("result explains the concrete reversal limit and aggregate foreign effects 
     isOwn: false,
     isSnapshot: false,
   });
-  const lines = mutationResultLines(result, null);
+  const lines = mutationResultLines(result, createTestRebasePrepared());
   expect(lines).toContain("The changes shown may include theirs.");
   expect(lines.join("\n")).toContain("After that it leaves that revision in two versions.");
   expect(lines.findIndex((l) => l.includes("two versions"))).toBeGreaterThan(
@@ -444,7 +444,7 @@ test("result explains the concrete reversal limit and aggregate foreign effects 
   );
 });
 
-test("Abandon clean notice trusts owned exact completion despite unrelated operations; full record retains native status without reversal", () => {
+test("Abandon clean notice trusts owned exact completion despite unrelated operations; inline outcome retains cleanup and foreign qualifications without a report", () => {
   const f = createTestNoticeReceipt();
   if (f.prepared.request.kind !== "squash") throw new Error("Expected squash fixture");
   const prepared: ExtensionVcsMutationPrepared = {
@@ -462,14 +462,14 @@ test("Abandon clean notice trusts owned exact completion despite unrelated opera
   });
   expect(cleanAbandonResultNotice(f.result, prepared)).toBe("1 revision was abandoned.");
   const text = mutationResultLines(f.result, prepared, true).join("\n");
-  expect(text).toContain("Command exit: 0");
-  expect(text).toContain("Cleanup complete: yes");
-  expect(text).toContain("foreign");
+  expect(text).not.toContain("Command exit:");
+  expect(text).not.toContain("Cleanup complete:");
+  expect(text).toContain("Another writer recorded changes while this action ran.");
   expect(text).not.toContain("jj op revert");
   expect(text).not.toContain("That stays clean");
   f.result.process.terminalRestored = false;
   expect(cleanAbandonResultNotice(f.result, prepared)).toBeNull();
   expect(mutationResultLines(f.result, prepared, true).join("\n")).toContain(
-    "Cleanup complete: no",
+    "Action cleanup failed.",
   );
 });
