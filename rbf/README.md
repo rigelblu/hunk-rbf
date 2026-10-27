@@ -76,11 +76,13 @@ Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 re
 
 # 🔵⋯ Abandon one JJ revision from history
 
-In interactive JJ history, choose **Commit > Abandon revision…** to remove one revision
+In interactive JJ history, press **a** or choose **Commit > Abandon revision…** to remove one revision
 without leaving history. One marked revision takes precedence over the highlight and a
 separate review range. Without marks, highlight one revision and clear any review range.
-The captured revision is tagged **Abandon**. When ready, **Enter Abandon** runs it once;
-**Esc Cancel** leaves it. There is no separate confirmation. File edits belong to the
+The captured revision is tagged **Abandon** and its content is struck through while the
+action is prepared or running. Browsing another row keeps that captured target. The graph,
+fixed target heading and controls stay unstruck. When ready, **Enter Abandon** runs it once;
+**Esc Cancel** leaves it and restores normal styling. There is no separate confirmation. File edits belong to the
 working-copy revision and leave your files when that revision is abandoned.
 
 Clean verified completion returns to browsing with a persistent actual-count notice;

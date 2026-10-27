@@ -1,4 +1,4 @@
-import { MouseButton, type MouseEvent as TuiMouseEvent } from "@opentui/core";
+import { MouseButton, TextAttributes, type MouseEvent as TuiMouseEvent } from "@opentui/core";
 
 /** Render one provider revision with Hunk's adjacent click-to-copy action. */
 export function RevisionIdControl({
@@ -11,6 +11,7 @@ export function RevisionIdControl({
   onMarkClick,
   onCopy,
   primaryMouseOnly = false,
+  strikethrough = false,
 }: {
   displayRevision: string;
   revisionColor: string;
@@ -21,6 +22,7 @@ export function RevisionIdControl({
   onMarkClick?: () => void;
   onCopy: () => void;
   primaryMouseOnly?: boolean;
+  strikethrough?: boolean;
 }) {
   const activate = (event: TuiMouseEvent, action: () => void) => {
     event.stopPropagation();
@@ -36,6 +38,7 @@ export function RevisionIdControl({
     >
       <text
         fg={revisionColor}
+        attributes={strikethrough ? TextAttributes.STRIKETHROUGH : TextAttributes.NONE}
         onMouseUp={(event: TuiMouseEvent) => {
           activate(event, onRevisionClick ?? onCopy);
         }}
