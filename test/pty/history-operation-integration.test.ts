@@ -155,6 +155,40 @@ async function beginAbandonPtyTest(session: Session) {
   await session.click("Abandon revision…");
 }
 
+jjTest(
+  "real stale Abandon shows JJ's native refusal and hint without repairing or dispatching",
+  async () => {
+    const f = createOperationPtyTestRepo();
+    f.jj("--ignore-working-copy", "rebase", "-r", "@", "-d", f.source[0]);
+    const native = Bun.spawnSync(
+      ["jj", "--no-pager", "--color", "never", "--no-integrate-operation", "status"],
+      { cwd: f.cwd, env: { ...process.env, ...f.env }, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(native.exitCode).not.toBe(0);
+    expect(native.stderr.toString()).toContain("The working copy is stale");
+    const session = await launchOperationPtyTest(f);
+    const operation = () =>
+      f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+    try {
+      await session.click("A source");
+      const before = operation();
+      session.writeRaw("a");
+      const text = await session.waitForText(/Hint: Run `jj workspace update-stale`/);
+      expect(text.split("Error: The working copy is stale.")).toHaveLength(2);
+      expect(text).toContain("Esc Cancel");
+      expect(text).not.toMatch(
+        /Hunk will not change history|so they leave the files|Enter Abandon|Details|not updated since operation|https:\/\/docs\.jj-vcs\.dev/,
+      );
+      expect(operation()).toBe(before);
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (frame) => !frame.includes("Cannot abandon"), 5000);
+      expect(operation()).toBe(before);
+    } finally {
+      await session.close();
+    }
+  },
+);
+
 jjTest("real immutable Abandon explains refusal once and retains captured context", async () => {
   const f = createOperationPtyTestRepo();
   writeFileSync(
@@ -357,8 +391,10 @@ jjTest(
 import {writeFileSync} from "node:fs";
 const args=process.argv.slice(2);
 if(args.includes("abandon") && !args.includes("--no-integrate-operation")) {
+  await new Promise((resolve, reject) => {
+    process.stderr.write("ABANDON_CAPTURED_STARTED\\n", (error) => error ? reject(error) : resolve());
+  });
   writeFileSync(${JSON.stringify(started)},"started");
-  process.stderr.write("ABANDON_CAPTURED_STARTED\\n");
   while (true) await Bun.sleep(1000);
 }
 const child=Bun.spawn([${JSON.stringify(realJj)},...args], {stdin:"inherit",stdout:"inherit",stderr:"inherit"});

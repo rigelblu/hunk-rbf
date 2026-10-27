@@ -11,7 +11,39 @@ import {
   mutationEffectKey,
   mutationResultLines,
   mutationOutcomeLines,
+  abandonStaleRefusalText,
 } from "./mutationPresentation";
+
+test("Abandon stale copy omits only the known native operation reference and docs footer", () => {
+  const error = "Error: The working copy is stale";
+  const hint = "Hint: Run `jj workspace update-stale` to update it.";
+  const footer =
+    "See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.";
+  for (const operation of ["612c1824c5ea", "ABCDEF1234567890"]) {
+    expect(
+      abandonStaleRefusalText(
+        `\x1b[31m${error} (not updated since operation ${operation}).\x1b[0m\r\n${hint}\r\n${footer}`,
+      ),
+    ).toBe(`${error}.\n${hint}`);
+  }
+  const warning = "Warning: another diagnostic (not updated since operation abc123).";
+  const otherLink = "See https://example.com/diagnostic for more information.";
+  expect(
+    abandonStaleRefusalText(
+      [
+        warning,
+        `${error} (not updated since operation abc123).`,
+        hint,
+        warning,
+        otherLink,
+        footer,
+      ].join("\n"),
+    ),
+  ).toBe([warning, `${error}.`, hint, warning, otherLink].join("\n"));
+  expect(abandonStaleRefusalText("Provider refused this stale working copy.")).toBe(
+    "Provider refused this stale working copy.",
+  );
+});
 
 /** Supply actual provider facts without running a command or inferring its verdict. */
 function createTestMutationResult(): Extract<ExtensionVcsMutationResult, { kind: "ran" }> {
