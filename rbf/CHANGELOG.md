@@ -21,13 +21,13 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Removed for End Users
 
-- 2026-10-25 - refactor (ux) | remove the saved Operation result viewer from Squash and Abandon; keep current error output and refresh recovery (#hk-50)
+- 2026-10-27 - refactor (ux) | remove Squash and Abandon result reports and their backing state; show errors directly with Close and refresh recovery (#hk-50)
 
 ## 🟠⋯ Added for End Users
 
 - 2026-10-26 - feat (ux) | enter Abandon with a and preview removal by striking only the captured revision's content (#hk-50)
 
-- 2026-10-25 - feat (ux) | abandon one JJ revision in history with Enter or Esc, see the actual inline outcome, and inspect current failure output (#hk-50.1)
+- 2026-10-25 - feat (ux) | abandon one JJ revision in history with Enter or Esc and read the actual outcome and errors inline (#hk-50.1)
 
 - 2026-10-20 - feat (ux) | select separate history revisions with keyboard or mouse, clear them independently of a review range, and capture them directly for Squash (#hk-27)
 

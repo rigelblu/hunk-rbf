@@ -849,17 +849,18 @@ test("keyboard Retry keeps its focus on failure and returns to visible Close on 
     await f.click("Abandon revision…");
     f.failRefresh();
     await f.key("enter");
-    const actual = f.flow.getSnapshot().result;
     const settledDisposals = disposed;
     const failedFrame = await f.frame();
     expect(failedFrame).toContain("History out of date");
     expect(failedFrame).not.toContain("Abandon History subject");
     await f.key("o");
     expect(await f.frame()).toContain("Test refresh failure");
-    await f.key("escape");
+    expect(f.flow.getSnapshot().details).toBe(false);
     await f.key("escape");
     expect(await f.frame()).toContain("History out of date");
-    expect(f.flow.getSnapshot().result).toBe(actual);
+    expect(f.flow.getSnapshot().result).toBeNull();
+    expect(f.flow.getSnapshot().prepared).toBeNull();
+    expect(f.flow.getSnapshot().request).toBeNull();
     expect(await f.key("r")).toContain("History out of date");
     expect(f.flow.getSnapshot().refreshFailed).toBe(true);
     f.recoverRefresh();
@@ -1408,7 +1409,7 @@ for (const sourceSubject of ["(no description set)", "日本語の説明を表�
     }
   });
 
-test("ready Squash keeps the destination hint and no hidden Details route; failure alone offers output", async () => {
+test("Squash keeps destination hint and shows failure inline without a report route or payload", async () => {
   const f = await createTestOperationHistory();
   try {
     await f.key("S");
@@ -1434,14 +1435,19 @@ test("ready Squash keeps the destination hint and no hidden Details route; failu
     await f.key("\t");
     expect(f.flow.getSnapshot().details).toBe(false);
     await f.key("enter");
-    let failed = await f.frame();
-    expect(failed).toContain("Error output");
+    const failed = await f.frame();
+    expect(failed).not.toContain("Error output");
+    expect(failed).toContain("Esc Close");
+    expect(f.flow.getSnapshot().prepared).toBeNull();
+    expect(f.flow.getSnapshot().request).toBeNull();
     await f.key("o");
-    expect(await f.frame()).toContain("Squash error output");
-    expect(f.flow.getSnapshot().details).toBe(true);
-    await f.key("escape");
+    expect(await f.frame()).not.toContain("Squash error output");
     expect(f.flow.getSnapshot().phase).toBe("result");
     expect(f.flow.getSnapshot().details).toBe(false);
+    f.flow.updateView({ details: true });
+    expect(f.flow.getSnapshot().details).toBe(false);
+    await f.key("escape");
+    expect(f.flow.getSnapshot().result).toBeNull();
   } finally {
     await f.close();
   }
