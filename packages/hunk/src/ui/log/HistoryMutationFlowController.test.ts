@@ -1411,7 +1411,9 @@ test("a rejected Apply cannot expose browsing before its preview cleanup settles
   expect(f.flow.getSnapshot().refreshFailed).toBe(true);
 });
 
-test("Abandon provider refusals stay inline without Details and stale repair remains flow-owned", async () => {
+test("Abandon stale refusal shows the native diagnostic once while other refusals keep their copy", async () => {
+  const native =
+    "\x1b[31mError: The working copy is stale (not updated since operation 612c1824c5ea).\x1b[0m\nHint: Run `jj workspace update-stale` to update it.\nSee https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.";
   for (const stale of [false, true]) {
     const f = await createTestFlow();
     f.runtime.availability = async () => ({
@@ -1422,17 +1424,73 @@ test("Abandon provider refusals stay inline without Details and stale repair rem
     f.runtime.prepare = async () => ({
       kind: "refused",
       reason: stale ? "arbitrary provider reason" : "The root revision cannot be abandoned.",
-      providerText: "Native full diagnostic",
+      providerText: native,
       isWorkingCopyStale: stale,
     });
     expect(await f.flow.beginSources("abandon")).toBe(false);
     expect(f.flow.getSnapshot().visit).toBeNull();
     const plan = abandonDockLayout(f.flow, f.frame());
     expect(plan.actions.some((a) => a.id === "apply")).toBe(false);
-    expect(plan.lines.join("\n")).not.toContain("Native full diagnostic");
-    if (stale)
-      expect(plan.lines.join(" ").replace(/\s+/g, " ")).toContain("so they leave the files");
+    const text = plan.lines.join("\n");
+    if (stale) {
+      expect(text.split("Error: The working copy is stale.")).toHaveLength(2);
+      expect(text).toContain("Hint: Run `jj workspace update-stale` to update it.");
+      expect(text).not.toContain("\x1b");
+      expect(text).not.toContain("so they leave the files");
+      expect(text).not.toContain("not updated since operation");
+      expect(text).not.toContain("https://docs.jj-vcs.dev");
+      expect(f.flow.getSnapshot().providerText).toBe("");
+    } else {
+      expect(text).toContain("The root revision cannot be abandoned.");
+      expect(text).not.toContain("working copy is stale");
+    }
     expect(plan.actions.map((a) => a.id)).toEqual(["cancel"]);
+    expect(f.applied).toEqual([]);
+  }
+});
+
+test("Abandon stale refusal falls back to the provider reason when native text is missing", async () => {
+  for (const providerText of [undefined, "", "  \n  "]) {
+    const f = await createTestFlow();
+    f.runtime.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    f.runtime.prepare = async () => ({
+      kind: "refused",
+      reason: "Provider refused this stale working copy.",
+      providerText,
+      isWorkingCopyStale: true,
+    });
+    expect(await f.flow.beginSources("abandon")).toBe(false);
+    expect(abandonDockLayout(f.flow, f.frame()).lines).toEqual([
+      "Provider refused this stale working copy.",
+    ]);
+    expect(f.applied).toEqual([]);
+  }
+});
+
+test("Rebase and its custom Abandon request keep the existing shared stale explanation", async () => {
+  const native =
+    "Error: The working copy is stale (not updated since operation 612c1824c5ea).\nHint: Run `jj workspace update-stale` to update it.\nSee https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.";
+  for (const custom of [false, true]) {
+    const f = await createTestFlow();
+    await f.flow.beginSources("rebase");
+    if (custom) f.flow.openModal(testCustomModal());
+    f.runtime.prepare = async () => ({
+      kind: "refused",
+      reason: "Provider refused this stale working copy.",
+      providerText: native,
+      isWorkingCopyStale: true,
+    });
+    f.flow.start(
+      custom ? { kind: "abandon", sources: [{ revisionId: "A" }] } : testCustomRequest(),
+    );
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().operation).toBe("rebase");
+    expect(f.flow.getSnapshot().reason).toContain("so they leave the files");
+    expect(f.flow.getSnapshot().providerText).toBe(native);
     expect(f.applied).toEqual([]);
   }
 });
