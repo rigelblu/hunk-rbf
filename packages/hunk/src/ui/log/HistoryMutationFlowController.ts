@@ -55,6 +55,7 @@ import {
   cleanAbandonResultNotice,
   mutationEffectKey,
   MUTATION_STALE_NOTICE,
+  abandonStaleRefusalText,
 } from "./mutationPresentation";
 
 const SQUASH_CHECKING_DELAY_MS = 400;
@@ -888,15 +889,25 @@ export class HistoryMutationFlowController
         focus: 0,
         scroll: 0,
       });
-    } else
+    } else {
+      const standardAbandonStale =
+        preparation.kind === "refused" &&
+        preparation.isWorkingCopyStale &&
+        this.snapshot.operation === "abandon" &&
+        !this.customVisit;
       this.reopen(
         preparation.kind === "refused"
-          ? preparation.isWorkingCopyStale
-            ? MUTATION_STALE_NOTICE
-            : preparation.reason
+          ? standardAbandonStale
+            ? abandonStaleRefusalText(preparation.providerText?.trim() || preparation.reason)
+            : preparation.isWorkingCopyStale
+              ? MUTATION_STALE_NOTICE
+              : preparation.reason
           : "Preparation was cancelled. Preview again to continue.",
-        preparation.kind === "refused" ? preparation.providerText : undefined,
+        preparation.kind === "refused" && !standardAbandonStale
+          ? preparation.providerText
+          : undefined,
       );
+    }
   }
   /** Reopen within the visit; replacing the slot does not clear selected sources. */
   private reopen(reason = "", providerText = "") {
