@@ -345,7 +345,7 @@ const HISTORY_COMMANDS = [
     id: "hunk.history.abandon",
     title: "Abandon revision…",
     category: "history",
-    defaultKeys: [],
+    defaultKeys: ["a"],
     locus: "host-only",
     publicToExtensions: false,
     group: "commit",

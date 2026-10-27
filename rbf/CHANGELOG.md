@@ -14,6 +14,17 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-06 - fix (ux) | switch between my paired light and dark themes when tmux changes theme and macOS appearance is unavailable (#hk-94)
+
+- 2026-12-06 - fix (ux) | keep automatic history refresh running after I close a menu or the revset editor while a held-back refresh is still finishing (#hk-94)
+
+- 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
+
+- 2026-10-27 - fix (ux) | explain immutable Abandon refusal once while retaining the captured revision's identity (#hk-50)
+- 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
@@ -23,6 +34,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-25 - refactor (ux) | remove the saved Operation result viewer from Squash and Abandon; keep current error output and refresh recovery (#hk-50)
 
 ## 🟠⋯ Added for End Users
+
+- 2026-10-26 - feat (ux) | enter Abandon with a and preview removal by striking only the captured revision's content (#hk-50)
 
 - 2026-10-25 - feat (ux) | abandon one JJ revision in history with Enter or Esc, see the actual inline outcome, and inspect current failure output (#hk-50.1)
 
@@ -38,15 +51,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-12-06 - fix (ux) | switch between my paired light and dark themes when tmux changes theme and macOS appearance is unavailable (#hk-94)
-
-- 2026-12-06 - fix (ux) | keep automatic history refresh running after I close a menu or the revset editor while a held-back refresh is still finishing (#hk-94)
-
-- 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
-
 - 2026-10-23 - fix (ux) | stay in Hunk with the actual outcome after an interrupted command settles (#hk-50)
 - 2026-10-23 - fix (ux) | wait for a mutation's owned helpers to exit, retain available diagnostics, and retry failed history refresh without repeating the command (#hk-50)
-- 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
 - 2026-10-21 - fix (ux) | keep large unwrapped diffs responsive during their initial render (#hk-27.2)
 
