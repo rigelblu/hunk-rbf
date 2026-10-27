@@ -99,8 +99,10 @@ interruption, waits for readback and cleanup, then shows the actual outcome whil
 open. Interruption does not undo changes. JJ and its editors keep their native terminal
 input behavior. Other Hunk windows and tools can still change the repository after the
 final check; the result retains observed operations and identifies other writers. Hunk has
-no Undo action yet. A stale working copy refuses mutation. Read the repair disclosure before running `jj workspace update-stale`:
-it records pending edits into another version and takes them off disk. JJ 0.46.0 or newer is
+no Undo action yet. A stale working copy refuses mutation. Before Abandon, Hunk shows JJ's
+native error and `jj workspace update-stale` hint, omitting the operation reference and
+documentation link. Hunk does not run the repair
+automatically. JJ 0.46.0 or newer is
 required; immutable revisions and unsupported requests explain their refusal.
 
 # 🔵⋯ Start history auto-refresh from config
