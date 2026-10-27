@@ -196,7 +196,7 @@ async function createTestOperationHistory(
       themeController={new ThemeController({ initialTheme: options.theme ?? "nord" })}
       useColor={options.color ?? false}
     />,
-    { width, height },
+    { width, height, exitOnCtrlC: false },
   );
   const copied: string[] = [];
   setup.renderer.isOsc52Supported = () => true;
@@ -272,6 +272,258 @@ async function createTestOperationHistory(
     },
   };
 }
+
+test("Abandon shortcut captures the highlight without marks and respects prompt ownership and rebinding", async () => {
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+    editableQuery: true,
+    keybindings: { "hunk.history.abandon": "z" },
+  });
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["abandon"],
+    });
+    await f.key("a");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    await f.key("/");
+    await f.key("z");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    await f.key("escape");
+    await f.key("escape");
+    await f.key("L");
+    await f.key("z");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    await f.key("escape");
+    await f.key("z");
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    expect(f.flow.getSnapshot().prepared?.request).toEqual({
+      kind: "abandon",
+      sources: [{ revisionId: f.originalIds[0]!, logicalId: "change-0" }],
+    });
+    expect(f.controller.getSnapshot().marks).toHaveLength(0);
+    const attempt = f.flow.getSnapshot().attempt;
+    await f.key("z");
+    expect(f.flow.getSnapshot().attempt).toBe(attempt);
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const [width, height] of [
+  [80, 24],
+  [120, 30],
+  [32, 12],
+] as const)
+  for (const color of [false, true])
+    test(`Abandon preview strikes only captured exact content and restores it on cancel at ${width} color=${color}`, async () => {
+      const f = await createTestOperationHistory(width, height, 3, false, 0, {
+        color,
+        divergentSource: true,
+        sourceSubject: "Shared source title",
+        sourceRef: "preview-ref",
+      });
+      const struck = () =>
+        f.setup
+          .captureSpans()
+          .lines.flatMap((line) => line.spans)
+          .filter((span) => span.attributes & TextAttributes.STRIKETHROUGH);
+      try {
+        f.runtime.mutations!.availability = async () => ({
+          kind: "supported",
+          providerVersion: "test",
+          kinds: ["abandon"],
+        });
+        // Default entry needs no m; the second entry proves a mark overrides another highlight.
+        await f.key("a");
+        expect(f.flow.getSnapshot().phase).toBe("confirmation");
+        expect(f.controller.getSnapshot().marks).toHaveLength(0);
+        expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe(f.originalIds[0]);
+        await f.key("escape");
+        expect(struck()).toHaveLength(0);
+        await f.key("m");
+        await f.key("down");
+        await f.key("a");
+        const prepared = f.flow.getSnapshot().prepared;
+        expect(prepared?.request).toEqual({
+          kind: "abandon",
+          sources: [{ revisionId: f.originalIds[0]!, logicalId: "change-0" }],
+        });
+        expect(f.controller.getSnapshot().selected).toBe(1);
+        await f.key("home");
+        const content = struck()
+          .map((span) => span.text)
+          .join("");
+        expect(content).toContain("sameid00");
+        expect(content).toContain("preview-ref");
+        if (width >= 80) {
+          expect(content).toContain("Shared source title");
+          expect(content).toContain("Test");
+        }
+        expect(content).not.toMatch(/Abandon|Enter|Esc|⧉|[│○@]/u);
+        // Both siblings share logical/display identity; exactly one visible ID is struck.
+        expect(struck().filter((span) => span.text.includes("sameid00"))).toHaveLength(1);
+        const spans = f.setup.captureSpans().lines.flatMap((line) => line.spans);
+        expect(
+          spans.some(
+            (span) =>
+              span.text.includes("Abandon") && !(span.attributes & TextAttributes.STRIKETHROUGH),
+          ),
+        ).toBe(true);
+        if (width >= 80)
+          expect(
+            spans.filter(
+              (span) =>
+                span.text.includes("sameid00") && !(span.attributes & TextAttributes.STRIKETHROUGH),
+            ).length,
+          ).toBeGreaterThanOrEqual(2);
+        await f.key("down");
+        expect(f.flow.getSnapshot().prepared).toBe(prepared);
+        expect(await f.frame()).toContain("Abandon · sameid00 / 11111111");
+        await f.key("a");
+        expect(f.flow.getSnapshot().prepared).toBe(prepared);
+        expect(f.applied).toEqual([]);
+        await f.key("escape");
+        expect(struck()).toHaveLength(0);
+        expect(f.controller.getSnapshot().marks).toHaveLength(1);
+      } finally {
+        await f.close();
+      }
+    });
+
+test("Abandon preview spans preparing, running and interruption but clears after settlement and late cancellation", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  let releasePrepare!: () => void;
+  let releaseApply!: () => void;
+  let releaseLate!: () => void;
+  const prepareGate = new Promise<void>((resolve) => {
+    releasePrepare = resolve;
+  });
+  const applyGate = new Promise<void>((resolve) => {
+    releaseApply = resolve;
+  });
+  const lateGate = new Promise<void>((resolve) => {
+    releaseLate = resolve;
+  });
+  const struck = () =>
+    f.setup
+      .captureSpans()
+      .lines.some((line) =>
+        line.spans.some((span) => span.attributes & TextAttributes.STRIKETHROUGH),
+      );
+  const prepare = f.runtime.mutations!.prepare;
+  const apply = f.runtime.mutations!.apply;
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["abandon"],
+    });
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      await prepareGate;
+      return prepare(request, signal);
+    };
+    await f.key("a");
+    expect(f.flow.getSnapshot().phase).toBe("preparing");
+    expect(struck()).toBe(true);
+    await f.key("enter");
+    expect(f.applied).toEqual([]);
+    await act(async () => {
+      releasePrepare();
+    });
+    await f.frame();
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    f.runtime.mutations!.apply = async (handle, signal) => {
+      await applyGate;
+      return apply(handle, signal);
+    };
+    let running!: Promise<void>;
+    await act(async () => {
+      const s = f.flow.getSnapshot();
+      running = f.flow.apply(s.visit!, s.attempt)!;
+    });
+    await f.frame();
+    expect(f.flow.getSnapshot().phase).toBe("applying");
+    expect(struck()).toBe(true);
+    await f.key("\x03");
+    expect(await f.frame()).toContain("Interrupting action…");
+    expect(struck()).toBe(true);
+    await act(async () => {
+      releaseApply();
+      await running;
+    });
+    await f.frame();
+    expect(struck()).toBe(false);
+    expect(f.applied).toHaveLength(1);
+    await f.key("escape");
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      await lateGate;
+      return prepare(request, signal);
+    };
+    let entry!: Promise<boolean>;
+    await act(async () => {
+      entry = f.flow.beginSources("abandon");
+    });
+    await f.frame();
+    expect(struck()).toBe(true);
+    await f.key("escape");
+    await act(async () => {
+      releaseLate();
+      await entry;
+    });
+    await f.frame();
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(struck()).toBe(false);
+    expect(f.applied).toHaveLength(1);
+  } finally {
+    releasePrepare();
+    releaseApply();
+    releaseLate();
+    await f.close();
+  }
+});
+
+test("Abandon plural and immutable refusals never strike revision content", async () => {
+  const f = await createTestOperationHistory(80, 24, 3, true);
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["abandon"],
+    });
+    await f.key("m");
+    await f.key("down");
+    await f.key("m");
+    expect(await f.key("a")).toContain("2 are marked");
+    expect(
+      f.setup
+        .captureSpans()
+        .lines.flatMap((line) => line.spans)
+        .filter((span) => span.attributes & TextAttributes.STRIKETHROUGH),
+    ).toHaveLength(0);
+    await f.key("escape");
+    await f.key("M");
+    const frame = await f.key("a");
+    expect(frame.split("Cannot abandon immutable revision")).toHaveLength(2);
+    expect(frame).not.toContain("JJ will not rewrite it");
+    expect(frame).not.toMatch(/\n\s*Cannot abandon\s*\n/);
+    expect(frame).toContain("Abandon · 22222222 / 22222222 · History subject 1");
+    expect(frame).toContain("Esc Cancel");
+    expect(frame).not.toContain("Details");
+    expect(frame).not.toContain("Enter Abandon");
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(
+      f.setup
+        .captureSpans()
+        .lines.flatMap((line) => line.spans)
+        .filter((span) => span.attributes & TextAttributes.STRIKETHROUGH),
+    ).toHaveLength(0);
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
 
 for (const [width, height] of [
   [80, 30],
