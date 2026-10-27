@@ -314,8 +314,8 @@ export function LogApp({
   const capturedAbandonSource =
     operationDocked &&
     operation.operation === "abandon" &&
-    operation.phase !== "result" &&
-    operation.sources.length === 1
+    operation.sources.length === 1 &&
+    (operation.phase !== "result" || (!operation.result && operation.sources[0]!.isImmutable))
       ? operation.sources[0]!
       : null;
   const abandonIdentity = capturedAbandonSource
@@ -339,7 +339,9 @@ export function LogApp({
             operation.phase === "result"
               ? operation.result
                 ? "Abandon · Result"
-                : "Cannot abandon"
+                : capturedAbandonSource
+                  ? abandonContext
+                  : "Cannot abandon"
               : abandonContext,
           ]
         : selectionFooter
@@ -1558,6 +1560,13 @@ export function LogApp({
             const persistentSelected = snapshot.marks.some(
               (mark) => mark.kind === "resolved" && mark.revisionId === row.commit.revisionId,
             );
+            // Preview removal on the captured exact source, independently of the moving highlight.
+            const abandonPreview =
+              capturedAbandonSource?.revisionId === row.commit.revisionId &&
+              ["preparing", "confirmation", "applying"].includes(operation.phase);
+            const contentAttributes = abandonPreview
+              ? TextAttributes.STRIKETHROUGH
+              : TextAttributes.NONE;
             /** Apply revision-cell actions without treating source selection as review navigation. */
             const handleRevisionMouseUp = (event: TuiMouseEvent) => {
               event.stopPropagation();
@@ -1782,7 +1791,11 @@ export function LogApp({
                               </>
                             ) : null}
                             {splitHistoryTitle(row.commit, title).map((span, spanIndex) => (
-                              <span key={spanIndex} fg={titlePalette[span.role]}>
+                              <span
+                                key={spanIndex}
+                                fg={titlePalette[span.role]}
+                                attributes={contentAttributes}
+                              >
                                 {span.text}
                               </span>
                             ))}
@@ -1797,6 +1810,7 @@ export function LogApp({
                         >
                           <RevisionIdControl
                             displayRevision={projected.displayId}
+                            strikethrough={abandonPreview}
                             revisionColor={logPalette.commitId}
                             copyColor={logPalette.copyAction}
                             copyIcon={projected.copyIcon}
@@ -1836,6 +1850,7 @@ export function LogApp({
                         <box style={{ width: projected.metadataWidth, height: 1 }}>
                           <CommitMetadataText
                             author={projected.author}
+                            strikethrough={abandonPreview}
                             relativeTime={projected.relativeTime}
                             authorColor={logPalette.author}
                             separatorColor={logPalette.separator}
@@ -1849,6 +1864,7 @@ export function LogApp({
                           <text
                             style={{ width: measureTextWidth(projected.inlineRefLine), height: 1 }}
                             fg={logPalette.decoration}
+                            attributes={contentAttributes}
                           >
                             {projected.inlineRefLine}
                           </text>
@@ -1861,7 +1877,9 @@ export function LogApp({
                             style={{ width: projected.secondaryWidth, height: 1 }}
                             onMouseUp={handleRevisionMouseUp}
                           >
-                            <text fg={logPalette.decoration}>{projected.secondary}</text>
+                            <text fg={logPalette.decoration} attributes={contentAttributes}>
+                              {projected.secondary}
+                            </text>
                           </box>
                         ) : null}
                       </box>
@@ -1869,6 +1887,7 @@ export function LogApp({
                         <text
                           style={{ width: projected.textWidth, height: 1 }}
                           fg={operationMark?.muted ? theme.muted : logPalette.decoration}
+                          attributes={projected.refLine ? contentAttributes : TextAttributes.NONE}
                         >
                           {projected.refLine || " "}
                         </text>
