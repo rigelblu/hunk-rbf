@@ -12,6 +12,7 @@ import {
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Session } from "tuistory";
+import { StyleFlags } from "ghostty-opentui";
 import { expectGroupedTimelineTestColumn } from "../helpers/historyTimeline";
 import { createPtyHarness } from "./harness";
 
@@ -147,12 +148,47 @@ async function beginOperationPtyTest(session: Session, kind: "squash" | "rebase"
   });
 }
 
-/** Use the actual enabled Commit menu; Abandon has no default global key. */
+/** Use the actual enabled Commit menu alongside Abandon's default keyboard entry. */
 async function beginAbandonPtyTest(session: Session) {
   await session.press("f10");
   await session.click("Commit");
   await session.click("Abandon revision…");
 }
+
+jjTest("real immutable Abandon explains refusal once and retains captured context", async () => {
+  const f = createOperationPtyTestRepo();
+  writeFileSync(
+    f.env.JJ_CONFIG,
+    readFileSync(f.env.JJ_CONFIG, "utf8").replace("none()", f.source[0]),
+  );
+  const session = await launchOperationPtyTest(f);
+  const operation = () =>
+    f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+  try {
+    await session.click("A source");
+    const before = operation();
+    session.writeRaw("a");
+    const text = await session.waitForText(/Cannot abandon immutable revision/);
+    expect(text.split("Cannot abandon immutable revision")).toHaveLength(2);
+    expect(text).toContain(`Abandon · ${f.source[1].slice(0, 8)} / ${f.source[0].slice(0, 8)}`);
+    expect(text).toContain("Esc Cancel");
+    expect(text).not.toMatch(
+      /Enter Abandon|Details|JJ will not rewrite it|\n\s*Cannot abandon\s*\n/,
+    );
+    expect(
+      session
+        .getTerminalData()
+        .lines.flatMap((line) => line.spans)
+        .some((span) => span.flags & StyleFlags.STRIKETHROUGH),
+    ).toBe(false);
+    expect(operation()).toBe(before);
+    await session.press("escape");
+    await harness.waitForSnapshot(session, (frame) => !frame.includes("Cannot abandon"), 5000);
+    expect(operation()).toBe(before);
+  } finally {
+    await session.close();
+  }
+});
 
 for (const cols of [80, 120])
   jjTest(
@@ -165,24 +201,52 @@ for (const cols of [80, 120])
       try {
         await session.click("A source");
         const before = currentOperation();
-        await beginAbandonPtyTest(session);
+        session.writeRaw("a");
         let text = await session.waitForText(/1 revision will be abandoned\./);
+        const preview = session.getTerminalData();
+        const spans = preview.lines.flatMap((line) => line.spans);
+        const struck = spans.filter((span) => span.flags & StyleFlags.STRIKETHROUGH);
+        const struckText = struck.map((span) => span.text).join("");
+        expect(struckText).toContain("A source");
+        expect(struckText).toContain(f.source[1].slice(0, 8));
+        expect(struckText).not.toMatch(/Abandon|Enter|Esc|⧉|[│○@]/u);
+        expect(
+          spans.some(
+            (span) => span.text.includes("Abandon ·") && !(span.flags & StyleFlags.STRIKETHROUGH),
+          ),
+        ).toBe(true);
         expect(text).toContain("Enter Abandon");
         expect(text).toContain("Esc Cancel");
         expect(text).not.toContain("Abandon revision?");
         expect(text).not.toContain("Details");
-        if (process.env.HK50_CAPTURE_DIR)
+        if (process.env.HK50_CAPTURE_DIR) {
           writeFileSync(
             join(process.env.HK50_CAPTURE_DIR, `native-abandon-confirmation-${cols}.txt`),
             text,
           );
+          writeFileSync(
+            join(process.env.HK50_CAPTURE_DIR, `native-abandon-preview-${cols}.json`),
+            JSON.stringify(preview),
+          );
+        }
+        await session.press("up");
+        session.writeRaw("a");
+        text = await session.waitForText(/1 revision will be abandoned\./);
+        expect(text).toContain(`Abandon · ${f.source[1].slice(0, 8)} / ${f.source[0].slice(0, 8)}`);
         await session.press("escape");
         await harness.waitForSnapshot(
           session,
           (text) => !text.includes("Enter Abandon") && text.includes("Jujutsu history"),
           5000,
         );
+        expect(
+          session
+            .getTerminalData()
+            .lines.flatMap((line) => line.spans)
+            .some((span) => span.flags & StyleFlags.STRIKETHROUGH),
+        ).toBe(false);
         expect(currentOperation()).toBe(before);
+        await session.click("A source");
         await beginAbandonPtyTest(session);
         await session.waitForText(/1 revision will be abandoned\./);
         await session.press("enter");

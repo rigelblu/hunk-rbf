@@ -1416,7 +1416,7 @@ test("known immutable Abandon refuses before provider preparation; unsupported a
   };
   expect(await f.flow.beginSources("abandon")).toBe(false);
   expect(prepares).toBe(0);
-  expect(f.flow.getSnapshot().reason).toBe("This revision is immutable. JJ will not rewrite it.");
+  expect(f.flow.getSnapshot().reason).toBe("Cannot abandon immutable revision");
   expect(planHistoryOperationOverlay(f.flow, f.frame()).actions.some((a) => a.id === "apply")).toBe(
     false,
   );
