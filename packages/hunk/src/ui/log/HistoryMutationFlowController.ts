@@ -518,7 +518,7 @@ export class HistoryMutationFlowController
               phase: "result",
               reason:
                 operation === "abandon" && commits.some((commit) => commit?.isImmutable)
-                  ? "This revision is immutable. JJ will not rewrite it."
+                  ? "Cannot abandon immutable revision"
                   : "A selected source is unavailable or immutable.",
               result: null,
             });

@@ -115,7 +115,7 @@ History-specific commands:
 | `hunk.history.toggleDecorations`       | Toggle ref decorations                  | _(none)_                     |
 | `hunk.history.squash`                  | Squash selected or focused revisions    | `S`                          |
 | `hunk.history.rebase`                  | Choose rebase sources                   | `R`                          |
-| `hunk.history.abandon`                 | Abandon one revision                    | _(none)_                     |
+| `hunk.history.abandon`                 | Abandon one revision                    | `a`                          |
 | `hunk.history.openFirstParent`         | Compare with first parent               | _(none)_                     |
 | `hunk.history.openParent`              | Choose a parent to compare              | _(none)_                     |
 | `hunk.history.showAbout`               | Show application information            | _(none)_                     |
