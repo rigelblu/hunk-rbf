@@ -87,8 +87,9 @@ working-copy revision and leave your files when that revision is abandoned.
 
 Clean verified completion returns to browsing with a persistent actual-count notice;
 **Esc Dismiss** clears the notice. There is no saved-result viewer. Attention outcomes
-stay inline with **o Error output** when diagnostics are available and **Esc Close**.
-Closing a settled outcome clears its result. If history cannot be refreshed,
+show actual errors directly beside history with **Esc Close**. **PgUp/PgDn** or the
+mouse wheel scroll long errors while actions stay visible. Close clears the current
+result and preparation even when recovery is unresolved. If history cannot be refreshed,
 **r Retry refresh** rereads it without repeating the command. After Close, ordinary
 **r / File > Refresh history** still retries that recovery. Old rows remain labelled
 out of date and new mutations stay blocked until refresh and cleanup succeed.
@@ -317,7 +318,7 @@ Hunk checks the destination immediately and shows “Checking squash…” only 
 
 After a verified clean Squash, the notice says **1 revision was squashed.** or **N revisions were squashed.** Generic history-refresh feedback and bookmark consequences retain their existing behavior. Browse, select or open review immediately; the notice persists until you dismiss it with **Esc Dismiss** or start another operation. Dismissing it preserves selection and the review range. The count excludes Into and rewritten descendants; it does not mean every source disappeared.
 
-Warnings, failures, unread outcomes and refresh trouble keep an attention result beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while actions stay visible. Failed, unexpected or unread results offer **o Error output**. Retry refresh repeats reads/cleanup only and remains reachable through ordinary r / File > Refresh history after Close. Settled Close clears current result data. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
+Warnings, failures, unread outcomes and refresh trouble show the actual outcome and available error text directly beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while **Esc Close** and necessary **r Retry refresh** stay visible. Retry refresh repeats reads/cleanup only and remains reachable through ordinary r / File > Refresh history after Close. Close clears result and preparation data even during unresolved recovery, preserving only the facts needed to finish that recovery. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
 
 Rebase retains its separate source workflow: choose **Commit → Rebase revision…** (`R`), edit sources with Space/checkmarks, inspect with I/i, then Continue with one source. Choose Onto/After/Before, review the preview and explicitly Apply. Cancelling confirmation returns to the same destination/source visit. Its existing eligibility, confirmation and cleanup policies remain.
 
