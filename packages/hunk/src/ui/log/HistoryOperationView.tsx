@@ -1,5 +1,5 @@
 /** Draw the retained source/destination docks and shared mutation confirmation/result slot. */
-import type { HistoryOperationSnapshot, HistoryOperationViewFlow } from "./historyOperationTypes";
+import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { RevisionSourcePanel } from "./RevisionSourcePanel";
 import {
@@ -15,8 +15,8 @@ import { sanitizeTerminalLine } from "../../lib/terminalText";
 import {
   mutationConfirmationLines,
   mutationResultLines,
+  mutationOutcomeLines,
   mutationSafeLines,
-  MUTATION_STALE_NOTICE,
 } from "./mutationPresentation";
 
 /** Reflow a factual notice and optional dismissal without adding operation chrome. */
@@ -100,34 +100,7 @@ export function squashDockTooSmall(frame: HistoryMutationModalFrame) {
   return frame.terminalWidth < 28 || frame.terminalHeight < 14;
 }
 
-/** Offer actual diagnostics only when a Squash result needs failure recovery. */
-export function squashErrorOutputAvailable(result: HistoryOperationSnapshot["result"]) {
-  return Boolean(
-    result &&
-    (result.kind === "not-run"
-      ? result.reason === "start-failed"
-      : result.verdict.outcome === "failed" ||
-        result.verdict.outcome === "unexpected" ||
-        result.change.kind === "unread"),
-  );
-}
-
-/** Retain captured interruption and cleanup diagnostics even when the repository effect completed. */
-export function abandonErrorOutputAvailable(result: HistoryOperationSnapshot["result"]) {
-  return (
-    squashErrorOutputAvailable(result) ||
-    Boolean(
-      result?.kind === "ran" &&
-      ((result.verdict.outcome === "completed" && result.verdict.warnings.length > 0) ||
-        !result.process.terminalRestored ||
-        result.process.wasInterrupted ||
-        result.process.signal ||
-        result.process.exitCode !== 0),
-    )
-  );
-}
-
-/** Keep Abandon's fixed target and actions in history, with full facts reserved for the actual record. */
+/** Keep Abandon's captured target, current outcome and recovery actions beside history. */
 export function abandonDockLayout(
   flow: HistoryOperationViewFlow,
   frame: HistoryMutationModalFrame,
@@ -182,16 +155,6 @@ export function abandonDockLayout(
                 },
               ]
             : []),
-          ...(result && !tooSmall && (abandonErrorOutputAvailable(s.result) || s.refreshFailed)
-            ? [
-                {
-                  id: "output",
-                  keyLabel: "o",
-                  label: "Error output",
-                  run: () => flow.updateView({ details: true, scroll: 0 }, s),
-                },
-              ]
-            : []),
           ...(s.reviewUnresolved && !tooSmall
             ? [{ id: "review", keyLabel: "r", label: "Review unresolved", run: review }]
             : []),
@@ -214,19 +177,13 @@ export function abandonDockLayout(
             : result && s.result
               ? [
                   ...(s.result.kind === "ran"
-                    ? [
-                        s.result.verdict.headline +
-                          (s.refreshFailed && !s.reason ? " History couldn’t be refreshed." : ""),
-                        ...s.result.verdict.warnings,
-                        ...(!s.result.process.terminalRestored ? ["Action cleanup failed."] : []),
-                        ...(s.result.verdict.outcome === "completed" &&
-                        s.result.process.wasInterrupted
-                          ? ["The action was interrupted."]
-                          : []),
-                        ...(s.result.isWorkingCopyStale ? [MUTATION_STALE_NOTICE] : []),
-                      ]
-                    : mutationResultLines(s.result, s.prepared, false, { compact: true })),
-                  ...(s.reason ? [s.reason] : []),
+                    ? mutationOutcomeLines(s.result, [s.reason, s.providerText]).map(
+                        (line, index) =>
+                          index === 0 && s.refreshFailed && !s.reason
+                            ? `${line} History couldn’t be refreshed.`
+                            : line,
+                      )
+                    : mutationOutcomeLines(s.result, [s.reason, s.providerText])),
                 ]
               : [s.reason];
   const all = mutationSafeLines(messages)
@@ -292,16 +249,6 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
           },
         ]
       : []),
-    ...(result && !tooSmall && squashErrorOutputAvailable(s.result)
-      ? [
-          {
-            id: "output",
-            keyLabel: "o",
-            label: "Error output",
-            run: () => flow.updateView({ details: true, scroll: 0 }, s),
-          },
-        ]
-      : []),
     ...(result && s.refreshFailed && !tooSmall
       ? [
           {
@@ -334,7 +281,7 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     ? ["Resize the terminal to continue."]
     : [
         ...(result
-          ? mutationResultLines(s.result, s.prepared, false, { compact: true })
+          ? mutationOutcomeLines(s.result, [s.reason, s.providerText])
           : s.phase === "preparing"
             ? s.squashCheckingVisible
               ? ["Checking squash…"]
@@ -344,7 +291,6 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
               : refusal
                 ? [refusal]
                 : []),
-        ...(result && s.reason ? [s.reason] : []),
         ...(readySummary ? [readySummary] : []),
         ...(!result && s.phase !== "preparing"
           ? (s.prepared?.projection.warnings ?? []).map((warning) => `Warning: ${warning}`)
@@ -356,8 +302,7 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
                 !/^\d+ other revisions? will be rebased\.$/.test(note),
             )
           : []),
-        ...(s.providerText && s.providerText !== s.reason ? [s.providerText] : []),
-        ...(result && !s.result && !s.reason ? ["No operation has run in this Hunk session."] : []),
+        ...(!result && s.providerText && s.providerText !== s.reason ? [s.providerText] : []),
         ...(s.refreshFailed
           ? ["History refresh failed. Retry refresh before another action."]
           : []),
@@ -475,6 +420,10 @@ export function planHistoryOperationOverlay(
   frame: HistoryMutationModalFrame,
 ) {
   const s = flow.getSnapshot();
+  const detailsAllowed =
+    s.operation !== "squash" &&
+    s.operation !== "abandon" &&
+    !["squash", "abandon"].includes(s.prepared?.request.kind ?? s.request?.kind ?? "");
   const confirming =
     s.prepared &&
     (s.phase === "confirmation" || (s.operation === "squash" && s.phase === "destination"));
@@ -551,14 +500,26 @@ export function planHistoryOperationOverlay(
         ? [
             action("cancel", "Cancel", 0, cancel),
             action("apply", "Apply", 1, () => flow.apply(s.visit!, s.attempt)),
-            action("details", "Details", 2, () => flow.updateView({ details: true, scroll: 0 }, s)),
+            ...(detailsAllowed
+              ? [
+                  action("details", "Details", 2, () =>
+                    flow.updateView({ details: true, scroll: 0 }, s),
+                  ),
+                ]
+              : []),
           ]
         : [
             action("close", "Close", 0, cancel),
-            action("details", "Details", 1, () => flow.updateView({ details: true, scroll: 0 }, s)),
+            ...(detailsAllowed
+              ? [
+                  action("details", "Details", 1, () =>
+                    flow.updateView({ details: true, scroll: 0 }, s),
+                  ),
+                ]
+              : []),
             ...(s.refreshFailed
               ? [
-                  action("retry", "Retry refresh", 2, () => {
+                  action("retry", "Retry refresh", detailsAllowed ? 2 : 1, () => {
                     void flow.retryRefresh(s.attempt);
                   }),
                 ]
@@ -618,10 +579,9 @@ export function HistoryOperationView({
       />
     );
   if (
-    ((s.operation === "squash" && ["destination", "preparing", "result"].includes(s.phase)) ||
-      (s.operation === "abandon" &&
-        ["confirmation", "preparing", "applying", "result"].includes(s.phase))) &&
-    !s.details
+    (s.operation === "squash" && ["destination", "preparing", "result"].includes(s.phase)) ||
+    (s.operation === "abandon" &&
+      ["confirmation", "preparing", "applying", "result"].includes(s.phase))
   ) {
     const layout =
       s.operation === "abandon" ? abandonDockLayout(flow, frame) : squashDockLayout(flow, frame);
@@ -834,11 +794,7 @@ export function HistoryOperationView({
         tooSmall
           ? "Action"
           : s.details
-            ? s.operation === "squash"
-              ? "Squash error output"
-              : s.operation === "abandon"
-                ? "Abandon error output"
-                : "Action details"
+            ? "Action details"
             : confirming
               ? s.operation === "abandon"
                 ? "Abandon revision?"

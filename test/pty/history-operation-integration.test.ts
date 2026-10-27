@@ -382,6 +382,8 @@ process.exit(await child.exited);
       await session.press(["ctrl", "c"]);
       const text = await session.waitForText(/Abandon failed\./, { timeout: 15_000 });
       expect(text).toContain("Close");
+      expect(text).toContain("ABANDON_CAPTURED_STARTED");
+      expect(text).not.toContain("Error output");
       if (process.env.HK50_CAPTURE_DIR)
         writeFileSync(join(process.env.HK50_CAPTURE_DIR, "native-abandon-interrupted.txt"), text);
       expect(
@@ -593,11 +595,17 @@ describe("real operation selection PTY", () => {
           text = await session.waitForText(/JJ did not squash /, { timeout: 15_000 });
           expect(text).not.toContain("Squashed ");
           expect(session.isDead).toBe(false);
-          expect(text).toContain("Error output");
+          expect(text).not.toContain("Error output");
+          expect(text).toContain("Esc Close");
           await session.press("o");
-          await session.waitForText(/Squash error output/);
+          await session.waitIdle();
+          expect(await session.text({ immediate: true })).not.toContain("Squash error output");
           await session.press("escape");
-          expect(await session.waitForText(/JJ did not squash /)).toContain("Error output");
+          await harness.waitForSnapshot(
+            session,
+            (frame) => !frame.includes("JJ did not squash "),
+            5000,
+          );
         } finally {
           session.close();
         }
