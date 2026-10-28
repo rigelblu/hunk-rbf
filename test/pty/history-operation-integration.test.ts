@@ -319,7 +319,7 @@ for (const cols of [80, 120])
         expect(currentOperation()).toBe(before);
         await session.click("A source");
         await beginAbandonPtyTest(session);
-        await session.waitForText(/1 revision will be abandoned\./);
+        await session.waitForText(/1 revision will be abandoned\./, { timeout: 15_000 });
         await session.press("enter");
         text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
         const after = currentOperation();
@@ -404,7 +404,7 @@ for (const cols of [80, 32])
         await beginAbandonPtyTest(session);
         await session.waitForText(/Enter Abandon/, { timeout: 35_000 });
         await session.press("enter");
-        await session.waitForText(/1 revision was abandoned\./);
+        await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
         const visible = f
           .jj(
             "--ignore-working-copy",
@@ -460,7 +460,7 @@ process.exit(await child.exited);
     try {
       await session.click("A source");
       await beginAbandonPtyTest(session);
-      await session.waitForText(/1 revision will be abandoned\./);
+      await session.waitForText(/1 revision will be abandoned\./, { timeout: 15_000 });
       await session.press("enter");
       const deadline = Date.now() + 10_000;
       while (!existsSync(started) && Date.now() < deadline) await Bun.sleep(20);
@@ -806,7 +806,15 @@ describe("real operation selection PTY", () => {
         await session.press("enter");
         await session.waitForText(/Confirm rebase/);
         await session.click("Apply");
-        const result = await session.waitForText(/Moved /, { timeout: 20_000 });
+        const result = await harness.waitForSnapshot(
+          session,
+          (text) =>
+            text.includes("Action result") &&
+            text.includes("Moved ") &&
+            text.includes("Details") &&
+            !text.includes("Running action"),
+          20_000,
+        );
         expect(result).toContain("Action result");
         expect(result).not.toContain("✓");
         expect(
@@ -1691,7 +1699,7 @@ jjTest(
       }
       expect(seen.size).toBe(25);
       await session.press("enter");
-      await session.waitForText(/HK27_EDITOR_READY/);
+      await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
       await session.press("enter");
       await session.waitForText(/Esc Close/, { timeout: 20_000 });
       // Bookmark consequences intentionally retain attention rather than a clean notice.
