@@ -21,10 +21,13 @@ export function HistoryDestinationSearchPanel({
   const state = s.find!;
   const theme = frame.theme;
   const width = Math.max(1, frame.terminalWidth - 2);
-  const back = () => flow.closeDestinationSearch(s.visit!, s.attempt);
+  const currentSearch = () => flow.getSnapshot().find?.instance === state.instance;
+  const back = () => {
+    if (currentSearch()) flow.closeDestinationSearch(s.visit!, s.attempt);
+  };
   /** Refuse controls painted for an earlier query while retaining highlight movement. */
   const chooseRenderedDestination = (index?: number) => {
-    if (flow.getSnapshot().find?.matches !== state.matches) return;
+    if (!currentSearch() || flow.getSnapshot().find?.matches !== state.matches) return;
     flow.chooseDestinationSearch(s.visit!, s.attempt, index);
   };
   const actions: ConfirmDialogAction[] = [
@@ -37,7 +40,7 @@ export function HistoryDestinationSearchPanel({
             run: () =>
               state.phase === "matches"
                 ? chooseRenderedDestination()
-                : flow.submitDestinationSearch(s.visit!, s.attempt),
+                : currentSearch() && flow.submitDestinationSearch(s.visit!, s.attempt),
           },
         ]
       : []),
@@ -93,7 +96,9 @@ export function HistoryDestinationSearchPanel({
           maxLength={1024}
           scrollMargin={0}
           focused
-          onInput={(draft) => flow.editDestinationSearch(s.visit!, s.attempt, draft)}
+          onInput={(draft) => {
+            if (currentSearch()) flow.editDestinationSearch(s.visit!, s.attempt, draft);
+          }}
         />
       </box>
       {Array.from({ length: bodyRows }, (_, offset) => {

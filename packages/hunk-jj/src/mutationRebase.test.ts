@@ -158,6 +158,36 @@ test("Rebase refuses failed/unknown/no-op native previews and preserves their te
     if (isJjMutationRefusal(projection)) expect(projection.providerText).toBe(dryRun.text);
   }
 });
+test("Rebase explains JJ's skipped-in-place no-op without accepting unrelated output", () => {
+  const request = requestTest();
+  const plan = rebaseKind.plan({ request, facts });
+  if (isJjMutationRefusal(plan)) throw new Error();
+  for (const [text, expected] of [
+    ["Skipped rebase of 1 commits that were already in place.\nNothing changed.", true],
+    ["Skipped rebase of 1 commits that were already in place.\r\nNothing changed.", true],
+    ["Unknown diagnostic\nNothing changed.", false],
+    ["Skipped rebase of 2 commits that were already in place.\nNothing changed.", false],
+    [
+      "Skipped rebase of 1 commits that were already in place.\nNothing changed.\nUnknown diagnostic",
+      false,
+    ],
+  ] as const) {
+    const projection = rebaseKind.project({
+      request,
+      facts,
+      plan,
+      dryRun: { kind: "no-operation", text },
+    });
+    expect(isJjMutationRefusal(projection)).toBe(true);
+    if (!isJjMutationRefusal(projection)) throw new Error();
+    expect(projection.refused).toBe(
+      expected
+        ? "The revision is already in that position. Nothing would change."
+        : "Hunk could not recognize the rebase preview.",
+    );
+    expect(projection.providerText).toBe(text);
+  }
+});
 test("onto/after recognize moved source and select its exact resulting version", () => {
   const moved = revisionTest("A2", "A", ["B"]);
   const change = changeTest([source], [moved]);
