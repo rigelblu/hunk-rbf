@@ -1632,7 +1632,7 @@ jjTest(
     for (let index = 1; index <= 25; index++) {
       f.jj("new", "-r", base, "-m", `Unselected gap ${index}`);
       writeFileSync(join(f.cwd, `gap-${index}.ts`), `export const gap${index} = true;\n`);
-      f.jj("new", "-r", base, "-m", `Stress source ${index}`);
+      f.jj("new", "-r", base, "-m", `Stress source ${index} 日本語 Δ`);
       writeFileSync(join(f.cwd, `source-${index}.ts`), `export const value${index} = true;\n`);
       f.jj("bookmark", "create", `topic-${index}-${"long".repeat(18)}`);
     }

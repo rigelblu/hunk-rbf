@@ -798,6 +798,65 @@ function gitTest(repo: MutationTestRepo, ...args: string[]) {
 const GIT_IMPORT_WAITING =
   "Git has changes JJ has not read yet. Run `jj git import`, then try again.";
 
+colocatedTest(
+  "plural Squash refuses a pending Git import without dispatching",
+  async () => {
+    const repo = createMutationTestRepo();
+    const sources = [repo.ref("@"), repo.ref("@-")] as const;
+    const destination = repo.ref("@--");
+    gitTest(repo, "branch", "outside", destination.revisionId);
+    const before = repo.operation();
+    const result = await createJjMutationCapability({ env: repo.env }).prepare(
+      { kind: "squash", sources, destination },
+      { cwd: repo.dir },
+    );
+    expect(result).toEqual({ kind: "refused", reason: GIT_IMPORT_WAITING });
+    expect(repo.operation()).toBe(before);
+    expect(repo.commands).toEqual([]);
+  },
+  JjMutationTestTimeoutMs,
+);
+
+for (const pending of ["modified", "added", "deleted"] as const)
+  jjTest(
+    `plural Squash refuses a divergent working copy with ${pending} pending files`,
+    async () => {
+      const repo = createMutationTestRepo();
+      const old = repo.ref("@");
+      const earlier = repo.operation();
+      repo.jj("describe", "-m", "three, second version");
+      repo.jj(
+        "--ignore-working-copy",
+        "--at-op",
+        earlier,
+        "describe",
+        "-r",
+        `commit_id(${old.revisionId})`,
+        "-m",
+        "three, first version",
+      );
+      repo.jj("status");
+      const source = repo.ref("@");
+      const second = repo.ref("@-");
+      const destination = repo.ref("@--");
+      const path = pending === "added" ? "new.txt" : "three.txt";
+      if (pending === "deleted") rmSync(join(repo.dir, path));
+      else writeFileSync(join(repo.dir, path), "pending\n");
+      const before = repo.operation();
+      const result = await createJjMutationCapability({ env: repo.env }).prepare(
+        { kind: "squash", sources: [source, second], destination },
+        { cwd: repo.dir },
+      );
+      expect(result).toMatchObject({
+        kind: "refused",
+        reason: expect.stringContaining("divergent and has unrecorded file changes"),
+      });
+      expect(repo.operation()).toBe(before);
+      expect(repo.commands).toEqual([]);
+    },
+    JjMutationTestTimeoutMs,
+  );
+
 describe("a Git import that is waiting", () => {
   colocatedTest(
     "refuses before any preview, and clears once a jj command has imported",

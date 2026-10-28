@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -177,6 +184,77 @@ for (const mode of ["edit", "abort"] as const)
     },
     60000,
   );
+
+for (const location of ["source", "child"] as const)
+  for (const pending of ["modified", "added", "deleted"] as const)
+    jjTest(
+      `native plural Squash preserves ${pending} pending files at the ${location}`,
+      async () => {
+        const f = createNativeSquashTestRepo();
+        f.jj("new", "-r", f.source.revisionId, "-m", "Gap");
+        writeFileSync(join(f.dir, "gap.txt"), "gap\n");
+        f.jj("new", "-m", "C source");
+        writeFileSync(join(f.dir, "c.txt"), "c\n");
+        f.jj("status");
+        const sourceC = f.ref("@");
+        f.jj("new", "-m", "Child");
+        writeFileSync(join(f.dir, "child.txt"), "child\n");
+        f.jj("status");
+        if (location === "source") f.jj("edit", "-r", sourceC.revisionId);
+        const path =
+          pending === "added" ? "pending.txt" : location === "source" ? "c.txt" : "child.txt";
+        if (pending === "deleted") rmSync(join(f.dir, path));
+        else writeFileSync(join(f.dir, path), "pending value\n");
+        const before = f.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        const prepared = await f.capability.prepare(
+          {
+            kind: "squash",
+            sources: [sourceC, f.source],
+            destination: f.destination,
+          },
+          { cwd: f.dir },
+        );
+        if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+        expect(prepared.prepared.facts.files).toEqual({ kind: "pending", paths: [path] });
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+        expect(existsSync(join(f.dir, path))).toBe(pending !== "deleted");
+        const result = await f.capability.apply(prepared.prepared.handleId, f.execution, {
+          cwd: f.dir,
+        });
+        expect(f.commands).toHaveLength(1);
+        expect(result).toMatchObject({ kind: "ran", verdict: { outcome: "completed" } });
+        const into = `change_id(${f.destination.logicalId})`;
+        const files = f.jj("--ignore-working-copy", "file", "list", "-r", into).trim().split("\n");
+        expect(files).not.toContain("gap.txt");
+        expect(files).not.toContain("child.txt");
+        expect(files).toContain("a.txt");
+        if (location === "source") {
+          expect(files.includes(path)).toBe(pending !== "deleted");
+          if (pending !== "deleted")
+            expect(f.jj("--ignore-working-copy", "file", "show", "-r", into, path)).toBe(
+              "pending value\n",
+            );
+        } else {
+          expect(f.jj("--ignore-working-copy", "file", "show", "-r", into, "c.txt")).toBe("c\n");
+          expect(files).not.toContain("pending.txt");
+          expect(existsSync(join(f.dir, path))).toBe(pending !== "deleted");
+          if (pending !== "deleted")
+            expect(readFileSync(join(f.dir, path), "utf8")).toBe("pending value\n");
+        }
+      },
+      60_000,
+    );
 for (const pair of [
   ["", "B"],
   ["A", ""],
@@ -200,6 +278,103 @@ for (const pair of [
     },
     60000,
   );
+
+for (const topology of ["parent", "descendant", "merge", "empty"] as const)
+  jjTest(
+    `native Squash reads actual ${topology} source effects`,
+    async () => {
+      const f = createNativeSquashTestRepo();
+      let source = f.source;
+      let destination = f.destination;
+      if (topology === "parent") {
+        f.jj("new", "-r", destination.revisionId, "-m", "Parent source");
+        writeFileSync(join(f.dir, "parent.txt"), "parent\n");
+        f.jj("status");
+        source = f.ref("@");
+      } else if (topology === "descendant") {
+        f.jj("new", "-r", source.revisionId, "-m", "Between");
+        writeFileSync(join(f.dir, "between.txt"), "between\n");
+        f.jj("new", "-m", "Descendant destination");
+        writeFileSync(join(f.dir, "descendant.txt"), "descendant\n");
+        f.jj("status");
+        destination = f.ref("@");
+      } else if (topology === "merge") {
+        f.jj("new", source.revisionId, destination.revisionId, "-m", "Merge source");
+        writeFileSync(join(f.dir, "merge.txt"), "merge\n");
+        f.jj("status");
+        source = f.ref("@");
+      } else {
+        f.jj("new", "-r", f.base.revisionId, "-m", "Empty source");
+        source = f.ref("@");
+      }
+      f.jj("new", "-r", f.base.revisionId, "-m", "W");
+      const preparation = await f.capability.prepare(
+        { kind: "squash", sources: [source], destination },
+        { cwd: f.dir },
+      );
+      if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
+      const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+        cwd: f.dir,
+      });
+      expect(f.commands).toHaveLength(1);
+      expect(result).toMatchObject({
+        kind: "ran",
+        change: { kind: "read" },
+        verdict: { outcome: "completed" },
+      });
+      const files = f
+        .jj("--ignore-working-copy", "file", "list", "-r", `change_id(${destination.logicalId})`)
+        .trim()
+        .split("\n");
+      expect(files).toContain("base.txt");
+      expect(files).toContain(
+        topology === "parent"
+          ? "parent.txt"
+          : topology === "merge"
+            ? "merge.txt"
+            : topology === "descendant"
+              ? "descendant.txt"
+              : "b.txt",
+      );
+      if (result.kind !== "ran" || result.change.kind !== "read") throw new Error("Unread result");
+      expect(
+        result.change.value.revisions.find((change) =>
+          change.before.some((before) => before.revisionId === source.revisionId),
+        )?.after,
+      ).toEqual([]);
+    },
+    60_000,
+  );
+
+jjTest(
+  "plural Squash requires renewed readiness when selected working files change",
+  async () => {
+    const f = createNativeSquashTestRepo();
+    f.jj("new", "-r", f.base.revisionId, "-m", "C source");
+    writeFileSync(join(f.dir, "c.txt"), "c\n");
+    f.jj("status");
+    const sourceC = f.ref("@");
+    f.jj("edit", "-r", f.source.revisionId);
+    writeFileSync(join(f.dir, "a.txt"), "first save\n");
+    const preparation = await f.capability.prepare(
+      { kind: "squash", sources: [sourceC, f.source], destination: f.destination },
+      { cwd: f.dir },
+    );
+    if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
+    writeFileSync(join(f.dir, "a.txt"), "second save\n");
+    const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+      cwd: f.dir,
+    });
+    expect(result).toMatchObject({
+      kind: "not-run",
+      reason: "changed",
+      refreshed: { kind: "ready" },
+    });
+    expect(f.commands).toEqual([]);
+    expect(readFileSync(join(f.dir, "a.txt"), "utf8")).toBe("second save\n");
+  },
+  60_000,
+);
 
 jjTest(
   "provider admission detaches and deeply freezes source and destination aliases before awaiting",
@@ -310,7 +485,7 @@ for (const mode of ["edit", "abort"] as const)
         ).toEqual([sourceC.revisionId, f.source.revisionId].sort());
       }
     },
-    30_000,
+    60_000,
   );
 
 jjTest(
@@ -341,7 +516,7 @@ jjTest(
     expect(f.commands).toHaveLength(0);
     await f.capability.dispose(changed.refreshed.prepared.handleId);
   },
-  30_000,
+  60_000,
 );
 
 jjTest(
