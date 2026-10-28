@@ -142,7 +142,7 @@ describe("createHistoryMutationCoordinator", () => {
     let outcome: ExtensionVcsMutationProcessOutcome | undefined;
     const capability = createTestCapability({
       apply: async (_handleId, execution) => {
-        outcome = await execution.run({ ...CAPTURED, terminal: "handed-over" });
+        outcome = await execution.run({ ...CAPTURED, terminal: "handed-over", stdin: undefined });
         return { kind: "not-run", reason: "start-failed", text: outcome.text };
       },
     });
@@ -461,7 +461,11 @@ test("handed-over executor owns the human wait without the captured-command dead
   const capability = createTestCapability({
     apply: async (_handle, execution, context) => {
       finalSignal = context.signal;
-      const process = await execution.run({ ...CAPTURED, terminal: "handed-over" });
+      const process = await execution.run({
+        ...CAPTURED,
+        terminal: "handed-over",
+        stdin: undefined,
+      });
       return { kind: "not-run", reason: "start-failed", text: process.text };
     },
   });

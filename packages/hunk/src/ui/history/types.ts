@@ -14,6 +14,9 @@ import type {
   ExtensionVcsHistoryRangeSelection,
   ExtensionVcsHistoryReviewAction,
   ExtensionVcsHistoryReviewOptions,
+  ExtensionVcsDescriptionReadResult,
+  ExtensionVcsDescriptionReadSettlement,
+  ExtensionVcsMutationRevisionRef,
   ExtensionVcsMutationCapability,
   ExtensionVcsMutationInvocation,
   ExtensionVcsMutationProcessOutcome,
@@ -31,6 +34,17 @@ import type {
  * and the one-at-a-time rule stay with the session that built this.
  */
 export interface HistoryMutationRuntime {
+  descriptions?: {
+    read(
+      source: ExtensionVcsMutationRevisionRef,
+      signal?: AbortSignal,
+    ): Promise<ExtensionVcsDescriptionReadResult>;
+    settle(readId: string, signal?: AbortSignal): Promise<ExtensionVcsDescriptionReadSettlement>;
+    dispose(observationId: string): Promise<void>;
+  };
+  hasUnsettledReads?(): boolean;
+  close?(): Promise<void>;
+  settlePending?(): Promise<void>;
   availability(signal?: AbortSignal): ReturnType<ExtensionVcsMutationCapability["availability"]>;
   /** Reads facts and previews. Moves nothing the user can see. */
   prepare(

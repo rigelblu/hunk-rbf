@@ -118,6 +118,7 @@ History-specific commands:
 | `hunk.history.toggleDate`              | Toggle date metadata                    | _(none)_                     |
 | `hunk.history.toggleWorkspaceNames`    | Toggle workspace names                  | _(none)_                     |
 | `hunk.history.toggleDecorations`       | Toggle ref decorations                  | _(none)_                     |
+| `hunk.history.editSummary`             | Edit the highlighted summary inline     | `e`                          |
 | `hunk.history.squash`                  | Squash selected or focused revisions    | `S`                          |
 | `hunk.history.rebase`                  | Choose rebase sources                   | `R`                          |
 | `hunk.history.abandon`                 | Abandon one revision                    | `a`                          |
@@ -225,6 +226,15 @@ cannot trap the keyboard.
 habits, so a checkout you review cannot rearrange them.
 
 Ordinary history uses m to select/unselect the focused revision and M to clear selected revisions; Navigate exposes the same actions. Focus, explicit revision selection, and the v/Shift review range remain separate. Space pages and Enter opens the highlighted revision or review range.
+
+Commit > Edit summary… (e) captures one highlighted mutable JJ revision. Edit its first physical
+line in place and retain the complete original description suffix. Enter Save requires a fresh
+check of that exact text and its effects; Esc Cancel protects a changed draft with Keep editing
+and Discard. Ctrl+U clears the summary and Ctrl+Y recovers cleared text. Typing is quiet; actual
+refusals appear inline. F3 Retry reads a unique current version of the captured change while
+keeping the draft and editing history, then requires another fresh Save.
+Multiline paste is refused atomically. Field letters remain literal; F10 opens the existing menus.
+See [fork usage and candidate limits](../rbf/README.md#-edit-a-jj-summary-in-history-unreleased-source).
 
 Commit > Squash revision… (S) captures the resolved explicit selection once, or the settled highlighted revision when there is no selection or review range, then opens destination choice directly. Checking, failed, or unresolved selection refuses the whole capture. A review range alone is not a Squash source. Selected Into is excluded from the effective sources before provider capability checks. Enter Squash runs the existing provider command when the destination is ready; Escape cancels. Squash has no source picker, Continue, Inspect, or separate confirmation. Selection survives cancellation and completion; after history refresh, actual readback removes only revision IDs proved removed. Surviving selected revisions, including Into, remain selected.
 

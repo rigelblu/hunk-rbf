@@ -7,6 +7,7 @@
  * pure: it imports only `hunkdiff/extension` types and this file.
  */
 import type {
+  ExtensionVcsDescribeReadback,
   ExtensionVcsMutationChange,
   ExtensionVcsMutationFacts,
   ExtensionVcsMutationKind,
@@ -17,6 +18,13 @@ import type {
   ExtensionVcsMutationRevision,
   ExtensionVcsMutationVerdict,
 } from "hunkdiff/extension";
+
+/** Gives the pure Describe judge one consistent actual text/content observation. */
+export interface JjDescribeJudgmentEvidence {
+  description: ExtensionVcsDescribeReadback;
+  content: "matches" | "different" | "unknown";
+  consistent: boolean;
+}
 
 /** A revision named in a kind's arguments. The runner substitutes the id form. */
 export interface JjRevisionArgument {
@@ -44,6 +52,8 @@ export interface JjMutationPlan {
   interactive: boolean;
   /** The composed description, when the kind writes one. */
   description?: string;
+  /** Literal input shared by the native preview and the confirmed Apply. */
+  stdin?: { encoding: "utf-8"; text: string };
 }
 
 /** Private exact-source proof, including an attested working-copy snapshot when needed. */
@@ -106,6 +116,8 @@ export interface JjMutationKind<Kind extends ExtensionVcsMutationKind = Extensio
     abandonCommand?: JjAbandonCommand | null;
     /** Recovery attestation read after dispatch, compared with the confirmed proof. */
     recovery?: { confirmed: JjRecoveryProof; actual: JjRecoveryProof | null };
+    /** Same-operation description/content proof, present only for Describe. */
+    describeEvidence?: JjDescribeJudgmentEvidence;
   }): ExtensionVcsMutationVerdict;
 }
 

@@ -54,6 +54,8 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
       !snapshot.pendingMarkEdits &&
       !snapshot.marks.some((mark) => mark.kind === "unresolved")
     );
+  if (id === "hunk.history.editSummary")
+    return Boolean(selected && !selected.commit.isImmutable) && !snapshot.sourceTransitionPending;
   if (id === "hunk.history.toggleGraph")
     return !snapshot.stagingGraph && !snapshot.sourceTransitionPending;
   if (id === "hunk.history.toggleNativeGraph")
@@ -98,15 +100,17 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
 /** Gate semantic command identities, so remapped keys cannot bypass an operation's phase. */
 export function historyOperationCommandAllowed(
   id: HistoryCommandId,
-  operation?: Pick<HistoryOperationSnapshot, "visit" | "phase">,
+  operation?: Pick<HistoryOperationSnapshot, "visit" | "phase"> &
+    Partial<Pick<HistoryOperationSnapshot, "operation">>,
 ) {
-  if (!operation?.visit) return true;
+  if (!operation?.visit || operation.operation === "describe") return true;
   if (
     [
       "hunk.history.clearSelection",
       "hunk.history.toggleRevisionSelection",
       "hunk.history.clearRevisionSelection",
       "hunk.history.editRevset",
+      "hunk.history.editSummary",
       "hunk.history.toggleGraph",
       "hunk.history.toggleNativeGraph",
       "hunk.history.openSelection",
@@ -183,7 +187,7 @@ export function buildHistoryHelpSections(
   commands: readonly AppCommand[],
   operation?: {
     phase: HistoryOperationPhase;
-    operation: "squash" | "rebase" | "abandon" | "undo" | "redo" | null;
+    operation: "squash" | "rebase" | "abandon" | "undo" | "redo" | "describe" | null;
   },
 ): readonly HelpSection[] {
   const order: readonly HistoryCommandHelpSection[] = ["Navigation", "Commit", "Application"];

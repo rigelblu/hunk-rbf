@@ -44,7 +44,12 @@ import { mergeStartupNotices } from "../extensions/startup";
 import { createExtensionSession, type ExtensionSession } from "../extensions/session";
 import type { ExtensionLoadResult } from "../extensions/types";
 import { resolveConfiguredExtensions } from "./extensionBootstrap";
-import { createHistoryMutationCoordinator } from "./mutationCoordinator";
+import {
+  createHistoryMutationCoordinator,
+  type HistoryMutationCoordinator,
+} from "./mutationCoordinator";
+import { HistoryMutationCleanupPendingError } from "./mutationCleanupPending";
+import { createHistoryNativeAdmission } from "./historyNativeAdmission";
 
 /** Fully owned resources required by static or interactive history output. */
 export interface HistoryBootstrap {
@@ -93,6 +98,7 @@ export interface HistoryBootstrap {
   queryReplacement?: HistoryQueryReplacement;
   reopenSource(signal?: AbortSignal): Promise<VcsHistorySource>;
   acceptSource(source: VcsHistorySource): Promise<void>;
+  mutations?: HistoryMutationCoordinator;
   close(): Promise<void>;
 }
 
@@ -210,8 +216,26 @@ export async function loadHistoryBootstrap({
           expression: target.expression,
           ...(target.maxCount !== undefined ? { maxCount: target.maxCount } : {}),
         };
+  let closed = false;
+  let mutations: HistoryMutationCoordinator | undefined;
+  const admission = adapter.mutations?.descriptions
+    ? createHistoryNativeAdmission(() => closed || mutations?.hasUnsettledReads() === true)
+    : undefined;
+  mutations = adapter.mutations
+    ? createHistoryMutationCoordinator({
+        capability: adapter.mutations,
+        cwd: repoRoot,
+        nativeReadPending: () => admission?.hasPending() === true,
+      })
+    : undefined;
+  const nativeRead = <T>(start: () => Promise<T>) => (admission ? admission.run(start) : start());
+  const guardSource = (opened: VcsHistorySource) => admission?.guardSource(opened) ?? opened;
   const openSource = (signal?: AbortSignal) =>
-    openVcsHistory(adapter, acceptedHistoryInput, { cwd: repoRoot, signal }, catalog);
+    nativeRead(async () =>
+      guardSource(
+        await openVcsHistory(adapter, acceptedHistoryInput, { cwd: repoRoot, signal }, catalog),
+      ),
+    );
   let historyWatchPlan: ExtensionVcsWatchPlan | undefined;
   let historyWatchPlanNotice: string | undefined;
   try {
@@ -279,7 +303,8 @@ export async function loadHistoryBootstrap({
     ...configuredOptions,
     theme: resolvedTheme,
   });
-  let closed = false;
+  let closing: Promise<void> | undefined;
+  let cleanupComplete = false;
   return {
     input: resolvedTheme ? { ...input, theme: resolvedTheme } : input,
     source,
@@ -326,33 +351,41 @@ export async function loadHistoryBootstrap({
         : []),
     ],
     planReview(commit, options, signal) {
-      return planVcsHistoryReview(adapter, commit, { cwd: repoRoot, signal }, options);
+      return nativeRead(() =>
+        planVcsHistoryReview(adapter, commit, { cwd: repoRoot, signal }, options),
+      );
     },
     ...(adapter.history?.planRangeReview && {
       planRangeReview(selection, options, signal) {
-        return planVcsHistoryRangeReview(adapter, selection, { cwd: repoRoot, signal }, options);
+        return nativeRead(() =>
+          planVcsHistoryRangeReview(adapter, selection, { cwd: repoRoot, signal }, options),
+        );
       },
     }),
-    ...(adapter.mutations && {
-      mutations: createHistoryMutationCoordinator({ capability: adapter.mutations, cwd: repoRoot }),
-    }),
+    ...(mutations && { mutations }),
     get historyWatchPlan() {
       return historyWatchPlan;
     },
     get historyWatchSignature() {
       return historyWatchPlan
         ? (signal?: AbortSignal) =>
-            getVcsHistoryWatchSignature(adapter, acceptedHistoryInput, { cwd: repoRoot, signal })
+            nativeRead(async () =>
+              getVcsHistoryWatchSignature(adapter, acceptedHistoryInput, { cwd: repoRoot, signal }),
+            )
         : undefined;
     },
     ...(adapter.history?.acceptsExpression && {
       queryReplacement: {
         open(target, signal) {
-          return openVcsHistory(
-            adapter,
-            historyInputFor(target),
-            { cwd: repoRoot, signal },
-            catalog,
+          return nativeRead(async () =>
+            guardSource(
+              await openVcsHistory(
+                adapter,
+                historyInputFor(target),
+                { cwd: repoRoot, signal },
+                catalog,
+              ),
+            ),
           );
         },
         async accept(target, replacement) {
@@ -361,7 +394,7 @@ export async function loadHistoryBootstrap({
             throw new Error("History session is closed.");
           }
           const previous = source;
-          source = replacement;
+          source = guardSource(replacement);
           acceptedHistoryInput = historyInputFor(target);
           try {
             historyWatchPlan = getVcsHistoryWatchPlan(adapter, acceptedHistoryInput, {
@@ -379,6 +412,7 @@ export async function loadHistoryBootstrap({
     }),
     async reopenSource(signal) {
       if (closed) throw new Error("History session is closed.");
+      await mutations?.settlePending();
       signal?.throwIfAborted();
       const previous = source;
       const replacement = await openSource(signal);
@@ -395,13 +429,36 @@ export async function loadHistoryBootstrap({
         throw new Error("History session is closed.");
       }
       const previous = source;
-      source = replacement;
+      source = guardSource(replacement);
       await previous.close();
     },
     async close() {
-      if (closed) return;
+      if (cleanupComplete) return;
       closed = true;
-      await source.close();
+      closing ??= (async () => {
+        // Native-pending is an attention bound, not permission to dispose extension authority.
+        // Retry only original cleanup while the same outer close promise remains owned.
+        for (;;) {
+          try {
+            await mutations?.close();
+            break;
+          } catch (error) {
+            if (!(error instanceof HistoryMutationCleanupPendingError)) throw error;
+            await new Promise<void>((resolve) => setTimeout(resolve, 250));
+          }
+        }
+        try {
+          await source.close();
+        } finally {
+          await admission?.join();
+        }
+        cleanupComplete = true;
+      })();
+      try {
+        await closing;
+      } finally {
+        closing = undefined;
+      }
     },
   };
 }

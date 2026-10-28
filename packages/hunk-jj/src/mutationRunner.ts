@@ -12,9 +12,34 @@
  * confirmation and the rule that one mutation runs at a time. Recovery rests
  * on jj's own operation log: nothing here keeps state outside the repository.
  */
+import {
+  supportsDescribeProfile,
+  JJ_DESCRIBE_VERSION,
+  JJ_DESCRIBE_PROFILE_ID,
+} from "./mutationDescribeProfile";
 import { createHash, randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { isValidUtf16, utf8Receipt } from "@hunk/vcs/utf8";
+import {
+  readDescribeContentScope,
+  describeContentShape,
+  originalDescribeContentMatches,
+  JjDescribeContentError,
+  type JjDescribeContentScope,
+  type JjDescribeContentPlan,
+} from "./mutationDescribeContent";
+import {
+  createDescriptionWorkRegistry,
+  descriptionReadCompletion,
+  descriptionWorkSettlement,
+  type JjDescriptionWork,
+  type JjDescriptionCommandWork,
+} from "./mutationDescriptionWork";
 import { runAbortableCommand } from "@hunk/vcs/async-process";
 import type {
+  ExtensionVcsDescriptionObservation,
+  ExtensionVcsDescriptionReadResult,
+  ExtensionVcsDescribeReadback,
   ExtensionVcsMutationBookmarkChange,
   ExtensionVcsMutationCapability,
   ExtensionVcsMutationChange,
@@ -37,6 +62,7 @@ import {
   type JjRecoveryProof,
   type JjMutationKind,
   type JjMutationPlan,
+  type JjDescribeJudgmentEvidence,
 } from "./mutationKind";
 import { recoveryEffectKey } from "./mutationRecovery";
 import { JJ_MUTATION_KINDS, listJjMutationKinds } from "./mutationKinds";
@@ -97,6 +123,18 @@ interface JjSession {
   signal?: AbortSignal;
   /** Recovery reads refuse divergent heads instead of letting JJ integrate them. */
   preserveOperationHeads?: boolean;
+  descriptionWork?: JjDescriptionWork;
+  observations?: ReadonlyMap<string, DescriptionOriginal>;
+  original?: DescriptionOriginal;
+}
+
+/** Frozen original data retained independently by observations and prepared handles. */
+interface DescriptionOriginal {
+  observation: ExtensionVcsDescriptionObservation;
+  cwd: string;
+  configuration: string;
+  content: JjDescribeContentScope;
+  readId: string;
 }
 
 /** One observed revision, plus whether jj still shows it. */
@@ -130,6 +168,8 @@ interface PreparedMutation {
   commandWord: string;
   fingerprint: string;
   recovery?: JjRecoveryProof;
+  descriptionOriginal?: DescriptionOriginal;
+  descriptionContent?: JjDescribeContentPlan;
 }
 
 /** One revision address handed to jj, and the exact revision it has to resolve to. */
@@ -149,7 +189,12 @@ class JjReadError extends Error {
 }
 
 /** Runs jj and returns its output without judging the exit code. */
-async function runJj(session: JjSession, args: readonly string[]) {
+async function runJj(
+  session: JjSession,
+  args: readonly string[],
+  options: { stdin?: Uint8Array; keepSigningConfig?: boolean } = {},
+) {
+  if (session.descriptionWork?.done) throw new Error("The description read scope is closed.");
   // `ui.quiet` in the user's configuration would hide the lines the runner reads its operation ids from.
   const command = [
     session.jjExecutable,
@@ -162,8 +207,7 @@ async function runJj(session: JjSession, args: readonly string[]) {
     "--config",
     "ui.log-word-wrap=false",
     // A read or a dry run keeps no commit, so it must never start the user's signing helper.
-    "--config",
-    "signing.behavior=drop",
+    ...(options.keepSigningConfig ? [] : ["--config", "signing.behavior=drop"]),
     ...(session.preserveOperationHeads &&
     !args.includes("--version") &&
     !args.some((arg) => /^--at-(?:op|operation)(?:=|$)/.test(arg))
@@ -171,11 +215,43 @@ async function runJj(session: JjSession, args: readonly string[]) {
       : []),
     ...args,
   ];
-  return runAbortableCommand(command, {
+  const work = session.descriptionWork;
+  const native: JjDescriptionCommandWork | undefined = work
+    ? { joined: false, closed: false }
+    : undefined;
+  if (native) work!.commands.push(native);
+  const task = runAbortableCommand(command, {
     cwd: session.cwd,
     env: session.env,
     signal: session.signal,
+    ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
+    ...(work
+      ? {
+          strictUtf8: true,
+          requireSettlement: true,
+          onSpawn: (pid: number) => {
+            native!.pid = pid;
+          },
+          onJoined: (closed: boolean) => {
+            native!.joined = true;
+            native!.closed = closed;
+          },
+        }
+      : {}),
   });
+  if (native)
+    native.task = task.then(
+      () => undefined,
+      () => undefined,
+    );
+  try {
+    return await task;
+  } finally {
+    if (native && native.pid === undefined) {
+      native.joined = true;
+      native.closed = true;
+    }
+  }
 }
 
 /** Joins jj's two streams the way a terminal would show them. */
@@ -270,7 +346,16 @@ async function readRevisions(
     "-T",
     REVISION_TEMPLATE,
   ]);
-  return parseJsonLines<RevisionRecord>(output).map((record) => ({
+  if (session.descriptionWork && output !== "" && !output.endsWith("\n"))
+    throw new JjDescribeContentError();
+  const records = parseJsonLines<RevisionRecord>(output);
+  if (
+    session.descriptionWork &&
+    records.some((record) => typeof record.d !== "string" || !isValidUtf16(record.d))
+  ) {
+    throw new TypeError("Invalid description text encoding.");
+  }
+  return records.map((record) => ({
     revisionId: record.c,
     logicalId: record.g,
     parents: record.p.map(([revisionId, logicalId]) => ({ revisionId, logicalId })),
@@ -290,6 +375,59 @@ async function readRevisions(
         .map(([name, remote]) => ({ name, remote })),
     ],
   }));
+}
+
+/** Hashes effective native configuration without exposing its values in result diagnostics. */
+async function readDescriptionConfiguration(session: JjSession): Promise<string> {
+  const result = await runJj(
+    session,
+    [
+      "--ignore-working-copy",
+      "config",
+      "list",
+      "--include-defaults",
+      "-T",
+      'name ++ "=" ++ stringify(value) ++ "\\n"',
+    ],
+    { keepSigningConfig: true },
+  );
+  if (result.exitCode !== 0) throw new JjDescribeContentError();
+  return createHash("sha256").update(result.stdout).digest("hex");
+}
+
+/** Resolves the selected logical version and the full source/working-copy descendant scope at one pin. */
+async function readDescriptionContent(
+  session: JjSession,
+  operationId: string,
+  logicalId: string,
+): Promise<JjDescribeContentScope> {
+  if (!CHANGE_ID_PATTERN.test(logicalId)) throw new JjDescribeContentError();
+  const targets = await readRevisions(session, operationId, `change_id(${logicalId})`);
+  if (targets.length !== 1 || targets[0]!.isHidden) throw new JjDescribeContentError();
+  const revset = `descendants(commit_id(${targets[0]!.revisionId})) | descendants(@)`;
+  const revisions = await readRevisions(session, operationId, revset);
+  // A complete JSON row can disappear without breaking JSON framing. Independently attest membership.
+  const membership = await readJj(session, [
+    "--at-op",
+    operationId,
+    "log",
+    "--no-graph",
+    "-r",
+    revset,
+    "-T",
+    'commit_id ++ "\\n"',
+  ]);
+  if (!membership.endsWith("\n")) throw new JjDescribeContentError();
+  const ids = membership.slice(0, -1).split("\n");
+  if (
+    ids.some((id) => !COMMIT_ID_PATTERN.test(id)) ||
+    new Set(ids).size !== ids.length ||
+    new Set(revisions.map((revision) => revision.revisionId)).size !== revisions.length ||
+    JSON.stringify([...ids].sort()) !==
+      JSON.stringify(revisions.map((revision) => revision.revisionId).sort())
+  )
+    throw new JjDescribeContentError();
+  return readDescribeContentScope((args) => readJj(session, args), operationId, revisions);
 }
 
 /** Drops the runner's own bookkeeping before a revision leaves this module. */
@@ -844,25 +982,42 @@ async function runDryRun(
   facts: ExtensionVcsMutationFacts,
   args: readonly string[],
   commandWord: string,
+  stdin?: { encoding: "utf-8"; text: string },
 ): Promise<JjDryRun> {
   const token = randomUUID();
-  const result = await runJj(session, [
-    "--no-integrate-operation",
-    // The dry run's commits are never kept, so the signing helper is never started for them.
-    "--config",
-    "signing.behavior=drop",
-    "--config",
-    `hunk.attempt=${token}`,
-    ...args,
-  ]);
-  const text = jjText(result);
+  const result = await runJj(
+    session,
+    [
+      "--no-integrate-operation",
+      // The dry run's commits are never kept, so the signing helper is never started for them.
+      "--config",
+      "signing.behavior=drop",
+      "--config",
+      `hunk.attempt=${token}`,
+      ...args,
+    ],
+    stdin === undefined ? {} : { stdin: new TextEncoder().encode(stdin.text) },
+  );
+  const text = commandWord === "describe" ? "" : jjText(result);
   if (result.exitCode !== 0) return { kind: "failed", exitCode: result.exitCode, text };
   // A snapshot line alone names no mutation. Two other lines mean jj also imported Git refs, and
   // the two read alike, so the runner refuses to pick one.
   const others = [...result.stderr.matchAll(UNCOMMITTED_LINE_PATTERN)].filter(
     (line) => line[1] === "Operation",
   );
-  if (others.length === 0) return { kind: "no-operation", text };
+  if (others.length === 0) {
+    const snapshots = [...result.stderr.matchAll(UNCOMMITTED_LINE_PATTERN)].filter(
+      (line) => line[1] === "Snapshot operation",
+    );
+    if (commandWord === "describe" && snapshots.length === 1)
+      return {
+        kind: "change",
+        text,
+        change: await readChange(session, facts.operationId, snapshots[0]![2]!, token, commandWord),
+      };
+    if (commandWord === "describe" && snapshots.length > 1) throw new JjDescribeContentError();
+    return { kind: "no-operation", text };
+  }
   if (others.length > 1) {
     throw new JjReadError("Git changed while Hunk was reading the repository. Try again.", text);
   }
@@ -918,7 +1073,8 @@ async function prepareMutation(
   // pending snapshot. A check before an auto-reconciling read would leave a writer race there.
   session = {
     ...session,
-    preserveOperationHeads: request.kind === "undo" || request.kind === "redo",
+    preserveOperationHeads:
+      request.kind === "undo" || request.kind === "redo" || request.kind === "describe",
   };
   let facts: ExtensionVcsMutationFacts | undefined;
   try {
@@ -929,6 +1085,31 @@ async function prepareMutation(
       );
     }
 
+    let descriptionOriginal: DescriptionOriginal | undefined;
+    if (request.kind === "describe") {
+      if (!supportsDescribeProfile(providerVersion, process.platform))
+        return refuse("This native description profile is not verified.", {
+          code: "description-profile-unsupported",
+        });
+      if (!isValidUtf16(request.description))
+        return refuse("The description input encoding is invalid.", {
+          code: "description-input-invalid",
+        });
+      descriptionOriginal =
+        session.original ?? session.observations?.get(request.originalObservationId);
+      if (
+        !descriptionOriginal ||
+        descriptionOriginal.cwd !== (await realpath(session.cwd)) ||
+        descriptionOriginal.observation.observationId !== request.originalObservationId ||
+        descriptionOriginal.observation.revision.revisionId !== request.source.revisionId ||
+        (request.source.logicalId !== undefined &&
+          descriptionOriginal.observation.revision.logicalId !== request.source.logicalId)
+      ) {
+        return refuse("The original description observation is missing or belongs elsewhere.", {
+          code: "description-observation-invalid",
+        });
+      }
+    }
     const operationId = await readCurrentOperation(session);
     const pending = await readPendingFiles(session, operationId);
     if (pending.isStale) {
@@ -953,6 +1134,7 @@ async function prepareMutation(
       if (!observed || observed.isHidden) {
         return refuse(
           "A chosen revision changed after history was loaded. Refresh history, then try again.",
+          request.kind === "describe" ? { code: "description-stale" } : undefined,
         );
       }
       revisions.push(toPublicRevision(observed));
@@ -970,6 +1152,42 @@ async function prepareMutation(
       );
     }
 
+    let descriptionBefore: JjDescribeContentScope | undefined;
+    let descriptionConfiguration: string | undefined;
+    if (request.kind === "describe" && descriptionOriginal) {
+      if (
+        facts.revisions[0]?.description !== descriptionOriginal.observation.revision.description
+      ) {
+        return refuse("The description changed after it was read.", {
+          code: "description-stale",
+          facts,
+        });
+      }
+      descriptionConfiguration = await readDescriptionConfiguration(session);
+      if (descriptionConfiguration !== descriptionOriginal.configuration)
+        return refuse("The description configuration changed after it was read.", {
+          code: "description-stale",
+          facts,
+        });
+      descriptionBefore = await readDescriptionContent(
+        session,
+        operationId,
+        facts.revisions[0]!.logicalId!,
+      );
+      if (
+        !originalDescribeContentMatches(
+          descriptionOriginal.content,
+          descriptionBefore,
+          request.source.revisionId,
+        )
+      ) {
+        return refuse("The original description/content observation is stale.", {
+          code: "description-stale",
+          facts,
+        });
+      }
+    }
+
     const plan = kind.plan({ request, facts });
     if (isJjMutationRefusal(plan)) {
       return refuse(plan.refused, { providerText: plan.providerText, facts });
@@ -980,7 +1198,9 @@ async function prepareMutation(
       ? (await resolveArguments(session, { ...plan, args: plan.previewArgs }, facts)).args
       : args;
     const dryRun =
-      plan.preview === "dry-run" ? await runDryRun(session, facts, previewArgs, commandWord) : null;
+      plan.preview === "dry-run"
+        ? await runDryRun(session, facts, previewArgs, commandWord, plan.stdin)
+        : null;
     // The dry run recorded files the pending read called clean: a file was saved in between, or
     // jj reworded the line the read depends on. Either way the confirmation would not name them.
     if (
@@ -1002,12 +1222,41 @@ async function prepareMutation(
       });
     }
 
+    let descriptionContent: JjDescribeContentPlan | undefined;
+    if (
+      request.kind === "describe" &&
+      descriptionOriginal &&
+      descriptionBefore &&
+      descriptionConfiguration
+    ) {
+      const end =
+        dryRun?.kind === "change"
+          ? (dryRun.change.operations.at(-1)?.operationId ?? operationId)
+          : operationId;
+      const expected = await readDescriptionContent(session, end, facts.revisions[0]!.logicalId!);
+      if (
+        (await readCurrentOperation(session)) !== operationId ||
+        (await readDescriptionConfiguration(session)) !== descriptionConfiguration
+      )
+        return refuse("The repository changed during the description preview.", {
+          code: "description-stale",
+          facts,
+        });
+      descriptionContent = {
+        original: descriptionOriginal.content,
+        before: descriptionBefore,
+        expected,
+        configuration: descriptionConfiguration,
+        pendingFingerprint: pending.fingerprint,
+      };
+    }
+
     const prepared: ExtensionVcsMutationPrepared = {
       handleId: randomUUID(),
       request,
       facts,
       ...(dryRun?.kind === "change" ? { preview: dryRun.change } : {}),
-      ...(dryRun
+      ...(dryRun && request.kind !== "describe"
         ? {
             previewText:
               dryRun.kind === "change" && dryRun.recovery
@@ -1018,6 +1267,7 @@ async function prepareMutation(
       projection,
       ...(plan.description === undefined ? {} : { description: plan.description }),
       isInteractive: plan.interactive,
+      ...(plan.stdin === undefined ? {} : { stdin: utf8Receipt(plan.stdin.text) }),
     };
     return {
       preparation: { kind: "ready", prepared },
@@ -1030,15 +1280,38 @@ async function prepareMutation(
         commandWord,
         fingerprint: pending.fingerprint,
         ...(dryRun?.kind === "change" && dryRun.recovery ? { recovery: dryRun.recovery } : {}),
+        ...(descriptionOriginal ? { descriptionOriginal } : {}),
+        ...(descriptionContent ? { descriptionContent } : {}),
       },
     };
   } catch (error) {
     if (session.signal?.aborted) return { preparation: { kind: "cancelled" } };
+    if (request.kind === "describe")
+      return refuse("The complete description preview could not be verified.", {
+        code:
+          error instanceof TypeError
+            ? "description-input-invalid"
+            : "description-profile-unsupported",
+        facts,
+      });
     if (error instanceof JjReadError) {
       return refuse(error.message, { providerText: error.providerText, facts });
     }
     throw error;
   }
+}
+
+/** Keeps raw native diagnostics out of initial and refreshed Describe confirmations. */
+function safeDescribePreparation(
+  preparation: ExtensionVcsMutationPreparation,
+): ExtensionVcsMutationPreparation {
+  const result = structuredClone(preparation);
+  if (result.kind === "refused") {
+    delete result.providerText;
+    if (result.facts?.files.kind === "unknown")
+      result.facts.files.reason = "Pending-file evidence is unavailable.";
+  }
+  return result;
 }
 
 /** Names a revision by what survives a rewrite, for comparing two previews. */
@@ -1104,6 +1377,13 @@ function confirmedShape(mutation: PreparedMutation): string {
     projection: prepared.projection,
     description: prepared.description ?? null,
     isInteractive: prepared.isInteractive,
+    ...(mutation.descriptionContent
+      ? {
+          descriptionContent: describeContentShape(mutation.descriptionContent.expected),
+          descriptionConfiguration: mutation.descriptionContent.configuration,
+          descriptionInput: prepared.stdin,
+        }
+      : {}),
   });
 }
 
@@ -1157,6 +1437,8 @@ function followRecordedRevisions(
     return [follow(first), ...rest.map(follow)];
   };
   switch (request.kind) {
+    case "describe":
+      return request;
     case "abandon":
       return { ...request, sources: followAll(request.sources) };
     case "squash":
@@ -1187,15 +1469,166 @@ export function createJjMutationCapability({
 }: Readonly<JjMutationRunnerOptions> = {}): ExtensionVcsMutationCapability {
   /** Preparations that reached the confirm step and were not applied or disposed yet. */
   const handles = new Map<string, PreparedMutation>();
+  const observations = new Map<string, DescriptionOriginal>();
+  const descriptionWorks = createDescriptionWorkRegistry();
+  let applying = false;
   const openSession = (cwd: string, signal: AbortSignal | undefined): JjSession => ({
     jjExecutable,
     env,
     cwd,
     signal,
+    observations,
   });
 
   return {
+    descriptions: {
+      async read(source, context): Promise<ExtensionVcsDescriptionReadResult> {
+        if (applying || descriptionWorks.hasPending())
+          return {
+            kind: "failed",
+            code: "busy",
+            reason: "Another native description operation is still settling.",
+            completion: {
+              readId: context.readId,
+              commandStarted: false,
+              wasInterrupted: false,
+              settlement: {
+                kind: "settled",
+                readId: context.readId,
+                proof: { kind: "not-started" },
+              },
+            },
+          };
+        const work = descriptionWorks.create(context.readId, context.cwd, context.signal);
+        let observation: ExtensionVcsDescriptionObservation | undefined;
+        let failure: Exclude<ExtensionVcsDescriptionReadResult, { kind: "read" }> | undefined;
+        try {
+          const canonical = await realpath(context.cwd);
+          work.cwd = canonical;
+          const session: JjSession = {
+            ...openSession(canonical, work.abort.signal),
+            descriptionWork: work,
+            preserveOperationHeads: true,
+          };
+          if (!supportsDescribeProfile(JJ_DESCRIBE_VERSION, process.platform))
+            throw new JjDescribeContentError();
+          const providerVersion = await readJjVersion(session);
+          if (!supportsDescribeProfile(providerVersion, process.platform))
+            throw new JjDescribeContentError();
+          const operationId = await readCurrentOperation(session);
+          const revision = await readRevisionById(session, operationId, source.revisionId);
+          if (
+            !revision ||
+            revision.isHidden ||
+            (source.logicalId !== undefined && source.logicalId !== revision.logicalId)
+          ) {
+            // A hint is read-only: a new exact read and explicit adoption still establish any later authority.
+            const logicalId = source.logicalId ?? revision?.logicalId;
+            let current: ExtensionVcsMutationRevisionRef | undefined;
+            if (
+              logicalId &&
+              CHANGE_ID_PATTERN.test(logicalId) &&
+              (!revision || revision.logicalId === logicalId)
+            ) {
+              const versions = (
+                await readRevisions(session, operationId, `change_id(${logicalId})`)
+              ).filter((version) => !version.isHidden);
+              if (versions.length === 1 && (await readCurrentOperation(session)) === operationId)
+                current = { revisionId: versions[0]!.revisionId, logicalId };
+            }
+            failure = {
+              kind: "stale",
+              reason: "The selected description changed after history was loaded.",
+              ...(current ? { current } : {}),
+              completion: descriptionReadCompletion(work),
+            };
+          } else {
+            const configuration = await readDescriptionConfiguration(session);
+            const content = await readDescriptionContent(session, operationId, revision.logicalId!);
+            if (
+              (await readCurrentOperation(session)) !== operationId ||
+              (await readDescriptionConfiguration(session)) !== configuration
+            ) {
+              failure = {
+                kind: "stale",
+                reason: "The repository changed while its description was being read.",
+                completion: descriptionReadCompletion(work),
+              };
+            } else {
+              observation = {
+                observationId: randomUUID(),
+                providerVersion,
+                profileId: JJ_DESCRIBE_PROFILE_ID,
+                operationId,
+                revision: toPublicRevision(revision),
+              };
+              observations.set(observation.observationId, {
+                observation: structuredClone(observation),
+                cwd: canonical,
+                configuration,
+                content,
+                readId: context.readId,
+              });
+            }
+          }
+        } catch (error) {
+          failure = work.abort.signal.aborted
+            ? { kind: "cancelled", completion: descriptionReadCompletion(work) }
+            : error instanceof JjDescribeContentError
+              ? {
+                  kind: "unsupported",
+                  reason: "This complete native description/content profile is not verified.",
+                  completion: descriptionReadCompletion(work),
+                }
+              : {
+                  kind: "failed",
+                  code: error instanceof TypeError ? "invalid-encoding" : "read-failed",
+                  reason: "The exact description could not be read safely.",
+                  completion: descriptionReadCompletion(work),
+                };
+        } finally {
+          descriptionWorks.finish(
+            work,
+            observation !== undefined || descriptionWorkSettlement(work).kind !== "settled",
+          );
+        }
+        const completion = descriptionReadCompletion(work);
+        if (observation && completion.settlement.kind === "settled")
+          return {
+            kind: "read",
+            observation,
+            completion: { ...completion, settlement: completion.settlement },
+          };
+        if (observation) observations.delete(observation.observationId);
+        if (completion.settlement.kind === "settled") descriptionWorks.forget(context.readId);
+        return {
+          ...(failure ?? {
+            kind: "failed" as const,
+            code: "read-failed" as const,
+            reason: "Description read cleanup is unconfirmed.",
+          }),
+          completion,
+        };
+      },
+      async settle(readId, context) {
+        try {
+          return await descriptionWorks.settle(readId, context.cwd);
+        } catch {
+          return { kind: "unknown", readId, reason: "Description read ownership is unknown." };
+        }
+      },
+      dispose(observationId) {
+        const original = observations.get(observationId);
+        observations.delete(observationId);
+        if (original) descriptionWorks.forget(original.readId);
+      },
+    },
     async availability(context) {
+      if (applying || descriptionWorks.hasPending())
+        return {
+          kind: "unsupported",
+          reason: "Another native description operation is still settling.",
+        };
       try {
         const providerVersion = await readJjVersion(openSession(context.cwd, context.signal));
         if (isVersionBelow(providerVersion, JJ_MUTATION_MINIMUM_VERSION)) {
@@ -1204,7 +1637,14 @@ export function createJjMutationCapability({
             reason: `Hunk changes history with jj ${JJ_MUTATION_MINIMUM_VERSION} or newer. This is jj ${providerVersion}.`,
           };
         }
-        return { kind: "supported", kinds: listJjMutationKinds(), providerVersion };
+        return {
+          kind: "supported",
+          kinds: listJjMutationKinds().filter(
+            (kind) =>
+              kind !== "describe" || supportsDescribeProfile(providerVersion, process.platform),
+          ),
+          providerVersion,
+        };
       } catch (error) {
         if (context.signal?.aborted) context.signal.throwIfAborted();
         return {
@@ -1215,233 +1655,436 @@ export function createJjMutationCapability({
     },
 
     async prepare(request, context) {
-      const { preparation, mutation } = await prepareMutation(
-        openSession(context.cwd, context.signal),
-        request,
-      );
-      if (mutation) handles.set(mutation.prepared.handleId, mutation);
-      return preparation;
+      if (applying || descriptionWorks.hasPending())
+        return {
+          kind: "refused",
+          reason: "Another native description operation is still settling.",
+        };
+      if (request.kind !== "describe") {
+        const { preparation, mutation } = await prepareMutation(
+          openSession(context.cwd, context.signal),
+          request,
+        );
+        if (mutation) handles.set(mutation.prepared.handleId, mutation);
+        return preparation;
+      }
+      const copied: Extract<ExtensionVcsMutationRequest, { kind: "describe" }> = {
+        kind: "describe",
+        source: {
+          revisionId: request.source.revisionId,
+          ...(request.source.logicalId === undefined
+            ? {}
+            : { logicalId: request.source.logicalId }),
+        },
+        originalObservationId: request.originalObservationId,
+        description: request.description,
+      };
+      const canonical = await realpath(context.cwd);
+      const work = descriptionWorks.create(`prepare:${randomUUID()}`, canonical, context.signal);
+      let prepared: Awaited<ReturnType<typeof prepareMutation>>;
+      try {
+        prepared = await prepareMutation(
+          { ...openSession(canonical, work.abort.signal), descriptionWork: work },
+          copied,
+        );
+      } finally {
+        await descriptionWorks.finishAndSettle(work);
+      }
+      if (descriptionWorkSettlement(work).kind !== "settled")
+        return {
+          kind: "refused",
+          code: "description-profile-unsupported",
+          reason: "Description preview cleanup is not confirmed.",
+        };
+      if (prepared.mutation) handles.set(prepared.mutation.prepared.handleId, prepared.mutation);
+      return safeDescribePreparation(prepared.preparation);
     },
 
     async apply(handleId, execution, context): Promise<ExtensionVcsMutationResult> {
+      if (applying || descriptionWorks.hasPending())
+        return {
+          kind: "not-run",
+          reason: "changed",
+          detail: "Another native description operation is still settling.",
+          revisions: [],
+          refreshed: {
+            kind: "refused",
+            reason: "Another native description operation is still settling.",
+          },
+        };
       const confirmed = handles.get(handleId);
       // A handle is valid for one apply, whatever that apply returns.
       if (!confirmed) return { kind: "not-run", reason: "stale-handle" };
       handles.delete(handleId);
       if (execution.signal.aborted) return { kind: "not-run", reason: "cancelled" };
 
-      // The user's cancel and the host's bound both stop the final check.
-      const checking = {
-        ...openSession(context.cwd, anySignal(execution.signal, context.signal)),
-        preserveOperationHeads: confirmed.recovery !== undefined,
-      };
-      let running = confirmed;
-
-      // The final check. Nothing moved: the same operation, and the same pending files with the
-      // same content. A file saved after the preview moves no operation, so the files are read again.
+      const isDescribe = confirmed.prepared.request.kind === "describe";
+      const canonical = isDescribe ? await realpath(context.cwd) : context.cwd;
+      if (isDescribe && confirmed.descriptionOriginal?.cwd !== canonical)
+        return { kind: "not-run", reason: "stale-handle" };
+      applying = true;
+      const checkWork = isDescribe
+        ? descriptionWorks.create(
+            `check:${randomUUID()}`,
+            canonical,
+            anySignal(execution.signal, context.signal),
+          )
+        : undefined;
+      let readbackWork: JjDescriptionWork | undefined;
       try {
-        const operationId = await readCurrentOperation(checking);
-        const pending = await readPendingFiles(checking, operationId);
-        // An import that is waiting can never be "the same": the run would act on a state nobody previewed.
-        if (pending.isImportWaiting) {
-          return {
-            kind: "not-run",
-            reason: "changed",
-            detail: GIT_IMPORT_WAITING_REASON,
-            revisions: [],
-            refreshed: { kind: "refused", reason: GIT_IMPORT_WAITING_REASON },
-          };
-        }
-        const nothingMoved =
-          operationId === confirmed.prepared.facts.operationId &&
-          samePending(pending, {
-            files: confirmed.prepared.facts.files,
-            isStale: false,
-            fingerprint: confirmed.fingerprint,
-            isImportWaiting: false,
-          });
-        // Each address must still name the confirmed revision at the operation this check read.
-        if (nothingMoved) await verifyAddresses(checking, operationId, confirmed.addresses);
-        if (!nothingMoved) {
-          const standings = await Promise.all(
-            confirmed.prepared.facts.revisions.map(async (revision) => ({
-              revision,
-              standing: await classifyRevision(checking, operationId, revision),
-            })),
-          );
-          // A working copy jj only recorded files for is followed to its current version, so the
-          // user is shown what the mutation does now. It never runs without that new confirmation.
-          const recorded = new Map<string, ExtensionVcsMutationRevisionRef>();
-          for (const { revision, standing } of standings) {
-            if (standing.recordedAs) recorded.set(revision.revisionId, standing.recordedAs);
-          }
-          // Something moved: prepare again once and run only when the user would confirm the same thing.
-          const { preparation, mutation } = await prepareMutation(
-            checking,
-            confirmed.prepared.request.kind === "abandon"
-              ? confirmed.prepared.request
-              : followRecordedRevisions(confirmed.prepared.request, recorded),
-          );
-          const isSame =
-            mutation !== undefined &&
-            (confirmed.prepared.request.kind === "abandon"
-              ? mutation.prepared.facts.revisions.length === 1 &&
-                mutation.prepared.facts.revisions[0]?.revisionId ===
-                  confirmed.prepared.facts.revisions[0]?.revisionId
-              : confirmedShape(mutation) === confirmedShape(confirmed)) &&
-            // The operation moving again during this one re-preview is "different". It never loops.
-            (await readCurrentOperation(checking)) === mutation.prepared.facts.operationId;
-          if (!isSame) {
-            if (mutation) handles.set(mutation.prepared.handleId, mutation);
+        // The user's cancel and the host's bound both stop the final check.
+        const checking: JjSession = {
+          ...openSession(
+            canonical,
+            checkWork?.abort.signal ?? anySignal(execution.signal, context.signal),
+          ),
+          ...(checkWork ? { descriptionWork: checkWork } : {}),
+          preserveOperationHeads: confirmed.recovery !== undefined || isDescribe,
+          original: confirmed.descriptionOriginal,
+        };
+        let running = confirmed;
+
+        // The final check. Nothing moved: the same operation, and the same pending files with the
+        // same content. A file saved after the preview moves no operation, so the files are read again.
+        try {
+          const operationId = await readCurrentOperation(checking);
+          const pending = await readPendingFiles(checking, operationId);
+          // An import that is waiting can never be "the same": the run would act on a state nobody previewed.
+          if (pending.isImportWaiting) {
             return {
               kind: "not-run",
               reason: "changed",
-              detail:
-                confirmed.prepared.request.kind === "abandon"
-                  ? preparation.kind === "refused"
-                    ? preparation.reason
-                    : "The captured revision could not be validated. Refresh history, then try again."
-                  : "History or your files changed after this preview was shown.",
-              revisions: standings.map(({ revision, standing }) => ({
-                revision: { revisionId: revision.revisionId, logicalId: revision.logicalId },
-                state: standing.state,
-              })),
-              refreshed: preparation,
+              detail: GIT_IMPORT_WAITING_REASON,
+              revisions: [],
+              refreshed: { kind: "refused", reason: GIT_IMPORT_WAITING_REASON },
             };
           }
-          running = mutation;
+          const sameConfiguration =
+            !isDescribe ||
+            (await readDescriptionConfiguration(checking)) ===
+              confirmed.descriptionContent?.configuration;
+          const nothingMoved =
+            !isDescribe &&
+            sameConfiguration &&
+            operationId === confirmed.prepared.facts.operationId &&
+            samePending(pending, {
+              files: confirmed.prepared.facts.files,
+              isStale: false,
+              fingerprint: confirmed.fingerprint,
+              isImportWaiting: false,
+            });
+          // Each address must still name the confirmed revision at the operation this check read.
+          if (nothingMoved) await verifyAddresses(checking, operationId, confirmed.addresses);
+          if (!nothingMoved) {
+            const standings = await Promise.all(
+              confirmed.prepared.facts.revisions.map(async (revision) => ({
+                revision,
+                standing: await classifyRevision(checking, operationId, revision),
+              })),
+            );
+            // A working copy jj only recorded files for is followed to its current version, so the
+            // user is shown what the mutation does now. It never runs without that new confirmation.
+            const recorded = new Map<string, ExtensionVcsMutationRevisionRef>();
+            for (const { revision, standing } of standings) {
+              if (standing.recordedAs) recorded.set(revision.revisionId, standing.recordedAs);
+            }
+            // Something moved: prepare again once and run only when the user would confirm the same thing.
+            const { preparation, mutation } = await prepareMutation(
+              checking,
+              confirmed.prepared.request.kind === "abandon"
+                ? confirmed.prepared.request
+                : followRecordedRevisions(confirmed.prepared.request, recorded),
+            );
+            const isSame =
+              mutation !== undefined &&
+              (confirmed.prepared.request.kind === "abandon"
+                ? mutation.prepared.facts.revisions.length === 1 &&
+                  mutation.prepared.facts.revisions[0]?.revisionId ===
+                    confirmed.prepared.facts.revisions[0]?.revisionId
+                : confirmedShape(mutation) === confirmedShape(confirmed)) &&
+              // The operation moving again during this one re-preview is "different". It never loops.
+              (await readCurrentOperation(checking)) === mutation.prepared.facts.operationId;
+            if (!isSame) {
+              if (mutation) handles.set(mutation.prepared.handleId, mutation);
+              return {
+                kind: "not-run",
+                reason: "changed",
+                detail:
+                  confirmed.prepared.request.kind === "abandon"
+                    ? preparation.kind === "refused"
+                      ? preparation.reason
+                      : "The captured revision could not be validated. Refresh history, then try again."
+                    : "History or your files changed after this preview was shown.",
+                revisions: standings.map(({ revision, standing }) => ({
+                  revision: { revisionId: revision.revisionId, logicalId: revision.logicalId },
+                  state: standing.state,
+                })),
+                refreshed: isDescribe ? safeDescribePreparation(preparation) : preparation,
+              };
+            }
+            running = mutation;
+          }
+        } catch (error) {
+          if (execution.signal.aborted) return { kind: "not-run", reason: "cancelled" };
+          const reason = context.signal?.aborted
+            ? "Reading the repository took too long."
+            : error instanceof JjReadError
+              ? error.message
+              : undefined;
+          if (reason === undefined && !isDescribe) throw error;
+          const safeReason = reason ?? "The final description check could not be verified.";
+          return {
+            kind: "not-run",
+            reason: "changed",
+            detail: safeReason,
+            revisions: [],
+            refreshed: {
+              kind: "refused",
+              reason: safeReason,
+              ...(!isDescribe && error instanceof JjReadError
+                ? { providerText: error.providerText }
+                : {}),
+            },
+          };
         }
-      } catch (error) {
         if (execution.signal.aborted) return { kind: "not-run", reason: "cancelled" };
-        const reason = context.signal?.aborted
-          ? "Reading the repository took too long."
-          : error instanceof JjReadError
-            ? error.message
-            : undefined;
-        if (reason === undefined) throw error;
-        return {
-          kind: "not-run",
-          reason: "changed",
-          detail: reason,
-          revisions: [],
-          refreshed: {
-            kind: "refused",
-            reason,
-            ...(error instanceof JjReadError ? { providerText: error.providerText } : {}),
-          },
-        };
-      }
-      if (execution.signal.aborted) return { kind: "not-run", reason: "cancelled" };
 
-      const { kind, plan, prepared, args, commandWord } = running;
-      const token = randomUUID();
-      const terminal = plan.interactive ? "handed-over" : "captured";
-      const process = await execution.run({
-        executable: jjExecutable,
-        args: [
-          // A handed-over command keeps the user's pager and colors; a captured one must stay plain text.
-          ...(terminal === "captured" ? ["--no-pager", "--color", "never"] : []),
-          ...(running.recovery
-            ? ["--config", "ui.quiet=false", "--config", "ui.log-word-wrap=false"]
-            : []),
-          // jj accepts an unknown config key silently and records the command line on each operation it writes.
-          "--config",
-          `hunk.attempt=${token}`,
-          ...args,
-        ],
-        cwd: context.cwd,
-        terminal,
-      });
-      if (!process.started) return { kind: "not-run", reason: "start-failed", text: process.text };
+        if (checkWork) {
+          await descriptionWorks.finishAndSettle(checkWork);
+          if (descriptionWorkSettlement(checkWork).kind !== "settled")
+            return {
+              kind: "not-run",
+              reason: "changed",
+              detail: "Description final-check cleanup is unconfirmed.",
+              revisions: [],
+              refreshed: {
+                kind: "refused",
+                reason: "Description final-check cleanup is unconfirmed.",
+              },
+            };
+        }
+        const { kind, plan, prepared, args, commandWord } = running;
+        const token = randomUUID();
+        const terminal = plan.interactive ? "handed-over" : "captured";
+        const nativeProcess = await execution.run({
+          executable: jjExecutable,
+          args: [
+            // A handed-over command keeps the user's pager and colors; a captured one must stay plain text.
+            ...(terminal === "captured" ? ["--no-pager", "--color", "never"] : []),
+            ...(running.recovery
+              ? ["--config", "ui.quiet=false", "--config", "ui.log-word-wrap=false"]
+              : []),
+            // jj accepts an unknown config key silently and records the command line on each operation it writes.
+            "--config",
+            `hunk.attempt=${token}`,
+            ...args,
+          ],
+          cwd: context.cwd,
+          ...(plan.stdin
+            ? { terminal: "captured" as const, stdin: { ...plan.stdin } }
+            : { terminal }),
+        });
+        const process = isDescribe
+          ? {
+              ...nativeProcess,
+              text:
+                nativeProcess.started && nativeProcess.exitCode === 0
+                  ? ""
+                  : "The description command did not finish cleanly.",
+            }
+          : nativeProcess;
+        if (!process.started) {
+          if (process.startFailure)
+            return {
+              kind: "not-run",
+              reason: "input-invalid",
+              code: process.startFailure.code,
+              text: process.text,
+            };
+          if (execution.signal.aborted) return { kind: "not-run", reason: "cancelled" };
+          return {
+            kind: "not-run",
+            reason: "start-failed",
+            text: process.text,
+            ...(process.stdin ? { stdin: process.stdin } : {}),
+          };
+        }
 
-      // The read-back and the stale check run on their own clock: a command that was interrupted, or
-      // stopped at the host's bound, may still have written, and the result must say what it wrote.
-      const readingBack = {
-        ...openSession(context.cwd, AbortSignal.timeout(READ_BACK_TIMEOUT_MS)),
-        preserveOperationHeads: running.recovery !== undefined,
-      };
-      let change: Extract<ExtensionVcsMutationResult, { kind: "ran" }>["change"];
-      let headOperationId = prepared.facts.operationId;
-      try {
-        headOperationId = await readCurrentOperation(readingBack);
-        change = {
-          kind: "read",
-          value: await readChange(
-            readingBack,
-            prepared.facts.operationId,
-            headOperationId,
-            token,
-            commandWord,
-          ),
+        // The read-back and the stale check run on their own clock: a command that was interrupted, or
+        // stopped at the host's bound, may still have written, and the result must say what it wrote.
+        const readbackSignal = AbortSignal.timeout(READ_BACK_TIMEOUT_MS);
+        readbackWork = isDescribe
+          ? descriptionWorks.create(`readback:${randomUUID()}`, canonical, readbackSignal)
+          : undefined;
+        const readingBack: JjSession = {
+          ...openSession(canonical, readbackWork?.abort.signal ?? readbackSignal),
+          ...(readbackWork ? { descriptionWork: readbackWork } : {}),
+          preserveOperationHeads: running.recovery !== undefined || isDescribe,
         };
-      } catch (error) {
-        change = {
-          kind: "unread",
-          reason: error instanceof JjReadError ? error.message : String(error),
-        };
-      }
-      // Keep aggregate effects even if the extra exact-source attestation cannot be read.
-      let abandonVerificationDiagnostic: string | undefined;
-      const abandonCommand =
-        commandWord === "abandon" && change.kind === "read"
-          ? await readAbandonCommand(
+        let change: Extract<ExtensionVcsMutationResult, { kind: "ran" }>["change"];
+        let headOperationId = prepared.facts.operationId;
+        try {
+          headOperationId = await readCurrentOperation(readingBack);
+          change = {
+            kind: "read",
+            value: await readChange(
               readingBack,
-              change.value,
-              prepared.facts.revisions[0]!,
+              prepared.facts.operationId,
+              headOperationId,
               token,
-            ).catch((error) => {
-              abandonVerificationDiagnostic =
-                error instanceof JjReadError
-                  ? [error.message, error.providerText].filter(Boolean).join("\n")
-                  : String(error);
-              return null;
-            })
-          : null;
-      let recoveryVerificationDiagnostic: string | undefined;
-      const actualRecovery =
-        running.recovery && change.kind === "read"
-          ? await readRecoveryProof(readingBack, commandWord, process.text, change.value).catch(
-              (error) => {
-                recoveryVerificationDiagnostic =
+              commandWord,
+            ),
+          };
+        } catch (error) {
+          change = {
+            kind: "unread",
+            reason: isDescribe
+              ? "The description effects could not be read safely."
+              : error instanceof JjReadError
+                ? error.message
+                : String(error),
+          };
+        }
+        // Keep aggregate effects even if the extra exact-source attestation cannot be read.
+        let abandonVerificationDiagnostic: string | undefined;
+        const abandonCommand =
+          commandWord === "abandon" && change.kind === "read"
+            ? await readAbandonCommand(
+                readingBack,
+                change.value,
+                prepared.facts.revisions[0]!,
+                token,
+              ).catch((error) => {
+                abandonVerificationDiagnostic =
                   error instanceof JjReadError
-                    ? [error.message, error.providerText].join("\n")
+                    ? [error.message, error.providerText].filter(Boolean).join("\n")
                     : String(error);
                 return null;
-              },
+              })
+            : null;
+        // Two rewriting commands that collide both exit 0, so only a second working-copy read shows a stale one.
+        let workingCopyDiagnostic: string | undefined;
+        const after = await readPendingFiles(readingBack, headOperationId).catch((error) => {
+          workingCopyDiagnostic = String(error);
+          return null;
+        });
+        let recoveryVerificationDiagnostic: string | undefined;
+        const actualRecovery =
+          running.recovery && change.kind === "read"
+            ? await readRecoveryProof(readingBack, commandWord, process.text, change.value).catch(
+                (error) => {
+                  recoveryVerificationDiagnostic =
+                    error instanceof JjReadError
+                      ? [error.message, error.providerText].join("\n")
+                      : String(error);
+                  return null;
+                },
+              )
+            : null;
+        let describeEvidence: JjDescribeJudgmentEvidence | undefined;
+        if (isDescribe) {
+          let description: ExtensionVcsDescribeReadback = {
+            kind: "unread",
+            reason: "The actual description could not be read safely.",
+          };
+          let content: JjDescribeJudgmentEvidence["content"] = "unknown";
+          let consistent = false;
+          try {
+            const logicalId = prepared.facts.revisions[0]!.logicalId!;
+            const targets = await readRevisions(
+              readingBack,
+              headOperationId,
+              `change_id(${logicalId})`,
+            );
+            if (targets.length !== 1 || targets[0]!.isHidden || !running.descriptionContent)
+              throw new JjDescribeContentError();
+            const revision = toPublicRevision(targets[0]!);
+            const submitted = prepared.description!;
+            const comparison =
+              revision.description === submitted
+                ? ("exact" as const)
+                : submitted !== "" &&
+                    !submitted.endsWith("\n") &&
+                    revision.description === `${submitted}\n`
+                  ? ("native-normalized" as const)
+                  : ("different" as const);
+            const actual = await readDescriptionContent(readingBack, headOperationId, logicalId);
+            content =
+              describeContentShape(actual) ===
+              describeContentShape(running.descriptionContent.expected)
+                ? "matches"
+                : "different";
+            const allowed = new Set(
+              [
+                ...running.descriptionContent.before.witnesses,
+                ...running.descriptionContent.expected.witnesses,
+              ].map((witness) => witness.logicalId),
+            );
+            if (
+              change.kind === "read" &&
+              change.value.revisions.some(
+                (entry) => !entry.logicalId || !allowed.has(entry.logicalId),
+              )
             )
-          : null;
-      const verdict = kind.judge({
-        request: prepared.request,
-        facts: prepared.facts,
-        plan,
-        process,
-        preview: prepared.preview ?? null,
-        change: change.kind === "read" ? change.value : null,
-        ...(commandWord === "abandon" ? { abandonCommand } : {}),
-        ...(running.recovery
-          ? { recovery: { confirmed: running.recovery, actual: actualRecovery } }
-          : {}),
-      });
-      if (recoveryVerificationDiagnostic)
-        verdict.notes.push(`Recovery verification: ${recoveryVerificationDiagnostic}`);
-      if (abandonVerificationDiagnostic)
-        verdict.notes.push(`Abandon verification: ${abandonVerificationDiagnostic}`);
-      // Two rewriting commands that collide both exit 0, so only a second working-copy read shows a stale one.
-      let workingCopyDiagnostic: string | undefined;
-      const after = await readPendingFiles(readingBack, headOperationId).catch((error) => {
-        workingCopyDiagnostic = String(error);
-        return null;
-      });
-      if (
-        (commandWord === "abandon" || running.recovery !== undefined) &&
-        (!after || (after.files.kind === "unknown" && !after.isStale))
-      ) {
-        verdict.warnings.push("Hunk couldn’t check whether the working copy is current.");
-        const diagnostic =
-          after?.files.kind === "unknown" ? after.files.reason : workingCopyDiagnostic;
-        if (diagnostic) verdict.notes.push(`Working-copy check: ${diagnostic}`);
+              content = "different";
+            consistent =
+              (await readCurrentOperation(readingBack)) === headOperationId &&
+              (await readDescriptionConfiguration(readingBack)) ===
+                running.descriptionContent.configuration;
+            if (consistent)
+              description = {
+                kind: "read",
+                operationId: headOperationId,
+                revision,
+                comparison,
+                ...(comparison === "native-normalized"
+                  ? { normalization: "trailing-newline-added" as const }
+                  : {}),
+              };
+          } catch {
+            /* Preserve unread evidence; never turn a matching exit or empty diff into success. */
+          }
+          describeEvidence = { description, content, consistent };
+        }
+        const verdict = kind.judge({
+          request: prepared.request,
+          facts: prepared.facts,
+          plan,
+          process,
+          preview: prepared.preview ?? null,
+          change: change.kind === "read" ? change.value : null,
+          ...(commandWord === "abandon" ? { abandonCommand } : {}),
+          ...(describeEvidence ? { describeEvidence } : {}),
+          ...(running.recovery
+            ? { recovery: { confirmed: running.recovery, actual: actualRecovery } }
+            : {}),
+        });
+        if (recoveryVerificationDiagnostic)
+          verdict.notes.push(`Recovery verification: ${recoveryVerificationDiagnostic}`);
+        if (abandonVerificationDiagnostic)
+          verdict.notes.push(`Abandon verification: ${abandonVerificationDiagnostic}`);
+        if (
+          (commandWord === "abandon" || running.recovery !== undefined) &&
+          (!after || (after.files.kind === "unknown" && !after.isStale))
+        ) {
+          verdict.warnings.push("Hunk couldn’t check whether the working copy is current.");
+          const diagnostic =
+            after?.files.kind === "unknown" ? after.files.reason : workingCopyDiagnostic;
+          if (diagnostic) verdict.notes.push(`Working-copy check: ${diagnostic}`);
+        }
+        return {
+          kind: "ran",
+          process,
+          change,
+          verdict,
+          isWorkingCopyStale: after?.isStale ?? false,
+          ...(describeEvidence ? { description: describeEvidence.description } : {}),
+        };
+      } finally {
+        if (checkWork) await descriptionWorks.finishAndSettle(checkWork);
+        if (readbackWork) await descriptionWorks.finishAndSettle(readbackWork);
+        applying = false;
       }
-      return { kind: "ran", process, change, verdict, isWorkingCopyStale: after?.isStale ?? false };
     },
 
     dispose(handleId) {
