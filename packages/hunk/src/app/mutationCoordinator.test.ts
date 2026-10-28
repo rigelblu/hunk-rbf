@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   ExtensionVcsMutationCapability,
   ExtensionVcsMutationInvocation,
@@ -301,6 +304,117 @@ describe("runCapturedMutationCommand", () => {
   });
 
   const unixTest = process.platform === "win32" ? test.skip : test;
+  for (const mode of ["cancel", "normal-exit"] as const) {
+    unixTest(`settles an owned child with closed output during ${mode}`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hunk-captured-group-"));
+      const childReady = join(dir, "child-ready");
+      const parentReady = join(dir, "parent-ready");
+      const childPath = join(dir, "child.ts");
+      const commandPath = join(dir, "command.ts");
+      let childPid: number | undefined;
+      const abort = new AbortController();
+      try {
+        writeFileSync(
+          childPath,
+          `import {writeFileSync} from 'node:fs';
+           process.on('SIGTERM', () => {});
+           writeFileSync(${JSON.stringify(childReady)}, String(process.pid));
+           setInterval(() => {}, 1000);`,
+        );
+        writeFileSync(
+          commandPath,
+          `import {existsSync, writeFileSync} from 'node:fs';
+           Bun.spawn([process.execPath, ${JSON.stringify(childPath)}], {
+             stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
+           });
+           while (!existsSync(${JSON.stringify(childReady)})) await Bun.sleep(5);
+           process.on('SIGTERM', () => process.exit(0));
+           writeFileSync(${JSON.stringify(parentReady)}, 'ready');
+           ${mode === "normal-exit" ? "process.exit(0);" : "setInterval(() => {}, 1000);"}`,
+        );
+        const running = runCapturedMutationCommand(
+          { executable: process.execPath, args: [commandPath], cwd: dir, terminal: "captured" },
+          abort.signal,
+        );
+        const deadline = Date.now() + 3000;
+        while (!existsSync(parentReady) && Date.now() < deadline) await Bun.sleep(5);
+        expect(existsSync(parentReady)).toBe(true);
+        childPid = Number(readFileSync(childReady, "utf8"));
+        if (mode === "cancel") abort.abort();
+        expect(await running).toMatchObject({
+          started: true,
+          wasInterrupted: mode === "cancel",
+          terminalRestored: true,
+        });
+        let death: unknown;
+        try {
+          process.kill(childPid!, 0);
+        } catch (error) {
+          death = error;
+        }
+        expect(death).toMatchObject({ code: "ESRCH" });
+      } finally {
+        abort.abort();
+        if (childPid) {
+          try {
+            process.kill(childPid, "SIGKILL");
+          } catch {
+            // The runner already settled the fixture child.
+          }
+        }
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  unixTest("retains diagnostics when a detached child holds only stdout open", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hunk-captured-output-"));
+    const ready = join(dir, "child-ready");
+    const childPath = join(dir, "child.ts");
+    const commandPath = join(dir, "command.ts");
+    let childPid: number | undefined;
+    try {
+      writeFileSync(
+        childPath,
+        `import {writeFileSync} from 'node:fs';
+         writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+         setInterval(() => {}, 1000);`,
+      );
+      writeFileSync(
+        commandPath,
+        `import {existsSync} from 'node:fs';
+         Bun.spawn([process.execPath, ${JSON.stringify(childPath)}], {
+           detached: true, stdin: 'ignore', stdout: 'inherit', stderr: 'ignore',
+         });
+         while (!existsSync(${JSON.stringify(ready)})) await Bun.sleep(5);
+         console.error('specific failure');
+         console.log('before helper');
+         process.exit(7);`,
+      );
+      const started = Date.now();
+      const outcome = await runCapturedMutationCommand(
+        { executable: process.execPath, args: [commandPath], cwd: dir, terminal: "captured" },
+        new AbortController().signal,
+      );
+      childPid = Number(readFileSync(ready, "utf8"));
+      expect(outcome).toMatchObject({
+        exitCode: 7,
+        text: "specific failure\nbefore helper",
+        wasInterrupted: false,
+      });
+      expect(Date.now() - started).toBeLessThan(3000);
+    } finally {
+      if (childPid) {
+        try {
+          process.kill(childPid, "SIGKILL");
+        } catch {
+          // The fixture may already have exited.
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   unixTest(
     "stops what the command started, so a child holding the output cannot keep it waiting",
     async () => {

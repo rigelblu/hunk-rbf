@@ -775,7 +775,6 @@ describe("interactive hunk log", () => {
       await session.press("down");
       await session.press("down");
       await session.press("down");
-      await session.press("down");
       await session.press("enter");
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/, { timeout: 5_000 });
@@ -796,7 +795,6 @@ describe("interactive hunk log", () => {
       });
 
       await session.press("f10");
-      await session.press("down");
       await session.press("down");
       await session.press("down");
       await session.press("down");
@@ -844,7 +842,6 @@ describe("interactive hunk log", () => {
       });
 
       await session.press("f10");
-      await session.press("down");
       await session.press("down");
       await session.press("down");
       await session.press("down");
@@ -979,7 +976,6 @@ describe("interactive hunk log", () => {
       await session.press("down");
       await session.press("down");
       await session.press("down");
-      await session.press("down");
       await session.press("enter");
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/, { timeout: 5_000 });
@@ -1023,7 +1019,6 @@ describe("interactive hunk log", () => {
     try {
       await session.waitForText(/Second history commit/, { timeout: 15_000 });
       await session.press("f10");
-      await session.press("down");
       await session.press("down");
       await session.press("down");
       await session.press("down");
@@ -1564,7 +1559,7 @@ describe("HK-92 workspace history", () => {
         15_000,
       );
       await session.press("f10");
-      await session.press(["down", "down", "down", "down", "enter"]);
+      await session.press(["down", "down", "down", "enter"]);
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/);
       await session.press("escape");
@@ -1878,8 +1873,12 @@ describe("ordinary history selection", () => {
       expect(await session.text()).not.toContain("marked");
       session.writeRaw(`\x1b[<4;${idX + 1};${row + 1}M\x1b[<4;${idX + 1};${row + 1}m`);
       await session.waitForText(/Review range: 2/);
-      await session.press("escape");
-      expect(await session.text()).not.toContain("Review range:");
+      const cleared = await harness.pressAndWaitForSnapshot(
+        session,
+        "escape",
+        (text) => !text.includes("Review range:"),
+      );
+      expect(cleared).not.toContain("Review range:");
     } finally {
       session.close();
     }
@@ -2053,7 +2052,11 @@ describe("HK-94.4 configured startup appearance", () => {
             expect(menu).toContain(`[${author ? "x" : " "}] Show author`);
             expect(menu.includes("[x] Graph view (jj style)")).toBe(view === "jj");
             expect(/\[x\] Graph view\s+│/.test(menu)).toBe(view === "graph");
-            await session.press("escape");
+            await harness.pressAndWaitForSnapshot(
+              session,
+              "escape",
+              (text) => !text.includes("Show author"),
+            );
             await session.press("q");
             expect(await session.waitForExit(5000)).toBeTrue();
             expect(readFileSync(configPath, "utf8")).toBe(config);

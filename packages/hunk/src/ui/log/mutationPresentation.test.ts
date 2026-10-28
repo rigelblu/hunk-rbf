@@ -5,7 +5,12 @@ import type {
 } from "../../extension-api/types";
 import { expect, test } from "bun:test";
 import type { ExtensionVcsMutationResult } from "../../extension-api/types";
-import { cleanSquashResultNotice, mutationResultLines } from "./mutationPresentation";
+import {
+  cleanSquashResultNotice,
+  cleanAbandonResultNotice,
+  mutationEffectKey,
+  mutationResultLines,
+} from "./mutationPresentation";
 import { squashErrorOutputAvailable } from "./HistoryOperationView";
 
 /** Supply actual provider facts without running a command or inferring its verdict. */
@@ -277,3 +282,194 @@ for (const note of [
     result.verdict.notes.push(note);
     expect(cleanSquashResultNotice(result, prepared)).toBeNull();
   });
+
+test("the summary reverses only the last owned non-snapshot operation while Details lists every operation", () => {
+  const result = createTestMutationResult();
+  if (result.change.kind !== "read") throw new Error("Expected readback");
+  result.change.value.operations = [
+    { operationId: "first-own", description: "first", isOwn: true, isSnapshot: false },
+    { operationId: "own-snapshot", description: "snapshot", isOwn: true, isSnapshot: true },
+    { operationId: "last-own", description: "second", isOwn: true, isSnapshot: false },
+    { operationId: "foreign-later", description: "other writer", isOwn: false, isSnapshot: false },
+  ];
+  const summary = mutationResultLines(result, null).join("\n");
+  expect(summary).toContain("Recorded as operation last-own.");
+  expect(summary).toContain("jj op revert last-own");
+  expect(summary).not.toContain("first-own");
+  expect(summary).not.toContain("jj op revert own-snapshot");
+  expect(summary).not.toContain("jj op revert foreign-later");
+  const details = mutationResultLines(result, null, true).join("\n");
+  for (const id of ["first-own", "own-snapshot", "last-own", "foreign-later"])
+    expect(details).toContain(`Operation ${id}:`);
+  expect(details.match(/jj op revert /g)).toHaveLength(1);
+});
+
+for (const outcome of ["completed", "failed", "unexpected", "no-op"] as const)
+  test(`${outcome} names an observed owned pending-file snapshot without claiming a foreign snapshot`, () => {
+    const result = createTestMutationResult();
+    result.verdict.outcome = outcome;
+    if (result.change.kind !== "read") throw new Error("Expected readback");
+    const snapshot = {
+      operationId: "snapshot",
+      description: "snapshot",
+      isOwn: false,
+      isSnapshot: true,
+    };
+    result.change.value.operations.unshift(snapshot);
+    const sentence = "JJ recorded your pending file changes first.";
+    expect(mutationResultLines(result, null)).not.toContain(sentence);
+    snapshot.isOwn = true;
+    expect(mutationResultLines(result, null)).toContain(sentence);
+    expect(mutationResultLines(result, null, true)).toContain(sentence);
+    expect(mutationResultLines(result, null, false, { compact: true })).toContain(sentence);
+    result.change.value.operations = [snapshot];
+    expect(mutationResultLines(result, null).join("\n")).not.toContain("jj op revert");
+  });
+
+test("full Squash Details retains earlier owned operations and one last-operation reversal", () => {
+  const { prepared, result } = createTestNoticeReceipt();
+  if (result.change.kind !== "read") throw new Error("Expected readback");
+  result.change.value.operations.unshift({
+    operationId: "earlier-own",
+    description: "earlier squash",
+    isOwn: true,
+    isSnapshot: false,
+  });
+  const details = mutationResultLines(result, prepared, true).join("\n");
+  expect(details).toContain("Operation earlier-own: earlier squash (this action)");
+  expect(details.match(/jj op revert /g)).toHaveLength(1);
+  expect(details).not.toContain("jj op revert earlier-own");
+  expect(details).toContain(`jj op revert ${result.change.value.operations.at(-1)!.operationId}`);
+});
+
+test("a foreign snapshot is attributed in the result and prevents a clean Squash shortcut", () => {
+  const { prepared, result } = createTestNoticeReceipt();
+  if (result.change.kind !== "read") throw new Error("Expected readback");
+  result.change.value.operations.push({
+    operationId: "foreign-snapshot",
+    description: "snapshot working copy",
+    isOwn: false,
+    isSnapshot: true,
+  });
+  expect(cleanSquashResultNotice(result, prepared)).toBeNull();
+  expect(mutationResultLines(result, prepared)).toContain(
+    "Another writer recorded changes while this action ran.",
+  );
+  expect(mutationResultLines(result, prepared)).not.toContain(
+    "JJ recorded your pending file changes first.",
+  );
+});
+
+test("a newly created working-copy identity is compared by observed content, not a dry-run-only change id", () => {
+  const { prepared, result } = createTestNoticeReceipt();
+  if (result.change.kind !== "read") throw new Error("Expected readback");
+  const created = {
+    ...result.change.value.revisions.at(-1)!.after[0]!,
+    revisionId: "dry-only-commit",
+    logicalId: "dry-only-change",
+    description: "",
+    isWorkingCopy: true,
+    isEmpty: true,
+  };
+  result.change.value.revisions.push({
+    logicalId: created.logicalId,
+    before: [],
+    after: [created],
+  });
+  prepared.preview = structuredClone(result.change.value);
+  result.change.value.revisions.at(-1)!.logicalId = "actual-created-change";
+  Object.assign(created, {
+    revisionId: "actual-created-commit",
+    logicalId: "actual-created-change",
+  });
+  expect(mutationEffectKey(prepared.preview)).toBe(mutationEffectKey(result.change.value));
+  expect(mutationResultLines(result, prepared).join("\n")).not.toContain("actual changes differ");
+  for (const change of [
+    { isEmpty: false },
+    { hasConflict: true },
+    { isWorkingCopy: false },
+    { description: "different" },
+    { parents: [{ revisionId: "another-parent", logicalId: "another-parent-change" }] },
+  ]) {
+    const changed = structuredClone(result.change.value);
+    Object.assign(changed.revisions.at(-1)!.after[0]!, change);
+    expect(mutationEffectKey(changed)).not.toBe(mutationEffectKey(prepared.preview));
+  }
+});
+
+test("effect comparison retains existing logical identity, parent, conflict, empty and retained-bookmark changes", () => {
+  const { result } = createTestNoticeReceipt();
+  if (result.change.kind !== "read") throw new Error("Expected readback");
+  const original = result.change.value;
+  for (const change of [
+    { logicalId: "another-change" },
+    { parents: [{ revisionId: "another-parent", logicalId: "another-parent-change" }] },
+    { isEmpty: true },
+    { hasConflict: true },
+  ]) {
+    const changed = structuredClone(original);
+    if ("logicalId" in change) changed.revisions[0]!.logicalId = change.logicalId;
+    else Object.assign(changed.revisions[0]!.before[0]!, change);
+    expect(mutationEffectKey(changed)).not.toBe(mutationEffectKey(original));
+  }
+  const bookmark = {
+    name: "topic",
+    before: [{ revisionId: "old" }],
+    after: [{ revisionId: "new" }],
+    isConflicted: false,
+    followsRevision: false,
+  };
+  expect(mutationEffectKey({ ...original, bookmarks: [bookmark] })).not.toBe(
+    mutationEffectKey(original),
+  );
+  expect(
+    mutationEffectKey({ ...original, bookmarks: [{ ...bookmark, followsRevision: true }] }),
+  ).toBe(mutationEffectKey(original));
+});
+
+test("result explains the concrete reversal limit and aggregate foreign effects beside their facts", () => {
+  const result = createTestMutationResult();
+  if (result.change.kind !== "read") throw new Error("Expected readback");
+  result.change.value.operations.push({
+    operationId: "foreign",
+    description: "another action",
+    isOwn: false,
+    isSnapshot: false,
+  });
+  const lines = mutationResultLines(result, null);
+  expect(lines).toContain("The changes shown may include theirs.");
+  expect(lines.join("\n")).toContain("After that it leaves that revision in two versions.");
+  expect(lines.findIndex((l) => l.includes("two versions"))).toBeGreaterThan(
+    lines.findIndex((l) => l.includes("jj op revert")),
+  );
+});
+
+test("Abandon clean notice trusts owned exact completion despite unrelated operations; full record retains native status without reversal", () => {
+  const f = createTestNoticeReceipt();
+  if (f.prepared.request.kind !== "squash") throw new Error("Expected squash fixture");
+  const prepared: ExtensionVcsMutationPrepared = {
+    ...f.prepared,
+    request: { kind: "abandon", sources: f.prepared.request.sources },
+  };
+  f.result.verdict.headline = "1 revision was abandoned.";
+  f.result.verdict.notes = ["1 descendant rebased onto its parent."];
+  if (f.result.change.kind !== "read") throw Error("expectedread");
+  f.result.change.value.operations.push({
+    operationId: "foreign",
+    description: "unrelated bookmark",
+    isOwn: false,
+    isSnapshot: false,
+  });
+  expect(cleanAbandonResultNotice(f.result, prepared)).toBe("1 revision was abandoned.");
+  const text = mutationResultLines(f.result, prepared, true).join("\n");
+  expect(text).toContain("Command exit: 0");
+  expect(text).toContain("Cleanup complete: yes");
+  expect(text).toContain("foreign");
+  expect(text).not.toContain("jj op revert");
+  expect(text).not.toContain("That stays clean");
+  f.result.process.terminalRestored = false;
+  expect(cleanAbandonResultNotice(f.result, prepared)).toBeNull();
+  expect(mutationResultLines(f.result, prepared, true).join("\n")).toContain(
+    "Cleanup complete: no",
+  );
+});

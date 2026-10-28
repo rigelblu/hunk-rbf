@@ -2666,6 +2666,29 @@ test("operation endpoint highlighting retains range and current geometry without
   }
 });
 
+test("proved removal keeps clamped row position through two filtered mutations without an ambiguity warning", async () => {
+  const { runtime, setHistory } = createTestRuntime(["A", "B", "C", "D"]);
+  const controller = new LogController(runtime);
+  try {
+    await controller.loadMore();
+    await controller.select(1, 10);
+    controller.toggleMark(1);
+    controller.toggleMark(3);
+    setHistory(["A", "C", "D"]);
+    expect(await controller.refreshAfterMutation(() => true, ["B"])).toBe(true);
+    expect(controller.getSelectedRow()?.commit.revisionId).toBe("C");
+    expect(controller.getSnapshot().notice).not.toContain("uniquely identify");
+    expect(controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["D"]);
+    setHistory(["A", "D"]);
+    expect(await controller.refreshAfterMutation(() => true, ["C"])).toBe(true);
+    expect(controller.getSelectedRow()?.commit.revisionId).toBe("D");
+    expect(controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["D"]);
+    expect(controller.getSnapshot().notice).not.toContain("uniquely identify");
+  } finally {
+    await controller.close();
+  }
+});
+
 test("actual removed pre-refresh identities cannot survive as logical replacements", async () => {
   const { runtime, setHistory } = createTestRuntime([
     { revisionId: "A", logicalId: "a" },

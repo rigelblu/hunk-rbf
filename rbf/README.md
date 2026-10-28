@@ -74,6 +74,32 @@ Use `hunk log --vcs jj --all` for full visible ancestry, or pass a revision/revs
 to inspect its ancestry. Those explicit requests keep their previous behavior. Git and
 Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 release; installation and remote publication remain pending.
 
+# 🔵⋯ Abandon one JJ revision from history
+
+In interactive JJ history, choose **Commit > Abandon revision…** to remove one revision
+without leaving history. One marked revision takes precedence over the highlight and a
+separate review range. Without marks, highlight one revision and clear any review range.
+The captured revision is tagged **Abandon**. When ready, **Enter Abandon** runs it once;
+**Esc Cancel** leaves it. There is no separate confirmation. File edits belong to the
+working-copy revision and leave your files when that revision is abandoned.
+
+Clean verified completion returns to browsing with a persistent actual-count notice;
+**Esc Dismiss** clears the notice. There is no saved-result viewer. Attention outcomes
+stay inline with **o Error output** when diagnostics are available and **Esc Close**.
+Closing a settled outcome clears its result. If history cannot be refreshed,
+**r Retry refresh** rereads it without repeating the command. After Close, ordinary
+**r / File > Refresh history** still retries that recovery. Old rows remain labelled
+out of date and new mutations stay blocked until refresh and cleanup succeed.
+
+Ctrl+C before dispatch cancels the attempt. During a captured command it requests
+interruption, waits for readback and cleanup, then shows the actual outcome while Hunk stays
+open. Interruption does not undo changes. JJ and its editors keep their native terminal
+input behavior. Other Hunk windows and tools can still change the repository after the
+final check; the result retains observed operations and identifies other writers. Hunk has
+no Undo action yet. A stale working copy refuses mutation. Read the repair disclosure before running `jj workspace update-stale`:
+it records pending edits into another version and takes them off disk. JJ 0.46.0 or newer is
+required; immutable revisions and unsupported requests explain their refusal.
+
 # 🔵⋯ Start history auto-refresh from config
 
 Put `history_auto_refresh = true` at the top level of `~/.config/hunk/config.toml` or a repository's `.hunk/config.toml` to start interactive `hunk log` with automatic refresh on. The built-in default is off. Repository config takes precedence over user config. Write the key above the first `[table]` header in the file: below a header, TOML assigns it to that table, where Hunk ignores it or rejects it.
@@ -287,9 +313,9 @@ Choose Into directly, with fixed **From** sources. Squash has no source picker, 
 
 Hunk checks the destination immediately and shows “Checking squash…” only after the same check has remained pending for400ms. The ready footer says **1 revision will be squashed.** or **N revisions will be squashed.**, counting the effective From sources and excluding Into and rewritten descendants. It offers **Enter Squash** and **Esc Cancel**. Enter runs the provider-owned JJ command once, without forcing a final message or editor. JJ opens its configured editor when its native description rules need one, and may otherwise finish directly. Changed confirmed targets or effects require reviewing the updated preview and pressing Enter again. Execution requires at least28×14; visible From/Into rows reserve abbreviated IDs before description text.
 
-After a verified clean Squash, the notice says **1 revision was squashed.** or **N revisions were squashed.** Routine rewritten-descendant counts stay in the full result. Generic history-refresh feedback and bookmark consequences retain their existing behavior. Browse, select or open review immediately; the notice persists until you dismiss it with **Esc Dismiss** or start another operation. Dismissing it preserves selection and the review range. **File → Operation result…** opens the full saved actual effects and exact recovery command without executing anything. The count excludes Into and rewritten descendants; it does not mean every source disappeared.
+After a verified clean Squash, the notice says **1 revision was squashed.** or **N revisions were squashed.** Generic history-refresh feedback and bookmark consequences retain their existing behavior. Browse, select or open review immediately; the notice persists until you dismiss it with **Esc Dismiss** or start another operation. Dismissing it preserves selection and the review range. The count excludes Into and rewritten descendants; it does not mean every source disappeared.
 
-Warnings, failures, unread outcomes and refresh trouble keep an attention result beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while actions stay visible. Failed, unexpected or unread results offer **o Error output**. **File → Operation result…** reopens the saved actual result without executing again. Retry refresh repeats reads only. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
+Warnings, failures, unread outcomes and refresh trouble keep an attention result beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while actions stay visible. Failed, unexpected or unread results offer **o Error output**. Retry refresh repeats reads/cleanup only and remains reachable through ordinary r / File > Refresh history after Close. Settled Close clears current result data. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
 
 Rebase retains its separate source workflow: choose **Commit → Rebase revision…** (`R`), edit sources with Space/checkmarks, inspect with I/i, then Continue with one source. Choose Onto/After/Before, review the preview and explicitly Apply. Cancelling confirmation returns to the same destination/source visit. Its existing eligibility, confirmation and cleanup policies remain.
 

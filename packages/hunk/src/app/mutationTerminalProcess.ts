@@ -3,44 +3,9 @@ import type {
   ExtensionVcsMutationInvocation,
   ExtensionVcsMutationProcessOutcome,
 } from "../extension-api/types";
+import { settleMutationProcessGroup, signalMutationProcessGroup } from "./mutationProcessGroup";
 
 const TERMINATION_GRACE_MS = 250;
-const SETTLEMENT_TIMEOUT_MS = 2_000;
-
-/** Probe only the process group created for this command, including orphaned editor children. */
-function groupExists(pid: number) {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw error;
-  }
-}
-
-/** Signal the owned group; an already empty group needs no further cleanup. */
-function signalGroup(pid: number, signal: NodeJS.Signals) {
-  try {
-    process.kill(-pid, signal);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-  }
-}
-
-/** Stop every remaining group member and verify settlement before Hunk can reclaim input. */
-async function settleGroup(pid: number) {
-  if (!groupExists(pid)) return;
-  signalGroup(pid, "SIGTERM");
-  const started = performance.now();
-  while (groupExists(pid)) {
-    if (performance.now() - started >= TERMINATION_GRACE_MS) signalGroup(pid, "SIGKILL");
-    if (performance.now() - started >= SETTLEMENT_TIMEOUT_MS)
-      throw new Error(
-        "The editor process group did not stop; Hunk cannot safely reclaim terminal input.",
-      );
-    await Bun.sleep(10);
-  }
-}
 
 /** Proxy the session's terminal to an owned PTY and settle cancellation before provider readback. */
 export async function runHandedOverMutationProcess(
@@ -72,25 +37,31 @@ export async function runHandedOverMutationProcess(
     terminalEnded = resolve;
   });
   let interrupted = false;
+  let stopping = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   let cleanupFailure: unknown;
+  const recordSignalFailure = (error: unknown) => {
+    if (!cleanupFailure || (cleanupFailure as NodeJS.ErrnoException).code === "EPERM")
+      cleanupFailure = error;
+  };
   const resize = () => terminal?.resize(process.stdout.columns || 80, process.stdout.rows || 24);
   const input = (bytes: Buffer) => {
     terminal?.write(bytes);
   };
   const stop = () => {
-    if (!proc || interrupted) return;
+    if (!proc || stopping) return;
+    stopping = true;
     interrupted = true;
     try {
-      signalGroup(proc.pid, "SIGTERM");
+      signalMutationProcessGroup(proc.pid, "SIGTERM");
     } catch (error) {
-      cleanupFailure = error;
+      recordSignalFailure(error);
     }
     killTimer = setTimeout(() => {
       try {
-        signalGroup(proc!.pid, "SIGKILL");
+        signalMutationProcessGroup(proc!.pid, "SIGKILL");
       } catch (error) {
-        cleanupFailure = error;
+        recordSignalFailure(error);
       }
     }, TERMINATION_GRACE_MS);
   };
@@ -116,7 +87,10 @@ export async function runHandedOverMutationProcess(
       started: true,
       text: "Command output was shown in the terminal and was not captured.",
     };
-    setInterrupt?.(() => signalGroup(proc!.pid, "SIGINT"));
+    setInterrupt?.(() => {
+      interrupted = true;
+      signalMutationProcessGroup(proc!.pid, "SIGINT");
+    });
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
     process.stdin.on("data", input);
     process.stdout.on("resize", resize);
@@ -141,7 +115,13 @@ export async function runHandedOverMutationProcess(
     try {
       // Normal JJ exit must also retire an editor/helper that retained the PTY.
       if (proc) {
-        await settleGroup(proc.pid);
+        await settleMutationProcessGroup(
+          proc.pid,
+          "The editor process group did not stop; Hunk cannot safely reclaim terminal input.",
+        );
+        // Final ESRCH proof supersedes an earlier uncertain permission probe, not other errors.
+        if ((cleanupFailure as NodeJS.ErrnoException | undefined)?.code === "EPERM")
+          cleanupFailure = undefined;
         const exitCode = await proc.exited;
         outcome = {
           ...outcome,
