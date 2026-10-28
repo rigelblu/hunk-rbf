@@ -102,6 +102,29 @@ function createNativeRebaseTestRepo() {
   };
 }
 
+jjTest("native already-in-place Rebase explains its no-op and records no operation", async () => {
+  const f = createNativeRebaseTestRepo();
+  const operation = () =>
+    f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id").trim();
+  const before = operation();
+  const result = await f.capability.prepare(
+    {
+      kind: "rebase",
+      sources: [f.source],
+      destination: f.base,
+      placement: "onto",
+      skipEmptied: false,
+    },
+    { cwd: f.dir },
+  );
+  expect(result.kind).toBe("refused");
+  if (result.kind !== "refused") throw new Error(JSON.stringify(result));
+  expect(result.reason).toBe("The revision is already in that position. Nothing would change.");
+  expect(result.providerText).toContain("Nothing changed.");
+  expect(operation()).toBe(before);
+  expect(f.commands).toEqual([]);
+});
+
 for (const placement of ["before", "after"] as const)
   jjTest(
     `native ${placement} skipped source excludes destination snapshot effects and children`,

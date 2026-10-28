@@ -4,6 +4,8 @@ import { historyQueryFailureReason } from "./queryReplacement";
 import { findHistoryDestinations, type HistoryDestinationMatch } from "./findDestination";
 
 export interface HistoryDestinationSearchState {
+  /** Distinguish reopened panels within the same destination visit and attempt. */
+  readonly instance: symbol;
   readonly draft: string;
   readonly phase: "empty" | "typed" | "searching" | "matches" | "no-match" | "failed";
   readonly matches: readonly HistoryDestinationMatch[];
@@ -39,6 +41,7 @@ export function historyDestinationSearchStatus(state: HistoryDestinationSearchSt
 /** Abort stale reads, reject late publications, and await every opened cursor on close. */
 export class HistoryDestinationSearch {
   private state: HistoryDestinationSearchState = Object.freeze({
+    instance: Symbol("destination-search"),
     draft: "",
     phase: "empty",
     matches: [],
