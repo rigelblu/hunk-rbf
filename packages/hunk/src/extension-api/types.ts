@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 33;
+export const HUNK_EXTENSION_API_VERSION = 34;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -1277,7 +1277,7 @@ export interface ExtensionVcsOperations {
  */
 
 /** Kinds of history change a provider may offer. */
-export type ExtensionVcsMutationKind = "abandon" | "squash" | "rebase" | "split";
+export type ExtensionVcsMutationKind = "abandon" | "squash" | "rebase" | "split" | "undo" | "redo";
 
 /** Names one revision. `revisionId` is the exact version (a JJ commit id); `logicalId` survives rewrites (a JJ change id). */
 export interface ExtensionVcsMutationRevisionRef {
@@ -1363,7 +1363,7 @@ export interface ExtensionVcsMutationChange {
   bookmarks: ExtensionVcsMutationBookmarkChange[];
 }
 
-/** What the user asks for. Revisions are the ones Hunk's history showed. */
+/** What the user asks for. Recovery selects the provider's next native operation; other kinds name revisions Hunk showed. */
 export type ExtensionVcsMutationRequest =
   | {
       kind: "abandon";
@@ -1381,7 +1381,9 @@ export type ExtensionVcsMutationRequest =
       placement: "onto" | "before" | "after";
       skipEmptied: boolean;
     }
-  | { kind: "split"; source: ExtensionVcsMutationRevisionRef };
+  | { kind: "split"; source: ExtensionVcsMutationRevisionRef }
+  | { kind: "undo" }
+  | { kind: "redo" };
 
 /** A revision the kind wants called out. `label` is the text the user reads: "Source", "Destination", "First part". */
 export interface ExtensionVcsMutationNamedRevision {
@@ -1550,7 +1552,7 @@ export interface ExtensionVcsAdapter {
   operations?: ExtensionVcsOperations;
   /** Optional static/interactive history enumeration capability. */
   history?: ExtensionVcsHistoryCapability;
-  /** Optional local history changes: abandon, squash, rebase, split. Added in API 33. */
+  /** Optional local history changes. Added in API 33; targetless Undo/Redo added in API 34. */
   mutations?: ExtensionVcsMutationCapability;
   /**
    * Where this adapter sits in detection order; higher is consulted first.

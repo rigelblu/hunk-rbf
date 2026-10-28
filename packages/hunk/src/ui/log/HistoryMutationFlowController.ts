@@ -38,6 +38,7 @@ import {
   planHistoryOperationOverlay,
 } from "./HistoryOperationView";
 
+import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type {
   HistoryOperationKind,
   HistoryInspectionToken,
@@ -53,12 +54,18 @@ export type {
 import {
   cleanSquashResultNotice,
   cleanAbandonResultNotice,
+  cleanRecoveryResultNotice,
   mutationEffectKey,
   MUTATION_STALE_NOTICE,
   abandonStaleRefusalText,
 } from "./mutationPresentation";
 
 const SQUASH_CHECKING_DELAY_MS = 400;
+
+/** Keep only the active generic overlay's preparation, including unresolved recovery diagnostics. */
+function retainsOperationDetails(operation: HistoryOperationKind | null) {
+  return operation === "rebase" || isHistoryRecoveryOperation(operation);
+}
 
 const REBASE_EMPTY_TOGGLE: HistoryMutationToggle = {
   id: "skipEmptied",
@@ -388,7 +395,7 @@ export class HistoryMutationFlowController
     return this.sources.indicator(revisionId);
   }
 
-  /** Capture exact Abandon/Squash intent once, or open Rebase's editable source selection. */
+  /** Prepare repository recovery directly, capture Abandon/Squash, or open Rebase source selection. */
   async beginSources(operation: HistoryOperationKind): Promise<boolean> {
     if (
       this.closed ||
@@ -437,7 +444,7 @@ export class HistoryMutationFlowController
     await this.track(async () => {
       try {
         await this.controller.settleNavigation();
-        await this.controller.settleRevisionSelection();
+        if (!isHistoryRecoveryOperation(operation)) await this.controller.settleRevisionSelection();
         if (!this.isCurrent(visit, attempt)) return;
         this.invocation = this.controller.getSelectedRow()?.commit ?? null;
         if (operation === "abandon" && this.controller.getSnapshot().marks.length) {
@@ -541,6 +548,18 @@ export class HistoryMutationFlowController
                 : "This provider does not offer this action.",
             result: null,
           });
+          return;
+        }
+        if (isHistoryRecoveryOperation(operation)) {
+          const request: ExtensionVcsMutationRequest = { kind: operation };
+          this.invocation = null;
+          this.publish({ request });
+          await this.acceptPreparation(
+            visit,
+            attempt,
+            await this.runtime!.prepare(request, abort.signal),
+          );
+          entered = this.isCurrent(visit, attempt) && this.snapshot.phase === "confirmation";
           return;
         }
         if (operation === "squash") {
@@ -924,7 +943,10 @@ export class HistoryMutationFlowController
       });
       return;
     }
-    if (this.snapshot.operation === "abandon") {
+    if (
+      this.snapshot.operation === "abandon" ||
+      isHistoryRecoveryOperation(this.snapshot.operation)
+    ) {
       const visit = this.snapshot.visit;
       if (visit) this.finish(visit);
       this.show({
@@ -999,7 +1021,10 @@ export class HistoryMutationFlowController
       this.work
     )
       return;
-    if (this.snapshot.operation === "abandon") {
+    if (
+      this.snapshot.operation === "abandon" ||
+      isHistoryRecoveryOperation(this.snapshot.operation)
+    ) {
       await this.cancelVisit(visit, attempt);
       return;
     }
@@ -1193,12 +1218,16 @@ export class HistoryMutationFlowController
             refreshed && cleaned
               ? prepared.request.kind === "abandon"
                 ? cleanAbandonResultNotice(result, prepared)
-                : cleanSquashResultNotice(result, prepared)
+                : isHistoryRecoveryOperation(prepared.request.kind as HistoryOperationKind)
+                  ? cleanRecoveryResultNotice(result, prepared)
+                  : cleanSquashResultNotice(result, prepared)
               : null;
           const update = {
             result,
-            prepared: this.snapshot.operation === "rebase" ? prepared : null,
-            ...(this.snapshot.operation !== "rebase" ? { request: null, sources: [] } : {}),
+            prepared: retainsOperationDetails(this.snapshot.operation) ? prepared : null,
+            ...(!retainsOperationDetails(this.snapshot.operation)
+              ? { request: null, sources: [] }
+              : {}),
             providerText: this.refreshDiagnostic,
             reason: cleaned ? "" : this.cleanupReason,
             refreshFailed: !refreshed || !cleaned,
@@ -1226,16 +1255,20 @@ export class HistoryMutationFlowController
         this.finish(visit);
         const reason = `The action's result could not be read: ${String(error)}${cleaned ? "" : `\n${this.cleanupReason}`}`;
         this.publish({
-          prepared: this.snapshot.operation === "rebase" ? prepared : null,
-          ...(this.snapshot.operation !== "rebase" ? { request: null, sources: [] } : {}),
+          prepared: retainsOperationDetails(this.snapshot.operation) ? prepared : null,
+          ...(!retainsOperationDetails(this.snapshot.operation)
+            ? { request: null, sources: [] }
+            : {}),
           reason,
           refreshFailed: true,
         });
         if (!this.closed && !this.ending)
           this.show({
             phase: "result",
-            prepared: this.snapshot.operation === "rebase" ? prepared : null,
-            ...(this.snapshot.operation !== "rebase" ? { request: null, sources: [] } : {}),
+            prepared: retainsOperationDetails(this.snapshot.operation) ? prepared : null,
+            ...(!retainsOperationDetails(this.snapshot.operation)
+              ? { request: null, sources: [] }
+              : {}),
             reason,
             refreshFailed: true,
             focus: 0,
@@ -1304,7 +1337,7 @@ export class HistoryMutationFlowController
               resultNotice: null,
               focus: 0,
               scroll: 0,
-              ...(this.snapshot.operation !== "rebase"
+              ...(!retainsOperationDetails(this.snapshot.operation)
                 ? { prepared: null, request: null, sources: [] }
                 : {}),
             });
@@ -1365,7 +1398,7 @@ export class HistoryMutationFlowController
         phase: "idle",
         modal: null,
         details: false,
-        ...(!this.snapshot.refreshFailed || this.snapshot.operation !== "rebase"
+        ...(!this.snapshot.refreshFailed || !retainsOperationDetails(this.snapshot.operation)
           ? {
               result: null,
               prepared: null,

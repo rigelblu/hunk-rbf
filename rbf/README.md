@@ -21,7 +21,7 @@ If one source is malformed, only that value reads `0.0.0-unknown`. The other sti
 
 Hunk RBF `0.17.0` adds Abandon directly in JJ history. Highlight one mutable revision, press `a` or choose Commit > Abandon revision…, inspect the captured target, then press Enter to abandon or Esc to cancel. One marked revision takes precedence over the highlight; multiple marked revisions are refused. Browsing does not change the captured target. Its content is struck through while the action is active.
 
-The actual result appears beside history. If history cannot refresh afterward, Retry refresh rereads it without repeating Abandon. Squash and Abandon show errors inline; the saved Operation result viewer and detailed result reports have been removed. Undo belongs to a future feature. Local installation is verified in the release receipt; remote integration and publication remain pending.
+The actual result appears beside history. If history cannot refresh afterward, Retry refresh rereads it without repeating Abandon. Squash and Abandon show errors inline; the saved Operation result viewer and detailed result reports have been removed. This 0.17.0 release did not include Undo; the source candidate below adds recovery. Local installation is verified in the release receipt; remote integration and publication remain pending.
 
 ## 🟠⋯ HK-94 local release
 
@@ -104,12 +104,40 @@ Ctrl+C before dispatch cancels the attempt. During a captured command it request
 interruption, waits for readback and cleanup, then shows the actual outcome while Hunk stays
 open. Interruption does not undo changes. JJ and its editors keep their native terminal
 input behavior. Other Hunk windows and tools can still change the repository after the
-final check; the result retains observed operations and identifies other writers. Hunk has
-no Undo action yet. A stale working copy refuses mutation. Before Abandon, Hunk shows JJ's
+final check; the result retains observed operations and identifies other writers. Latest-operation recovery is a separate File-menu action, not an automatic inverse of the displayed result. A stale working copy refuses mutation. Before Abandon, Hunk shows JJ's
 native error and `jj workspace update-stale` hint, omitting the operation reference and
 documentation link. Hunk does not run the repair
 automatically. JJ 0.46.0 or newer is
 required; immutable revisions and unsupported requests explain their refusal.
+
+# 🔵⋯ Undo or Redo a JJ repository operation
+
+The unreleased HK-35 source candidate adds **File > Undo** and **File > Redo** in interactive
+JJ history. These actions use native JJ recovery, including eligible operations made outside
+Hunk. They work with an empty filtered history and do not use the highlighted revision or marks.
+There is no default shortcut; open the menu with **F10**, or click it.
+
+Each invocation previews the actual next native operation and the state it restores. **Cancel**
+has initial focus, so Enter cancels until you deliberately select **Undo** or **Redo** with Tab
+or click it. **Details** shows the full native operation IDs. Repeated Undo/Redo prepares each
+next target anew. If history or files change, Hunk rechecks and requires another confirmation
+when the confirmed target, restoration state or effects differ.
+
+Both directions refuse unrecorded file edits, additions or deletions, and refuse when pending
+file state cannot be read. These are changes since JJ last recorded the working copy, rather
+than every change already in that revision. Hunk preserves the current operation and files
+during preparation/refusal; it does not stash, discard or repair them. Handle pending files
+before retrying, bearing in mind that recording new work may make Redo unavailable. A stale
+workspace, multiple operation heads, unavailable native recovery or another workspace's native
+restriction produces a refusal. Hunk never skips or overrides those guards.
+
+Clean verified completion refreshes history and shows a short inline notice. Errors and uncertain
+outcomes keep current diagnostics; interruption does not promise rollback. Failed refresh offers
+**Retry refresh**, which rereads history without repeating recovery. Other tools may still write
+after the final check. This feature provides no arbitrary operation restore or saved-result viewer.
+
+This is a candidate for human verification. The installed 0.17.0 binary is unchanged; no local
+release, installation or publication is implied.
 
 # 🔵⋯ Start history auto-refresh from config
 
