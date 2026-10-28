@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { formatKeyChord } from "../lib/keymap";
 import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
 import { expect, test } from "bun:test";
-import { MouseButton, TextAttributes } from "@opentui/core";
+import { MouseButton, TextAttributes, type KeyEvent } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
 import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-helpers";
@@ -450,6 +450,181 @@ test("private destination mode highlights loaded choices, replaces found choices
     expect(frame).toMatch(/\[destination\] Mode subject 3/);
     await f.key("escape");
     expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("mode-0");
+  } finally {
+    await f.close();
+  }
+});
+
+const destinationBurstTestKeys = [["\x1b[B"], ["\x1b[B", "\x1b[A"]];
+for (const directions of destinationBurstTestKeys)
+  test(`private destination captures focus before a batched Find/navigation/Enter (${directions.length} moves)`, async () => {
+    const commits = createTestDestinationModeHistory();
+    const f = await createTestOperationHistory(80, 24, 9, false, 0, { commits });
+    const choices: string[] = [];
+    const host: RevisionDestinationHost = {
+      ...createTestDestinationModeHost(),
+      actions: [
+        {
+          id: "find",
+          key: "F",
+          label: "Find",
+          run() {
+            openRevisionDestinationMode(f.flow, host, {
+              sources: [commits[0]!],
+              candidate: { ...commits[1]!, revisionId: "outside", subject: "Found outside" },
+            });
+          },
+        },
+      ],
+      onChoose(_sources, destination) {
+        choices.push(destination.revisionId);
+      },
+    };
+    try {
+      await act(async () => {
+        await f.flow.beginSources("rebase");
+        openRevisionDestinationMode(f.flow, host, {
+          sources: [commits[0]!],
+          candidate: commits[1]!,
+        });
+      });
+      await f.frame();
+      await act(async () => {
+        f.setup.mockInput.pressKey("F");
+        for (const key of directions) f.setup.mockInput.pressKey(key);
+        f.setup.mockInput.pressKey("\r");
+      });
+      const frame = await f.frame();
+      const expected = directions.length === 1 ? "mode-2" : "mode-1";
+      expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(expected);
+      expect(choices, frame).toEqual([expected]);
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const clickedRows of [[2], [2, 1]])
+  test(`private destination follows batched mouse selection before a found-candidate frame (${clickedRows.length} clicks)`, async () => {
+    const commits = createTestDestinationModeHistory();
+    const f = await createTestOperationHistory(80, 24, 9, false, 0, { commits });
+    const choices: string[] = [];
+    const host: RevisionDestinationHost = {
+      ...createTestDestinationModeHost(),
+      actions: [
+        {
+          id: "find",
+          key: "F",
+          label: "Find",
+          run() {
+            openRevisionDestinationMode(f.flow, host, {
+              sources: [commits[0]!],
+              candidate: { ...commits[1]!, revisionId: "outside", subject: "Found outside" },
+            });
+          },
+        },
+      ],
+      onChoose(_sources, destination) {
+        choices.push(destination.revisionId);
+      },
+    };
+    try {
+      await act(async () => {
+        await f.flow.beginSources("rebase");
+        openRevisionDestinationMode(f.flow, host, {
+          sources: [commits[0]!],
+          candidate: commits[1]!,
+        });
+      });
+      const lines = (await f.frame()).split("\n");
+      await act(async () => {
+        f.setup.mockInput.pressKey("F");
+        const delivered: Promise<void>[] = [];
+        for (const index of clickedRows) {
+          const subject = `Mode subject ${index}`;
+          const y = lines.findIndex((line) => line.includes(subject));
+          const x = lines[y]!.indexOf(subject);
+          delivered.push(f.setup.mockMouse.emitMouseEvent("down", x, y));
+          delivered.push(f.setup.mockMouse.emitMouseEvent("up", x, y));
+        }
+        f.setup.mockInput.pressKey("\r");
+        await Promise.all(delivered);
+      });
+      const expected = `mode-${clickedRows.at(-1)}`;
+      expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(expected);
+      expect(choices, await f.frame()).toEqual([expected]);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("private destination follows controller focus moves away and back", async () => {
+  const commits = createTestDestinationModeHistory();
+  const f = await createTestOperationHistory(80, 24, 9, false, 0, { commits });
+  const choices: string[] = [];
+  const host: RevisionDestinationHost = {
+    ...createTestDestinationModeHost(),
+    onChoose(_sources, destination) {
+      choices.push(destination.revisionId);
+    },
+  };
+  try {
+    await act(async () => {
+      await f.flow.beginSources("rebase");
+      await f.controller.select(1, 20);
+      openRevisionDestinationMode(f.flow, host, {
+        sources: [commits[0]!],
+        candidate: { ...commits[1]!, revisionId: "outside", subject: "Found outside" },
+      });
+      // Select through the same controller authority as mouse row callbacks without painting.
+      await f.controller.select(2, 20);
+      await f.controller.select(1, 20);
+      f.setup.mockInput.pressKey("\r");
+    });
+    expect(choices, await f.frame()).toEqual(["mode-1"]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("owner cancellation prevents retained destination actions from starting old requests in a newer visit", async () => {
+  const commits = createTestDestinationModeHistory();
+  const f = await createTestOperationHistory(80, 24, 9, false, 0, { commits });
+  const choices: string[] = [];
+  const host: RevisionDestinationHost = {
+    ...createTestDestinationModeHost(),
+    onChoose(_sources, destination) {
+      choices.push(destination.revisionId);
+    },
+  };
+  try {
+    await act(async () => {
+      await f.flow.beginSources("rebase");
+      openRevisionDestinationMode(f.flow, host, { sources: [commits[0]!], candidate: commits[1]! });
+    });
+    await f.frame();
+    const operation = f.flow.getSnapshot();
+    const frame = {
+      terminalWidth: 80,
+      terminalHeight: 24,
+      theme: resolveTheme("nord", null),
+      highlighted: f.controller.getSelectedRow()?.commit ?? null,
+    };
+    const panel = operation.modal!.render(frame) as {
+      props: { layout: { actionRows: { id: string; run: () => void }[][] } };
+    };
+    const staleChoose = panel.props.layout.actionRows
+      .flat()
+      .find((action) => action.id === "choose")!.run;
+    await act(async () => {
+      operation.modal!.handleKey({ name: "c", ctrl: true, eventType: "press" } as KeyEvent, frame);
+      await f.flow.cancelVisit(operation.visit!);
+      await f.controller.select(2, 20);
+      await f.flow.beginSources("rebase");
+      staleChoose();
+    });
+    expect(choices, await f.frame()).toEqual([]);
+    expect(f.flow.sourceState().targets).toMatchObject({ revisionIds: ["mode-2"] });
+    expect(f.applied).toEqual([]);
   } finally {
     await f.close();
   }

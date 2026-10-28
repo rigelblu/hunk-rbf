@@ -137,6 +137,8 @@ export class HistoryMutationFlowController
   private readonly ownedModal: HistoryMutationModal;
   private readonly stopController: () => void;
   private squashCandidate: string | null = null;
+  private highlightRevisionId: string | null = null;
+  private highlightGeneration = 0;
   private checkingTimer: ReturnType<typeof setTimeout> | null = null;
   private summaryCheckingTimer: ReturnType<typeof setTimeout> | null = null;
   private summaryQueue = Promise.resolve();
@@ -278,7 +280,15 @@ export class HistoryMutationFlowController
       refreshFailed: false,
       modal: null,
     });
-    this.stopController = controller.subscribe(() => this.scheduleSquashPreview());
+    this.highlightRevisionId = controller.getSelectedRow()?.commit.revisionId ?? null;
+    this.stopController = controller.subscribe(() => {
+      const revisionId = controller.getSelectedRow()?.commit.revisionId ?? null;
+      if (revisionId !== this.highlightRevisionId) {
+        this.highlightRevisionId = revisionId;
+        this.highlightGeneration += 1;
+      }
+      this.scheduleSquashPreview();
+    });
   }
 
   /** Reuse operation ownership, queued input and cleanup quarantine when switching checkouts. */
@@ -2936,6 +2946,18 @@ export class HistoryMutationFlowController
         });
       },
     };
+    modal.attach?.({
+      isCurrent: () =>
+        !this.closed &&
+        !this.ending &&
+        !this.snapshot.suspended &&
+        this.snapshot.visit === visit &&
+        this.snapshot.modal === wrapped,
+      readHighlight: () => ({
+        commit: this.controller.getSelectedRow()?.commit ?? null,
+        generation: this.highlightGeneration,
+      }),
+    });
     this.customModal = wrapped;
     this.publish({
       modal: wrapped,

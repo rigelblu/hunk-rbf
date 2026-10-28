@@ -310,7 +310,9 @@ describe("squashKind.project", () => {
     });
     expect(
       squashKind.project({ request, facts, plan: PLAN, dryRun: createTestDryRun(sourceStays) }),
-    ).toEqual({ refused: "JJ's preview is not a squash of this revision into this destination." });
+    ).toEqual({
+      refused: "Hunk could not verify JJ's preview for all chosen revisions and the destination.",
+    });
   });
 
   test("calls a dry run a no-op only for jj's own text", () => {
@@ -452,7 +454,9 @@ describe("squashKind.project", () => {
         plan: PLAN,
         dryRun: createTestDryRun(destinationStays),
       }),
-    ).toEqual({ refused: "JJ's preview is not a squash of this revision into this destination." });
+    ).toEqual({
+      refused: "Hunk could not verify JJ's preview for all chosen revisions and the destination.",
+    });
   });
 
   test("shows trailers jj adds to the description as a note and still projects", () => {
@@ -601,7 +605,7 @@ describe("squashKind.judge", () => {
     });
     expect(judge(sourceStays)).toMatchObject({
       outcome: "unexpected",
-      headline: "JJ ran, but the result is not the squash that was confirmed.",
+      headline: "JJ ran, but Hunk could not verify the complete squash result.",
     });
   });
 
@@ -614,7 +618,7 @@ describe("squashKind.judge", () => {
     expect(judge(destinationStays).outcome).toBe("unexpected");
   });
 
-  test("selects a divergent destination's rewritten version by its description, not its position", () => {
+  test("selects a divergent destination's rewritten version while its unchosen version stays", () => {
     const otherVersion = createTestDestination({
       revisionId: "o".repeat(40),
       description: "Other version\n",
@@ -625,7 +629,7 @@ describe("squashKind.judge", () => {
     change.revisions[1] = {
       logicalId: destination.logicalId,
       before: [otherVersion, destination],
-      after: [{ ...otherVersion, revisionId: "n".repeat(40), hasConflict: true }, rewritten],
+      after: [otherVersion, rewritten],
     };
     const verdict = judge(change);
     expect(verdict.outcome).toBe("completed");
@@ -664,7 +668,9 @@ describe("squashKind.judge", () => {
         plan: PLAN,
         dryRun: createTestDryRun(sourceRewritten),
       }),
-    ).toEqual({ refused: "JJ's preview is not a squash of this revision into this destination." });
+    ).toEqual({
+      refused: "Hunk could not verify JJ's preview for all chosen revisions and the destination.",
+    });
   });
 
   test("is unexpected when only another version of the destination's change was rewritten", () => {
@@ -697,7 +703,7 @@ describe("squashKind.judge", () => {
     expect(verdict.selectAfter).toEqual(refOfTest(rewritten));
   });
 
-  test("warns about a conflict in a divergent bystander and leaves the highlight when it cannot tell", () => {
+  test("warns about a conflict in a divergent bystander and selects the exact destination", () => {
     const onSource = createTestRevision({
       revisionId: "1".repeat(40),
       logicalId: "bystanderid",
@@ -706,8 +712,6 @@ describe("squashKind.judge", () => {
     const onParent = createTestRevision({ revisionId: "2".repeat(40), logicalId: "bystanderid" });
     const change = createTestChange(source, destination);
     const rewritten = change.revisions[1]!.after[0]!;
-    change.revisions[1]!.before = [destination, { ...destination, revisionId: "3".repeat(40) }];
-    change.revisions[1]!.after = [rewritten, { ...rewritten, revisionId: "4".repeat(40) }];
     change.revisions.push({
       logicalId: "bystanderid",
       before: [onSource, onParent],
@@ -715,11 +719,8 @@ describe("squashKind.judge", () => {
     });
     const verdict = judge(change);
     expect(verdict.outcome).toBe("completed");
-    expect(verdict.selectAfter).toBeUndefined();
-    expect(verdict.warnings).toEqual([
-      "Hunk cannot tell which version of the destination JJ rewrote. Check it in the history.",
-      "JJ created conflicts in 1 other revision.",
-    ]);
+    expect(verdict.selectAfter).toEqual(refOfTest(rewritten));
+    expect(verdict.warnings).toEqual(["JJ created conflicts in 1 other revision."]);
   });
 
   test("never offers undo or promises a clean reversal in its own words", () => {
@@ -937,3 +938,46 @@ test("choosing every divergent version never promises an unselected version surv
   if (isJjMutationRefusal(projection)) throw new Error(projection.refused);
   expect(projection.notes.join("\n")).not.toMatch(/Another version|Other versions/);
 });
+
+for (const bystanderRewrites of [false, true])
+  test(`plural destination attribution preserves its unchosen exact version, rewrite=${bystanderRewrites}`, () => {
+    const source = createTestRevision();
+    const second = createTestRevision({ revisionId: "c".repeat(40), logicalId: "second-source" });
+    const destination = createTestDestination({ isDivergent: true });
+    const bystander = createTestDestination({ revisionId: "u".repeat(40), isDivergent: true });
+    const request: SquashRequest = {
+      kind: "squash",
+      sources: [refOfTest(source), refOfTest(second)],
+      destination: refOfTest(destination),
+    };
+    const facts = { ...createTestFacts(), revisions: [source, second, destination] };
+    const plan = squashKind.plan({ request, facts });
+    if (isJjMutationRefusal(plan)) throw new Error(plan.refused);
+    const change = createTestChange(source, destination);
+    change.revisions.push({ logicalId: second.logicalId, before: [second], after: [] });
+    change.revisions[1] = {
+      logicalId: destination.logicalId,
+      before: [destination, bystander],
+      after: [
+        { ...destination, revisionId: "e".repeat(40), description: plan.description! },
+        bystanderRewrites
+          ? { ...bystander, revisionId: "v".repeat(40), hasConflict: true }
+          : bystander,
+      ],
+    };
+    expect(
+      isJjMutationRefusal(
+        squashKind.project({ request, facts, plan, dryRun: createTestDryRun(change) }),
+      ),
+    ).toBe(bystanderRewrites);
+    expect(
+      squashKind.judge({
+        request,
+        facts,
+        plan,
+        process: createTestProcess(),
+        preview: null,
+        change,
+      }).outcome,
+    ).toBe(bystanderRewrites ? "unexpected" : "completed");
+  });
