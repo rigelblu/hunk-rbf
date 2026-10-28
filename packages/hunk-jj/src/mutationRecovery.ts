@@ -121,7 +121,7 @@ function createRecoveryKind<Kind extends "undo" | "redo">(kind: Kind): JjMutatio
       )
         return verdict(
           "unexpected",
-          `${label}'s result differs from the confirmed operation. Inspect the current history.`,
+          `${label}'s result differs from the requested operation. Inspect the current history.`,
         );
       const result = verdict("completed", `${label} completed.`);
       if (change.revisions.some((entry) => entry.after.some((r) => r.hasConflict)))

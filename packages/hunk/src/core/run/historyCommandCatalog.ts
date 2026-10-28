@@ -72,8 +72,8 @@ const HISTORY_COMMANDS = [
     defaultKeys: [],
     locus: "host-only",
     publicToExtensions: false,
-    group: "file",
-    helpSection: "Application",
+    group: "commit",
+    helpSection: "Commit",
   },
   {
     id: "hunk.history.redo",
@@ -82,8 +82,8 @@ const HISTORY_COMMANDS = [
     defaultKeys: [],
     locus: "host-only",
     publicToExtensions: false,
-    group: "file",
-    helpSection: "Application",
+    group: "commit",
+    helpSection: "Commit",
   },
   {
     ...sharedHistoryCommand("hunk.app.quit", "file", "Application"),

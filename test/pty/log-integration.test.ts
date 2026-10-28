@@ -161,7 +161,12 @@ describe("direct revision reviews", () => {
     });
 
     try {
-      const review = await session.waitForText(/Second history commit/, { timeout: 15_000 });
+      const review = await harness.waitForSnapshot(
+        session,
+        (text) =>
+          text.includes("Second history commit") && text.includes("historyValue = 'second'"),
+        15_000,
+      );
       expect(review).toContain("historyValue = 'second'");
       expect(review).toMatch(/Second history commit.*[0-9a-f]{8}\s+⧉/);
       expect(review).toMatch(/history · (?:in .*|.* ago)/);

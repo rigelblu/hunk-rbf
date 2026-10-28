@@ -1123,13 +1123,14 @@ export class LogController {
     });
   }
 
-  /** Refresh the provider cursor while reconciling selection by immutable or logical identity. */
+  /** Reconcile refreshed selection and optionally suppress routine acknowledgments while retaining problems. */
   async refresh(
     shouldApply: () => boolean = () => true,
     removedRevisionIds: readonly string[] = [],
+    noticePolicy: "all" | "problems-only" = "all",
   ) {
     if (this.refreshPromise) return this.refreshPromise;
-    const refreshing = this.performRefresh(shouldApply, new Set(removedRevisionIds));
+    const refreshing = this.performRefresh(shouldApply, new Set(removedRevisionIds), noticePolicy);
     this.refreshPromise = refreshing;
     try {
       return await refreshing;
@@ -1149,10 +1150,11 @@ export class LogController {
     shouldApply: () => boolean = () => true,
     removedRevisionIds: readonly string[] = [],
     signal?: AbortSignal,
+    noticePolicy: "all" | "problems-only" = "all",
   ) {
     if (this.refreshPromise) await this.refreshPromise.catch(() => undefined);
     if (signal?.aborted) return false;
-    return this.refresh(shouldApply, removedRevisionIds);
+    return this.refresh(shouldApply, removedRevisionIds, noticePolicy);
   }
 
   /** Close an unaccepted candidate once, including when quit races its read. */
@@ -1170,6 +1172,7 @@ export class LogController {
   private async performRefresh(
     shouldApply: () => boolean,
     removedRevisionIds: ReadonlySet<string>,
+    noticePolicy: "all" | "problems-only",
   ): Promise<boolean> {
     if (this.closed) return false;
     if (!shouldApply()) {
@@ -1321,9 +1324,11 @@ export class LogController {
         this.setNotice(
           selectedIdentity && selectedIndex < 0 && !selectedWasRemoved
             ? `Couldn’t uniquely identify selected change; moved to ${anchorIndex >= 0 ? "range anchor" : "newest change"}.`
-            : rows.length === 0 && historyDone
-              ? "No commits found."
-              : "History refreshed.",
+            : noticePolicy === "problems-only"
+              ? ""
+              : rows.length === 0 && historyDone
+                ? "No commits found."
+                : "History refreshed.",
         );
         if (accepted)
           void accepted.catch((error) => {

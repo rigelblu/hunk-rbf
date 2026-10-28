@@ -738,7 +738,9 @@ The capability has four methods:
   identities describe effects, not promised future commit IDs.
 - `apply(handleId, execution, context)` consumes that handle once. Recheck the exact target,
   effects and pending files before calling `execution.run(invocation)` once. If they changed,
-  return `not-run` with a refreshed preparation; the host obtains confirmation again.
+  return `not-run` with a refreshed preparation. Standard built-in Commit Undo/Redo disposes
+  the replacement and stops with an inline reason; custom descriptors and other mutation kinds
+  retain their own confirmation behavior.
 - `dispose(handleId)` discards an unused preparation and may return a promise. It runs on
   cancellation and superseded/late preparations too; retain no durable draft or handle store.
 
@@ -748,7 +750,10 @@ revision or caller-supplied operation; `facts.revisions` is empty. Advertise the
 the provider implements recovery. Unsupported providers retain their unavailable reason.
 
 Bundled JJ binds full native target and restored-state operation IDs privately to the handle.
-Projection names the next native operation; Details includes full IDs. Repreparation compares
+Projection names the next native operation; existing diagnostic `previewText` includes full IDs.
+Standard built-in Commit Undo/Redo executes after preparation, stays quiet on verified clean
+success, and shows only actual problems inline. It has no confirmation or Details screen.
+Custom descriptors retain their existing presentation. Repreparation compares
 both identities and effects, even when different targets produce identical visible effects.
 The runner uses explicit `--at-op @` for otherwise unpinned recovery reads/previews, refusing
 multiple operation heads without reconciling them. Hidden pending-file snapshots may be

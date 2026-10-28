@@ -18,6 +18,10 @@ is structural — `hunk` is a reserved extension id, so an extension can never
 mint a command id that shadows a built-in, whatever Hunk adds later. Extension commands currently
 run on review surfaces; history resolves its built-in command set without claiming review-only extension chords.
 
+While a menu is open, Up/Down moves focus, Enter activates the visible enabled
+selection, and Esc closes it. Scroll clipped menus with the mouse wheel; hovering
+keeps command rows in place.
+
 Rules worth knowing:
 
 - **User bindings replace defaults.** Listing chords for a command is the
@@ -74,8 +78,9 @@ can interleave unrelated commits or hide intermediate commits. Quitting the open
 **Compare with first parent** and **Compare with parent…** actions compare the selected commit against
 an ordered provider-owned parent; they do not navigate the history selection to that parent.
 
-File → **Undo** and **Redo** recover the provider’s next eligible repository operation. They are
-unbound by default and work without a highlighted revision; each opens a Cancel-first confirmation.
+Commit → **Undo** and **Redo** recover the provider’s next eligible repository operation immediately.
+They are unbound by default and work without a highlighted revision. Clean success refreshes history
+quietly; problems appear inline, with **Esc Close** and refresh-only retry when needed.
 
 With a provider that accepts revset expressions (Jujutsu), `L` or **View → Edit revset…** opens an editor for the
 complete active revset: `F2` or `Enter` applies it, `F3` restores the launch policy, `Esc` or `Ctrl-C` cancels (neither quits Hunk from the editor), and
@@ -240,4 +245,4 @@ Commit > Squash revision… (S) captures the resolved explicit selection once, o
 
 Commit > Rebase revision… (R) retains editable source selection: Space or a primary checkmark click toggles membership, I (or i) inspects the highlighted diff and returns to that selection, and Enter Continue locks a single source before destination choice. PageUp/PageDown and history navigation remain available. Lowercase r opens mark recovery when needed; otherwise it refreshes history. File > Refresh history is available during source selection. Rebase's operation membership clears when its visit ends; destination choice locks edits. Confirmation starts focused on Cancel; Tab/Shift-Tab choose Cancel, Apply or Details, Enter activates the focused choice, and Escape returns to the destination. Rebase offers Onto (o), After (A), Before (B), and the s abandon-if-empty toggle.
 
-Clean Squash/Abandon completion shows a persistent nonblocking actual-count notice: ordinary history keys work immediately, and Esc Dismiss consumes only dismissal. No saved-result command or viewer is provided. Refusals and attention results stay inline, with o Error output for current failure diagnostics and r Retry refresh when needed. After Close, ordinary r / File > Refresh history still retries unresolved refresh/cleanup without repeating the mutation. Old history stays labelled out of date and new mutations stay blocked until recovery succeeds. Jujutsu owns final-description handling and opens its configured editor only when its native command requires it.
+Clean Squash/Abandon completion shows a persistent nonblocking actual-count notice: ordinary history keys work immediately, and Esc Dismiss consumes only dismissal. No saved-result command or viewer is provided. Refusals and attention results stay inline, with current failure diagnostics shown directly and r Retry refresh when needed. After Close, ordinary r / File > Refresh history still retries unresolved refresh/cleanup without repeating the mutation. Old history stays labelled out of date and new mutations stay blocked until recovery succeeds. Jujutsu owns final-description handling and opens its configured editor only when its native command requires it.

@@ -1,3 +1,5 @@
+import type { MouseEvent as TuiMouseEvent } from "@opentui/core";
+import { useRef, useState } from "react";
 import type { AppTheme } from "../../themes";
 import { measureTextWidth, padText, wrapText } from "../../lib/text";
 import type { MenuEntry, MenuId, MenuSpec } from "./menu";
@@ -34,11 +36,32 @@ function renderMenuLine(
   );
 }
 
+/** Center an explicitly revealed command while respecting wrapped entry heights and popup bounds. */
+function menuWindowStart(
+  rows: readonly { index: number }[],
+  itemIndex: number,
+  visibleRowCount: number,
+) {
+  const focusedTop = Math.max(
+    0,
+    rows.findIndex((row) => row.index === itemIndex),
+  );
+  const focusedHeight = rows.filter((row) => row.index === itemIndex).length;
+  return Math.max(
+    0,
+    Math.min(
+      Math.max(0, rows.length - visibleRowCount),
+      focusedTop - Math.max(0, Math.floor((visibleRowCount - focusedHeight) / 2)),
+    ),
+  );
+}
+
 /** Render the dropdown for the currently active top-level menu. */
 export function MenuDropdown({
   activeMenuId,
   activeMenuEntries,
   activeMenuItemIndex,
+  focusRequest,
   activeMenuSpec,
   activeMenuWidth,
   top = 1,
@@ -51,12 +74,15 @@ export function MenuDropdown({
   activeMenuId: MenuId;
   activeMenuEntries: MenuEntry[];
   activeMenuItemIndex: number;
+  /** Replace on keyboard navigation or menu opening; pointer hover must leave it unchanged. */
+  focusRequest?: { itemIndex: number };
   activeMenuSpec: MenuSpec;
   activeMenuWidth: number;
   top?: number;
   terminalHeight?: number;
   terminalWidth: number;
   theme: AppTheme;
+  /** Set pointer selection; -1 clears it when no enabled entry is visible. */
   onHoverItem: (index: number) => void;
   onSelectItem: (entry: Extract<MenuEntry, { kind: "item" }>) => void;
 }) {
@@ -82,22 +108,71 @@ export function MenuDropdown({
       wrapped,
     }));
   });
-  const focusedTop = Math.max(
-    0,
-    rows.findIndex((row) => row.index === activeMenuItemIndex),
-  );
-  const focusedHeight = rows.filter((row) => row.index === activeMenuItemIndex).length;
-  const windowStart = Math.max(
-    0,
-    Math.min(
-      Math.max(0, rows.length - visibleRowCount),
-      focusedTop - Math.max(0, Math.floor((visibleRowCount - focusedHeight) / 2)),
-    ),
-  );
+  const [initialFocusRequest] = useState(() => ({ itemIndex: activeMenuItemIndex }));
+  const requestedFocus = focusRequest ?? initialFocusRequest;
+  const maxWindowStart = Math.max(0, rows.length - visibleRowCount);
+  const [windowState, setWindowState] = useState(() => ({
+    menuId: activeMenuId,
+    request: requestedFocus,
+    width: clampedWidth,
+    rowCount: rows.length,
+    visibleRowCount,
+    windowStart: menuWindowStart(rows, requestedFocus.itemIndex, visibleRowCount),
+  }));
+  const requestChanged = windowState.request !== requestedFocus;
+  const changed =
+    windowState.menuId !== activeMenuId ||
+    requestChanged ||
+    windowState.width !== clampedWidth ||
+    windowState.rowCount !== rows.length ||
+    windowState.visibleRowCount !== visibleRowCount;
+  const synchronizedWindow = changed
+    ? {
+        menuId: activeMenuId,
+        request: requestedFocus,
+        width: clampedWidth,
+        rowCount: rows.length,
+        visibleRowCount,
+        windowStart:
+          !requestChanged && activeMenuItemIndex < 0
+            ? Math.min(maxWindowStart, windowState.windowStart)
+            : menuWindowStart(
+                rows,
+                requestChanged ? requestedFocus.itemIndex : activeMenuItemIndex,
+                visibleRowCount,
+              ),
+      }
+    : windowState;
+  // Commit navigation/geometry changes before paint; ordinary hover leaves row identities fixed.
+  if (synchronizedWindow !== windowState) setWindowState(synchronizedWindow);
+  const windowStart = synchronizedWindow.windowStart;
+  const liveWindowStart = useRef(windowStart);
+  liveWindowStart.current = windowStart;
   const visibleRows = rows.slice(windowStart, windowStart + visibleRowCount);
+
+  /** Scroll this popup and keep Enter tied to an enabled command still visible in it. */
+  const scrollMenu = (event: TuiMouseEvent) => {
+    event.stopPropagation();
+    const direction = event.scroll?.direction;
+    if (direction !== "up" && direction !== "down") return;
+    const nextStart = Math.max(
+      0,
+      Math.min(maxWindowStart, liveWindowStart.current + (direction === "up" ? -1 : 1)),
+    );
+    liveWindowStart.current = nextStart;
+    setWindowState({ ...synchronizedWindow, windowStart: nextStart });
+    const enabled = rows
+      .slice(nextStart, nextStart + visibleRowCount)
+      .filter((row) => row.entry.kind === "item" && !row.entry.disabled);
+    if (!enabled.some((row) => row.index === activeMenuItemIndex)) {
+      const next = direction === "down" ? enabled[0] : enabled.at(-1);
+      onHoverItem(next?.index ?? -1);
+    }
+  };
 
   return (
     <box
+      onMouseScroll={scrollMenu}
       style={{
         position: "absolute",
         top,

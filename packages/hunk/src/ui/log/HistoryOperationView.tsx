@@ -101,6 +101,72 @@ export function squashDockTooSmall(frame: HistoryMutationModalFrame) {
   return frame.terminalWidth < 28 || frame.terminalHeight < 14;
 }
 
+/** Show only current recovery problems; preparation, execution and clean completion stay quiet. */
+export function recoveryDockLayout(
+  flow: HistoryOperationViewFlow,
+  frame: HistoryMutationModalFrame,
+) {
+  const s = flow.getSnapshot();
+  const width = Math.max(1, frame.terminalWidth - 2);
+  const attention = s.phase === "result";
+  const actions: ConfirmDialogAction[] = attention
+    ? [
+        ...(s.refreshFailed
+          ? [
+              {
+                id: "retry",
+                keyLabel: "r",
+                label: "Retry refresh",
+                run: () => void flow.retryRefresh(s.attempt),
+              },
+            ]
+          : []),
+        { id: "close", keyLabel: "Esc", label: "Close", run: () => flow.closeResult(s.attempt) },
+      ]
+    : [];
+  const diagnostics = [
+    ...(s.prepared?.projection.warnings ?? []),
+    s.reason,
+    s.providerText,
+    ...(s.refreshFailed && !s.reason && !s.providerText ? ["History couldn’t be refreshed."] : []),
+  ];
+  const all = attention
+    ? mutationOutcomeLines(s.result, diagnostics)
+        .filter(Boolean)
+        .flatMap((line) => wrapText(line, width))
+    : [];
+  const actionRows = layoutDialogActionRows(actions, width, 0);
+  const budget = Math.max(
+    1,
+    frame.terminalHeight - 8 - actionRows.length - (frame.historyHeaderRows ?? 0),
+  );
+  const overflow = all.length > budget;
+  const bodyRows = overflow ? Math.max(1, budget - 1) : all.length;
+  const maxScroll = Math.max(0, all.length - bodyRows);
+  const top = Math.min(Math.max(0, s.scroll), maxScroll);
+  const lines = all.slice(top, top + bodyRows);
+  if (overflow)
+    lines.push(
+      fitText(
+        `PgUp/PgDn · ${top + 1}–${Math.min(all.length, top + bodyRows)}/${all.length}`,
+        width,
+        "…",
+      ),
+    );
+  return {
+    lines,
+    actions,
+    actionRows,
+    rows: lines.length + actionRows.length,
+    overflow,
+    bodyRows,
+    maxScroll,
+    top,
+    destinationHint: null,
+    inlineHint: false,
+  };
+}
+
 /** Keep Abandon's captured target, current outcome and recovery actions beside history. */
 export function abandonDockLayout(
   flow: HistoryOperationViewFlow,
@@ -585,12 +651,16 @@ export function HistoryOperationView({
       />
     );
   if (
+    s.directRecovery ||
     (s.operation === "squash" && ["destination", "preparing", "result"].includes(s.phase)) ||
     (s.operation === "abandon" &&
       ["confirmation", "preparing", "applying", "result"].includes(s.phase))
   ) {
-    const layout =
-      s.operation === "abandon" ? abandonDockLayout(flow, frame) : squashDockLayout(flow, frame);
+    const layout = s.directRecovery
+      ? recoveryDockLayout(flow, frame)
+      : s.operation === "abandon"
+        ? abandonDockLayout(flow, frame)
+        : squashDockLayout(flow, frame);
     return (
       <box
         style={{
@@ -616,7 +686,7 @@ export function HistoryOperationView({
             );
         }}
       >
-        {s.phase === "result" && s.operation !== "abandon" ? (
+        {s.phase === "result" && s.operation !== "abandon" && !s.directRecovery ? (
           <>
             <text fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
               Squash
