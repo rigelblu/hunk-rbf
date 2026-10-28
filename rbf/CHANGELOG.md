@@ -6,6 +6,14 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Added for End Users
+
+- 2026-10-27 - feat (ux) | preview and confirm native JJ Undo/Redo from history's File menu, refusing unrecorded or unreadable file state to protect work (#hk-35)
+
+## 🟠⋯ Added for Technical Users
+
+- 2026-10-27 - feat (technical) | use provider-selected Undo/Redo requests through the existing mutation lifecycle in extension API 34 (#hk-35)
+
 ## 🟠⋯ Improved for End Users
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)

@@ -66,6 +66,26 @@ const HISTORY_COMMANDS = [
     helpSection: "Application",
   },
   {
+    id: "hunk.history.undo",
+    title: "Undo",
+    category: "history",
+    defaultKeys: [],
+    locus: "host-only",
+    publicToExtensions: false,
+    group: "file",
+    helpSection: "Application",
+  },
+  {
+    id: "hunk.history.redo",
+    title: "Redo",
+    category: "history",
+    defaultKeys: [],
+    locus: "host-only",
+    publicToExtensions: false,
+    group: "file",
+    helpSection: "Application",
+  },
+  {
     ...sharedHistoryCommand("hunk.app.quit", "file", "Application"),
     // Interactive history owns Ctrl-C so it can cancel provider planning before quitting.
     defaultKeys: ["q", "ctrl+c"],

@@ -8,8 +8,6 @@ import type {
 } from "../../extension-api/types";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 
-export const MUTATION_UNDO_NOTICE =
-  "Hunk cannot undo this yet. The result names the jj command that reverses it, and when that command stays clean.";
 export const MUTATION_OTHER_TOOLS_NOTICE =
   "Other tools can still change files or history after the last check.";
 export const MUTATION_STALE_NOTICE =
@@ -122,7 +120,11 @@ export function mutationConfirmationLines(
   full = false,
   toggleLines?: readonly string[],
 ) {
+  const recovery = prepared.request.kind === "undo" || prepared.request.kind === "redo";
   const lines = [prepared.projection.headline];
+  // Recovery's full native identities are the first reason to open Details.
+  if (full && recovery && prepared.previewText)
+    lines.push("Provider preview:", prepared.previewText);
   for (const named of prepared.projection.named) {
     const revision = prepared.facts.revisions.find(
       (revision) => revision.revisionId === named.revision.revisionId,
@@ -131,6 +133,7 @@ export function mutationConfirmationLines(
     else lines.push(`${named.label}: ${identity(named.revision, full)}`);
   }
   lines.push(...prepared.projection.warnings.map((warning) => `Warning: ${warning}`));
+  if (recovery) lines.push(...prepared.projection.notes);
   const files = prepared.facts.files;
   lines.push(
     files.kind === "clean"
@@ -141,7 +144,18 @@ export function mutationConfirmationLines(
   );
   if (files.kind === "pending") lines.push(...files.paths);
   if (prepared.preview) lines.push(...changeLines(prepared.preview, full));
-  lines.push(...prepared.projection.notes);
+  if (full && recovery && prepared.preview)
+    for (const entry of prepared.preview.revisions)
+      for (const [label, revisions] of [
+        ["Before", entry.before],
+        ["After", entry.after],
+      ] as const)
+        for (const revision of revisions)
+          lines.push(
+            `${label} ${identity(revision, true)} full description:`,
+            revision.description || "(no description)",
+          );
+  if (!recovery) lines.push(...prepared.projection.notes);
   if (prepared.description !== undefined)
     lines.push(
       prepared.request.kind === "squash"
@@ -154,18 +168,41 @@ export function mutationConfirmationLines(
     lines.push(
       `Abandon the moved revision if this empties it: ${prepared.request.skipEmptied ? "on" : "off"}`,
     );
-  if (prepared.request.kind !== "squash" && prepared.request.kind !== "abandon")
-    lines.push(MUTATION_UNDO_NOTICE);
   lines.push(MUTATION_OTHER_TOOLS_NOTICE);
   if (prepared.isInteractive)
     lines.push("JJ opens your editor when a combined description is needed.");
   if (full)
     lines.push(
       `Observed operation: ${prepared.facts.operationId}`,
-      ...(prepared.previewText ? ["Provider preview:", prepared.previewText] : []),
+      ...(!recovery && prepared.previewText ? ["Provider preview:", prepared.previewText] : []),
     );
   return mutationSafeLines(lines);
 }
+/** Dismiss clean recovery success inline while retaining uncertain/error outcomes in the current slot. */
+export function cleanRecoveryResultNotice(
+  result: ExtensionVcsMutationResult | null,
+  prepared: ExtensionVcsMutationPrepared | null,
+): string | null {
+  if (
+    (prepared?.request.kind !== "undo" && prepared?.request.kind !== "redo") ||
+    result?.kind !== "ran" ||
+    result.verdict.outcome !== "completed" ||
+    result.change.kind !== "read" ||
+    result.isWorkingCopyStale ||
+    !result.process.started ||
+    result.process.exitCode !== 0 ||
+    result.process.signal ||
+    result.process.wasInterrupted ||
+    !result.process.terminalRestored ||
+    result.verdict.warnings.length ||
+    prepared.projection.warnings.length ||
+    result.change.value.operations.some((op) => !op.isOwn || op.isSnapshot) ||
+    result.change.value.operations.filter((op) => op.isOwn && !op.isSnapshot).length !== 1
+  )
+    return null;
+  return result.verdict.headline;
+}
+
 /** Summarize only a fully observed clean Squash; the controller separately settles refresh and cleanup. */
 export function cleanSquashResultNotice(
   result: ExtensionVcsMutationResult | null,

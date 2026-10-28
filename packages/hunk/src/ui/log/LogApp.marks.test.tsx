@@ -1144,7 +1144,7 @@ test("clipped confirmation facts expose scrolling before Apply and reach the saf
     expect(frame).not.toContain("Other tools can still");
     frame = await f.key("end");
     expect(frame).toContain("Other tools can still");
-    expect(frame).toContain("Hunk cannot undo this yet");
+    expect(frame).not.toContain("Hunk cannot undo this yet");
     expect(f.applied).toHaveLength(0);
     expect(f.flow.getSnapshot().focus).toBe(0);
     const bottom = f.flow.getSnapshot().scroll;

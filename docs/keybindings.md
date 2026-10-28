@@ -74,6 +74,9 @@ can interleave unrelated commits or hide intermediate commits. Quitting the open
 **Compare with first parent** and **Compare with parent…** actions compare the selected commit against
 an ordered provider-owned parent; they do not navigate the history selection to that parent.
 
+File → **Undo** and **Redo** recover the provider’s next eligible repository operation. They are
+unbound by default and work without a highlighted revision; each opens a Cancel-first confirmation.
+
 With a provider that accepts revset expressions (Jujutsu), `L` or **View → Edit revset…** opens an editor for the
 complete active revset: `F2` or `Enter` applies it, `F3` restores the launch policy, `Esc` or `Ctrl-C` cancels (neither quits Hunk from the editor), and
 `Tab`/`Shift+Tab`, `Up`/`Down` or `Ctrl-N`/`Ctrl-P` highlight a revset applied earlier in the session, which `Enter` then
@@ -88,6 +91,8 @@ History-specific commands:
 | `hunk.history.openSelection`           | Open the selected commit(s)             | `enter`                      |
 | `hunk.history.copyRevision`            | Copy the focused commit id              | `y`                          |
 | `hunk.history.refresh`                 | Refresh repository history              | `r`                          |
+| `hunk.history.undo`                    | Undo the latest repository operation    | _(none)_                     |
+| `hunk.history.redo`                    | Redo a native Undo                      | _(none)_                     |
 | `hunk.history.previousCommit`          | Move to the previous commit             | `up`, `k`                    |
 | `hunk.history.nextCommit`              | Move to the next commit                 | `down`, `j`                  |
 | `hunk.history.toggleRevisionSelection` | Select or unselect the focused revision | `m`                          |
