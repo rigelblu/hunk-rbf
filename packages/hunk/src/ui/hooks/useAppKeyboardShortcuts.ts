@@ -37,6 +37,8 @@ export interface UseAppKeyboardShortcutsOptions {
    * order. Modal navigation stays in this hook; commands own the rest.
    */
   commands: readonly AppCommand[];
+  /** Give the retained history result overlay first ownership without changing review focus. */
+  handleOperationResultKey?: (key: KeyEvent) => boolean;
   clearVisualSelection?: () => boolean;
   denyRepoExtensions: () => void;
   /** The extension dialog currently on screen, or `null` when none is. */
@@ -111,6 +113,7 @@ export function useAppKeyboardShortcuts({
   closeThemeSelector,
   closeExtensionTrustPrompt,
   commands,
+  handleOperationResultKey,
   clearVisualSelection,
   denyRepoExtensions,
   extensionDialog,
@@ -145,6 +148,7 @@ export function useAppKeyboardShortcuts({
   const renderer = useRenderer();
   const activeMenuIdRef = useRef(activeMenuId);
   const commandsRef = useRef(commands);
+  const handleOperationResultKeyRef = useRef(handleOperationResultKey);
   const clearVisualSelectionRef = useRef(clearVisualSelection);
   const focusAreaRef = useRef(focusArea);
   const promptActiveRef = useRef(promptActive);
@@ -170,6 +174,7 @@ export function useAppKeyboardShortcuts({
 
   activeMenuIdRef.current = activeMenuId;
   commandsRef.current = commands;
+  handleOperationResultKeyRef.current = handleOperationResultKey;
   clearVisualSelectionRef.current = clearVisualSelection;
   focusAreaRef.current = focusArea;
   promptActiveRef.current = promptActive;
@@ -625,6 +630,10 @@ export function useAppKeyboardShortcuts({
   };
 
   useKeyboard((key: KeyEvent) => {
+    if (handleOperationResultKeyRef.current?.(key)) {
+      consumeKey(key);
+      return;
+    }
     // Route through the active menu first. Its navigation keys stay host-owned,
     // while an advertised accelerator gets one direct trip to the command table
     // before focused inputs or extension modes can claim it.

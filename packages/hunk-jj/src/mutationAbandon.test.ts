@@ -173,7 +173,7 @@ describe("abandonKind.project", () => {
         dryRun: { kind: "change", change, text: "" },
       }),
     ).toEqual({
-      headline: 'Abandon sourcech "two"',
+      headline: "1 revision will be abandoned.",
       notes: [
         "1 descendant will be rebased onto its parent.",
         "Bookmark feature moves to the parent.",
@@ -244,7 +244,7 @@ describe("abandonKind.project", () => {
         dryRun: { kind: "change", change, text: "" },
       }),
     ).toMatchObject({
-      headline: "Abandon sourcech (no description)",
+      headline: "1 revision will be abandoned.",
       notes: ["JJ creates a new empty working-copy revision on its parent."],
       warnings: [
         "This is the working-copy revision. Abandoning it takes its unrecorded changes to 2 files out of your files.",
@@ -331,6 +331,30 @@ describe("abandonKind.project", () => {
     ).toMatchObject({
       notes: ["Only this version is abandoned. Another version of the change stays."],
     });
+  });
+
+  test("proves removal at the command edge when its snapshot rewrote another version", () => {
+    const other = createTestRevision({ revisionId: "b".repeat(40), isWorkingCopy: true });
+    const recorded = { ...other, revisionId: "c".repeat(40) };
+    const change = createTestChange(source, {
+      revisions: [{ before: [source, other], after: [recorded] }],
+    });
+    const commandChange = createTestChange(source, {
+      revisions: [{ before: [source, recorded], after: [recorded] }],
+    });
+    expect(
+      abandonKind.project({
+        request,
+        facts,
+        plan: PLAN,
+        dryRun: {
+          kind: "change",
+          change,
+          abandonCommand: { change: commandChange, source },
+          text: "",
+        },
+      }),
+    ).toMatchObject({ headline: "1 revision will be abandoned." });
   });
 
   test("does not call a working copy that jj only recorded a rebased descendant", () => {
@@ -517,7 +541,7 @@ describe("abandonKind.judge", () => {
   test("completes when the observed version left, and selects its first parent", () => {
     expect(judge(createTestChange(source))).toEqual({
       outcome: "completed",
-      headline: 'Abandoned sourcech "two"',
+      headline: "1 revision was abandoned.",
       notes: [],
       warnings: [],
       named: [{ label: "Source", revision: request.sources[0] }],
@@ -538,13 +562,74 @@ describe("abandonKind.judge", () => {
       ],
     });
     expect(judge(change).outcome).toBe("completed");
+    const ambiguous = {
+      ...change,
+      revisions: [{ ...change.revisions[0]!, after: [{ ...other, revisionId: "g".repeat(40) }] }],
+    };
+    expect(judge(ambiguous).outcome).toBe("unexpected");
+    expect(judge(ambiguous, 1).selectAfter).toBeUndefined();
   });
 
   test("is unexpected when the read-back failed, whatever the exit code", () => {
     expect(judge(null, 1)).toMatchObject({
       outcome: "unexpected",
-      headline: "Hunk could not read back the result of this abandon.",
+      headline: "Hunk couldn’t verify the result.",
     });
+  });
+
+  test("uses exact command-edge proof without changing the aggregate effects", () => {
+    const other = createTestRevision({ revisionId: "b".repeat(40), isWorkingCopy: true });
+    const recorded = { ...other, revisionId: "c".repeat(40) };
+    const change = createTestChange(source, {
+      revisions: [{ before: [source, other], after: [recorded] }],
+    });
+    const input = {
+      request,
+      facts,
+      plan: PLAN,
+      process: createTestProcess(),
+      preview: null,
+      change,
+    };
+    const commandChange = createTestChange(source, {
+      revisions: [{ before: [source, recorded], after: [recorded] }],
+    });
+    expect(
+      abandonKind.judge({ ...input, abandonCommand: { change: commandChange, source } }),
+    ).toMatchObject({
+      outcome: "completed",
+      selectAfter: source.parents[0],
+    });
+    expect(abandonKind.judge({ ...input, abandonCommand: null })).toMatchObject({
+      outcome: "unexpected",
+    });
+    expect(
+      abandonKind.judge({ ...input, abandonCommand: { change, source } }).selectAfter,
+    ).toBeUndefined();
+    expect(change.revisions[0]!.before[1]!.revisionId).toBe(other.revisionId);
+  });
+
+  test("does not credit an owned command for a foreign removal in the aggregate", () => {
+    const change = createTestChange(source, {
+      operations: [
+        ...createTestChange(source).operations,
+        { operationId: "foreign", description: "abandon commit", isOwn: false, isSnapshot: false },
+      ],
+    });
+    const input = {
+      request,
+      facts,
+      plan: PLAN,
+      preview: null,
+      change,
+      abandonCommand: { change: createTestChange(source, { revisions: [] }), source },
+    };
+    expect(abandonKind.judge({ ...input, process: createTestProcess() }).outcome).toBe(
+      "unexpected",
+    );
+    const failed = abandonKind.judge({ ...input, process: createTestProcess(1) });
+    expect(failed.headline).toBe("Abandon failed.");
+    expect(failed.selectAfter).toBeUndefined();
   });
 
   test("is failed when jj exits non-zero, even with a recorded snapshot", () => {
@@ -611,12 +696,16 @@ describe("abandonKind.judge", () => {
   test("does not deny an abandon that happened when jj also reported an error", () => {
     expect(judge(createTestChange(source), 1)).toMatchObject({
       outcome: "failed",
-      headline: 'JJ reported an error, and sourcech "two" was abandoned.',
+      headline: "1 revision was abandoned, but JJ reported an error.",
+      selectAfter: source.parents[0],
     });
     expect(judge(createTestChange(source, { revisions: [] }), 1)).toMatchObject({
       outcome: "failed",
-      headline: 'JJ did not abandon sourcech "two".',
+      headline: "Abandon failed.",
     });
+    expect(judge(createTestChange(source, { revisions: [] }), 1).selectAfter).toBeUndefined();
+    const foreign = createTestChange(source, { operations: [] });
+    expect(judge(foreign, 1).selectAfter).toEqual(source.parents[0]);
   });
 
   test("is unexpected when an own operation ran and the source is still there", () => {

@@ -1252,7 +1252,14 @@ export class LogController {
         );
         const selectedIndex = findHistoryRowIndex(rows, selectedIdentity);
         const anchorIndex = findHistoryRowIndex(rows, anchorIdentity);
-        const selected = selectedIndex >= 0 ? selectedIndex : Math.max(0, anchorIndex);
+        const selectedWasRemoved = Boolean(
+          selectedIdentity && removedRevisionIds.has(selectedIdentity.revisionId),
+        );
+        const selected = selectedWasRemoved
+          ? Math.max(0, Math.min(current.selected, rows.length - 1))
+          : selectedIndex >= 0
+            ? selectedIndex
+            : Math.max(0, anchorIndex);
         const anchor = selectedIndex >= 0 && anchorIndex >= 0 ? anchorIndex : null;
         const hasSelection = Boolean(rows[selected]);
         const visualSelectionActive =
@@ -1312,7 +1319,7 @@ export class LogController {
           notice: "",
         });
         this.setNotice(
-          selectedIdentity && selectedIndex < 0
+          selectedIdentity && selectedIndex < 0 && !selectedWasRemoved
             ? `Couldn’t uniquely identify selected change; moved to ${anchorIndex >= 0 ? "range anchor" : "newest change"}.`
             : rows.length === 0 && historyDone
               ? "No commits found."
