@@ -459,6 +459,24 @@ export function HunkSessionHost({
     return () => externalQuitSignal.removeEventListener("abort", requestExternalQuit);
   }, [externalQuitSignal, requestQuit]);
 
+  // The session sees raw Ctrl-C before review keys; an open receipt keeps the review alive.
+  useEffect(
+    () =>
+      claimInterrupt?.(() => {
+        if (routeRef.current.kind !== "review") return false;
+        const current = mutationFlow?.getSnapshot();
+        if (
+          current?.phase !== "result" ||
+          current.suspended ||
+          current.modal?.presentation !== "overlay"
+        )
+          return false;
+        mutationFlow!.closeResult(current.attempt);
+        return true;
+      }),
+    [claimInterrupt, mutationFlow],
+  );
+
   useEffect(
     () => () => {
       mountedRef.current = false;
@@ -487,6 +505,7 @@ export function HunkSessionHost({
           : {})}
         {...(route.mountMode === "dynamic" ? { onFirstFrameReady: () => undefined } : {})}
         returnToHistory={route.quitBehavior === "return-to-history"}
+        historyMutationFlow={mutationFlow ?? undefined}
         extensionSession={route.extensionSession}
         extensionOwnership={route.extensionOwnership}
         onRequestSessionShutdown={

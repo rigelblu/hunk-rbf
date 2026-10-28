@@ -12,21 +12,25 @@ import {
   handleRevisionSourcePanelKey,
 } from "../../packages/hunk/src/ui/log/RevisionSourcePanel";
 import { resolveTheme } from "../../packages/hunk/src/ui/themes";
+import type { ExtensionVcsHistoryCommit } from "../../packages/hunk/src/extension-api/types";
 
 /** Load three deterministic revisions through the actual history controller. */
-export async function createTestRevisionSourcePanelController() {
+export async function createTestRevisionSourcePanelController(
+  revisions: () => ExtensionVcsHistoryCommit[] | Promise<ExtensionVcsHistoryCommit[]> = () =>
+    ["A", "B", "C"].map((revisionId) => ({
+      revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    })),
+) {
   const preferences = persistedViewPreferencesFromOptions({});
   const makeSource = () => ({
     read: async () => ({
-      commits: ["A", "B", "C"].map((revisionId) => ({
-        revisionId,
-        displayId: revisionId,
-        subject: revisionId,
-        parentRevisionIds: [],
-        authorName: "Test",
-        authoredAt: "2026-10-14T00:00:00Z",
-        decorations: [],
-      })),
+      commits: await revisions(),
       done: true,
     }),
     close: async () => {},

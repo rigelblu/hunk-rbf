@@ -7,6 +7,12 @@ import {
 
 /** Verify history command identity remains canonical and collision-free. */
 describe("history command catalog", () => {
+  test("saved viewer is removed from commands and compatibility names", () => {
+    expect(HISTORY_COMMAND_NAMES.has("hunk.history.operationResult")).toBe(false);
+    expect(HISTORY_COMMAND_CATALOG.some((entry) => /Operation result/i.test(entry.title))).toBe(
+      false,
+    );
+  });
   test("uses canonical history ids except for deliberately shared commands", () => {
     const ids = HISTORY_COMMAND_CATALOG.map((command) => command.id);
     expect(new Set(ids).size).toBe(ids.length);

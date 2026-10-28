@@ -47,6 +47,7 @@ import type { WatchedInputRuntime } from "./hooks/useWatchedInput";
 import { ThemeController } from "./theme/controller";
 import { trackLiveAppearance } from "./theme/liveAppearance";
 import type { PersistedViewPreferences } from "../core/run/config";
+import type { HistoryMutationFlowController } from "./log/HistoryMutationFlowController";
 
 /** Build the stable refusal returned once quit becomes terminal for reload coordination. */
 function reloadRefusedDuringShutdown() {
@@ -69,6 +70,7 @@ export function AppHost({
   onFirstFrameReady,
   onViewPreferencesChange,
   returnToHistory = false,
+  historyMutationFlow,
   extensionSession,
   extensionOwnership,
   onRequestSessionShutdown,
@@ -94,6 +96,8 @@ export function AppHost({
   onViewPreferencesChange?: (preferences: PersistedViewPreferences) => void;
   /** Present quit as returning to an owning history surface. */
   returnToHistory?: boolean;
+  /** Retained session history result, available only to reviews opened from history. */
+  historyMutationFlow?: HistoryMutationFlowController;
   /** Session authority shared by every routed surface in this process. */
   extensionSession: ExtensionSession;
   /** Whether this surface may ask the session to adopt a replacement registry. */
@@ -664,6 +668,7 @@ export function AppHost({
       onFirstFrameReady={onFirstFrameReady}
       onViewPreferencesChange={onViewPreferencesChange}
       returnToHistory={returnToHistory}
+      historyMutationFlow={historyMutationFlow}
       onRegisterWorkspaceRefreshRequest={registerWorkspaceRefreshRequest}
       onReloadSession={reloadSession}
       onRequestExtensionReviewReload={requestExtensionReviewReload}

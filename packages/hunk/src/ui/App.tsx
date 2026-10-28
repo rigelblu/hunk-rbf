@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type { PersistedViewPreferences } from "../core/run/config";
 import { HISTORY_COMMAND_NAMES } from "../core/run/historyCommandCatalog";
@@ -94,6 +95,8 @@ import {
   observeAppCommandDispatch,
 } from "./lib/appCommands";
 import { buildAppMenus } from "./lib/appMenus";
+import type { HistoryMutationFlowController } from "./log/HistoryMutationFlowController";
+import type { HistoryMutationModalFrame } from "./log/mutationFlow";
 import { buildExtensionAppCommands, extensionCommandKeyDefaults } from "./lib/extensionCommands";
 import { createExtensionReviewReloadControls } from "./lib/extensionReviewReload";
 import {
@@ -154,6 +157,11 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max);
 }
 
+/** Leave standalone reviews outside the retained history operation subscription. */
+const subscribeWithoutHistory = () => () => {};
+/** Read no retained history receipt for a standalone review. */
+const noHistoryOperation = () => null;
+
 /** Orchestrate global app state, layout, navigation, and pane coordination. */
 export function App({
   bootstrap,
@@ -171,6 +179,7 @@ export function App({
   runWorkspaceWrite,
   themeController,
   returnToHistory = process.env.HUNK_RETURN_TO_HISTORY === "1",
+  historyMutationFlow,
   watchRuntime,
   workspaceFileWriter,
 }: {
@@ -204,12 +213,18 @@ export function App({
   themeController?: ThemeController;
   /** Present quit as returning to the owning history surface. */
   returnToHistory?: boolean;
+  /** Borrow the session's retained result without owning its mutation lifecycle. */
+  historyMutationFlow?: HistoryMutationFlowController;
   watchRuntime?: WatchedInputRuntime;
   workspaceFileWriter?: WorkspaceFileWriter;
 }) {
   const SIDEBAR_MIN_WIDTH = 22;
   const DIFF_MIN_WIDTH = 48;
   const BODY_PADDING = 2;
+  const historyOperation = useSyncExternalStore(
+    historyMutationFlow?.subscribe ?? subscribeWithoutHistory,
+    historyMutationFlow?.getSnapshot ?? noHistoryOperation,
+  );
 
   const pagerMode = Boolean(bootstrap.input.options.pager);
   const tabWidth = bootstrap.initialTabWidth ?? DEFAULT_TAB_WIDTH;
@@ -1403,7 +1418,32 @@ export function App({
     toggleMenu,
   } = useMenuController(menus);
 
+  /** Supply current review geometry while the session controller owns the retained receipt. */
+  const operationResultFrame = (): HistoryMutationModalFrame => ({
+    theme: baseTheme,
+    terminalWidth: renderer.width,
+    terminalHeight: renderer.height,
+    highlighted: null,
+  });
+  const operationResultModal =
+    historyOperation?.phase === "result" &&
+    !historyOperation.suspended &&
+    historyOperation.modal?.presentation === "overlay"
+      ? historyOperation.modal
+      : null;
+
   useAppKeyboardShortcuts({
+    handleOperationResultKey: (key) => {
+      const current = historyMutationFlow?.getSnapshot();
+      if (
+        current?.phase !== "result" ||
+        current.suspended ||
+        current.modal?.presentation !== "overlay"
+      )
+        return false;
+      current.modal.handleKey(key, operationResultFrame());
+      return true;
+    },
     activeMenuId,
     activateCurrentMenuItem,
     closeAgentSkill,
@@ -1748,6 +1788,8 @@ export function App({
           }}
         />
       ) : null}
+
+      {operationResultModal?.render(operationResultFrame())}
 
       {showAgentSkill ? (
         <Suspense fallback={null}>

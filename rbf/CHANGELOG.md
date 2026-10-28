@@ -6,7 +6,21 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Improved for End Users
+
+- 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
+
+## 🟠⋯ Fixed for Technical Users
+
+- 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+## 🟠⋯ Removed for End Users
+
+- 2026-10-25 - refactor (ux) | remove the saved Operation result viewer from Squash and Abandon; keep current error output and refresh recovery (#hk-50)
+
 ## 🟠⋯ Added for End Users
+
+- 2026-10-25 - feat (ux) | abandon one JJ revision in history with Enter or Esc, see the actual inline outcome, and inspect current failure output (#hk-50.1)
 
 - 2026-10-20 - feat (ux) | select separate history revisions with keyboard or mouse, clear them independently of a review range, and capture them directly for Squash (#hk-27)
 
@@ -18,14 +32,13 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-14 - feat (technical) | let opted-in history providers prepare, confirm and report mutation results through extension API 33, with JJ Squash and Rebase using the shared runtime (#hk-27)
 
-## 🟠⋯ Improved for End Users
-
-- 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
-
 ## 🟠⋯ Fixed for End Users
 
-- 2026-10-21 - fix (ux) | keep large unwrapped diffs responsive during their initial render (#hk-27.2)
+- 2026-10-23 - fix (ux) | stay in Hunk with the actual outcome after an interrupted command settles (#hk-50)
+- 2026-10-23 - fix (ux) | wait for a mutation's owned helpers to exit, retain available diagnostics, and retry failed history refresh without repeating the command (#hk-50)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-10-21 - fix (ux) | keep large unwrapped diffs responsive during their initial render (#hk-27.2)
 
 - 2026-10-21 - fix (ux) | return to history with a short revision-count message after a clean Squash that rewrites descendants (#hk-27.2)
 
@@ -47,10 +60,6 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-12 - fix (ux) | move the selection on every PageDown and wheel step in a terminal too short to show one history entry (#hk-93)
 - 2026-10-12 - fix (ux) | give a narrow static history row's cells to the subject when its ref list is clipped too far to name any ref (#hk-92)
 - 2026-10-12 - fix (ux) | never move a history mark to a different revision under a revision expression or `--first-parent`; the cost is that a mark on a rewritten revision shows as incomplete there and is not followed (#hk-27)
-
-## 🟠⋯ Fixed for Technical Users
-
-- 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
 
 # 🔵⋯ v0.16.1 (2026-10-23)
 

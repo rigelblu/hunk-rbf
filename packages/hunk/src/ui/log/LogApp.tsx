@@ -262,8 +262,12 @@ export function LogApp({
     const visit = operations.getSnapshot().visit;
     return {
       theme,
-      terminalWidth: renderer.width,
-      terminalHeight: renderer.height,
+      get terminalWidth() {
+        return renderer.width;
+      },
+      get terminalHeight() {
+        return renderer.height;
+      },
       historyHeaderRows: queryRows + historyContextLines.length,
       highlighted: controller.getSelectedRow()?.commit ?? null,
       inspectHighlighted: () => {
@@ -277,6 +281,7 @@ export function LogApp({
   const operationDocked = operation.modal?.presentation === "docked" && !operation.suspended;
   const replacesStatus =
     operationDocked &&
+    !operations.hasCustomModal() &&
     (operation.phase !== "destination" || operation.operation === "squash") &&
     !statusLineState.prompt;
   const resultNotice = !operation.modal ? operation.resultNotice : null;
@@ -306,11 +311,44 @@ export function LogApp({
     operation.operation === "squash" &&
     (operation.phase === "destination" || operation.phase === "preparing") &&
     !operation.details;
-  const historyContextLines = squashContext
-    ? ["Squash"]
-    : selectionFooter
-      ? wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
-      : [];
+  const capturedAbandonSource =
+    operationDocked &&
+    operation.operation === "abandon" &&
+    operation.phase !== "result" &&
+    operation.sources.length === 1
+      ? operation.sources[0]!
+      : null;
+  const abandonIdentity = capturedAbandonSource
+    ? `Abandon · ${sanitizeTerminalLine(capturedAbandonSource.displayId).slice(0, 8)} / ${sanitizeTerminalLine(capturedAbandonSource.revisionId).slice(0, 8)}`
+    : "Abandon";
+  const contextWidth = Math.max(1, terminal.width - 2);
+  // Keep both captured IDs when the graph row scrolls away; the title yields first.
+  const abandonContext = fitText(
+    capturedAbandonSource && contextWidth > measureTextWidth(abandonIdentity) + 3
+      ? `${abandonIdentity} · ${capturedAbandonSource.subject || "(no description)"}`
+      : abandonIdentity,
+    contextWidth,
+    "…",
+  );
+  const actionContext = squashContext || Boolean(capturedAbandonSource);
+  const historyContextLines = [
+    ...(squashContext
+      ? ["Squash"]
+      : operationDocked && operation.operation === "abandon"
+        ? [
+            operation.phase === "result"
+              ? operation.result
+                ? "Abandon · Result"
+                : "Cannot abandon"
+              : abandonContext,
+          ]
+        : selectionFooter
+          ? wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
+          : []),
+    ...(operation.operation === "abandon" && operation.refreshFailed
+      ? ["History out of date"]
+      : []),
+  ];
   // Reuse the query's trailing breathing row for context instead of adding another blank row.
   const queryTop = queryView.top.filter(
     (row, index) =>
@@ -749,7 +787,10 @@ export function LogApp({
   const commandHandlers: HistoryCommandHandlers = {
     "hunk.history.openSelection": () => void requestOpenSelected(),
     "hunk.history.copyRevision": () => copySelected(),
-    "hunk.history.refresh": () => void controller.refresh(),
+    "hunk.history.refresh": () => {
+      if (operations.getSnapshot().refreshFailed) void operations.retryRefresh();
+      else void controller.refresh();
+    },
     "hunk.app.quit": (key) => requestLogQuit(key.ctrl && key.name === "c" ? 130 : undefined),
     "hunk.view.openThemeSelector": () => themeSelector.openThemeSelector(),
     "hunk.history.editRevset": () => openEditor(),
@@ -775,7 +816,9 @@ export function LogApp({
     "hunk.history.rebase": () => {
       void operations.beginSources("rebase");
     },
-    "hunk.history.operationResult": () => operations.openResult(),
+    "hunk.history.abandon": () => {
+      void operations.beginSources("abandon");
+    },
     "hunk.history.clearSelection": () => void controller.clearReviewRange(),
     "hunk.history.toggleRevisionSelection": () => {
       const expected =
@@ -870,7 +913,6 @@ export function LogApp({
       commandItem("hunk.history.openSelection"),
       commandItem("hunk.history.copyRevision"),
       commandItem("hunk.history.refresh"),
-      commandItem("hunk.history.operationResult"),
       {
         kind: "item",
         label: `Auto-refresh history: ${autoRefreshEnabled ? "on" : "off"}`,
@@ -929,6 +971,8 @@ export function LogApp({
       { kind: "separator" },
       commandItem("hunk.history.openSelection"),
       commandItem("hunk.history.copyRevision"),
+      { kind: "separator" },
+      commandItem("hunk.history.abandon"),
       { kind: "separator" },
       commandItem("hunk.history.openFirstParent"),
       commandItem("hunk.history.openParent"),
@@ -1247,12 +1291,14 @@ export function LogApp({
       // host's Ctrl-C escape hatch is handled here so a search can never trap the terminal.
       if (key.ctrl && name === "c") {
         statusLineStore.cancelPrompt(prompt.id);
+        const active = operations.getSnapshot();
+        if (operations.hasCustomModal() && active.visit) void operations.cancelVisit(active.visit);
         consume();
       }
       return;
     }
     if (name === "f10") {
-      menu.openMenu("file");
+      if (!operations.hasCustomModal()) menu.openMenu("file");
       consume();
       return;
     }
@@ -1297,7 +1343,27 @@ export function LogApp({
         return;
       }
     }
-    const command = dispatchAppCommand(commands, key);
+    const customNavigation = operations.hasCustomModal();
+    const command = dispatchAppCommand(
+      customNavigation
+        ? commands.filter((command) =>
+            [
+              "hunk.history.previousCommit",
+              "hunk.history.nextCommit",
+              "hunk.history.pageUp",
+              "hunk.history.pageDown",
+              "hunk.history.halfPageUp",
+              "hunk.history.halfPageDown",
+              "hunk.history.jumpToFirst",
+              "hunk.history.jumpToLast",
+              "hunk.history.search",
+              "hunk.history.nextMatch",
+              "hunk.history.previousMatch",
+            ].includes(command.id),
+          )
+        : commands,
+      key,
+    );
     if (!command) return;
     consume();
   });
@@ -1382,9 +1448,11 @@ export function LogApp({
         theme={theme}
         topTitle={`${sanitizeTerminalLine(basename(runtime.repoRoot))} · ${sanitizeTerminalLine(runtime.providerName)} history`}
         onHoverMenu={(id) => {
-          if (menu.activeMenuId) menu.openMenu(id);
+          if (menu.activeMenuId && !operations.hasCustomModal()) menu.openMenu(id);
         }}
-        onToggleMenu={menu.toggleMenu}
+        onToggleMenu={(id) => {
+          if (!operations.hasCustomModal()) menu.toggleMenu(id);
+        }}
       />
 
       {queryTop.length ? (
@@ -1419,8 +1487,12 @@ export function LogApp({
           }}
         >
           {historyContextLines.map((line, index) => (
-            <text key={index} fg={squashContext ? theme.text : theme.muted} style={{ height: 1 }}>
-              {squashContext ? <b>{line}</b> : line}
+            <text
+              key={index}
+              fg={actionContext && index === 0 ? theme.text : theme.muted}
+              style={{ height: 1 }}
+            >
+              {actionContext && index === 0 ? <b>{line}</b> : line}
             </text>
           ))}
         </box>
@@ -1477,6 +1549,7 @@ export function LogApp({
               now: relativeTimeNow,
             });
             const operationMark =
+              (operation.operation === "abandon" && !operation.details) ||
               operation.phase === "destination" ||
               (operation.operation === "squash" && operation.phase === "preparing")
                 ? operation.modal?.rowMark?.(row.commit, operationFrame())
@@ -1540,7 +1613,7 @@ export function LogApp({
                     : "",
               ...(operationMark?.tags
                 .filter((tag) => tag !== squashRole)
-                .map((tag) => `[${tag}]`) ?? []),
+                .map((tag) => (tag === "Abandon" ? tag : `[${tag}]`)) ?? []),
             ]
               .filter(Boolean)
               .join(" ");
