@@ -719,6 +719,43 @@ reports it as unsupported. Jujutsu supplies commit/change identities, bookmarks,
 and native merge-review semantics without routing through a colocated Git repository. Third-party
 adapters use exactly the same contract.
 
+### Local history mutations (API 33)
+
+An adapter may provide an optional `mutations: ExtensionVcsMutationCapability` alongside
+`history`. Adapters without it keep read-only history. API 33 also adds optional
+`isImmutable?: boolean` to `ExtensionVcsHistoryCommit`; omit it when the provider cannot
+supply that metadata. Import the `ExtensionVcsMutation*` types from `hunkdiff/extension`.
+This capability grants local history changes; it adds no remote publication authority.
+
+The capability has four methods:
+
+- `availability(context)` reports supported kinds and the provider version, or an unsupported reason.
+- `prepare(request, context)` returns `ready` facts/projection and an opaque `handleId`, a
+  refusal, or cancellation. It must leave the visible operation, working-copy revision and
+  files untouched. For bundled JJ, when the repository already has two operation heads,
+  the pending-file read may publish JJ's own reconcile-divergent-operations step, as its next
+  command normally would; the mutation still needs its preview and final check. Preview
+  identities describe effects, not promised future commit IDs.
+- `apply(handleId, execution, context)` consumes that handle once. Recheck the exact target,
+  effects and pending files before calling `execution.run(invocation)` once. If they changed,
+  return `not-run` with a refreshed preparation; the host obtains confirmation again.
+- `dispose(handleId)` discards an unused preparation and may return a promise. It runs on
+  cancellation and superseded/late preparations too; retain no durable draft or handle store.
+
+`ExtensionVcsMutationRequest` covers Abandon, Squash, Rebase and Split. The host supplies
+`execution.signal` and owns the captured command or terminal handoff declared by the
+invocation. Actual dispatch uses the user's provider configuration. The bundled JJ provider
+requires JJ 0.46.0 or newer and drops signing for inert reads/previews only.
+
+Keep process outcome, repository readback and verdict separate in
+`ExtensionVcsMutationResult`. A successful exit alone proves neither completion nor no-op.
+Read back exact before/after revisions, complete bookmark target sets and oldest-first
+operations; distinguish `isOwn` from another writer's operations. Preserve native diagnostics
+as untrusted text. Unknown readback must remain `unread`, not guessed success. The host then
+refreshes history, retains the last command that actually started, and treats refresh/terminal
+restoration failures separately. No cross-process lock, automatic rollback or atomic exclusion
+of other writers is promised. Use the generated extension reference for the complete type shapes.
+
 ### Provider-native history graph
 
 Extensions may optionally supply provider-native graph layouts and commit ordering alongside Hunk's revision entries. The generic contract defines:

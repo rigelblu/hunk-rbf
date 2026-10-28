@@ -14,6 +14,7 @@ import type {
   ExtensionVcsMutationProjection,
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationRevisionRef,
+  ExtensionVcsMutationRevision,
   ExtensionVcsMutationVerdict,
 } from "hunkdiff/extension";
 
@@ -45,9 +46,21 @@ export interface JjMutationPlan {
   description?: string;
 }
 
+/** Private exact-source proof, including an attested working-copy snapshot when needed. */
+export interface JjAbandonCommand {
+  change: ExtensionVcsMutationChange;
+  source: ExtensionVcsMutationRevision;
+}
+
 /** What the dry run gave. `text` is jj's own output in every case. */
 export type JjDryRun =
-  | { kind: "change"; change: ExtensionVcsMutationChange; text: string }
+  | {
+      kind: "change";
+      change: ExtensionVcsMutationChange;
+      /** Exact command edge, excluding its preceding working-copy snapshot. Private Abandon proof. */
+      abandonCommand?: JjAbandonCommand;
+      text: string;
+    }
   /** jj exited 0 and named no operation. Call it a no-op only when you recognise `text`; otherwise refuse. */
   | { kind: "no-operation"; text: string }
   | { kind: "failed"; exitCode: number | null; text: string };
@@ -80,6 +93,8 @@ export interface JjMutationKind<Kind extends ExtensionVcsMutationKind = Extensio
     preview: ExtensionVcsMutationChange | null;
     /** Null when the read-back failed. Return `unexpected`, with a headline saying the result could not be read back. */
     change: ExtensionVcsMutationChange | null;
+    /** Exact owned command edge for Abandon. Null means it could not be attested. */
+    abandonCommand?: JjAbandonCommand | null;
   }): ExtensionVcsMutationVerdict;
 }
 

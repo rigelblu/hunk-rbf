@@ -19,6 +19,7 @@ import type {
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
 } from "../extension-api/types";
+import { settleMutationProcessGroup } from "./mutationProcessGroup";
 
 /** How long a preparation may read the repository before it is refused. */
 export const HISTORY_MUTATION_PREPARE_TIMEOUT_MS = 30_000;
@@ -131,24 +132,74 @@ export async function runCapturedMutationCommand(
   signal.addEventListener("abort", interrupt, { once: true });
   if (signal.aborted) interrupt();
   try {
-    const output = Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
+    // Keep each stream's received bytes even if a detached helper retains the other pipe.
+    const capture = (stream: ReadableStream<Uint8Array>) => {
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      let finished = false;
+      const done = (async () => {
+        try {
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            text += decoder.decode(chunk.value, { stream: true });
+          }
+        } finally {
+          text += decoder.decode();
+          finished = true;
+          reader.releaseLock();
+        }
+      })();
+      return {
+        done,
+        text: () => text,
+        stop: async () => {
+          if (!finished) await reader.cancel();
+          await done;
+        },
+      };
+    };
+    const stdout = capture(proc.stdout);
+    const stderr = capture(proc.stderr);
     const exitCode = await proc.exited;
+    let cleanupFailure: unknown;
+    if (ownsProcessGroup) {
+      try {
+        await settleMutationProcessGroup(
+          proc.pid,
+          "The command process group did not stop; Hunk cannot safely finish this action.",
+        );
+      } catch (error) {
+        cleanupFailure = error;
+      }
+    }
     // Once the command has exited, its text is whatever arrives within a short grace. A process it
     // left behind in another session can hold the pipes open, and must not keep Hunk busy.
-    const [stdout, stderr] = await Promise.race([
-      output,
-      new Promise<[string, string]>((resolve) =>
-        setTimeout(() => resolve(["", ""]), TERMINATION_GRACE_MS),
-      ),
-    ]);
+    let outputTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all([stdout.done, stderr.done]),
+        new Promise<void>((resolve) => {
+          outputTimer = setTimeout(resolve, TERMINATION_GRACE_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(outputTimer);
+      await Promise.all([stdout.stop(), stderr.stop()]);
+    }
     return outcome({
       exitCode: proc.signalCode ? null : exitCode,
       signal: proc.signalCode ?? null,
       wasInterrupted,
-      text: [stderr.trim(), stdout.trim()].filter(Boolean).join("\n"),
+      terminalRestored: !cleanupFailure,
+      text: [
+        stderr.text().trim(),
+        stdout.text().trim(),
+        cleanupFailure ? String(cleanupFailure) : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
     });
   } finally {
     signal.removeEventListener("abort", interrupt);
