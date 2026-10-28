@@ -411,14 +411,17 @@ direct ancestry without enabling range review. These facts do not extend the ses
 
 ### Repository recovery
 
-API 34 adds targetless Undo/Redo to the existing optional mutation capability. The File menu
+API 34 adds targetless Undo/Redo to the existing optional mutation capability. The Commit menu
 enters `HistoryMutationFlowController` without revision-source selection. The coordinator keeps
 its one-command lifecycle; pure JJ recovery kinds word the preview/verdict, and `mutationRunner`
 owns native reads, private full target/restored-state proof, file guards and independent readback.
 Explicit native `@` reads refuse divergent operation heads before recovery preparation can
 reconcile them. Recovery keeps no durable stack and adds no session/broker protocol. Current
-confirmation/Details, inline clean notices and unresolved cleanup/refresh recovery remain shared;
-Retry refresh never dispatches again. Unknown post-run working-copy health retains a warning.
+built-in activation applies a ready recovery once after preparation settles, without a confirmation
+or routine success notice. Changed native proof stops inline instead of applying a replacement.
+Actual problems and unresolved cleanup/refresh use inline attention; Retry refresh never dispatches
+again. Custom descriptors retain their own confirmation policy. Unknown post-run working-copy
+health retains a warning.
 
 ## Public contract rules
 

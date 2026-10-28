@@ -14,7 +14,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-29 - feat (ux) | edit one highlighted JJ summary in history with e, keeping its description body and protecting an unsaved draft (#hk-43.1)
 
-- 2026-10-27 - feat (ux) | preview and confirm native JJ Undo/Redo from history's File menu, refusing unrecorded or unreadable file state to protect work (#hk-35)
+- 2026-10-29 - feat (ux) | run native JJ Undo/Redo directly from Commit, with quiet success and inline problems; refuse unrecorded or unreadable files (#hk-35)
 
 ## 🟠⋯ Improved for End Users
 
@@ -28,8 +28,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
-- 2026-10-29 - fix (ux) | keep summary typing quiet and shortcuts fixed; show real problems inline and retry a changed revision without losing the draft or editing history (#hk-43.1)
+- 2026-10-29 - fix (ux) | keep menu commands under the pointer and scroll clipped menus with the mouse wheel (#hk-35)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-10-29 - fix (ux) | keep summary typing quiet and shortcuts fixed; show real problems inline and retry a changed revision without losing the draft or editing history (#hk-43.1)
 
 ## 🟠⋯ Added for Technical Users
 

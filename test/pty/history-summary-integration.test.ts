@@ -20,6 +20,8 @@ function rawTestDescription(repo: ReturnType<typeof createJjRecoveryTestRepo>, r
       "jj",
       "--no-pager",
       "--ignore-working-copy",
+      "--at-op",
+      "@",
       "log",
       "--no-graph",
       "-r",
@@ -32,6 +34,24 @@ function rawTestDescription(repo: ReturnType<typeof createJjRecoveryTestRepo>, r
   expect(result.exitCode).toBe(0);
   return result.stdout.toString();
 }
+/** Wait for the exact native description without using a routine UI success notice. */
+async function waitForRawTestDescription(
+  repo: ReturnType<typeof createJjRecoveryTestRepo>,
+  expected: string,
+) {
+  const deadline = Date.now() + 20_000;
+  let actual = rawTestDescription(repo);
+  while (actual !== expected) {
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Native recovery did not restore ${JSON.stringify(expected)}; got ${JSON.stringify(actual)}`,
+      );
+    }
+    await Bun.sleep(40);
+    actual = rawTestDescription(repo);
+  }
+}
+
 /** Save the actual terminal frame only into this run's explicitly supplied external capture directory. */
 async function saveSummaryTestFrame(session: Session, name: string) {
   const dir = process.env.HK43_CAPTURE_DIR;
@@ -102,13 +122,22 @@ for (const cols of [80, 120])
         ["Redo", expected],
       ] as const) {
         await session.press("f10");
+        await session.click(/(?:^| )Commit(?: |$)/);
         await session.click(new RegExp(`(?:^|[│ ])${direction} +(?:│|$)`));
-        await session.waitForText(`${direction} repository operation`, { timeout: 20_000 });
-        await session.press("tab");
-        await session.press("enter");
-        await session.waitForText(`${direction} completed.`, { timeout: 20_000 });
+        await waitForRawTestDescription(repo, wanted);
+        const restored = await harness.waitForSnapshot(
+          session,
+          (text) =>
+            direction === "Undo"
+              ? text.includes("third") && !text.includes("corrected eE")
+              : text.includes("corrected eE"),
+          20_000,
+        );
         expect(rawTestDescription(repo)).toBe(wanted);
-        await session.press("escape");
+        expect(restored).not.toContain(`${direction} repository operation`);
+        expect(restored).not.toContain(`${direction} completed.`);
+        expect(restored).not.toContain("History refreshed.");
+        expect(restored).not.toContain("Details");
       }
       await session.press("q");
     },

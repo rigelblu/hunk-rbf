@@ -824,23 +824,30 @@ describe("PTY notes", () => {
     });
 
     try {
-      await session.waitForText(/View\s+Navigate\s+Agent\s+Help/, {
+      const initial = await session.waitForText(/this is a very long/, {
         timeout: 15_000,
       });
 
-      await revealAddNoteAffordance(session, 8, [4, 5]);
+      const targetRow = lineIndexOf(initial, "this is a very long");
+      expect(targetRow).toBeGreaterThan(0);
+      await revealAddNoteNear(session, targetRow);
       await harness.clickAndWaitForText(session, /\[\+\]/, /Draft note/, { timeout: 5_000 });
       await session.type("Cancel this shortcut draft.");
       await session.type("\x1b");
       const cancelled = await harness.waitForSnapshot(
         session,
-        (text) => !text.includes("Draft note") && !text.includes("Cancel this shortcut draft."),
+        (text) =>
+          text.includes("this is a very long") &&
+          !text.includes("Draft note") &&
+          !text.includes("Cancel this shortcut draft."),
         5_000,
       );
 
       expect(cancelled).not.toContain("Your note");
 
-      await revealAddNoteAffordance(session, 8, [4, 5]);
+      const restoredRow = lineIndexOf(cancelled, "this is a very long");
+      expect(restoredRow).toBeGreaterThan(0);
+      await revealAddNoteNear(session, restoredRow);
       await harness.clickAndWaitForText(session, /\[\+\]/, /Draft note/, { timeout: 5_000 });
       await session.type("Save this shortcut draft.");
       const saved = await harness.pressAndWaitForText(session, ["ctrl", "s"], /Your note/, {

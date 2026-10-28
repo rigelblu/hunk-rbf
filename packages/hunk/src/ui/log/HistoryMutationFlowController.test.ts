@@ -1874,3 +1874,14 @@ test("Abandon cleanup failure remains explicit and exposes its native diagnostic
   expect(layout.lines.join("\n")).toContain("owned helper did not settle");
   expect(layout.lines.join("\n")).not.toContain("Cleanup complete:");
 });
+
+test("custom recovery descriptors retain explicit confirmation instead of standard direct activation", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  f.flow.openModal(testCustomModal());
+  f.flow.start({ kind: "undo" }, { reopen: () => {} });
+  await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "confirmation", directRecovery: false });
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
+  expect(f.applied).toHaveLength(0);
+});

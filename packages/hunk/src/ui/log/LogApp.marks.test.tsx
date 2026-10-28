@@ -566,7 +566,7 @@ for (const [width, height] of [
       };
       await f.key("f10");
       await f.click("Commit");
-      await f.click("Abandon revision…");
+      await clickTestOperationMenuItem(f, "Abandon revision…");
       let frame = await f.frame();
       expect(f.flow.getSnapshot().phase).toBe("confirmation");
       expect(frame).not.toContain("Choose abandon sources");
@@ -622,7 +622,7 @@ for (const [width, height] of [
         expect(await f.frame()).not.toContain("Same divergent title");
         await f.key("f10");
         await f.click("Commit");
-        await f.click("Abandon revision…");
+        await clickTestOperationMenuItem(f, "Abandon revision…");
         const prepared = f.flow.getSnapshot().prepared!;
         expect(prepared.request).toEqual({
           kind: "abandon",
@@ -667,7 +667,7 @@ test("Abandon resize to28x7 renders only resize guidance, then restores the same
     });
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     const prepared = f.flow.getSnapshot().prepared;
     await act(async () => f.setup.resize(28, 7));
     const frame = await f.frame();
@@ -766,7 +766,7 @@ test("auto-refresh watch callback waits through Abandon confirmation, Apply and 
     };
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     expect(f.flow.getSnapshot().phase).toBe("confirmation");
     signature = "after";
     // Let the production watch timer read the changed provider signature and request refresh.
@@ -846,7 +846,7 @@ test("keyboard Retry keeps its focus on failure and returns to visible Close on 
   try {
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     f.failRefresh();
     await f.key("enter");
     const settledDisposals = disposed;
@@ -1072,8 +1072,7 @@ test("menu entry starts selection even with remapped ordinary Rebase/Squash keys
     await f.key("right");
     const frame = await f.frame();
     expect(frame).toContain("Squash revision…");
-    await f.key("down"); // Skip the new summary entry and choose Squash.
-    await f.key("enter");
+    await clickTestOperationMenuItem(f, "Squash revision…");
     expect(f.flow.getSnapshot().phase).toBe("destination");
   } finally {
     await f.close();
@@ -2429,7 +2428,7 @@ test("Abandon unresolved recovery ends its refusal before r opens Review marks w
     });
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     expect(await f.frame()).toContain("The marked revision couldn’t be resolved.");
     expect(await f.frame()).toContain("r Review unresolved");
     const marks = f.controller.getSnapshot().marks;
@@ -2506,7 +2505,7 @@ test("Abandon resize cannot activate an old ready mouse target before the next p
     });
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     const rows = (await f.frame()).split("\n");
     const y = rows.findIndex((row) => row.includes("Enter Abandon"));
     const x = rows[y]!.indexOf("Enter Abandon") + 1;
@@ -2520,3 +2519,18 @@ test("Abandon resize cannot activate an old ready mouse target before the next p
     await f.close();
   }
 });
+
+/** Reveal an item through the existing keyboard-scrolled menu viewport, then click it. */
+async function clickTestOperationMenuItem(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+  label: string,
+) {
+  for (let i = 0; i < 12; i++) {
+    if ((await f.frame()).includes(label)) {
+      await f.click(label);
+      return;
+    }
+    await f.key("down");
+  }
+  throw new Error(`Menu item not reachable: ${label}`);
+}

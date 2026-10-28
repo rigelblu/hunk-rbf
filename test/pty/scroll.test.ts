@@ -187,7 +187,8 @@ describe("PTY scrolling", () => {
   test("mouse wheel scrolling preserves the divider and header handoff in a real PTY", async () => {
     const fixture = harness.createPinnedHeaderRepoFixture();
     const session = await harness.launchHunk({
-      args: ["diff", "--mode", "split"],
+      // Test header geometry with one physical row per wheel event.
+      args: ["diff", "--mode", "split", "--wheel-scroll-lines", "1"],
       cwd: fixture.dir,
       cols: 220,
       rows: 10,
