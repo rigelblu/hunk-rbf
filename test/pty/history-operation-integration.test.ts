@@ -147,6 +147,206 @@ async function beginOperationPtyTest(session: Session, kind: "squash" | "rebase"
   });
 }
 
+/** Use the actual enabled Commit menu; Abandon has no default global key. */
+async function beginAbandonPtyTest(session: Session) {
+  await session.press("f10");
+  await session.click("Commit");
+  await session.click("Abandon revision…");
+}
+
+for (const cols of [80, 120])
+  jjTest(
+    `real Abandon Esc Cancel is inert, Enter Abandon runs once and the result survives a refused attempt at ${cols}`,
+    async () => {
+      const f = createOperationPtyTestRepo();
+      const session = await launchOperationPtyTest(f, cols, 30);
+      const currentOperation = () =>
+        f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+      try {
+        await session.click("A source");
+        const before = currentOperation();
+        await beginAbandonPtyTest(session);
+        let text = await session.waitForText(/1 revision will be abandoned\./);
+        expect(text).toContain("Enter Abandon");
+        expect(text).toContain("Esc Cancel");
+        expect(text).not.toContain("Abandon revision?");
+        expect(text).not.toContain("Details");
+        if (process.env.HK50_CAPTURE_DIR)
+          writeFileSync(
+            join(process.env.HK50_CAPTURE_DIR, `native-abandon-confirmation-${cols}.txt`),
+            text,
+          );
+        await session.press("escape");
+        await harness.waitForSnapshot(
+          session,
+          (text) => !text.includes("Enter Abandon") && text.includes("Jujutsu history"),
+          5000,
+        );
+        expect(currentOperation()).toBe(before);
+        await beginAbandonPtyTest(session);
+        await session.waitForText(/1 revision will be abandoned\./);
+        await session.press("enter");
+        text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
+        const after = currentOperation();
+        expect(after).not.toBe(before);
+        expect(
+          f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `all() & change_id(${f.source[1]})`,
+              "-T",
+              "commit_id",
+            )
+            .trim(),
+        ).toBe("");
+        if (process.env.HK50_CAPTURE_DIR)
+          writeFileSync(
+            join(process.env.HK50_CAPTURE_DIR, `native-abandon-result-${cols}.txt`),
+            text,
+          );
+        await session.press("escape");
+        await session.click("B destination");
+        await session.press("m");
+        await session.click("C base");
+        await session.press("m");
+        await beginAbandonPtyTest(session);
+        text = await session.waitForText(/2 are marked/);
+        expect(text).not.toContain("Apply");
+        await session.press("escape");
+        await session.press("f10");
+        text = await session.waitForText(/Refresh history/);
+        expect(text).not.toContain("Operation result");
+        expect(text).not.toContain("2 are marked");
+        expect(currentOperation()).toBe(after);
+        await session.press("escape");
+        await session.press("q");
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+for (const cols of [80, 32])
+  jjTest(`real Abandon identifies its offscreen captured source at ${cols} columns`, async () => {
+    const f = createOperationPtyTestRepo(24);
+    const session = await launchOperationPtyTest(f, cols, cols === 32 ? 12 : 24);
+    const currentOperation = () =>
+      f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+    try {
+      await session.press("end");
+      await session.waitForText(/A source/);
+      await session.click("A source");
+      await session.press("m");
+      await session.press("home");
+      await session.waitForText(/Recovery 23/);
+      expect(await session.text({ immediate: true })).not.toContain("A source");
+      const before = currentOperation();
+      const heading = `Abandon · ${f.source[1].slice(0, 8)} / ${f.source[0].slice(0, 8)}`;
+      await beginAbandonPtyTest(session);
+      let text = await session.waitForText(/Enter Abandon/);
+      expect(text).toContain(heading);
+      expect(text).toContain("1 revision will be abandoned.");
+      await session.press("end");
+      await session.waitForText(/Abandon A so/);
+      expect(await session.text({ immediate: true })).toContain(heading);
+      await session.press("home");
+      text = await session.waitForText(/Recovery 23/);
+      expect(text).toContain(heading);
+      expect(currentOperation()).toBe(before);
+      if (process.env.HK50_CAPTURE_DIR)
+        writeFileSync(
+          join(process.env.HK50_CAPTURE_DIR, `native-abandon-offscreen-${cols}.txt`),
+          text,
+        );
+      await session.press("escape");
+      expect(currentOperation()).toBe(before);
+      await beginAbandonPtyTest(session);
+      await session.waitForText(/Enter Abandon/);
+      await session.press("enter");
+      await session.waitForText(/1 revision was abandoned\./);
+      const visible = f
+        .jj("--ignore-working-copy", "log", "--no-graph", "-r", "all()", "-T", 'commit_id ++ "\\n"')
+        .trim()
+        .split("\n");
+      expect(visible).not.toContain(f.source[0]);
+      expect(visible).toContain(f.recovery.at(-1)!);
+    } finally {
+      session.close();
+    }
+  });
+
+jjTest(
+  "real captured Abandon interruption settles, shows the actual failure and keeps Hunk usable",
+  async () => {
+    const f = createOperationPtyTestRepo();
+    const realJj = Bun.which("jj")!;
+    const shimDir = join(f.cwd, "..", "abandon-shim");
+    mkdirSync(shimDir);
+    const started = join(shimDir, "started");
+    const shim = join(shimDir, "jj");
+    writeFileSync(
+      shim,
+      `#!${process.execPath}
+import {writeFileSync} from "node:fs";
+const args=process.argv.slice(2);
+if(args.includes("abandon") && !args.includes("--no-integrate-operation")) {
+  writeFileSync(${JSON.stringify(started)},"started");
+  process.stderr.write("ABANDON_CAPTURED_STARTED\\n");
+  while (true) await Bun.sleep(1000);
+}
+const child=Bun.spawn([${JSON.stringify(realJj)},...args], {stdin:"inherit",stdout:"inherit",stderr:"inherit"});
+process.exit(await child.exited);
+`,
+    );
+    chmodSync(shim, 0o755);
+    const gatedFixture = {
+      ...f,
+      env: { ...f.env, PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}` },
+    };
+    const session = await launchOperationPtyTest(gatedFixture);
+    try {
+      await session.click("A source");
+      await beginAbandonPtyTest(session);
+      await session.waitForText(/1 revision will be abandoned\./);
+      await session.press("enter");
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(started) && Date.now() < deadline) await Bun.sleep(20);
+      expect(existsSync(started)).toBe(true);
+      await session.press(["ctrl", "c"]);
+      const text = await session.waitForText(/Abandon failed\./, { timeout: 15_000 });
+      expect(text).toContain("Close");
+      if (process.env.HK50_CAPTURE_DIR)
+        writeFileSync(join(process.env.HK50_CAPTURE_DIR, "native-abandon-interrupted.txt"), text);
+      expect(
+        f.jj(
+          "--ignore-working-copy",
+          "log",
+          "--no-graph",
+          "-r",
+          `all() & change_id(${f.source[1]})`,
+          "-T",
+          "description",
+        ),
+      ).toContain("A source");
+      await session.press("escape");
+      await harness.waitForSnapshot(
+        session,
+        (text) => !text.includes("Abandon failed.") && text.includes("Jujutsu history"),
+        5000,
+      );
+      await session.click("File");
+      expect(await session.waitForText(/Refresh history/)).not.toContain("Operation result");
+      await session.press("escape");
+      await session.press("q");
+    } finally {
+      session.close();
+    }
+  },
+);
+
 describe("real operation selection PTY", () => {
   for (const cols of [80, 120])
     jjTest(
@@ -280,18 +480,13 @@ describe("real operation selection PTY", () => {
         expect(await session.text()).toContain("Esc Dismiss");
         expect(await session.text()).not.toContain("jj op revert");
         await session.press("f10");
-        await session.click("Operation result…");
-        await session.waitForText(/Operation result/);
-        for (let i = 0; i < 20 && !(await session.text()).includes("jj op revert"); i++)
-          await session.press("pagedown");
-        expect(await session.text()).toContain("jj op revert");
-        expect(await session.text()).not.toContain("Details");
-        expect(await session.text()).not.toContain("Error output");
+        expect(await session.waitForText(/Refresh history/)).not.toContain("Operation result");
         await session.press("escape");
-        await session.waitForText(/Jujutsu history/);
+        await session.waitForText(/Esc Dismiss/);
+        await session.press("escape");
+        expect(await session.text()).not.toContain("Esc Dismiss");
         await session.press("f10");
-        await session.click("Operation result…");
-        expect(await session.waitForText(/Squashed /)).not.toContain("Confirm squash");
+        expect(await session.waitForText(/Refresh history/)).not.toContain("Operation result");
       } finally {
         session.close();
       }
@@ -454,7 +649,7 @@ describe("real operation selection PTY", () => {
         await session.waitForText(/Confirm rebase/);
         await session.click("Apply");
         const result = await session.waitForText(/Moved /, { timeout: 20_000 });
-        expect(result).toContain("Operation result");
+        expect(result).toContain("Action result");
         expect(result).not.toContain("✓");
         expect(
           f.jj(
@@ -787,18 +982,13 @@ for (const [cols, rows] of [
         await session.press("down");
         expect(await session.text()).toContain("Esc Dismiss");
         await session.press("f10");
-        await session.click("Operation result…");
-        await session.waitForText(/Operation result/);
-        await session.press("end");
-        text = await session.text();
-        expect(text).toContain("Esc Close");
+        expect(await session.waitForText(/Refresh history/)).not.toContain("Operation result");
         await session.press("escape");
         await session.waitForText(/Esc Dismiss/);
         await session.press("escape");
         expect(await session.text()).not.toContain("Esc Dismiss");
         await session.press("f10");
-        await session.click("Operation result…");
-        await session.waitForText(/Operation result/);
+        expect(await session.waitForText(/Refresh history/)).not.toContain("Operation result");
         await session.press("escape");
         expect(await session.text()).not.toContain("Esc Dismiss");
         expect(

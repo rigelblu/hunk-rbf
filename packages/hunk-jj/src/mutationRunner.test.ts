@@ -277,7 +277,7 @@ describe("createJjMutationCapability", () => {
   );
 
   jjTest(
-    "does not run when a file was saved after the preview, and offers the new preview",
+    "abandons the same valid source after an unrelated file save without another approval",
     async () => {
       const repo = createMutationTestRepo();
       const two = repo.ref("@-");
@@ -286,24 +286,16 @@ describe("createJjMutationCapability", () => {
       writeFileSync(join(repo.dir, "late.txt"), "saved after the preview\n");
       const result = await capability.apply(prepared.handleId, repo.execution, { cwd: repo.dir });
 
-      expect(repo.commands).toEqual([]);
+      expect(repo.commands).toHaveLength(1);
       expect(result).toMatchObject({
-        kind: "not-run",
-        reason: "changed",
-        revisions: [{ revision: { revisionId: two.revisionId }, state: "current" }],
-        refreshed: {
-          kind: "ready",
-          prepared: { facts: { files: { kind: "pending", paths: ["late.txt"] } } },
-        },
+        kind: "ran",
+        verdict: { outcome: "completed", headline: "1 revision was abandoned." },
       });
-      if (result.kind !== "not-run" || result.reason !== "changed") throw new Error("unreachable");
-      if (result.refreshed.kind !== "ready") throw new Error("unreachable");
-
-      // The refreshed preparation is the one the user confirms next.
-      const second = await capability.apply(result.refreshed.prepared.handleId, repo.execution, {
-        cwd: repo.dir,
-      });
-      expect(second).toMatchObject({ kind: "ran", verdict: { outcome: "completed" } });
+      // A consumed handle cannot replay the mutation.
+      expect(
+        await capability.apply(prepared.handleId, repo.execution, { cwd: repo.dir }),
+      ).toMatchObject({ kind: "not-run", reason: "stale-handle" });
+      expect(repo.commands).toHaveLength(1);
       expect(repo.log()).toEqual(["three", "one"]);
       expect(readFileSync(join(repo.dir, "late.txt"), "utf8")).toBe("saved after the preview\n");
     },
@@ -396,7 +388,7 @@ describe("createJjMutationCapability", () => {
   );
 
   jjTest(
-    "does not run when a pending file was saved again with other content",
+    "retains unrelated newly saved content while abandoning the same exact source",
     async () => {
       const repo = createMutationTestRepo();
       const two = repo.ref("@-");
@@ -408,18 +400,15 @@ describe("createJjMutationCapability", () => {
       writeFileSync(join(repo.dir, "three.txt"), "second save\n");
       const result = await capability.apply(prepared.handleId, repo.execution, { cwd: repo.dir });
 
-      expect(repo.commands).toEqual([]);
-      expect(result).toMatchObject({
-        kind: "not-run",
-        reason: "changed",
-        refreshed: { kind: "ready" },
-      });
+      expect(repo.commands).toHaveLength(1);
+      expect(result).toMatchObject({ kind: "ran", verdict: { outcome: "completed" } });
+      expect(readFileSync(join(repo.dir, "three.txt"), "utf8")).toBe("second save\n");
     },
     JjMutationTestTimeoutMs,
   );
 
   jjTest(
-    "follows a working copy jj only recorded, and shows what the mutation does now",
+    "refuses an externally recorded new working-copy version instead of following it",
     async () => {
       const repo = createMutationTestRepo();
       const three = repo.ref("@");
@@ -428,7 +417,7 @@ describe("createJjMutationCapability", () => {
 
       // Another jj command records the pending file, which gives the working copy a new commit id.
       repo.jj("status");
-      const recorded = repo.ref("@");
+      expect(repo.ref("@").revisionId).not.toBe(three.revisionId);
       const result = await capability.apply(prepared.handleId, repo.execution, { cwd: repo.dir });
 
       expect(repo.commands).toEqual([]);
@@ -436,17 +425,14 @@ describe("createJjMutationCapability", () => {
         kind: "not-run",
         reason: "changed",
         revisions: [{ revision: { revisionId: three.revisionId }, state: "snapshot-only" }],
-        refreshed: {
-          kind: "ready",
-          prepared: { facts: { revisions: [{ revisionId: recorded.revisionId }] } },
-        },
+        refreshed: { kind: "refused" },
       });
     },
     JjMutationTestTimeoutMs,
   );
 
   jjTest(
-    "does not run when the same source would now move another descendant",
+    "runs the same valid source after another descendant was created",
     async () => {
       const repo = createMutationTestRepo();
       const two = repo.ref("@-");
@@ -462,16 +448,12 @@ describe("createJjMutationCapability", () => {
       );
       const result = await capability.apply(prepared.handleId, repo.execution, { cwd: repo.dir });
 
-      expect(repo.commands).toEqual([]);
+      expect(repo.commands).toHaveLength(1);
       expect(result).toMatchObject({
-        kind: "not-run",
-        reason: "changed",
-        revisions: [{ state: "current" }],
-        refreshed: {
-          kind: "ready",
-          prepared: { projection: { notes: ["2 descendants will be rebased onto its parent."] } },
-        },
+        kind: "ran",
+        verdict: { outcome: "completed", headline: "1 revision was abandoned." },
       });
+      expect(repo.log()).not.toContain("two");
     },
     JjMutationTestTimeoutMs,
   );
@@ -1089,3 +1071,56 @@ describe("a Git import that is waiting", () => {
     JjMutationTestTimeoutMs,
   );
 });
+
+for (const failure of ["edge", "working-copy"] as const)
+  unixJjTest(
+    `retains ${failure} read diagnostics after native completion without claiming unknown facts`,
+    async () => {
+      const repo = createMutationTestRepo();
+      const realJj = Bun.which("jj")!;
+      const flag = join(repo.dir, "..", `post-run-${failure}`);
+      const shim = join(repo.dir, "..", `jj-read-${failure}`);
+      writeFileSync(
+        shim,
+        `#!${process.execPath}
+import {existsSync} from "node:fs";
+const args=process.argv.slice(2);
+const fail=existsSync(${JSON.stringify(flag)}) && ${failure === "edge" ? '(args.includes("--at-op") && args.includes("op") && args.includes("log") && args.includes("-n") && args[args.indexOf("-n")+1]==="1")' : 'args.includes("status")'};
+if(fail){process.stderr.write("POST_RUN_${failure}_DIAGNOSTIC\\n");process.exit(1)}
+const child=Bun.spawn([${JSON.stringify(realJj)},...args],{stdin:"inherit",stdout:"inherit",stderr:"inherit"});process.exit(await child.exited);
+`,
+      );
+      chmodSync(shim, 0o755);
+      const cap = createJjMutationCapability({ jjExecutable: shim, env: repo.env });
+      const prep = await cap.prepare(
+        { kind: "abandon", sources: [repo.ref("@-")] },
+        { cwd: repo.dir },
+      );
+      if (prep.kind !== "ready") throw Error(JSON.stringify(prep));
+      const result = await cap.apply(
+        prep.prepared.handleId,
+        {
+          ...repo.execution,
+          run: async (invocation) => {
+            const process = await repo.execution.run(invocation);
+            writeFileSync(flag, "native finished");
+            return process;
+          },
+        },
+        { cwd: repo.dir },
+      );
+      expect(result).toMatchObject({
+        kind: "ran",
+        change: { kind: "read" },
+        verdict: { outcome: failure === "edge" ? "unexpected" : "completed" },
+      });
+      if (result.kind !== "ran") throw Error("expected ran");
+      expect(result.verdict.notes.join("\n")).toContain(`POST_RUN_${failure}_DIAGNOSTIC`);
+      if (failure === "working-copy")
+        expect(result.verdict.warnings).toContain(
+          "Hunk couldn’t check whether the working copy is current.",
+        );
+      expect(repo.log()).not.toContain("two");
+    },
+    JjMutationTestTimeoutMs,
+  );
