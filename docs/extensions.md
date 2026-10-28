@@ -742,7 +742,7 @@ The capability has four methods:
 - `dispose(handleId)` discards an unused preparation and may return a promise. It runs on
   cancellation and superseded/late preparations too; retain no durable draft or handle store.
 
-`ExtensionVcsMutationRequest` covers Abandon, Squash, Rebase, Split, Undo and Redo. API 34
+`ExtensionVcsMutationRequest` covers Abandon, Squash, Rebase, Split, Undo, Redo and captured Describe. API 34
 adds the provider-selected `{ kind: "undo" }` and `{ kind: "redo" }` branches. They name no
 revision or caller-supplied operation; `facts.revisions` is empty. Advertise them only when
 the provider implements recovery. Unsupported providers retain their unavailable reason.
@@ -767,9 +767,52 @@ Keep process outcome, repository readback and verdict separate in
 Read back exact before/after revisions, complete bookmark target sets and oldest-first
 operations; distinguish `isOwn` from another writer's operations. Preserve native diagnostics
 as untrusted text. Unknown readback must remain `unread`, not guessed success. The host then
-refreshes history, retains the last command that actually started, and treats refresh/terminal
-restoration failures separately. No cross-process lock, automatic rollback or atomic exclusion
+refreshes history and treats refresh/terminal restoration failures separately. Settled result
+facts clear with the current attempt; unresolved cleanup/refresh retains its recovery state. No cross-process lock, automatic rollback or atomic exclusion
 of other writers is promised. Use the generated extension reference for the complete type shapes.
+
+### Captured descriptions (API 35)
+
+API 35 adds `describe` to the local mutation request union and the optional
+`mutations.descriptions` reader. Existing providers may omit that reader. Describe
+contains the selected exact revision, an opaque original observation ID and the
+complete literal description; an empty string means clear. The host freezes this
+intent before calling the provider. It also copies and freezes each ready initial
+or refreshed confirmation, verifies the UTF-8 byte count and SHA-256 receipt, and
+binds one explicit Apply to that payload. A changed preparation needs a new Apply.
+
+The host allocates `readId` before `descriptions.read(source, context)` starts.
+The reader returns strict, unnormalized raw text plus independent native-start,
+interruption and settlement facts. Malformed UTF-8 or unpaired UTF-16 cannot become
+writable replacement text. A failed or timed-out read retains its original work;
+`settle(readId, context)` must settle that work without launching a replacement read.
+Only positive process-tree closure, collected streams, joined tasks and revoked
+callbacks prove a started read settled. `dispose(observationId)` drops memory; it
+does not cancel, join or prove native cleanup. Hunk blocks new native history reads
+and mutations while cleanup is unknown, including during session shutdown.
+
+Captured invocations may carry `stdin: { encoding: "utf-8", text }`. Hunk validates
+the consumed confirmation binding before starting the process, writes bounded
+literal UTF-8 chunks and closes the pipe even for zero bytes. The payload is never
+an argument, environment value or generic diagnostic. Handed-over invocations
+cannot carry this input. `process.stdin` reports expected/written bytes, write and
+close outcomes, interruption and safe error codes independently from native exit.
+Pre-spawn input refusal, command-start failure and a started command are distinct.
+
+The bundled Describe profile currently requires JJ 0.46.0 on macOS with Unix process-group
+ownership. Other platforms are refused until their native profiles are qualified. It attests complete resolved file/symlink inventories, executable bits,
+native object identities, affected descendants and ordered parent content at the
+original, nonintegrating preview and actual operation pins. Unknown/incomplete
+inventories, conflicts, divergent targets and unsupported native normalization
+refuse confirmation. Limits are 1,000 affected revisions and 100,000 files per tree;
+these produce refusal, never partial equality. Actual target text and content come
+from the same pinned result and jointly determine the verdict. Native success or
+matching text alone cannot prove completion. Actual dispatch preserves the user's
+JJ configuration; read/preview signing remains disabled. Only the measured macOS
+JJ 0.46.0 profile has local native proof; other Unix configurations remain unproved.
+
+This shared capability does not enable the inline editor or select the distinct
+configured full-editor contract. It adds no saved result browser or mutation broker.
 
 ### Provider-native history graph
 

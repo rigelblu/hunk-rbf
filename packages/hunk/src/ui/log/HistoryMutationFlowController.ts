@@ -1,5 +1,6 @@
 /**
- * Keep source selection, destination choice and one confirmed history change in the session.
+ * Keep summary editing, revision mutation and native recovery in the retained history session.
+ * Inline summary edits retain their exact raw body and draft through reads, checks and navigation.
  * Rebase inspection temporarily borrows review without ending the visit. Squash captures
  * persistent selection once and keeps surviving intent through cancellation and actual readback.
  * The provider runtime owns processes, freshness and readback; the log controller owns rows,
@@ -60,11 +61,24 @@ import {
   abandonStaleRefusalText,
 } from "./mutationPresentation";
 
+import { HistorySummaryView, historySummaryLayout, type SummaryAction } from "./HistorySummaryView";
+import { summaryRetryAllowed } from "./summaryResult";
+import {
+  createSummaryDraft,
+  splitSummaryDescription,
+  editSummaryDraft,
+  summaryDescription,
+  type SummaryEdit,
+  type HistorySummaryState,
+} from "./summaryEditor";
+
 const SQUASH_CHECKING_DELAY_MS = 400;
 
 /** Keep only the active generic overlay's preparation, including unresolved recovery diagnostics. */
 function retainsOperationDetails(operation: HistoryOperationKind | null) {
-  return operation === "rebase" || isHistoryRecoveryOperation(operation);
+  return (
+    operation === "rebase" || operation === "describe" || isHistoryRecoveryOperation(operation)
+  );
 }
 
 const REBASE_EMPTY_TOGGLE: HistoryMutationToggle = {
@@ -106,6 +120,10 @@ export class HistoryMutationFlowController
   private readonly stopController: () => void;
   private squashCandidate: string | null = null;
   private checkingTimer: ReturnType<typeof setTimeout> | null = null;
+  private summaryCheckingTimer: ReturnType<typeof setTimeout> | null = null;
+  private summaryQueue = Promise.resolve();
+  private summaryCloseIntent: (() => void) | null = null;
+  private readonly summaryObservations = new Set<string>();
 
   constructor(
     private readonly controller: LogController,
@@ -118,23 +136,28 @@ export class HistoryMutationFlowController
     );
     this.ownedModal = {
       presentation: "docked",
-      render: (frame) => createElement(HistoryOperationView, { flow: this, frame }),
+      render: (frame) =>
+        this.snapshot.operation === "describe"
+          ? createElement(HistorySummaryView, { flow: this, frame })
+          : createElement(HistoryOperationView, { flow: this, frame }),
       rows: (frame) =>
-        this.snapshot.operation === "abandon"
-          ? abandonDockLayout(this, frame).rows
-          : this.snapshot.operation === "squash" &&
-              ["destination", "preparing", "result"].includes(this.snapshot.phase)
-            ? squashDockLayout(this, frame).rows
-            : this.snapshot.phase === "sources"
-              ? revisionSourcePanelLayout({
-                  operationLabel: this.snapshot.operation === "squash" ? "squash" : "rebase",
-                  width: frame.terminalWidth,
-                  state: this.sourceState(),
-                  actions: this.sourceActions(frame),
-                }).rows
-              : this.snapshot.phase === "destination"
-                ? destinationLayout(this, frame).rows
-                : 1,
+        this.snapshot.operation === "describe"
+          ? historySummaryLayout(this, frame).rows
+          : this.snapshot.operation === "abandon"
+            ? abandonDockLayout(this, frame).rows
+            : this.snapshot.operation === "squash" &&
+                ["destination", "preparing", "result"].includes(this.snapshot.phase)
+              ? squashDockLayout(this, frame).rows
+              : this.snapshot.phase === "sources"
+                ? revisionSourcePanelLayout({
+                    operationLabel: this.snapshot.operation === "squash" ? "squash" : "rebase",
+                    width: frame.terminalWidth,
+                    state: this.sourceState(),
+                    actions: this.sourceActions(frame),
+                  }).rows
+                : this.snapshot.phase === "destination"
+                  ? destinationLayout(this, frame).rows
+                  : 1,
       statusLine: (frame) =>
         this.snapshot.phase === "destination"
           ? (this.destinationRefusal(frame.highlighted) ?? "Choose the destination, then preview.")
@@ -255,6 +278,37 @@ export class HistoryMutationFlowController
         this.checkingTimer = timer;
       }
     }
+    const summaryPending =
+      !this.closed &&
+      !this.ending &&
+      next.operation === "describe" &&
+      next.visit !== null &&
+      (next.summary?.reading || next.phase === "preparing");
+    const sameSummaryCheck =
+      previous.visit === next.visit &&
+      previous.attempt === next.attempt &&
+      previous.phase === next.phase &&
+      previous.summary?.reading === next.summary?.reading &&
+      previous.summary?.draft?.text === next.summary?.draft?.text;
+    if (!summaryPending || !sameSummaryCheck) {
+      if (this.summaryCheckingTimer !== null) clearTimeout(this.summaryCheckingTimer);
+      this.summaryCheckingTimer = null;
+      next.summaryCheckingVisible = false;
+      if (summaryPending) {
+        const { visit, attempt, phase } = next;
+        const timer = setTimeout(() => {
+          if (this.summaryCheckingTimer !== timer) return;
+          this.summaryCheckingTimer = null;
+          if (
+            this.snapshot.visit === visit &&
+            this.snapshot.attempt === attempt &&
+            this.snapshot.phase === phase
+          )
+            this.publish({ summaryCheckingVisible: true });
+        }, SQUASH_CHECKING_DELAY_MS);
+        this.summaryCheckingTimer = timer;
+      }
+    }
     this.snapshot = Object.freeze(next);
     const listeners = Array.from(this.listeners);
     for (const listener of listeners) listener();
@@ -264,11 +318,37 @@ export class HistoryMutationFlowController
     const phase = update.phase ?? this.snapshot.phase;
     const operation = update.operation ?? this.snapshot.operation;
     const overlay =
-      (update.details ?? this.snapshot.details) ||
-      (phase === "confirmation" && operation !== "abandon") ||
-      (phase === "result" && operation !== "squash" && operation !== "abandon") ||
-      ((phase === "destination" || phase === "result") &&
-        (update.details ?? this.snapshot.details));
+      operation === "describe"
+        ? Boolean((update.summary ?? this.snapshot.summary)?.discard)
+        : (update.details ?? this.snapshot.details) ||
+          (phase === "confirmation" && operation !== "abandon") ||
+          (phase === "result" && operation !== "squash" && operation !== "abandon") ||
+          ((phase === "destination" || phase === "result") &&
+            (update.details ?? this.snapshot.details));
+    if (operation === "describe" && (update.summary ?? this.snapshot.summary)?.hidden) {
+      const result = update.result ?? this.snapshot.result;
+      this.publish({
+        ...update,
+        modal: null,
+        ...(phase === "result"
+          ? {
+              resultNotice:
+                result?.kind === "ran"
+                  ? [
+                      result.verdict.headline,
+                      (update.refreshFailed ?? this.snapshot.refreshFailed)
+                        ? "History or cleanup needs attention. Use Refresh history to reconcile."
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")
+                  : update.reason ||
+                    "Summary save needs attention. Refresh to reconcile; Esc closes.",
+            }
+          : {}),
+      });
+      return;
+    }
     this.publish({
       ...(phase !== "result" ? { resultNotice: null } : {}),
       ...update,
@@ -311,6 +391,7 @@ export class HistoryMutationFlowController
         if (this.work === task) {
           this.work = null;
           if (!this.closed) this.publish({});
+          this.continueSummaryClose();
         }
       })
       .catch(() => undefined);
@@ -332,6 +413,17 @@ export class HistoryMutationFlowController
   }
   /** Retry only retained cleanup handles, never a command or Apply. */
   private async retryCleanup() {
+    if (this.snapshot.operation === "describe") {
+      try {
+        await this.runtime?.settlePending?.();
+        if (this.runtime?.hasUnsettledReads?.()) throw new Error("Native cleanup pending");
+      } catch {
+        this.cleanupReason = "Native description cleanup is unconfirmed.";
+        this.publish({ refreshFailed: true, reason: this.cleanupReason });
+        return false;
+      }
+      if (!(await this.disposeSummaryObservations())) return false;
+    }
     const handles = Array.from(this.undisposed);
     for (const handleId of handles) await this.disposeHandle(handleId);
     return this.undisposed.size === 0;
@@ -398,6 +490,12 @@ export class HistoryMutationFlowController
   /** Prepare repository recovery directly, capture Abandon/Squash, or open Rebase source selection. */
   async beginSources(operation: HistoryOperationKind): Promise<boolean> {
     if (
+      this.requestSummaryClose(() => {
+        void this.beginSources(operation);
+      })
+    )
+      return false;
+    if (
       this.closed ||
       this.ending ||
       this.snapshot.visit ||
@@ -427,6 +525,17 @@ export class HistoryMutationFlowController
       visit,
       attempt,
       operation,
+      summary:
+        operation === "describe"
+          ? {
+              draft: null,
+              observation: null,
+              reading: true,
+              stale: false,
+              discard: false,
+              hidden: false,
+            }
+          : null,
       suspended: false,
       prepared: null,
       result: null,
@@ -542,12 +651,47 @@ export class HistoryMutationFlowController
           this.finish(visit);
           this.show({
             phase: "result",
+            ...(operation === "describe"
+              ? { summary: { ...this.snapshot.summary!, reading: false } }
+              : {}),
             reason:
               available?.kind === "unsupported"
                 ? available.reason
                 : "This provider does not offer this action.",
             result: null,
           });
+          return;
+        }
+        if (operation === "describe") {
+          const source = this.invocation;
+          if (
+            !source ||
+            source.isImmutable ||
+            !source.logicalId ||
+            !this.runtime?.descriptions ||
+            !available.kinds.includes("undo")
+          ) {
+            this.publish({
+              sources: source ? [source] : [],
+              summary: { ...this.snapshot.summary!, reading: false },
+            });
+            this.reopen(
+              !source
+                ? "No revision is highlighted."
+                : source.isImmutable
+                  ? "This revision is immutable."
+                  : "This provider does not offer exact summary editing with native Undo.",
+            );
+            return;
+          }
+          this.publish({ sources: [Object.freeze({ ...source })] });
+          await this.readSummary(
+            visit,
+            attempt,
+            toHistoryMutationRevisionRef(source),
+            abort.signal,
+          );
+          entered = this.snapshot.visit === visit && Boolean(this.snapshot.summary?.draft);
           return;
         }
         if (isHistoryRecoveryOperation(operation)) {
@@ -611,7 +755,14 @@ export class HistoryMutationFlowController
       } catch (error) {
         if (this.isCurrent(visit, attempt)) {
           this.finish(visit);
-          this.show({ phase: "result", reason: String(error), result: null });
+          this.show({
+            phase: "result",
+            reason: String(error),
+            result: null,
+            ...(operation === "describe"
+              ? { summary: { ...this.snapshot.summary!, reading: false } }
+              : {}),
+          });
         }
       }
     });
@@ -865,9 +1016,9 @@ export class HistoryMutationFlowController
       attempt,
       reason: "",
       providerText: "",
-      details: false,
-      focus: 0,
-      scroll: 0,
+      details: request.kind === "describe" ? this.snapshot.details : false,
+      focus: request.kind === "describe" ? this.snapshot.focus : 0,
+      scroll: request.kind === "describe" ? this.snapshot.scroll : 0,
     });
     void this.track(async () => {
       try {
@@ -904,11 +1055,25 @@ export class HistoryMutationFlowController
         phase: preparation.prepared.request.kind === "squash" ? "destination" : "confirmation",
         prepared: preparation.prepared,
         request: preparation.prepared.request,
-        details: false,
-        focus: 0,
-        scroll: 0,
+        details: this.snapshot.operation === "describe" ? this.snapshot.details : false,
+        focus:
+          this.snapshot.operation === "describe"
+            ? this.snapshot.summary?.discard
+              ? 1
+              : this.snapshot.focus
+            : 0,
+        scroll: this.snapshot.operation === "describe" ? this.snapshot.scroll : 0,
       });
     } else {
+      if (
+        this.snapshot.operation === "describe" &&
+        preparation.kind === "refused" &&
+        this.snapshot.summary
+      ) {
+        this.publish({
+          summary: { ...this.snapshot.summary, stale: preparation.code === "description-stale" },
+        });
+      }
       const standardAbandonStale =
         preparation.kind === "refused" &&
         preparation.isWorkingCopyStale &&
@@ -920,7 +1085,9 @@ export class HistoryMutationFlowController
             ? abandonStaleRefusalText(preparation.providerText?.trim() || preparation.reason)
             : preparation.isWorkingCopyStale
               ? MUTATION_STALE_NOTICE
-              : preparation.reason
+              : this.snapshot.operation === "describe" && preparation.code === "description-stale"
+                ? "Revision changed."
+                : preparation.reason
           : "Preparation was cancelled. Preview again to continue.",
         preparation.kind === "refused" && !standardAbandonStale
           ? preparation.providerText
@@ -930,6 +1097,18 @@ export class HistoryMutationFlowController
   }
   /** Reopen within the visit; replacing the slot does not clear selected sources. */
   private reopen(reason = "", providerText = "") {
+    if (this.snapshot.operation === "describe") {
+      this.show({
+        phase: "destination",
+        prepared: null,
+        reason,
+        providerText,
+        details: false,
+        focus: 0,
+        scroll: 0,
+      });
+      return;
+    }
     if (this.customVisit) {
       this.show({
         phase: "result",
@@ -1102,7 +1281,7 @@ export class HistoryMutationFlowController
     const prepared = this.snapshot.prepared!;
     const abort = new AbortController();
     this.abort = abort;
-    this.show({ phase: "applying", prepared: null, details: false });
+    this.show({ phase: "applying", prepared: null, details: false, focus: 0 });
     void this.track(async () => {
       let disposed = false;
       try {
@@ -1146,7 +1325,9 @@ export class HistoryMutationFlowController
               reason:
                 this.snapshot.operation === "squash"
                   ? "History or files changed. Review the updated squash, then press Enter again."
-                  : result.detail,
+                  : this.snapshot.operation === "describe" && this.snapshot.summary?.stale
+                    ? "Revision changed."
+                    : result.detail,
             });
           return;
         }
@@ -1205,7 +1386,9 @@ export class HistoryMutationFlowController
           ? ""
           : this.controller.getSnapshot().notice || "History couldn’t be refreshed.";
         // Cleanup is part of settlement: never offer ordinary browsing while it can still fail.
-        const cleaned = await this.disposeHandle(prepared.handleId);
+        let cleaned = await this.disposeHandle(prepared.handleId);
+        if (prepared.request.kind === "describe" && this.cleanSummaryNotice(result))
+          cleaned = (await this.disposeSummaryObservations()) && cleaned;
         disposed = true;
         this.publish({
           refreshFailed: !refreshed || !cleaned,
@@ -1216,11 +1399,13 @@ export class HistoryMutationFlowController
         if (!this.closed && !this.ending) {
           const notice =
             refreshed && cleaned
-              ? prepared.request.kind === "abandon"
-                ? cleanAbandonResultNotice(result, prepared)
-                : isHistoryRecoveryOperation(prepared.request.kind as HistoryOperationKind)
-                  ? cleanRecoveryResultNotice(result, prepared)
-                  : cleanSquashResultNotice(result, prepared)
+              ? prepared.request.kind === "describe"
+                ? this.cleanSummaryNotice(result)
+                : prepared.request.kind === "abandon"
+                  ? cleanAbandonResultNotice(result, prepared)
+                  : isHistoryRecoveryOperation(prepared.request.kind as HistoryOperationKind)
+                    ? cleanRecoveryResultNotice(result, prepared)
+                    : cleanSquashResultNotice(result, prepared)
               : null;
           const update = {
             result,
@@ -1245,6 +1430,7 @@ export class HistoryMutationFlowController
               prepared: null,
               request: null,
               sources: [],
+              summary: null,
             });
           else this.show({ ...update, phase: "result" });
         }
@@ -1280,6 +1466,567 @@ export class HistoryMutationFlowController
       }
     });
   }
+  /** Preserve one navigation/command/quit intent while the same slot protects or settles the summary. */
+  requestSummaryClose(intent: () => void): boolean {
+    const s = this.snapshot,
+      summary = s.summary;
+    if (s.operation !== "describe" || !summary || !s.modal || summary.hidden) return false;
+    this.summaryCloseIntent ??= intent;
+    if (summary.discard || this.ending) return true;
+    const dirty = summary.draft && summary.draft.text !== summary.draft.original;
+    if (
+      s.phase !== "applying" &&
+      dirty &&
+      (s.phase !== "result" || summaryRetryAllowed(s.result, s.prepared, summary.observation))
+    ) {
+      this.show({ summary: { ...summary, discard: true }, focus: 1 });
+    } else if (s.visit)
+      void this.cancelVisit(s.visit, s.attempt).then(() => this.continueSummaryClose());
+    else this.closeResult(s.attempt);
+    return true;
+  }
+  /** Run only the originally stored close intent after positive cleanup and the deliberate discard/close. */
+  private continueSummaryClose() {
+    if (
+      !this.summaryCloseIntent ||
+      this.closed ||
+      this.ending ||
+      this.work ||
+      this.snapshot.visit ||
+      this.snapshot.phase !== "idle" ||
+      this.snapshot.refreshFailed ||
+      this.summaryObservations.size ||
+      this.undisposed.size
+    )
+      return;
+    const intent = this.summaryCloseIntent;
+    this.summaryCloseIntent = null;
+    intent();
+  }
+
+  /** Read an exact original/current baseline without manufacturing an editable blank on failure. */
+  private async readSummary(
+    visit: symbol,
+    attempt: number,
+    source: { revisionId: string; logicalId?: string },
+    signal: AbortSignal,
+    retry = false,
+    followedCurrent = false,
+  ) {
+    let result: Awaited<ReturnType<NonNullable<HistoryMutationRuntime["descriptions"]>["read"]>>;
+    try {
+      // A retry joins the original task first; a fulfilled join alone does not prove closure.
+      await this.runtime?.settlePending?.();
+      if (this.runtime?.hasUnsettledReads?.()) throw new Error("Native cleanup pending");
+      result = await this.runtime!.descriptions!.read(source, signal);
+    } catch {
+      if (this.isCurrent(visit, attempt))
+        this.show({
+          phase: "destination",
+          summary: { ...this.snapshot.summary!, reading: false },
+          reason:
+            "Description read failed or its cleanup is unconfirmed. Retry read checks the original cleanup first.",
+        });
+      return;
+    }
+    if (!this.isCurrent(visit, attempt)) {
+      if (result.kind === "read")
+        await this.disposeSummaryObservation(result.observation.observationId);
+      return;
+    }
+    const summary = this.snapshot.summary!;
+    const logicalId = this.snapshot.sources[0]?.logicalId;
+    if (
+      retry &&
+      !followedCurrent &&
+      result.kind === "stale" &&
+      result.current &&
+      result.current.logicalId === logicalId
+    ) {
+      await this.readSummary(visit, attempt, result.current, signal, true, true);
+      return;
+    }
+    if (
+      result.kind === "read" &&
+      (!logicalId ||
+        result.observation.revision.logicalId !== logicalId ||
+        result.observation.revision.isDivergent)
+    ) {
+      await this.disposeSummaryObservation(result.observation.observationId);
+      if (this.isCurrent(visit, attempt))
+        this.show({
+          phase: "destination",
+          summary: { ...this.snapshot.summary!, reading: false, stale: true },
+          reason: "No unique current version of this revision is available. Summary kept.",
+        });
+      return;
+    }
+    if (result.kind === "read") {
+      this.summaryObservations.add(result.observation.observationId);
+      this.show({
+        phase: "destination",
+        summary: {
+          ...summary,
+          draft:
+            retry && summary.draft
+              ? {
+                  ...summary.draft,
+                  original: splitSummaryDescription(result.observation.revision.description)
+                    .summary,
+                  suffix: splitSummaryDescription(result.observation.revision.description).suffix,
+                }
+              : createSummaryDraft(result.observation.revision.description),
+          observation: result.observation,
+          reading: false,
+          stale: false,
+        },
+        reason: "",
+        focus: 0,
+      });
+      this.scheduleSummaryPreparation();
+    } else {
+      this.show({
+        phase: "destination",
+        summary: {
+          ...summary,
+          reading: false,
+          stale: retry || result.kind === "stale",
+        },
+        reason: result.kind === "cancelled" ? "Description read cancelled." : result.reason,
+      });
+    }
+  }
+  /** Join old preparation/disposal before preparing only the newest frozen draft generation. */
+  private scheduleSummaryPreparation() {
+    const state = this.snapshot;
+    if (
+      !state.visit ||
+      !state.summary?.draft ||
+      !state.summary.observation ||
+      state.summary.stale ||
+      state.summary.reading
+    )
+      return;
+    const visit = state.visit,
+      oldWork = this.work,
+      handle = state.prepared?.handleId;
+    this.abort?.abort();
+    const attempt = state.attempt + 1;
+    this.show({ phase: "destination", prepared: null, attempt, reason: "", focus: 0 });
+    this.summaryQueue = this.summaryQueue
+      .then(async () => {
+        await oldWork?.catch(() => undefined);
+        if (handle && !(await this.disposeHandle(handle))) return;
+        if (!this.isCurrent(visit, attempt)) return;
+        const current = this.snapshot.summary;
+        if (
+          !current?.draft ||
+          !current.observation ||
+          current.stale ||
+          current.reading ||
+          current.discard
+        )
+          return;
+        this.start({
+          kind: "describe",
+          source: current.observation.revision,
+          originalObservationId: current.observation.observationId,
+          description: summaryDescription(current.draft),
+        });
+      })
+      .catch(() => {
+        if (this.isCurrent(visit, attempt))
+          this.reopen("The previous summary check could not settle. Summary kept.");
+      });
+  }
+  /** Keep cursor-only edits local and invalidate write authority synchronously for actual text changes. */
+  editSummary(edit: SummaryEdit, visit?: symbol | null, attempt?: number) {
+    const state = this.snapshot,
+      summary = state.summary;
+    if (
+      (visit !== undefined && state.visit !== visit) ||
+      (attempt !== undefined && state.attempt !== attempt) ||
+      !state.visit ||
+      !summary?.draft ||
+      summary.discard ||
+      state.details ||
+      state.phase === "applying" ||
+      state.phase === "result" ||
+      this.ending
+    )
+      return;
+    const draft = editSummaryDraft(summary.draft, edit);
+    this.publish({ summary: { ...summary, draft }, focus: 0 });
+    if (draft.text !== summary.draft.text) this.scheduleSummaryPreparation();
+  }
+  /** Expose only the currently bound exact composite; Enter during checking is never queued. */
+  summaryReady() {
+    const s = this.snapshot;
+    return (
+      s.operation === "describe" &&
+      s.phase === "confirmation" &&
+      !this.work &&
+      !this.ending &&
+      !s.summary?.stale &&
+      !s.summary?.discard &&
+      !s.summary?.reading &&
+      !s.summary?.hidden &&
+      !s.details &&
+      Boolean(
+        s.summary?.draft &&
+        s.prepared?.request.kind === "describe" &&
+        s.prepared.description === summaryDescription(s.summary.draft),
+      )
+    );
+  }
+  /** Retain every returned observation before disposal, including late reads from cancelled/closed presentation. */
+  private async disposeSummaryObservation(id: string) {
+    this.summaryObservations.add(id);
+    try {
+      await this.runtime?.descriptions?.dispose(id);
+      this.summaryObservations.delete(id);
+      return true;
+    } catch {
+      this.cleanupReason = "Description observation cleanup is unconfirmed.";
+      this.publish({ refreshFailed: true, reason: this.cleanupReason });
+      return false;
+    }
+  }
+  /** Dispose observations separately from original native read/command settlement. */
+  private async disposeSummaryObservations() {
+    for (const id of this.summaryObservations) await this.disposeSummaryObservation(id);
+    return this.summaryObservations.size === 0;
+  }
+  /** Return a compact notice only from the actual settled raw/native verdict. */
+  private cleanSummaryNotice(
+    result: import("../../extension-api/types").ExtensionVcsMutationResult,
+  ) {
+    if (
+      result.kind !== "ran" ||
+      !["completed", "no-op"].includes(result.verdict.outcome) ||
+      result.description?.kind !== "read" ||
+      result.description.comparison !== "exact" ||
+      result.change.kind !== "read" ||
+      result.isWorkingCopyStale ||
+      result.verdict.warnings.length ||
+      result.process.exitCode !== 0 ||
+      result.process.signal ||
+      result.process.wasInterrupted ||
+      !result.process.terminalRestored
+    )
+      return null;
+    return result.verdict.outcome === "no-op" ? "Summary unchanged." : "Summary saved.";
+  }
+  /** Execute a visible generation's local action; all repository Apply/refresh work uses the existing path. */
+  summaryAction(
+    action: SummaryAction,
+    visit: symbol | null,
+    attempt: number,
+    expected?: HistorySummaryState | null,
+  ) {
+    const s = this.snapshot,
+      summary = s.summary;
+    if (
+      s.operation !== "describe" ||
+      s.visit !== visit ||
+      s.attempt !== attempt ||
+      !summary ||
+      this.ending ||
+      (expected !== undefined && expected !== summary)
+    )
+      return;
+    if (action === "save") {
+      if (visit && this.summaryReady()) this.apply(visit, attempt);
+      return;
+    }
+    if (action === "keep") {
+      this.summaryCloseIntent = null;
+      this.show({
+        summary: {
+          ...summary,
+          discard: false,
+        },
+        details: false,
+        focus: 0,
+        scroll: 0,
+      });
+      if (
+        s.phase === "destination" &&
+        !s.prepared &&
+        !this.work &&
+        summary.draft &&
+        !summary.stale &&
+        !summary.reading
+      )
+        this.scheduleSummaryPreparation();
+      return;
+    }
+    if (action === "discard") {
+      if (!summary.discard) return;
+      if (visit)
+        void this.cancelVisit(visit, attempt, true).then(() => this.continueSummaryClose());
+      else this.closeResult(attempt);
+      return;
+    }
+    if (action === "cancel" || action === "interrupt") {
+      if (visit) void this.cancelVisit(visit, attempt);
+      return;
+    }
+    if (action === "clear" || action === "recover") {
+      this.editSummary({ kind: action });
+      return;
+    }
+    if (action === "hide" && s.phase === "applying") {
+      this.publish({ modal: null, summary: { ...summary, hidden: true } });
+      return;
+    }
+    if (action === "close") {
+      this.closeResult(attempt);
+      return;
+    }
+    if (action === "retry-refresh") {
+      void this.retryRefresh(attempt);
+      return;
+    }
+    if (
+      action === "retry-summary" &&
+      s.phase === "result" &&
+      !s.refreshFailed &&
+      !this.work &&
+      summaryRetryAllowed(s.result, s.prepared, summary.observation)
+    ) {
+      this.visitRan = false;
+      this.show({
+        visit: Symbol("describe-retry"),
+        attempt: attempt + 1,
+        phase: "destination",
+        result: null,
+        prepared: null,
+        summary: { ...summary, hidden: false },
+        reason: "",
+        details: false,
+        focus: 0,
+      });
+      this.scheduleSummaryPreparation();
+      return;
+    }
+    if (action === "retry-prepare") {
+      this.scheduleSummaryPreparation();
+      return;
+    }
+    if (
+      (action === "retry-read" || action === "retry-current") &&
+      visit &&
+      !summary.reading &&
+      s.phase !== "result" &&
+      s.phase !== "applying"
+    ) {
+      const captured = s.sources[0];
+      const loaded = this.controller
+        .getSnapshot()
+        .rows.filter((row) => row.commit.logicalId === captured?.logicalId);
+      if (!captured?.logicalId || new Set(loaded.map((row) => row.commit.revisionId)).size > 1) {
+        this.publish({
+          reason: "No unique current version of this revision is available. Summary kept.",
+        });
+        return;
+      }
+      const source = summary.observation?.revision ?? captured;
+      const handle = s.prepared?.handleId,
+        previousQueue = this.summaryQueue,
+        previousWork = this.work;
+      this.abort?.abort();
+      const abort = new AbortController();
+      this.abort = abort;
+      const next = attempt + 1;
+      this.show({
+        attempt: next,
+        phase: "destination",
+        prepared: null,
+        summary: { ...summary, reading: true, stale: true },
+        reason: "",
+        focus: 0,
+        scroll: 0,
+      });
+      void this.track(async () => {
+        await previousWork?.catch(() => undefined);
+        await previousQueue;
+        const cleaned =
+          (!handle || (await this.disposeHandle(handle))) && (await this.retryCleanup());
+        if (!this.isCurrent(visit, next)) return;
+        if (!cleaned) {
+          this.show({
+            summary: { ...this.snapshot.summary!, reading: false },
+            reason: this.cleanupReason,
+            refreshFailed: true,
+          });
+          return;
+        }
+        this.publish({ refreshFailed: false });
+        await this.readSummary(visit, next, source, abort.signal, true);
+      });
+    }
+  }
+
+  /** Decode a complete paste once, atomically refusing invalid encoding or newly multiline text. */
+  pasteSummary(bytes: Uint8Array, frame: HistoryMutationModalFrame) {
+    const s = this.snapshot;
+    if (
+      frame.terminalWidth < 60 ||
+      frame.terminalHeight < 16 ||
+      s.summary?.discard ||
+      s.details ||
+      ["applying", "result"].includes(s.phase)
+    )
+      return;
+    try {
+      this.editSummary({
+        kind: "insert",
+        text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+      });
+    } catch {
+      if (s.summary?.draft)
+        this.publish({
+          summary: {
+            ...s.summary,
+            draft: { ...s.summary.draft, notice: "Paste is not valid UTF-8. Summary kept." },
+          },
+        });
+    }
+  }
+
+  /** Give the field all input before history commands, including release/repeat and resize boundaries. */
+  private handleSummaryKey(key: KeyEvent, frame: HistoryMutationModalFrame) {
+    const s = this.snapshot,
+      summary = s.summary;
+    if (!summary || key.eventType === "release") return true;
+    const layout = historySummaryLayout(this, frame);
+    const name = key.name;
+    const tabFocus = (includeField: boolean) => {
+      const positions = [
+        ...(includeField ? [0] : []),
+        ...layout.actions.map((action) => action.focusIndex),
+      ];
+      const index = positions.indexOf(s.focus);
+      this.publish({
+        focus:
+          positions[
+            (Math.max(0, index) + (key.shift ? positions.length - 1 : 1)) % positions.length
+          ] ?? 0,
+      });
+    };
+    if (key.ctrl && name === "o") {
+      if (summary.draft)
+        this.publish({
+          summary: {
+            ...summary,
+            draft: {
+              ...summary.draft,
+              notice: "Close summary editing before switching repository. Summary kept.",
+            },
+          },
+        });
+      return true;
+    }
+    if (key.ctrl && name === "c") {
+      this.summaryAction(s.phase === "applying" ? "interrupt" : "cancel", s.visit, s.attempt);
+      return true;
+    }
+    if (layout.overflow && (name === "pageup" || name === "pagedown")) {
+      this.updateView({
+        scroll: Math.max(
+          0,
+          s.scroll + (name === "pageup" ? -1 : 1) * Math.max(1, layout.body.length),
+        ),
+      });
+      return true;
+    }
+    if (
+      layout.tooSmall &&
+      !summary.discard &&
+      !s.details &&
+      s.phase !== "applying" &&
+      s.phase !== "result"
+    ) {
+      if (layout.overflow && ["pageup", "pagedown"].includes(name)) {
+        this.updateView({
+          scroll: Math.max(
+            0,
+            s.scroll + (name === "pageup" ? -1 : 1) * Math.max(1, layout.body.length),
+          ),
+        });
+        return true;
+      }
+      if (name === "escape") this.summaryAction("cancel", s.visit, s.attempt);
+      return true;
+    }
+    if (
+      summary.discard ||
+      s.details ||
+      s.phase === "applying" ||
+      s.phase === "result" ||
+      !summary.draft
+    ) {
+      if (name === "pageup" || name === "pagedown" || name === "up" || name === "down")
+        this.updateView({
+          scroll: Math.max(0, s.scroll + (["pageup", "up"].includes(name) ? -1 : 1) * 3),
+        });
+      else if (name === "tab") tabFocus(false);
+      else if (
+        ["enter", "return"].includes(name) &&
+        !key.repeated &&
+        key.eventType !== "repeat" &&
+        (s.focus > 0 || layout.actions[0]?.keyLabel === "Enter")
+      )
+        (s.focus
+          ? layout.actions.find((action) => action.focusIndex === s.focus)
+          : layout.actions[0]
+        )?.run();
+      else
+        layout.actions
+          .find((action) => action.keyLabel.toLowerCase() === (name === "escape" ? "esc" : name))
+          ?.run();
+      return true;
+    }
+    if (name === "escape") this.summaryAction("cancel", s.visit, s.attempt);
+    else if (name === "f3")
+      this.summaryAction(summary.stale ? "retry-current" : "retry-prepare", s.visit, s.attempt);
+    else if (name === "tab") tabFocus(true);
+    else if (["enter", "return"].includes(name)) {
+      if (!key.repeated && key.eventType !== "repeat") {
+        if (s.focus) layout.actions.find((action) => action.focusIndex === s.focus)?.run();
+        else if (layout.actions.some((action) => action.id === "save"))
+          this.summaryAction("save", s.visit, s.attempt);
+      }
+    } else if (key.ctrl && name === "u") this.editSummary({ kind: "clear" });
+    else if (key.ctrl && name === "y") this.editSummary({ kind: "recover" });
+    else if ((key.ctrl || key.meta || key.super) && name === "z")
+      this.editSummary({ kind: key.shift ? "redo" : "undo" });
+    else if ((key.ctrl || key.meta || key.super) && name === "a")
+      this.editSummary({ kind: "select-all" });
+    else if (["left", "right", "home", "end"].includes(name))
+      this.editSummary({
+        kind: "move",
+        to: name as "left" | "right" | "home" | "end",
+        extend: key.shift,
+      });
+    else if (name === "backspace" || name === "delete") this.editSummary({ kind: name });
+    else if (!key.ctrl && !key.meta && !key.option && !key.super && !key.hyper) {
+      const value =
+        name === "space"
+          ? " "
+          : key.sequence && !key.sequence.startsWith("\x1b")
+            ? key.sequence
+            : name.length === 1
+              ? key.shift
+                ? name.toUpperCase()
+                : name
+              : "";
+      if (value) this.editSummary({ kind: "insert", text: value });
+    }
+    return true;
+  }
+
   /** Test the visit and generation before any callback changes active operation state. */
   private isCurrent(visit: symbol, attempt: number) {
     return (
@@ -1298,12 +2045,29 @@ export class HistoryMutationFlowController
     this.publish({ visit: null, suspended: false });
   }
   /** Await abort/readback/disposal before returning to ordinary history or shutting down. */
-  cancelVisit(visit: symbol, attempt?: number): Promise<void> {
+  cancelVisit(visit: symbol, attempt?: number, discardSummary = false): Promise<void> {
+    if (
+      !this.closed &&
+      !discardSummary &&
+      this.snapshot.operation === "describe" &&
+      this.snapshot.visit === visit &&
+      this.snapshot.phase !== "applying" &&
+      this.snapshot.summary?.draft &&
+      this.snapshot.summary.draft.text !== this.snapshot.summary.draft.original
+    ) {
+      this.show({ summary: { ...this.snapshot.summary, discard: true }, focus: 1 });
+      return Promise.resolve();
+    }
     if (attempt !== undefined && this.snapshot.attempt !== attempt) return Promise.resolve();
     if (this.ending) return this.ending;
     if (this.snapshot.visit !== visit) return Promise.resolve();
     const prepared = this.snapshot.prepared;
     const work = this.work;
+    const restoringSummary =
+      this.snapshot.operation === "describe" && this.snapshot.phase === "applying"
+        ? this.snapshot.summary
+        : null;
+    let resumeSummary = false;
     let settle!: () => void;
     this.ending = new Promise<void>((resolve) => {
       settle = resolve;
@@ -1324,7 +2088,38 @@ export class HistoryMutationFlowController
         await work?.catch(() => undefined);
         await this.queue;
         if (prepared) await this.disposeHandle(prepared.handleId);
+        if (
+          !this.closed &&
+          restoringSummary?.draft &&
+          this.snapshot.result?.kind === "not-run" &&
+          !this.visitRan
+        ) {
+          try {
+            await this.runtime?.settlePending?.();
+            this.show({
+              phase: "destination",
+              summary: {
+                ...restoringSummary,
+                hidden: false,
+                discard: Boolean(this.summaryCloseIntent),
+              },
+              prepared: null,
+              result: null,
+              reason: "Cancelled before the command started. Summary kept.",
+              focus: this.summaryCloseIntent ? 1 : 0,
+              details: false,
+            });
+            resumeSummary = true;
+            return;
+          } catch {
+            this.publish({
+              refreshFailed: true,
+              reason: "Native description cleanup is unconfirmed. Summary kept.",
+            });
+          }
+        }
         await this.retryCleanup();
+        if (this.snapshot.operation === "describe") await this.disposeSummaryObservations();
         this.finish(visit);
         if (!this.closed) {
           if (!this.visitRan && this.invocation) this.highlight(this.invocation);
@@ -1345,6 +2140,7 @@ export class HistoryMutationFlowController
             this.publish({
               phase: "idle",
               modal: null,
+              summary: null,
               prepared: null,
               result: null,
               request: null,
@@ -1357,6 +2153,8 @@ export class HistoryMutationFlowController
       } finally {
         if (this.ending === ending) this.ending = null;
         settle();
+        if (resumeSummary && !this.snapshot.summary?.discard) this.scheduleSummaryPreparation();
+        this.continueSummaryClose();
       }
     })();
     return ending;
@@ -1365,21 +2163,49 @@ export class HistoryMutationFlowController
   async shutdown() {
     if (this.checkingTimer !== null) clearTimeout(this.checkingTimer);
     this.checkingTimer = null;
+    if (this.summaryCheckingTimer !== null) clearTimeout(this.summaryCheckingTimer);
+    this.summaryCheckingTimer = null;
     const visit = this.snapshot.visit;
     this.closed = true;
     this.stopController();
     if (visit) await this.cancelVisit(visit);
     else await this.work?.catch(() => undefined);
+    await this.summaryQueue;
+    await this.disposeSummaryObservations();
     await this.retryCleanup();
   }
   /** Dismiss only the notice generation that supplied this callback. */
   dismissResultNotice(attempt = this.snapshot.attempt) {
-    if (!this.closed && this.snapshot.attempt === attempt && this.snapshot.resultNotice)
-      this.publish({ resultNotice: null });
+    if (!this.closed && this.snapshot.attempt === attempt && this.snapshot.resultNotice) {
+      if (
+        this.snapshot.operation === "describe" &&
+        this.snapshot.summary?.hidden &&
+        this.snapshot.phase === "result"
+      )
+        this.closeResult(attempt);
+      else this.publish({ resultNotice: null });
+    }
   }
   /** Close attention, keeping only unresolved refresh or cleanup recovery. */
   closeResult(attempt = this.snapshot.attempt) {
     if (this.snapshot.phase !== "result" || this.snapshot.attempt !== attempt) return;
+    if (this.snapshot.operation === "describe" && this.summaryObservations.size) {
+      if (this.closingRefusal) return;
+      this.closingRefusal = true;
+      const work = this.work;
+      this.summaryQueue = this.summaryQueue
+        .then(async () => {
+          await work?.catch(() => undefined);
+          const cleaned = await this.disposeSummaryObservations();
+          this.closingRefusal = false;
+          if (cleaned && this.snapshot.attempt === attempt) this.closeResult(attempt);
+        })
+        .catch(() => {
+          this.closingRefusal = false;
+          this.publish({ refreshFailed: true, reason: "Description cleanup is unconfirmed." });
+        });
+      return;
+    }
     if (this.customVisit && this.snapshot.visit) {
       if (this.closingRefusal) return;
       this.closingRefusal = true;
@@ -1397,8 +2223,12 @@ export class HistoryMutationFlowController
       this.publish({
         phase: "idle",
         modal: null,
+        summary: null,
         details: false,
-        ...(!this.snapshot.refreshFailed || !retainsOperationDetails(this.snapshot.operation)
+        resultNotice: null,
+        ...(!this.snapshot.refreshFailed ||
+        this.snapshot.operation === "describe" ||
+        !retainsOperationDetails(this.snapshot.operation)
           ? {
               result: null,
               prepared: null,
@@ -1408,6 +2238,7 @@ export class HistoryMutationFlowController
             }
           : {}),
       });
+    this.continueSummaryClose();
   }
   /** Retry a failed post-run refresh without replaying the mutation. */
   async retryRefresh(attempt = this.snapshot.attempt) {
@@ -1454,7 +2285,11 @@ export class HistoryMutationFlowController
   /** Apply the reported exact focus after accepted refresh; filtered Abandon keeps its row fallback. */
   private acceptResultFocus() {
     this.pendingRemovedIds = [];
-    if (this.pendingSelectAfter) {
+    if (
+      this.pendingSelectAfter &&
+      (this.snapshot.operation !== "describe" ||
+        Boolean(this.snapshot.summary && !this.snapshot.summary.hidden && this.snapshot.modal))
+    ) {
       if (this.snapshot.operation === "abandon")
         this.controller.highlightLoadedRevision(this.pendingSelectAfter.revisionId);
       else this.highlight(this.pendingSelectAfter);
@@ -1577,6 +2412,7 @@ export class HistoryMutationFlowController
     const s = this.snapshot;
     if (this.ending) return true;
     if (s.suspended) return true;
+    if (s.operation === "describe") return this.handleSummaryKey(key, frame);
     if (key.ctrl && key.name === "c") {
       if (s.visit) void this.cancelVisit(s.visit);
       else this.closeResult();

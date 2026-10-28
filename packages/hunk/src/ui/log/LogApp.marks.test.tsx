@@ -1072,6 +1072,7 @@ test("menu entry starts selection even with remapped ordinary Rebase/Squash keys
     await f.key("right");
     const frame = await f.frame();
     expect(frame).toContain("Squash revision…");
+    await f.key("down"); // Skip the new summary entry and choose Squash.
     await f.key("enter");
     expect(f.flow.getSnapshot().phase).toBe("destination");
   } finally {

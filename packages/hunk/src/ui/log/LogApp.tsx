@@ -99,6 +99,7 @@ import {
   type HistoryInspectionToken,
 } from "./HistoryMutationFlowController";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
+import { HistorySummaryField } from "./HistorySummaryView";
 import { RevisionSourceMark } from "./RevisionSourcePanel";
 import { historyScopeText } from "../history/staticProjection";
 
@@ -282,12 +283,15 @@ export function LogApp({
   const replacesStatus =
     operationDocked &&
     !operations.hasCustomModal() &&
-    (operation.phase !== "destination" || operation.operation === "squash") &&
+    (operation.phase !== "destination" ||
+      operation.operation === "squash" ||
+      operation.operation === "describe") &&
     !statusLineState.prompt;
   const resultNotice = !operation.modal ? operation.resultNotice : null;
   const resultNoticeRows = resultNotice
     ? historyResultNoticeLayout(resultNotice, terminal.width).rows
     : 0;
+  if (operationDocked && operation.operation === "describe") scopeLines = [];
   const selectionFooter =
     !operation.modal && !statusLineState.prompt
       ? planHistorySelectionFooter(
@@ -344,9 +348,11 @@ export function LogApp({
                   : "Cannot abandon"
               : abandonContext,
           ]
-        : selectionFooter
-          ? wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
-          : []),
+        : operationDocked && operation.operation === "describe"
+          ? ["Edit summary"]
+          : selectionFooter
+            ? wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
+            : []),
     ...(operation.operation === "abandon" && operation.refreshFailed
       ? ["History out of date"]
       : []),
@@ -394,7 +400,7 @@ export function LogApp({
       );
     selectionStatusLines.push(...visible);
   }
-  if (resultNotice) {
+  if (resultNotice || (operationDocked && operation.operation === "describe")) {
     // Yield repeated launch context before required actions or the complete focused entry.
     const scopeBudget = Math.max(
       0,
@@ -539,6 +545,7 @@ export function LogApp({
   const clearTransientNotice = () => setTransientNotice("");
   /** Stop pending review preparation before beginning the history-owned quit decision. */
   const requestLogQuit = (exitCode?: number) => {
+    if (operations.requestSummaryClose(() => requestLogQuit(exitCode))) return;
     if (!quitRequestCaptured.current) {
       quitRequestCaptured.current = true;
       pendingExitCode.current = exitCode;
@@ -769,6 +776,13 @@ export function LogApp({
   };
   // Keep paste away from a busy or hidden field, including one awaiting the resize commit.
   usePaste((event) => {
+    const summary = operations.getSnapshot();
+    if (summary.operation === "describe" && summary.modal) {
+      event.preventDefault();
+      event.stopPropagation();
+      operations.pasteSummary(event.bytes, operationFrame());
+      return;
+    }
     const current = editorRef.current;
     if (!current) return;
     if (
@@ -796,6 +810,9 @@ export function LogApp({
     "hunk.app.quit": (key) => requestLogQuit(key.ctrl && key.name === "c" ? 130 : undefined),
     "hunk.view.openThemeSelector": () => themeSelector.openThemeSelector(),
     "hunk.history.editRevset": () => openEditor(),
+    "hunk.history.editSummary": () => {
+      void operations.beginSources("describe");
+    },
     "hunk.history.toggleGraph": () => controller.togglePresentation("graph"),
     "hunk.history.toggleNativeGraph": () => controller.toggleNativeGraph(),
     "hunk.history.toggleUnicode": () => controller.togglePresentation("unicode"),
@@ -879,7 +896,19 @@ export function LogApp({
   const commands = buildHistoryCommands({
     getSnapshot: controller.getSnapshot,
     getOperation: operations.getSnapshot,
-    handlers: commandHandlers,
+    handlers: Object.fromEntries(
+      Object.entries(commandHandlers).map(([id, handler]) => [
+        id,
+        (key: KeyEvent, entry: Parameters<HistoryCommandHandlers[HistoryCommandId]>[1]) => {
+          if (
+            !["hunk.history.copyRevision", "hunk.view.openThemeSelector"].includes(id) &&
+            operations.requestSummaryClose(() => handler(key, entry))
+          )
+            return;
+          handler(key, entry);
+        },
+      ]),
+    ) as HistoryCommandHandlers,
     resolvedKeys: historyKeymap.keys,
   });
   const reportedKeymapIssues = useRef(new Set<string>());
@@ -977,6 +1006,7 @@ export function LogApp({
       commandItem("hunk.history.previousMatch"),
     ],
     commit: [
+      commandItem("hunk.history.editSummary"),
       commandItem("hunk.history.squash"),
       commandItem("hunk.history.rebase"),
       { kind: "separator" },
@@ -1221,6 +1251,17 @@ export function LogApp({
       consume();
       return;
     }
+    const liveSummary = operations.getSnapshot();
+    if (
+      liveSummary.operation === "describe" &&
+      liveSummary.modal &&
+      !menu.getActiveMenuId() &&
+      !(name === "f10" && liveSummary.modal.presentation === "docked")
+    ) {
+      operations.handleKey(key, operationFrame());
+      consume();
+      return;
+    }
     if (operation.modal?.presentation === "overlay") {
       operation.modal.handleKey(key, operationFrame());
       consume();
@@ -1354,6 +1395,20 @@ export function LogApp({
         return;
       }
     }
+    const summaryCommand = findAppCommandById(commands, "hunk.history.editSummary");
+    if (summaryCommand?.match(key) && summaryCommand.isEnabled?.() === false) {
+      const current = controller.getSnapshot();
+      const highlighted = current.rows[current.selected]?.commit;
+      setTransientNotice(
+        !highlighted
+          ? "No revision is highlighted."
+          : highlighted.isImmutable
+            ? "This revision is immutable."
+            : "Finish the current history action before editing a summary.",
+      );
+      consume();
+      return;
+    }
     const customNavigation = operations.hasCustomModal();
     const command = dispatchAppCommand(
       customNavigation
@@ -1439,8 +1494,20 @@ export function LogApp({
     menu.closeMenu();
     const direction = event.scroll?.direction;
     const delta = direction === "up" ? -3 : direction === "down" ? 3 : 0;
-    if (delta && !controller.scrollEntry(delta, viewportBodyHeight))
-      controller.move(delta, viewportBodyHeight);
+    const navigate = () => {
+      if (delta && !controller.scrollEntry(delta, viewportBodyHeight))
+        void controller.move(delta, viewportBodyHeight);
+    };
+    const current = operations.getSnapshot();
+    if (current.operation === "describe" && current.modal?.presentation === "overlay") {
+      event.stopPropagation();
+      return;
+    }
+    if (delta && operations.requestSummaryClose(navigate)) {
+      event.stopPropagation();
+      return;
+    }
+    navigate();
   };
   return (
     <box
@@ -1575,6 +1642,20 @@ export function LogApp({
             const contentAttributes = abandonPreview
               ? TextAttributes.STRIKETHROUGH
               : TextAttributes.NONE;
+            /** Resolve the clicked exact row after the stored close intent, never an obsolete array index. */
+            const selectCapturedRow = (after?: () => void, extend = false) => {
+              const navigate = () => {
+                const current = controller
+                  .getSnapshot()
+                  .rows.findIndex((entry) => entry.commit.revisionId === row.commit.revisionId);
+                if (current < 0) {
+                  controller.setNotice("The clicked revision is no longer in this history view.");
+                  return;
+                }
+                void controller.select(current, viewportBodyHeight, { extend }).then(after);
+              };
+              if (!operations.requestSummaryClose(navigate)) navigate();
+            };
             /** Apply revision-cell actions without treating source selection as review navigation. */
             const handleRevisionMouseUp = (event: TuiMouseEvent) => {
               event.stopPropagation();
@@ -1591,7 +1672,7 @@ export function LogApp({
                 if (operations.getSnapshot().visit && operations.getSnapshot().phase !== "sources")
                   return;
                 lastClick.current = { index: -1, at: 0 };
-                void controller.select(index, viewportBodyHeight, { extend: true });
+                selectCapturedRow(undefined, true);
                 return;
               }
               const copyIconStart =
@@ -1602,10 +1683,14 @@ export function LogApp({
                 projected.columnGap +
                 projected.rightWidth -
                 measureTextWidth(projected.copyIcon);
-              void controller.select(index, viewportBodyHeight).then(() => {
-                if (event.x >= copyIconStart) copySelected(row);
-                else if (!operations.getSnapshot().visit) void openSelected();
-              });
+              const copy = event.x >= copyIconStart;
+              if (copy && controller.getSelectedRow()?.commit.revisionId === row.commit.revisionId)
+                copySelected(row);
+              else
+                selectCapturedRow(() => {
+                  if (copy) copySelected(row);
+                  else if (!operations.getSnapshot().visit) void openSelected();
+                });
             };
             const sourceSelected = operationMark?.tags.includes("from");
             const rowBackground =
@@ -1705,6 +1790,24 @@ export function LogApp({
                         operation.modal?.presentation === "overlay"
                       )
                         return;
+                      if (
+                        operations.requestSummaryClose(() => {
+                          const currentIndex = controller
+                            .getSnapshot()
+                            .rows.findIndex(
+                              (current) => current.commit.revisionId === row.commit.revisionId,
+                            );
+                          if (currentIndex >= 0)
+                            void controller.select(currentIndex, viewportBodyHeight);
+                          else
+                            controller.setNotice(
+                              "The clicked revision is no longer in this history view.",
+                            );
+                        })
+                      ) {
+                        event.stopPropagation();
+                        return;
+                      }
                       if (event.modifiers.ctrl) {
                         lastClick.current = { index: -1, at: 0 };
                         const visit = operation.visit;
@@ -1786,28 +1889,61 @@ export function LogApp({
                       }}
                     >
                       <box style={{ width: projected.textWidth, height: 1, flexDirection: "row" }}>
-                        <box style={{ width: projected.leftWidth, height: 1 }}>
-                          <text fg={theme.text} style={{ height: 1 }}>
-                            {membership ? (
-                              <>
+                        <box
+                          style={{ width: projected.leftWidth, height: 1, flexDirection: "row" }}
+                        >
+                          {operation.operation === "describe" &&
+                          operation.summary?.draft &&
+                          !operation.summary.hidden &&
+                          operation.sources[0]?.revisionId === row.commit.revisionId ? (
+                            <>
+                              {row.commit.isEmpty ? <text fg={theme.muted}>(empty) </text> : null}
+                              <HistorySummaryField
+                                draft={operation.summary.draft}
+                                width={Math.max(
+                                  1,
+                                  projected.leftWidth - (row.commit.isEmpty ? 8 : 0),
+                                )}
+                                theme={theme}
+                                flow={operations}
+                                onFocus={menu.closeMenu}
+                                visit={operation.visit}
+                                attempt={operation.attempt}
+                                enabled={() =>
+                                  renderer.width >= 60 &&
+                                  renderer.height >= 16 &&
+                                  operations.getSnapshot().summary?.draft ===
+                                    operation.summary?.draft &&
+                                  !operation.details &&
+                                  !operation.summary?.discard &&
+                                  operation.phase !== "applying" &&
+                                  operation.phase !== "result"
+                                }
+                              />
+                            </>
+                          ) : (
+                            <text fg={theme.text} style={{ height: 1 }}>
+                              {membership ? (
+                                <>
+                                  <span
+                                    fg={rolePalette?.fg ?? theme.text}
+                                    attributes={TextAttributes.BOLD}
+                                  >
+                                    {membership}
+                                  </span>{" "}
+                                </>
+                              ) : null}
+                              {splitHistoryTitle(row.commit, title).map((span, spanIndex) => (
                                 <span
-                                  fg={rolePalette?.fg ?? theme.text}
-                                  attributes={TextAttributes.BOLD}
+                                  key={spanIndex}
+                                  fg={titlePalette[span.role]}
+                                  attributes={contentAttributes}
                                 >
-                                  {membership}
-                                </span>{" "}
-                              </>
-                            ) : null}
-                            {splitHistoryTitle(row.commit, title).map((span, spanIndex) => (
-                              <span
-                                key={spanIndex}
-                                fg={titlePalette[span.role]}
-                                attributes={contentAttributes}
-                              >
-                                {span.text}
-                              </span>
-                            ))}
-                          </text>
+                                  {span.text}
+                                </span>
+                              ))}
+                            </text>
+                          )}
                         </box>
                         {projected.columnGap ? (
                           <box style={{ width: projected.columnGap }} />
@@ -1824,7 +1960,7 @@ export function LogApp({
                             copyIcon={projected.copyIcon}
                             onRevisionClick={() => {
                               clearTransientNotice();
-                              void controller.select(index, viewportBodyHeight).then(() => {
+                              selectCapturedRow(() => {
                                 if (!operations.getSnapshot().visit) void openSelected();
                               });
                             }}
@@ -1843,13 +1979,16 @@ export function LogApp({
                                 return;
                               clearTransientNotice();
                               lastClick.current = { index: -1, at: 0 };
-                              void controller.select(index, viewportBodyHeight, { extend: true });
+                              selectCapturedRow(undefined, true);
                             }}
                             onCopy={() => {
                               clearTransientNotice();
-                              void controller
-                                .select(index, viewportBodyHeight)
-                                .then(() => copySelected(row));
+                              if (
+                                controller.getSelectedRow()?.commit.revisionId ===
+                                row.commit.revisionId
+                              )
+                                copySelected(row);
+                              else selectCapturedRow(() => copySelected(row));
                             }}
                           />
                         </box>

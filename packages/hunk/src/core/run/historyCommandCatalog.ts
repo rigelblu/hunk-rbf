@@ -342,6 +342,16 @@ const HISTORY_COMMANDS = [
     helpSection: "Navigation",
   },
   {
+    id: "hunk.history.editSummary",
+    title: "Edit summary…",
+    category: "history",
+    defaultKeys: ["e"],
+    locus: "host-only",
+    publicToExtensions: false,
+    group: "commit",
+    helpSection: "Commit",
+  },
+  {
     id: "hunk.history.squash",
     title: "Squash revision…",
     category: "history",
