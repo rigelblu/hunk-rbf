@@ -16,6 +16,7 @@ import {
   mutationConfirmationLines,
   mutationResultLines,
   mutationSafeLines,
+  MUTATION_STALE_NOTICE,
 } from "./mutationPresentation";
 
 /** Reflow a factual notice and optional dismissal without adding operation chrome. */
@@ -86,12 +87,12 @@ export function HistoryResultNotice({
 /** Use one visibility rule for the rendered Apply affordance and its keyboard route. */
 export function historyOperationTooSmall(
   frame: HistoryMutationModalFrame,
-  rebase: boolean,
+  hasToggles: boolean,
   details = false,
 ) {
   return (
-    frame.terminalWidth < (details ? 24 : rebase ? 33 : 32) ||
-    frame.terminalHeight < (details ? 12 : rebase ? 13 : 12)
+    frame.terminalWidth < (details ? 24 : hasToggles ? 33 : 32) ||
+    frame.terminalHeight < (details ? 12 : hasToggles ? 13 : 12)
   );
 }
 /** Withhold execution when the compact graph dock cannot retain targets and actions. */
@@ -109,6 +110,159 @@ export function squashErrorOutputAvailable(result: HistoryOperationSnapshot["res
         result.verdict.outcome === "unexpected" ||
         result.change.kind === "unread"),
   );
+}
+
+/** Retain captured interruption and cleanup diagnostics even when the repository effect completed. */
+export function abandonErrorOutputAvailable(result: HistoryOperationSnapshot["result"]) {
+  return (
+    squashErrorOutputAvailable(result) ||
+    Boolean(
+      result?.kind === "ran" &&
+      ((result.verdict.outcome === "completed" && result.verdict.warnings.length > 0) ||
+        !result.process.terminalRestored ||
+        result.process.wasInterrupted ||
+        result.process.signal ||
+        result.process.exitCode !== 0),
+    )
+  );
+}
+
+/** Keep Abandon's fixed target and actions in history, with full facts reserved for the actual record. */
+export function abandonDockLayout(
+  flow: HistoryOperationViewFlow,
+  frame: HistoryMutationModalFrame,
+) {
+  const s = flow.getSnapshot();
+  const width = Math.max(1, frame.terminalWidth - 2);
+  const result = s.phase === "result";
+  const actual = result && s.result?.kind === "ran";
+  const tooSmall = historyOperationTooSmall(frame, false, actual);
+  const ready = !tooSmall && s.phase === "confirmation" && s.prepared?.request.kind === "abandon";
+  const sourceCount =
+    ready && s.prepared?.request.kind === "abandon" ? s.prepared.request.sources.length : 0;
+  const close = () =>
+    result ? flow.closeResult(s.attempt) : void flow.cancelVisit(s.visit!, s.attempt);
+  const review = () => {
+    flow.closeResult(s.attempt);
+    frame.reviewMarks?.();
+  };
+  const actions: ConfirmDialogAction[] =
+    s.phase === "applying"
+      ? s.reason === "Interrupting action…"
+        ? []
+        : [
+            {
+              id: "interrupt",
+              keyLabel: "Ctrl+C",
+              label: "Interrupt",
+              run: () => void flow.cancelVisit(s.visit!, s.attempt),
+            },
+          ]
+      : [
+          ...(ready
+            ? [
+                {
+                  id: "abandon",
+                  keyLabel: "Enter",
+                  label: "Abandon",
+                  run: () => {
+                    // A resize can precede React's next paint and leave an old mouse target mounted.
+                    if (!historyOperationTooSmall(frame, false)) flow.apply(s.visit!, s.attempt);
+                  },
+                },
+              ]
+            : []),
+          ...(result && s.refreshFailed && !tooSmall
+            ? [
+                {
+                  id: "retry",
+                  keyLabel: "r",
+                  label: "Retry refresh",
+                  run: () => void flow.retryRefresh(s.attempt),
+                },
+              ]
+            : []),
+          ...(result && !tooSmall && (abandonErrorOutputAvailable(s.result) || s.refreshFailed)
+            ? [
+                {
+                  id: "output",
+                  keyLabel: "o",
+                  label: "Error output",
+                  run: () => flow.updateView({ details: true, scroll: 0 }, s),
+                },
+              ]
+            : []),
+          ...(s.reviewUnresolved && !tooSmall
+            ? [{ id: "review", keyLabel: "r", label: "Review unresolved", run: review }]
+            : []),
+          {
+            id: "cancel",
+            keyLabel: "Esc",
+            label: result && s.result ? "Close" : "Cancel",
+            run: close,
+          },
+        ];
+  const messages =
+    tooSmall && s.phase !== "applying"
+      ? ["Resize to continue."]
+      : s.phase === "applying"
+        ? [s.reason || "Running action…"]
+        : s.phase === "preparing"
+          ? [s.reason || (s.squashCheckingVisible ? "Preparing…" : "")]
+          : ready
+            ? [`${sourceCount} revision will be abandoned.`]
+            : result && s.result
+              ? [
+                  ...(s.result.kind === "ran"
+                    ? [
+                        s.result.verdict.headline +
+                          (s.refreshFailed && !s.reason ? " History couldn’t be refreshed." : ""),
+                        ...s.result.verdict.warnings,
+                        ...(!s.result.process.terminalRestored ? ["Action cleanup failed."] : []),
+                        ...(s.result.verdict.outcome === "completed" &&
+                        s.result.process.wasInterrupted
+                          ? ["The action was interrupted."]
+                          : []),
+                        ...(s.result.isWorkingCopyStale ? [MUTATION_STALE_NOTICE] : []),
+                      ]
+                    : mutationResultLines(s.result, s.prepared, false, { compact: true })),
+                  ...(s.reason ? [s.reason] : []),
+                ]
+              : [s.reason];
+  const all = mutationSafeLines(messages)
+    .filter(Boolean)
+    .flatMap((line) => wrapText(line, width));
+  const actionRows = layoutDialogActionRows(actions, width, 0);
+  const budget = Math.max(
+    1,
+    frame.terminalHeight - 8 - actionRows.length - (frame.historyHeaderRows ?? 0),
+  );
+  const overflow = all.length > budget;
+  const bodyRows = overflow ? Math.max(1, budget - 1) : all.length;
+  const maxScroll = Math.max(0, all.length - bodyRows);
+  const top = Math.min(Math.max(0, s.scroll), maxScroll);
+  const lines = all.slice(top, top + bodyRows);
+  if (overflow)
+    lines.push(
+      fitText(
+        `PgUp/PgDn · ${top + 1}–${Math.min(all.length, top + bodyRows)}/${all.length}`,
+        width,
+        "…",
+      ),
+    );
+  return {
+    lines,
+    actions,
+    actionRows,
+    rows: lines.length + actionRows.length,
+    tooSmall,
+    overflow,
+    bodyRows,
+    top,
+    maxScroll,
+    destinationHint: null,
+    inlineHint: false,
+  };
 }
 
 /** Keep Squash actions fixed while contextual messages scroll beside the graph. */
@@ -324,14 +478,43 @@ export function planHistoryOperationOverlay(
   const confirming =
     s.prepared &&
     (s.phase === "confirmation" || (s.operation === "squash" && s.phase === "destination"));
-  const modalWidth = Math.min(88, Math.max(1, frame.terminalWidth - (s.fullResult ? 2 : 4)));
+  const modalWidth = Math.min(88, Math.max(1, frame.terminalWidth - 4));
   const innerWidth = Math.max(1, modalWidth - 4);
+  const busy = s.phase === "preparing" || s.phase === "applying";
+  const toggles = confirming ? flow.confirmationToggles() : [];
+  const toggleActions: ConfirmDialogAction[] = s.details
+    ? []
+    : toggles.map((toggle) => ({
+        id: toggle.id,
+        keyLabel: toggle.key,
+        label: `${toggle.shortLabel}: ${toggle.isOn(s.prepared!.request) ? "on" : "off"}`,
+        run: () => {
+          void flow.toggleConfirmation(toggle.id, s.visit!, s.attempt);
+        },
+      }));
+  const toggleRows = layoutDialogActionRows(toggleActions, innerWidth);
   const raw = [
     ...(s.reason ? mutationSafeLines([s.reason]) : []),
-    ...(confirming
-      ? mutationConfirmationLines(s.prepared!, s.details)
-      : mutationResultLines(s.result, s.prepared, s.details)),
-    ...(s.providerText ? mutationSafeLines([s.providerText]) : []),
+    ...(busy
+      ? s.reason
+        ? []
+        : [s.phase === "preparing" ? "Preparing…" : "Running…"]
+      : confirming
+        ? mutationConfirmationLines(
+            s.prepared!,
+            s.details,
+            mutationSafeLines(
+              toggles.map(
+                (toggle) => `${toggle.label}: ${toggle.isOn(s.prepared!.request) ? "on" : "off"}`,
+              ),
+            ),
+          )
+        : s.visit && !s.result && s.reason
+          ? []
+          : mutationResultLines(s.result, s.prepared, s.details)),
+    ...(s.providerText && (s.details || s.operation !== "abandon")
+      ? mutationSafeLines([s.providerText])
+      : []),
     ...(s.refreshFailed
       ? [
           "History could not be refreshed. The actual result is retained. Retry refresh before starting another action.",
@@ -339,11 +522,12 @@ export function planHistoryOperationOverlay(
       : []),
   ];
   const lines = raw.flatMap((line) => wrapText(line, innerWidth));
-  const toggle = confirming && s.prepared!.request.kind === "rebase";
-  const tooSmall = historyOperationTooSmall(frame, Boolean(toggle), s.details);
+  const tooSmall =
+    historyOperationTooSmall(frame, Boolean(toggles.length), s.details) ||
+    (!s.details && toggleRows.length > 1 && frame.terminalHeight < 13 + toggleRows.length - 1);
   const cancel = () => {
-    if (s.fullResult) flow.closeResult(s.attempt);
-    else if (s.details) flow.updateView({ details: false, scroll: 0 }, s);
+    if (s.details) flow.updateView({ details: false, scroll: 0 }, s);
+    else if (s.phase === "result") flow.closeResult(s.attempt);
     else if (s.visit) void flow.cancelConfirmation(s.visit, s.attempt);
     else flow.closeResult(s.attempt);
   };
@@ -359,25 +543,10 @@ export function planHistoryOperationOverlay(
     focused: s.focus === index,
     run,
   });
-  const actions =
-    s.details || tooSmall
-      ? s.fullResult
-        ? [
-            ...(s.refreshFailed
-              ? [
-                  {
-                    id: "retry",
-                    keyLabel: "r",
-                    label: "Retry refresh",
-                    run: () => {
-                      void flow.retryRefresh(s.attempt);
-                    },
-                  },
-                ]
-              : []),
-            { id: "close", keyLabel: "Esc", label: "Close", run: cancel },
-          ]
-        : [action("back", s.details ? "Back" : "Cancel", 0, cancel)]
+  const actions = busy
+    ? []
+    : s.details || tooSmall
+      ? [action("back", s.details ? "Back" : "Cancel", 0, cancel)]
       : confirming
         ? [
             action("cancel", "Cancel", 0, cancel),
@@ -400,9 +569,9 @@ export function planHistoryOperationOverlay(
     1,
     frame.terminalHeight -
       2 -
-      confirmDialogHeight(0, s.fullResult) -
-      (toggle ? 1 : 0) -
-      (s.fullResult ? 0 : 1) -
+      confirmDialogHeight(0) -
+      toggleRows.length -
+      1 -
       (actionRows.length - 1),
   );
   // Reserve a visible cue before clipping, so omitted consequences are discoverable before Apply.
@@ -413,7 +582,7 @@ export function planHistoryOperationOverlay(
   const scrollHint = `${innerWidth >= 48 ? "↑↓ / PgUp / PgDn Scroll" : "↑↓ Scroll"} · ${top + 1}–${Math.min(lines.length, top + bodyRows)}/${lines.length}`;
   return {
     lines,
-    toggle,
+    toggleRows,
     tooSmall,
     cancel,
     actions,
@@ -441,7 +610,7 @@ export function HistoryOperationView({
   if (s.phase === "sources")
     return (
       <RevisionSourcePanel
-        operationLabel={s.operation!}
+        operationLabel={s.operation === "squash" ? "squash" : "rebase"}
         width={frame.terminalWidth}
         state={flow.sourceState()}
         actions={flow.sourceActions(frame)}
@@ -449,11 +618,13 @@ export function HistoryOperationView({
       />
     );
   if (
-    s.operation === "squash" &&
-    ["destination", "preparing", "result"].includes(s.phase) &&
+    ((s.operation === "squash" && ["destination", "preparing", "result"].includes(s.phase)) ||
+      (s.operation === "abandon" &&
+        ["confirmation", "preparing", "applying", "result"].includes(s.phase))) &&
     !s.details
   ) {
-    const layout = squashDockLayout(flow, frame);
+    const layout =
+      s.operation === "abandon" ? abandonDockLayout(flow, frame) : squashDockLayout(flow, frame);
     return (
       <box
         style={{
@@ -479,7 +650,7 @@ export function HistoryOperationView({
             );
         }}
       >
-        {s.phase === "result" ? (
+        {s.phase === "result" && s.operation !== "abandon" ? (
           <>
             <text fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
               Squash
@@ -580,7 +751,8 @@ export function HistoryOperationView({
       </box>
     );
   }
-  if (s.phase === "preparing" || s.phase === "applying")
+  const busy = s.phase === "preparing" || s.phase === "applying";
+  if (busy && s.operation !== "abandon")
     return (
       <text style={{ height: 1, paddingLeft: 1 }} fg={theme.muted}>
         {s.reason === "Cancelling action…"
@@ -593,16 +765,11 @@ export function HistoryOperationView({
   const confirming =
     s.prepared &&
     (s.phase === "confirmation" || (s.operation === "squash" && s.phase === "destination"));
-  const modalWidth = Math.min(88, Math.max(1, frame.terminalWidth - (s.fullResult ? 2 : 4)));
+  const modalWidth = Math.min(88, Math.max(1, frame.terminalWidth - 4));
   const innerWidth = Math.max(1, modalWidth - 4);
-  const rebase = s.phase === "confirmation" && s.prepared?.request.kind === "rebase";
-  const cancelSmall = () => {
-    if (s.fullResult) flow.closeResult(s.attempt);
-    else if (s.details) flow.updateView({ details: false, scroll: 0 }, s);
-    else if (s.visit) void flow.cancelConfirmation(s.visit, s.attempt);
-    else flow.closeResult(s.attempt);
-  };
-  if (historyOperationTooSmall(frame, Boolean(rebase), s.details)) {
+  const plan = planHistoryOperationOverlay(flow, frame);
+  const cancelSmall = plan.cancel;
+  if (!busy && plan.tooSmall) {
     const message = wrapText(
       "Terminal is too small to show this action. Resize to continue.",
       innerWidth,
@@ -620,7 +787,7 @@ export function HistoryOperationView({
     );
     const clipped = message.slice(0, visible);
     if (visible && visible < message.length)
-      clipped[visible - 1] = fitText(`${message.slice(visible - 1).join(" ")}…`, innerWidth, "…");
+      clipped[visible - 1] = fitText("Resize to continue.", innerWidth, "…");
     return (
       <ConfirmDialog
         compact
@@ -650,7 +817,7 @@ export function HistoryOperationView({
   }
   const {
     lines,
-    toggle,
+    toggleRows,
     tooSmall,
     cancel,
     actions,
@@ -660,28 +827,30 @@ export function HistoryOperationView({
     cueRows,
     top,
     scrollHint,
-  } = planHistoryOperationOverlay(flow, frame);
+  } = plan;
   return (
     <ConfirmDialog
-      compact={s.fullResult}
       title={
         tooSmall
           ? "Action"
-          : s.fullResult
-            ? "Operation result"
-            : s.details
-              ? s.operation === "squash"
-                ? "Squash error output"
+          : s.details
+            ? s.operation === "squash"
+              ? "Squash error output"
+              : s.operation === "abandon"
+                ? "Abandon error output"
                 : "Action details"
-              : confirming
-                ? `Confirm ${s.operation}`
-                : "Operation result"
+            : confirming
+              ? s.operation === "abandon"
+                ? "Abandon revision?"
+                : `Confirm ${s.operation}`
+              : busy
+                ? "Action"
+                : s.visit && !s.result && s.request
+                  ? `Cannot ${s.request.kind}`
+                  : "Action result"
       }
       width={modalWidth}
-      height={confirmDialogHeight(
-        bodyRows + (toggle ? 1 : 0) + cueRows + (s.fullResult ? 0 : 1) + actionRows.length - 1,
-        s.fullResult,
-      )}
+      height={confirmDialogHeight(bodyRows + toggleRows.length + cueRows + actionRows.length)}
       terminalWidth={frame.terminalWidth}
       terminalHeight={frame.terminalHeight}
       theme={theme}
@@ -710,35 +879,22 @@ export function HistoryOperationView({
           {fitText(scrollHint, innerWidth, "…")}
         </text>
       ) : null}
-      {toggle && !tooSmall ? (
-        <DialogActionRow
-          actions={[
-            {
-              id: "skipEmptied",
-              keyLabel: "s",
-              label: `abandon if empty: ${s.prepared!.request.kind === "rebase" && s.prepared!.request.skipEmptied ? "on" : "off"}`,
-              run: () => {
-                void flow.toggleSkipEmptied(s.visit!, s.attempt);
-              },
-            },
-          ]}
-          theme={theme}
-          primaryMouseOnly
-        />
-      ) : null}
-      {s.fullResult ? null : (
-        <text style={{ height: 1 }} fg={theme.muted}>
-          {fitText(
-            overflow && !cueRows
-              ? scrollHint
-              : s.details
-                ? "Enter Back · Esc Back"
-                : `Tab Choose · Enter Select · Esc ${confirming ? "Cancel" : "Close"}`,
-            innerWidth,
-            "…",
-          )}
-        </text>
-      )}
+      {!tooSmall
+        ? toggleRows.map((row, index) => (
+            <DialogActionRow key={index} actions={row} theme={theme} primaryMouseOnly />
+          ))
+        : null}
+      <text style={{ height: 1 }} fg={theme.muted}>
+        {fitText(
+          overflow && !cueRows
+            ? scrollHint
+            : s.details
+              ? "Enter Back · Esc Back"
+              : `Tab Choose · Enter Select · Esc ${confirming ? "Cancel" : "Close"}`,
+          innerWidth,
+          "…",
+        )}
+      </text>
     </ConfirmDialog>
   );
 }

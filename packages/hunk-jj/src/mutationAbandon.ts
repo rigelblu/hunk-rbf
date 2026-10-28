@@ -42,7 +42,15 @@ function sourceLeft(
   return (
     sourceChange !== undefined &&
     !sourceChange.after.some((revision) => revision.revisionId === source.revisionId) &&
-    sourceChange.after.length === sourceChange.before.length - 1
+    sourceChange.after.length === sourceChange.before.length - 1 &&
+    new Set(sourceChange.after.map((revision) => revision.revisionId)).size ===
+      sourceChange.after.length &&
+    sourceChange.after.every((revision) =>
+      sourceChange.before.some(
+        (before) =>
+          before.revisionId !== source.revisionId && before.revisionId === revision.revisionId,
+      ),
+    )
   );
 }
 
@@ -137,7 +145,14 @@ export const abandonKind: JjMutationKind<"abandon"> = {
 
     const sourceChange = findSourceChange(dryRun.change, source);
     // The same rule `judge` applies afterwards, so a preview that is confirmed can also complete.
-    if (!sourceLeft(sourceChange, source)) {
+    if (
+      !sourceLeft(
+        dryRun.abandonCommand
+          ? findSourceChange(dryRun.abandonCommand.change, dryRun.abandonCommand.source)
+          : sourceChange,
+        dryRun.abandonCommand?.source ?? source,
+      )
+    ) {
       return { refused: "JJ's preview does not abandon this revision." };
     }
 
@@ -148,7 +163,7 @@ export const abandonKind: JjMutationKind<"abandon"> = {
     );
     const bookmarks = describeBookmarks(dryRun.change, source, "will");
     const projection: ExtensionVcsMutationProjection = {
-      headline: `Abandon ${describeRevision(source)}`,
+      headline: "1 revision will be abandoned.",
       notes: [],
       warnings: [],
       named,
@@ -157,7 +172,7 @@ export const abandonKind: JjMutationKind<"abandon"> = {
       projection.notes.push(
         `${countOf(rebased.length, "descendant")} will be rebased onto its parent.`,
       );
-    if (sourceChange.after.length > 0)
+    if (sourceChange && sourceChange.after.length > 0)
       projection.notes.push("Only this version is abandoned. Another version of the change stays.");
     if (createdWorkingCopy)
       projection.notes.push("JJ creates a new empty working-copy revision on its parent.");
@@ -174,7 +189,7 @@ export const abandonKind: JjMutationKind<"abandon"> = {
     projection.warnings.push(...bookmarks.warnings);
     return projection;
   },
-  judge({ facts, process, change }) {
+  judge({ facts, process, change, abandonCommand }) {
     const source = facts.revisions[0];
     const named = source
       ? [
@@ -195,22 +210,36 @@ export const abandonKind: JjMutationKind<"abandon"> = {
       named,
     });
 
-    if (!change || !source)
-      return verdict("unexpected", "Hunk could not read back the result of this abandon.");
+    if (!change || !source) return verdict("unexpected", "Hunk couldn’t verify the result.");
     const ranOwnOperation = change.operations.some(
       (operation) => operation.isOwn && !operation.isSnapshot,
     );
+    if (ranOwnOperation && abandonCommand === null)
+      return verdict("unexpected", "Hunk couldn’t verify the result.");
+    const aggregateSource = findSourceChange(change, source);
+    const sourceWasRemoved = sourceLeft(
+      abandonCommand
+        ? findSourceChange(abandonCommand.change, abandonCommand.source)
+        : aggregateSource,
+      abandonCommand?.source ?? source,
+    );
+    // An intervening writer can restore the exact revision after our command removed it.
+    const stillRemoved =
+      aggregateSource !== undefined &&
+      !aggregateSource.after.some((revision) => revision.revisionId === source.revisionId);
     if (process.exitCode !== 0) {
       // The exit code decides the outcome, but the headline must not deny what the read-back shows.
-      const leftAnyway = ranOwnOperation && sourceLeft(findSourceChange(change, source), source);
-      return verdict(
+      const leftAnyway = ranOwnOperation && sourceWasRemoved;
+      const failed = verdict(
         "failed",
-        leftAnyway
-          ? `JJ reported an error, and ${describeRevision(source)} was abandoned.`
-          : `JJ did not abandon ${describeRevision(source)}.`,
+        leftAnyway ? "1 revision was abandoned, but JJ reported an error." : "Abandon failed.",
       );
+      // Focus follows proved repository effects even when the command itself failed.
+      if (sourceWasRemoved && stillRemoved && source.parents[0])
+        failed.selectAfter = source.parents[0];
+      return failed;
     }
-    const sourceChange = findSourceChange(change, source);
+    const sourceChange = aggregateSource;
     // The headline speaks for the command only: another writer's operations can be in the same read-back.
     if (!ranOwnOperation) {
       const nothing = verdict("no-op", "JJ had nothing to abandon.");
@@ -224,12 +253,12 @@ export const abandonKind: JjMutationKind<"abandon"> = {
     }
 
     // The source is judged by the exact version the facts observed, so a divergent change's other version may stay.
-    if (!sourceLeft(sourceChange, source))
-      return verdict("unexpected", "JJ ran, but the result is not the abandon that was confirmed.");
+    if (!sourceWasRemoved)
+      return verdict("unexpected", "JJ ran, but the result is not the requested abandon.");
 
     const { rebased, newlyConflicted } = describeOthers(change, source, sourceChange);
     const bookmarks = describeBookmarks(change, source, "did");
-    const completed = verdict("completed", `Abandoned ${describeRevision(source)}`);
+    const completed = verdict("completed", "1 revision was abandoned.");
     if (rebased.length > 0)
       completed.notes.push(`${countOf(rebased.length, "descendant")} rebased onto its parent.`);
     completed.notes.push(...bookmarks.notes);
@@ -238,9 +267,11 @@ export const abandonKind: JjMutationKind<"abandon"> = {
         `JJ created conflicts in ${countOf(newlyConflicted.length, "descendant")}.`,
       );
     completed.warnings.push(...bookmarks.warnings);
+    if (!stillRemoved)
+      completed.warnings.push("Another operation restored this revision while the command ran.");
     // Select the first parent, so the highlight lands beside what was removed.
     const parent = source.parents[0];
-    if (parent) completed.selectAfter = parent;
+    if (parent && stillRemoved) completed.selectAfter = parent;
     return completed;
   },
 };

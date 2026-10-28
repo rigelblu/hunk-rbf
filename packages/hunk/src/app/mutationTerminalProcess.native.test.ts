@@ -58,6 +58,61 @@ for (const mode of ["cancel", "normal-exit"] as const)
     10000,
   );
 
+for (const mode of ["caught", "then-abort"] as const)
+  unixTest(`attributes requested SIGINT when ${mode}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "hunk-terminal-interrupt-"));
+    roots.push(root);
+    const script = join(root, "command.mjs");
+    const ready = join(root, "ready");
+    const caught = join(root, "caught");
+    writeFileSync(
+      script,
+      `import {writeFileSync} from 'node:fs';
+       process.on('SIGINT', () => {
+         writeFileSync(${JSON.stringify(caught)}, 'caught');
+         ${mode === "caught" ? "process.exit(7);" : ""}
+       });
+       process.on('SIGTERM', () => {});
+       writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+       setInterval(() => {}, 1000);`,
+    );
+    const abort = new AbortController();
+    let interrupt: (() => void) | undefined;
+    const running = runHandedOverMutationProcess(
+      { executable: process.execPath, args: [script], cwd: root, terminal: "handed-over" },
+      abort.signal,
+      (handler) => {
+        interrupt = handler;
+      },
+    );
+    try {
+      const deadline = Date.now() + 3000;
+      while (!existsSync(ready) && Date.now() < deadline) await Bun.sleep(10);
+      expect(existsSync(ready)).toBe(true);
+      interrupt!();
+      while (!existsSync(caught) && Date.now() < deadline) await Bun.sleep(10);
+      expect(existsSync(caught)).toBe(true);
+      if (mode === "then-abort") abort.abort();
+      expect(await running).toMatchObject({
+        started: true,
+        ...(mode === "caught" ? { exitCode: 7, signal: null } : {}),
+        wasInterrupted: true,
+        terminalRestored: true,
+      });
+      expect(processExists(Number(readFileSync(ready, "utf8")))).toBe(false);
+    } finally {
+      abort.abort();
+      if (existsSync(ready)) {
+        try {
+          process.kill(-Number(readFileSync(ready, "utf8")), "SIGKILL");
+        } catch {
+          // The runner already settled the owned fixture group.
+        }
+      }
+      await running;
+    }
+  });
+
 unixTest(
   "PTY close failure retains a started successful command and prevents input restoration",
   async () => {
@@ -82,6 +137,97 @@ unixTest(
       expect(result.text).toContain("test PTY close failure");
     } finally {
       failure.mockRestore();
+    }
+  },
+);
+
+unixTest(
+  "a denied early stop stays owned until final settlement proves the terminal group empty",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "hunk-terminal-permission-"));
+    roots.push(root);
+    const ready = join(root, "ready");
+    const script = join(root, "command.mjs");
+    writeFileSync(
+      script,
+      `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(ready)},String(process.pid)); setInterval(()=>{},1000);`,
+    );
+    const abort = new AbortController();
+    const realKill = process.kill.bind(process);
+    const running = runHandedOverMutationProcess(
+      { executable: process.execPath, args: [script], cwd: root, terminal: "handed-over" },
+      abort.signal,
+    );
+    let kill: ReturnType<typeof spyOn<typeof process, "kill">> | undefined;
+    let denied = false;
+    try {
+      const deadline = Date.now() + 3000;
+      while (!existsSync(ready) && Date.now() < deadline) await Bun.sleep(10);
+      expect(existsSync(ready)).toBe(true);
+      const pid = Number(readFileSync(ready, "utf8"));
+      kill = spyOn(process, "kill").mockImplementation((target, signal) => {
+        if (target === -pid && signal === "SIGTERM" && !denied) {
+          denied = true;
+          throw Object.assign(new Error("test early stop EPERM"), { code: "EPERM" });
+        }
+        return realKill(target, signal);
+      });
+      abort.abort();
+      const result = await running;
+      expect(denied).toBe(true);
+      expect(result).toMatchObject({ started: true, wasInterrupted: true, terminalRestored: true });
+      expect(processExists(pid)).toBe(false);
+    } finally {
+      kill?.mockRestore();
+      abort.abort();
+      await running;
+    }
+  },
+);
+
+unixTest(
+  "a later permission failure cannot erase a different early terminal stop error",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "hunk-terminal-signal-error-"));
+    roots.push(root);
+    const ready = join(root, "ready");
+    const script = join(root, "command.mjs");
+    writeFileSync(
+      script,
+      `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(ready)},String(process.pid)); await Bun.sleep(600);`,
+    );
+    const abort = new AbortController();
+    const realKill = process.kill.bind(process);
+    const running = runHandedOverMutationProcess(
+      { executable: process.execPath, args: [script], cwd: root, terminal: "handed-over" },
+      abort.signal,
+    );
+    let kill: ReturnType<typeof spyOn<typeof process, "kill">> | undefined;
+    try {
+      const deadline = Date.now() + 3000;
+      while (!existsSync(ready) && Date.now() < deadline) await Bun.sleep(10);
+      expect(existsSync(ready)).toBe(true);
+      const pid = Number(readFileSync(ready, "utf8"));
+      kill = spyOn(process, "kill").mockImplementation((target, signal) => {
+        if (target === -pid && signal === "SIGTERM")
+          throw Object.assign(new Error("first stop EIO"), { code: "EIO" });
+        if (target === -pid && signal === "SIGKILL")
+          throw Object.assign(new Error("later stop EPERM"), { code: "EPERM" });
+        return realKill(target, signal);
+      });
+      abort.abort();
+      const result = await running;
+      expect(result).toMatchObject({
+        started: true,
+        wasInterrupted: true,
+        terminalRestored: false,
+      });
+      expect(result.text).toContain("first stop EIO");
+      expect(processExists(pid)).toBe(false);
+    } finally {
+      kill?.mockRestore();
+      abort.abort();
+      await running;
     }
   },
 );
