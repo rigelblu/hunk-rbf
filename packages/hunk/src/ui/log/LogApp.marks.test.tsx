@@ -16,6 +16,7 @@ import type {
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
+  ExtensionVcsHistoryCommit,
 } from "../../extension-api/types";
 import type { InteractiveHistoryRuntime } from "../history/types";
 import { ThemeController } from "../theme/controller";
@@ -25,6 +26,7 @@ import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 import { squashDockLayout } from "./HistoryOperationView";
 import { resolveTheme } from "../themes";
+import { openRevisionDestinationMode, type RevisionDestinationHost } from "./revisionDestination";
 
 /** Settle controller input, React commits and terminal geometry after a gesture. */
 async function flushTestFrame(setup: Awaited<ReturnType<typeof testRender>>) {
@@ -57,48 +59,52 @@ async function createTestOperationHistory(
     keybindings?: InteractiveHistoryRuntime["keybindings"];
     theme?: "nord" | "github-light-default";
     autoRefresh?: boolean;
+    commits?: ExtensionVcsHistoryCommit[];
+    graph?: boolean;
     watch?: Pick<InteractiveHistoryRuntime, "historyWatchPlan" | "historyWatchSignature">;
   } = {},
 ) {
   const sourceIndex = options.sourceIndex ?? 0;
   let refreshFailure = false;
   let historyReadCount = 0;
-  let commits = Array.from({ length: count }, (_, index) => ({
-    revisionId:
-      index === sourceIndex && options.sourceRevisionId
-        ? options.sourceRevisionId
-        : `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
-    displayId: options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8),
-    logicalId: `change-${options.divergentSource && index === 1 ? 0 : index}`,
-    isImmutable: immutableDestination && index === 1,
-    ...(options.summaryMarkers && index === sourceIndex
-      ? { isEmpty: true, isDivergent: false, displayId: String(sourceIndex + 1).repeat(8) }
-      : {}),
-    ...(index === sourceIndex && options.sourceGraph
-      ? {
-          nativeGraph: {
-            body: [options.sourceGraph, options.sourceGraph, options.sourceGraph] as [
-              string,
-              string,
-              string,
-            ],
-            after: [],
-          },
-        }
-      : {}),
-    parentRevisionIds: [],
-    subject:
-      (index === sourceIndex || (options.divergentSource && index === 1)) &&
-      options.sourceSubject !== undefined
-        ? options.sourceSubject
-        : `History subject ${index}${" long description".repeat(subjectLength)}`,
-    authorName: "Test",
-    authoredAt: "2026-10-14T00:00:00Z",
-    decorations:
-      index === sourceIndex && options.sourceRef
-        ? [{ kind: "ref" as const, label: options.sourceRef }]
-        : [],
-  }));
+  let commits: ExtensionVcsHistoryCommit[] =
+    options.commits ??
+    Array.from({ length: count }, (_, index) => ({
+      revisionId:
+        index === sourceIndex && options.sourceRevisionId
+          ? options.sourceRevisionId
+          : `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+      displayId: options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8),
+      logicalId: `change-${options.divergentSource && index === 1 ? 0 : index}`,
+      isImmutable: immutableDestination && index === 1,
+      ...(options.summaryMarkers && index === sourceIndex
+        ? { isEmpty: true, isDivergent: false, displayId: String(sourceIndex + 1).repeat(8) }
+        : {}),
+      ...(index === sourceIndex && options.sourceGraph
+        ? {
+            nativeGraph: {
+              body: [options.sourceGraph, options.sourceGraph, options.sourceGraph] as [
+                string,
+                string,
+                string,
+              ],
+              after: [],
+            },
+          }
+        : {}),
+      parentRevisionIds: [],
+      subject:
+        (index === sourceIndex || (options.divergentSource && index === 1)) &&
+        options.sourceSubject !== undefined
+          ? options.sourceSubject
+          : `History subject ${index}${" long description".repeat(subjectLength)}`,
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations:
+        index === sourceIndex && options.sourceRef
+          ? [{ kind: "ref" as const, label: options.sourceRef }]
+          : [],
+    }));
   const originalIds = commits.map((commit) => commit.revisionId);
   const makeSource = () => {
     const entries = [...commits];
@@ -155,7 +161,7 @@ async function createTestOperationHistory(
       extensionPaths: [],
     },
     source: makeSource(),
-    initialGraphView: Boolean(options.sourceGraph),
+    initialGraphView: options.graph ?? Boolean(options.sourceGraph),
     providerId: "test",
     providerName: "Test",
     repoRoot: "test-repo",
@@ -316,6 +322,138 @@ async function createTestOperationHistory(
     },
   };
 }
+
+/** Model the accepted destination fixture with a second head, merge and hidden trunk parents. */
+function createTestDestinationModeHistory(): ExtensionVcsHistoryCommit[] {
+  const parents = [[2], [5], [3, 4], [5], [5], [6], [7], [8], [9]];
+  return parents.map((indices, index) => ({
+    revisionId: `mode-${index}`,
+    logicalId: `mode-change-${index}`,
+    displayId: `mode${index}`,
+    subject: `Mode subject ${index}`,
+    parentRevisionIds: indices.map((parent) => `mode-${parent}`),
+    ...(index === 8 ? { graphCutoffParentRevisionIds: ["mode-9"] } : {}),
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: index === 8 ? [{ kind: "ref", label: "main" }] : [],
+    isImmutable: index === 8,
+  }));
+}
+
+/** Use host-owned candidate rules and two placements without dispatching a repository command. */
+function createTestDestinationModeHost(): RevisionDestinationHost {
+  return {
+    operationLabel: "move",
+    placements: [
+      { id: "first", key: "o", label: "First", hint: "Hint one." },
+      { id: "second", key: "A", label: "Second", hint: "Hint two." },
+    ],
+    availability: (commit, _role, placement) =>
+      commit.isImmutable && placement === "second"
+        ? { kind: "unavailable", reason: "Not here." }
+        : { kind: "eligible" },
+    onChoose: () => {},
+  };
+}
+
+for (const { width, height, graph, trunk, expected } of [
+  { width: 80, height: 18, graph: true, trunk: false, expected: 4 },
+  { width: 80, height: 18, graph: true, trunk: true, expected: 1 },
+  { width: 120, height: 32, graph: true, trunk: false, expected: 8 },
+  { width: 80, height: 14, graph: true, trunk: false, expected: 2 },
+  { width: 80, height: 18, graph: false, trunk: false, expected: 4 },
+]) {
+  test(`private destination mode fits ${expected} complete revisions at ${width}x${height}, graph ${graph}, trunk ${trunk}`, async () => {
+    const commits = createTestDestinationModeHistory();
+    const f = await createTestOperationHistory(width, height, 9, false, 0, { commits, graph });
+    try {
+      const host = createTestDestinationModeHost();
+      await act(async () => {
+        await f.flow.beginSources("rebase");
+        openRevisionDestinationMode(f.flow, host, {
+          sources: [commits[0]!],
+          candidate: commits[trunk ? 8 : 1]!,
+          initialPlacementId: trunk ? "second" : "first",
+        });
+      });
+      const frame = await f.frame();
+      expect(frame).toContain("Choose move destination");
+      expect(frame).toContain(trunk ? "Not here." : "Hint one.");
+      const history = frame.split("Choose move destination")[0]!;
+      expect(history.match(/Mode subject \d+/g) ?? [], frame).toHaveLength(expected);
+      expect(
+        f.flow.getSnapshot().modal?.rows?.({
+          terminalWidth: width,
+          terminalHeight: height,
+          theme: resolveTheme("nord", null),
+          highlighted: f.controller.getSelectedRow()?.commit ?? null,
+        }),
+      ).toBe(5);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test("private destination mode highlights loaded choices, replaces found choices on Down and swaps equal-height steps", async () => {
+  const commits = createTestDestinationModeHistory();
+  const f = await createTestOperationHistory(80, 24, 9, false, 0, { commits });
+  try {
+    const host = createTestDestinationModeHost();
+    await act(async () => {
+      await f.flow.beginSources("rebase");
+      openRevisionDestinationMode(f.flow, host, { sources: [commits[0]!], candidate: commits[2]! });
+    });
+    let frame = await f.frame();
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("mode-2");
+    expect(frame).toMatch(/\[destination\] Mode subject 2/);
+    const positions = () =>
+      frame
+        .split("Choose move destination")[0]!
+        .split("\n")
+        .flatMap((line, y) =>
+          line.includes("Mode subject") ? [[line.match(/Mode subject \d+/)![0], y]] : [],
+        );
+    const before = positions();
+    const top = f.controller.getSnapshot().top;
+    await act(async () =>
+      f.flow.openModal({
+        presentation: "docked",
+        rows: () => 5,
+        render: () => (
+          <box style={{ height: 5 }}>
+            <text>Find destination test step</text>
+          </box>
+        ),
+        handleKey: () => false,
+      }),
+    );
+    frame = await f.frame();
+    expect(positions()).toEqual(before);
+    expect(f.controller.getSnapshot().top).toBe(top);
+    await act(async () =>
+      openRevisionDestinationMode(f.flow, host, {
+        sources: [commits[0]!],
+        candidate: {
+          ...commits[1]!,
+          revisionId: "outside",
+          displayId: "outside",
+          subject: "Found outside",
+        },
+      }),
+    );
+    frame = await f.frame();
+    expect(frame).toContain("not in view");
+    expect(frame).not.toMatch(/\[destination\] Mode subject/);
+    frame = await f.key("down");
+    expect(frame).not.toContain("not in view");
+    expect(frame).toMatch(/\[destination\] Mode subject 3/);
+    await f.key("escape");
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("mode-0");
+  } finally {
+    await f.close();
+  }
+});
 
 test("Abandon shortcut captures the highlight without marks and respects prompt ownership and rebinding", async () => {
   const f = await createTestOperationHistory(80, 24, 3, false, 0, {
@@ -1288,6 +1426,112 @@ for (const [width, height] of [
       await f.close();
     }
   });
+test("plural Squash keeps visible Unicode From and Into IDs with remapped commands and wheel at 28x14", async () => {
+  const commits = Array.from({ length: 4 }, (_, index) => ({
+    revisionId: `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+    displayId: String(index + 1).repeat(8),
+    logicalId: `change-${index}`,
+    subject: `日本語 Δ ${index} ${"long subject ".repeat(30)}`,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  }));
+  const f = await createTestOperationHistory(28, 14, 4, false, 30, {
+    commits,
+    keybindings: { "hunk.history.toggleRevisionSelection": "z", "hunk.history.squash": "x" },
+  });
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready")
+      result.prepared.projection.warnings = Array.from(
+        { length: 12 },
+        (_, index) => `Unicode ${index} 日本語 Δ`,
+      );
+    return result;
+  };
+  try {
+    for (let index = 0; index < 3; index++) {
+      await f.key("z");
+      if (index < 2) await f.key("down");
+    }
+    let frame = await f.key("x");
+    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+      kind: "squash",
+      sources: [{ revisionId: f.originalIds[0] }, { revisionId: f.originalIds[1] }],
+      destination: { revisionId: f.originalIds[2] },
+    });
+    const from = frame.split("\n").find((line) => /\bFrom\b/.test(line));
+    const into = frame.split("\n").find((line) => /\bInto\b/.test(line));
+    expect(from, frame).toContain("22222222");
+    expect(into, frame).toContain("33333333");
+    expect(from).toContain("日本");
+    expect(into).toContain("日本");
+    expect(frame).toContain("Enter Squash");
+    expect(frame).toContain("Esc Cancel");
+    const initial = f.flow.getSnapshot().scroll;
+    await act(async () => f.setup.mockMouse.scroll(4, 10, "down"));
+    frame = await f.frame();
+    expect(f.flow.getSnapshot().scroll).toBeGreaterThan(initial);
+    let seen = frame;
+    for (let index = 0; index < 40; index++) seen += await f.key("pagedown");
+    expect(seen).toMatch(/Unicode 11 日本語\s+Δ/);
+    expect(f.applied).toHaveLength(0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Squash attention keeps all sanitized diagnostics and read-only recovery controls at 24x12", async () => {
+  const f = await createTestOperationHistory(80, 24);
+  let prepared!: ExtensionVcsMutationPrepared;
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready") prepared = result.prepared;
+    return result;
+  };
+  f.runtime.mutations!.apply = async (handle) => {
+    f.applied.push(handle);
+    const result = createTestCleanSquashResult(prepared);
+    result.process.exitCode = 1;
+    result.process.text = Array.from(
+      { length: 100 },
+      (_, index) => `\x1b[31mDiagnostic ${String(index).padStart(3, "0")} 日本語\x1b[0m`,
+    ).join("\n");
+    result.verdict.outcome = "failed";
+    result.verdict.headline = "Squash failed.";
+    return result;
+  };
+  try {
+    await f.key("S");
+    await f.key("down");
+    f.failRefresh();
+    await f.key("enter");
+    await act(async () => f.setup.resize(24, 12));
+    let frame = await f.frame();
+    const seen = new Set<string>();
+    for (let index = 0; index < 240 && seen.size < 100; index++) {
+      expect(frame).toContain("Esc Close");
+      expect(frame).toContain("r Retry refresh");
+      expect(frame).not.toContain("\x1b");
+      expect(frame).not.toMatch(/Details|Error output|Apply/);
+      for (const match of frame.matchAll(/Diagnostic (\d{3})/g)) seen.add(match[1]!);
+      frame = await f.key("pagedown");
+    }
+    expect(seen.size).toBe(100);
+    expect(f.applied).toHaveLength(1);
+    f.recoverRefresh();
+    await f.key("r");
+    expect(f.applied).toHaveLength(1);
+    await f.key("escape");
+    expect(f.flow.getSnapshot().result).toBeNull();
+  } finally {
+    await f.close();
+  }
+});
+
 test("short Squash dock withholds keyboard and mouse execution", async () => {
   const f = await createTestOperationHistory(42, 13);
   try {
