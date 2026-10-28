@@ -42,72 +42,108 @@ async function launchRecoveryTest(cols = 80, dirty = false, empty = false) {
   return { repo, session };
 }
 
-for (const cols of [80, 120])
+/** Open the actual Commit menu and observe its recovery group before activation. */
+async function openRecoveryTestMenu(
+  session: Awaited<ReturnType<typeof launchRecoveryTest>>["session"],
+) {
+  await session.press("f10");
+  await session.click(/(?:^| )Commit(?: |$)/);
+  const menu = await session.text();
+  expect(menu.indexOf("Undo")).toBeLessThan(menu.indexOf("Redo"));
+  expect(menu.indexOf("Redo")).toBeLessThan(menu.indexOf("Squash revision"));
+}
+/** Observe the underlying native result for filtered-empty history without a UI-only success marker. */
+async function waitForRecoveryTestDescription(
+  repo: ReturnType<typeof createJjRecoveryTestRepo>,
+  expected: string,
+) {
+  const deadline = Date.now() + 15_000;
+  while (repo.description() !== expected) {
+    if (Date.now() > deadline) throw new Error(`Recovery did not restore ${expected}`);
+    await Bun.sleep(40);
+  }
+}
+
+for (const cols of [40, 80, 120])
   nativeTest(
-    `real File-menu recovery confirms/cancels and repeats Undo/Redo at ${cols} columns`,
+    `Commit-menu recovery executes directly and repeats quietly at ${cols} columns`,
     async () => {
       const { repo, session } = await launchRecoveryTest(cols);
-      const head = repo.operation();
-      await session.press("f10");
-      await session.press("down");
-      // File rows: Open, Copy, Refresh, Auto-refresh, Undo, Redo, Quit (separators skipped).
-      await session.press("down");
-      await session.press("down");
-      await session.press("down");
-      await session.press("enter");
-      await session.waitForText("Undo repository operation", { timeout: 15_000 });
-      expect(await session.text()).toContain("[Cancel]");
-      expect(repo.operation()).toBe(head);
-      await session.press("enter");
-      await session.waitIdle();
-      expect(repo.operation()).toBe(head);
-      for (const [direction, expected] of [
+      const frames: string[] = [];
+      const stop = session.subscribe(() =>
+        frames.push(
+          session
+            .getTerminalData()
+            .lines.map((l) => l.spans.map((s) => s.text).join(""))
+            .join("\n"),
+        ),
+      );
+      for (const [index, [direction, expected]] of [
         ["Undo", "second"],
         ["Undo", "first"],
         ["Redo", "second"],
         ["Redo", "third"],
-      ]) {
-        await session.press("f10");
-        await session.click(new RegExp(`(?:^|[│ ])${direction} +(?:│|$)`));
-        await session.waitForText(`${direction} repository operation`, { timeout: 15_000 });
-        await session.press("tab");
-        await session.press("tab");
-        await session.press("enter");
-        await session.waitForText("Native target:");
-        await session.press("escape");
-        await session.press("tab");
-        await session.press("tab");
-        if (direction === "Redo" && expected === "third") await session.click("[Redo]");
-        else await session.press("enter");
-        await session.waitForText(`${direction} completed.`, { timeout: 15_000 });
-        expect(repo.description()).toBe(expected!);
-        await session.press("escape");
+      ].entries()) {
+        await openRecoveryTestMenu(session);
+        if (cols === 80 && index === 0) await session.press("enter");
+        else await session.click(new RegExp(`(?:^|[│ ])${direction} +(?:│|$)`));
+        await session.waitForText(expected!, { timeout: 15_000 });
+        await waitForRecoveryTestDescription(repo, expected!);
+        await session.waitIdle();
+        const visible = await session.text();
+        expect(visible).not.toContain("completed.");
+        expect(visible).not.toContain("History refreshed.");
+        expect(visible).not.toContain("Details");
+        expect(visible).not.toContain("Esc Dismiss");
       }
+      stop();
+      expect(frames.length).toBeGreaterThan(0);
+      const history = frames.join("\n");
+      for (const removed of [
+        "Undo repository operation",
+        "Redo repository operation",
+        "Native target:",
+        "Restore state ",
+        "Preparing action…",
+        "Running action…",
+        "Undo completed.",
+        "Redo completed.",
+        "History refreshed.",
+      ])
+        expect(history).not.toContain(removed);
       await session.press("q");
     },
   );
 
-nativeTest("real dirty Redo refuses and leaves pending disk/head intact", async () => {
+nativeTest("dirty Redo refuses inline and preserves pending files and operation head", async () => {
   const { repo, session } = await launchRecoveryTest(80, true);
   const head = repo.operation();
-  await session.press("f10");
-  await session.click("Redo");
+  await openRecoveryTestMenu(session);
+  await session.click(/(?:^|[│ ])Redo +(?:│|$)/);
   await session.waitForText(/unrecorded changes/, { timeout: 15_000 });
-  expect(await session.text()).toContain("may make Redo unavailable");
+  const visible = await session.text();
+  expect(visible).toContain("may make Redo unavailable");
+  expect(visible).toContain("Esc Close");
+  expect(visible).not.toContain("Details");
+  expect(visible).not.toContain("Undo repository operation");
+  expect(visible).not.toContain("Redo repository operation");
   expect(repo.operation()).toBe(head);
   expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("pending work\n");
   await session.press("escape");
+  await session.waitIdle();
+  expect(await session.text()).not.toContain("unrecorded changes");
   await session.press("q");
 });
 
-nativeTest("File recovery remains available with an empty filtered history", async () => {
+nativeTest("Commit recovery remains direct with an empty filtered history", async () => {
   const { repo, session } = await launchRecoveryTest(80, false, true);
-  await session.press("f10");
-  await session.click("Undo");
-  await session.waitForText("Undo repository operation", { timeout: 15_000 });
-  await session.press("tab");
-  await session.press("enter");
-  await session.waitForText("Undo completed.", { timeout: 15_000 });
-  expect(repo.description()).toBe("second");
+  await openRecoveryTestMenu(session);
+  await session.click(/(?:^|[│ ])Undo +(?:│|$)/);
+  await waitForRecoveryTestDescription(repo, "second");
+  await session.waitIdle();
+  const visible = await session.text();
+  expect(visible).toMatch(/No (?:commits|revisions)/);
+  expect(visible).not.toContain("completed.");
+  expect(visible).not.toContain("Undo repository operation");
   await session.press("q");
 });

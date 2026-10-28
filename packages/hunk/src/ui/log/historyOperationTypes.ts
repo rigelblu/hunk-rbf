@@ -40,6 +40,8 @@ export interface HistoryOperationSnapshot {
   readonly visit: symbol | null;
   readonly attempt: number;
   readonly operation: HistoryOperationKind | null;
+  /** Apply standard recovery directly; custom descriptors keep their own confirmation policy. */
+  readonly directRecovery?: boolean;
   readonly suspended: boolean;
   /** Reveal the current retained preparation after its short feedback delay. */
   readonly squashCheckingVisible: boolean;

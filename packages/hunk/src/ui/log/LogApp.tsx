@@ -957,9 +957,6 @@ export function LogApp({
         action: () => onAutoRefreshEnabledChange(!autoRefreshEnabled),
       },
       { kind: "separator" },
-      commandItem("hunk.history.undo"),
-      commandItem("hunk.history.redo"),
-      { kind: "separator" },
       commandItem("hunk.app.quit"),
     ],
     view: [
@@ -1006,6 +1003,9 @@ export function LogApp({
       commandItem("hunk.history.previousMatch"),
     ],
     commit: [
+      commandItem("hunk.history.undo"),
+      commandItem("hunk.history.redo"),
+      { kind: "separator" },
       commandItem("hunk.history.editSummary"),
       commandItem("hunk.history.squash"),
       commandItem("hunk.history.rebase"),
@@ -2178,6 +2178,7 @@ export function LogApp({
           activeMenuId={menu.activeMenuId}
           activeMenuEntries={menu.activeMenuEntries}
           activeMenuItemIndex={menu.activeMenuItemIndex}
+          focusRequest={menu.menuFocusRequest}
           activeMenuSpec={
             historyMenuSpecs.find((spec) => spec.id === menu.activeMenuId) ?? menu.activeMenuSpec
           }

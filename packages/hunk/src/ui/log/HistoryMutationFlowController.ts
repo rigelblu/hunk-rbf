@@ -1,6 +1,7 @@
 /**
- * Keep summary editing, revision mutation and native recovery in the retained history session.
+ * Keep summary editing, revision mutation and direct native recovery in the history session.
  * Inline summary edits retain their exact raw body and draft through reads, checks and navigation.
+ * Direct Undo/Redo keeps normal history quiet and shows actual problems inline.
  * Rebase inspection temporarily borrows review without ending the visit. Squash captures
  * persistent selection once and keeps surviving intent through cancellation and actual readback.
  * The provider runtime owns processes, freshness and readback; the log controller owns rows,
@@ -35,6 +36,7 @@ import {
   destinationLayout,
   squashDockLayout,
   abandonDockLayout,
+  recoveryDockLayout,
   squashDockTooSmall,
   planHistoryOperationOverlay,
 } from "./HistoryOperationView";
@@ -141,64 +143,71 @@ export class HistoryMutationFlowController
           ? createElement(HistorySummaryView, { flow: this, frame })
           : createElement(HistoryOperationView, { flow: this, frame }),
       rows: (frame) =>
-        this.snapshot.operation === "describe"
-          ? historySummaryLayout(this, frame).rows
-          : this.snapshot.operation === "abandon"
-            ? abandonDockLayout(this, frame).rows
-            : this.snapshot.operation === "squash" &&
-                ["destination", "preparing", "result"].includes(this.snapshot.phase)
-              ? squashDockLayout(this, frame).rows
-              : this.snapshot.phase === "sources"
-                ? revisionSourcePanelLayout({
-                    operationLabel: this.snapshot.operation === "squash" ? "squash" : "rebase",
-                    width: frame.terminalWidth,
-                    state: this.sourceState(),
-                    actions: this.sourceActions(frame),
-                  }).rows
-                : this.snapshot.phase === "destination"
-                  ? destinationLayout(this, frame).rows
-                  : 1,
+        this.snapshot.directRecovery
+          ? recoveryDockLayout(this, frame).rows
+          : this.snapshot.operation === "describe"
+            ? historySummaryLayout(this, frame).rows
+            : this.snapshot.operation === "abandon"
+              ? abandonDockLayout(this, frame).rows
+              : this.snapshot.operation === "squash" &&
+                  ["destination", "preparing", "result"].includes(this.snapshot.phase)
+                ? squashDockLayout(this, frame).rows
+                : this.snapshot.phase === "sources"
+                  ? revisionSourcePanelLayout({
+                      operationLabel: this.snapshot.operation === "squash" ? "squash" : "rebase",
+                      width: frame.terminalWidth,
+                      state: this.sourceState(),
+                      actions: this.sourceActions(frame),
+                    }).rows
+                  : this.snapshot.phase === "destination"
+                    ? destinationLayout(this, frame).rows
+                    : 1,
       statusLine: (frame) =>
         this.snapshot.phase === "destination"
           ? (this.destinationRefusal(frame.highlighted) ?? "Choose the destination, then preview.")
           : "",
-      rowMark: (commit, frame) => ({
-        tags:
-          !this.snapshot.visit &&
-          !(
-            this.snapshot.operation === "abandon" &&
-            this.snapshot.phase === "result" &&
-            !this.snapshot.result
-          )
-            ? []
-            : [
-                ...(this.snapshot.sources.some(
-                  (source) => source.revisionId === commit.revisionId,
-                ) &&
+      rowMark: (commit, frame) =>
+        this.snapshot.directRecovery
+          ? { tags: [], muted: false }
+          : {
+              tags:
+                !this.snapshot.visit &&
                 !(
-                  this.snapshot.operation === "squash" &&
-                  this.snapshot.sources.length > 1 &&
-                  frame.highlighted?.revisionId === commit.revisionId
+                  this.snapshot.operation === "abandon" &&
+                  this.snapshot.phase === "result" &&
+                  !this.snapshot.result
                 )
-                  ? [
-                      this.snapshot.operation === "abandon"
-                        ? "Abandon"
-                        : this.snapshot.operation === "squash"
-                          ? "from"
-                          : "source",
-                    ]
-                  : []),
-                ...(frame.highlighted?.revisionId === commit.revisionId &&
-                this.snapshot.operation !== "abandon" &&
-                (!this.snapshot.sources.some((source) => source.revisionId === commit.revisionId) ||
-                  (this.snapshot.operation === "squash" && this.snapshot.sources.length > 1))
-                  ? [this.snapshot.operation === "squash" ? "into" : "destination"]
-                  : []),
-              ],
-        muted:
-          frame.highlighted?.revisionId === commit.revisionId &&
-          Boolean(this.destinationRefusal(commit)),
-      }),
+                  ? []
+                  : [
+                      ...(this.snapshot.sources.some(
+                        (source) => source.revisionId === commit.revisionId,
+                      ) &&
+                      !(
+                        this.snapshot.operation === "squash" &&
+                        this.snapshot.sources.length > 1 &&
+                        frame.highlighted?.revisionId === commit.revisionId
+                      )
+                        ? [
+                            this.snapshot.operation === "abandon"
+                              ? "Abandon"
+                              : this.snapshot.operation === "squash"
+                                ? "from"
+                                : "source",
+                          ]
+                        : []),
+                      ...(frame.highlighted?.revisionId === commit.revisionId &&
+                      this.snapshot.operation !== "abandon" &&
+                      (!this.snapshot.sources.some(
+                        (source) => source.revisionId === commit.revisionId,
+                      ) ||
+                        (this.snapshot.operation === "squash" && this.snapshot.sources.length > 1))
+                        ? [this.snapshot.operation === "squash" ? "into" : "destination"]
+                        : []),
+                    ],
+              muted:
+                frame.highlighted?.revisionId === commit.revisionId &&
+                Boolean(this.destinationRefusal(commit)),
+            },
       handleKey: (key, frame) => this.handleKey(key, frame),
     };
     this.snapshot = Object.freeze({
@@ -320,11 +329,12 @@ export class HistoryMutationFlowController
     const overlay =
       operation === "describe"
         ? Boolean((update.summary ?? this.snapshot.summary)?.discard)
-        : (update.details ?? this.snapshot.details) ||
-          (phase === "confirmation" && operation !== "abandon") ||
-          (phase === "result" && operation !== "squash" && operation !== "abandon") ||
-          ((phase === "destination" || phase === "result") &&
-            (update.details ?? this.snapshot.details));
+        : !this.snapshot.directRecovery &&
+          ((update.details ?? this.snapshot.details) ||
+            (phase === "confirmation" && operation !== "abandon") ||
+            (phase === "result" && operation !== "squash" && operation !== "abandon") ||
+            ((phase === "destination" || phase === "result") &&
+              (update.details ?? this.snapshot.details)));
     if (operation === "describe" && (update.summary ?? this.snapshot.summary)?.hidden) {
       const result = update.result ?? this.snapshot.result;
       this.publish({
@@ -525,6 +535,7 @@ export class HistoryMutationFlowController
       visit,
       attempt,
       operation,
+      directRecovery: isHistoryRecoveryOperation(operation),
       summary:
         operation === "describe"
           ? {
@@ -766,6 +777,8 @@ export class HistoryMutationFlowController
         }
       }
     });
+    if (entered && this.snapshot.directRecovery && this.isCurrent(visit, attempt))
+      this.apply(visit, attempt);
     return entered;
   }
   /** Join in-flight mark validation without replacing the user's intent or leaving an unbounded wait. */
@@ -1005,6 +1018,7 @@ export class HistoryMutationFlowController
       return;
     }
     this.options = options;
+    this.publish({ directRecovery: false });
     if (options.reopen || options.toggles !== undefined) this.customVisit = true;
     const attempt = this.snapshot.attempt + 1;
     const abort = new AbortController();
@@ -1307,14 +1321,23 @@ export class HistoryMutationFlowController
         this.visitRan = result.kind === "ran" && result.process.started;
         if (this.snapshot.visit !== visit) return;
         if (result.kind === "not-run" && result.reason === "changed") {
-          if (prepared.request.kind === "abandon") {
-            if (result.refreshed.kind === "ready")
-              await this.disposeHandle(result.refreshed.prepared.handleId);
+          if (prepared.request.kind === "abandon" || this.snapshot.directRecovery) {
+            const refreshedDisposed =
+              result.refreshed.kind !== "ready" ||
+              (await this.disposeHandle(result.refreshed.prepared.handleId));
             if (!this.ending)
               this.reopen(
-                result.detail,
-                result.refreshed.kind === "refused" ? result.refreshed.providerText : undefined,
+                this.snapshot.directRecovery
+                  ? `History or files changed. ${prepared.request.kind === "undo" ? "Undo" : "Redo"} did not run.`
+                  : result.detail,
+                [
+                  result.refreshed.kind === "refused" ? result.refreshed.providerText : "",
+                  !refreshedDisposed ? this.cleanupReason : "",
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
               );
+            if (!refreshedDisposed) this.publish({ refreshFailed: true });
             return;
           }
           const nextAttempt = this.snapshot.attempt + 1;
@@ -1379,7 +1402,12 @@ export class HistoryMutationFlowController
           result.kind === "ran" ? (result.verdict.selectAfter ?? null) : null;
         const refreshed =
           result.kind === "ran"
-            ? await this.controller.refreshAfterMutation(() => !this.closed, this.pendingRemovedIds)
+            ? await this.controller.refreshAfterMutation(
+                () => !this.closed,
+                this.pendingRemovedIds,
+                undefined,
+                this.snapshot.directRecovery ? "problems-only" : "all",
+              )
             : true;
         if (refreshed) this.acceptResultFocus();
         this.refreshDiagnostic = refreshed
@@ -1419,7 +1447,7 @@ export class HistoryMutationFlowController
             focus: 0,
             scroll: 0,
             details: false,
-            resultNotice: notice,
+            resultNotice: this.snapshot.directRecovery ? null : notice,
           };
           if (notice)
             this.publish({
@@ -1462,7 +1490,17 @@ export class HistoryMutationFlowController
           });
       } finally {
         if (!disposed && !(await this.disposeHandle(prepared.handleId)) && !this.closed)
-          this.publish({ reason: this.cleanupReason, refreshFailed: true });
+          this.publish(
+            this.snapshot.directRecovery
+              ? {
+                  reason: this.snapshot.reason || this.cleanupReason,
+                  providerText: [
+                    ...new Set([this.snapshot.providerText, this.cleanupReason].filter(Boolean)),
+                  ].join("\n"),
+                  refreshFailed: true,
+                }
+              : { reason: this.cleanupReason, refreshFailed: true },
+          );
       }
     });
   }
@@ -2258,6 +2296,8 @@ export class HistoryMutationFlowController
       refreshed = await this.controller.refreshAfterMutation(
         () => !this.closed && this.snapshot.attempt === attempt,
         this.pendingRemovedIds,
+        undefined,
+        this.snapshot.directRecovery ? "problems-only" : "all",
       );
       if (refreshed) this.acceptResultFocus();
       this.refreshDiagnostic = refreshed
@@ -2277,7 +2317,9 @@ export class HistoryMutationFlowController
       refreshed &&
       this.snapshot.attempt === attempt &&
       this.snapshot.phase === "result" &&
-      !this.snapshot.result &&
+      (!this.snapshot.result ||
+        (this.snapshot.directRecovery &&
+          cleanRecoveryResultNotice(this.snapshot.result, this.snapshot.prepared))) &&
       !this.snapshot.visit
     )
       this.closeResult(attempt);
@@ -2398,7 +2440,8 @@ export class HistoryMutationFlowController
       return;
     if (
       update.details &&
-      (this.snapshot.operation === "squash" ||
+      (this.snapshot.directRecovery ||
+        this.snapshot.operation === "squash" ||
         this.snapshot.operation === "abandon" ||
         ["squash", "abandon"].includes(
           this.snapshot.prepared?.request.kind ?? this.snapshot.request?.kind ?? "",
@@ -2423,9 +2466,15 @@ export class HistoryMutationFlowController
     if (key.eventType === "release") return s.modal?.presentation === "overlay";
     const repeat = key.eventType === "repeat" || key.repeated;
     const plain = !key.ctrl && !key.meta && !key.option && !key.super && !key.hyper;
-    if (s.operation === "abandon") {
-      const layout = abandonDockLayout(this, frame);
+    if (s.directRecovery || s.operation === "abandon") {
+      const layout = s.directRecovery
+        ? recoveryDockLayout(this, frame)
+        : abandonDockLayout(this, frame);
       if (!plain || repeat) return true;
+      if (s.directRecovery && s.visit && key.name === "escape") {
+        void this.cancelVisit(s.visit, s.attempt);
+        return true;
+      }
       if (s.phase === "result" && s.result && ["enter", "return"].includes(key.name)) {
         this.closeResult(s.attempt);
         return true;

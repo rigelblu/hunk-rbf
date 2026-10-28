@@ -152,6 +152,19 @@ async function beginOperationPtyTest(session: Session, kind: "squash" | "rebase"
 async function beginAbandonPtyTest(session: Session) {
   await session.press("f10");
   await session.click("Commit");
+  for (let step = 0; step < 20; step++) {
+    const lines = session
+      .getTerminalData()
+      .lines.map((line) => line.spans.map((span) => span.text).join(""));
+    if (lines.some((line) => line.includes("Abandon revision…"))) break;
+    const y = lines.findIndex((line) =>
+      /Undo|Redo|Squash revision|Rebase revision|Open selection|Copy commit/.test(line),
+    );
+    if (y < 0) throw new Error("No visible Commit menu row for mouse scrolling.");
+    const x =
+      lines[y]!.search(/Undo|Redo|Squash revision|Rebase revision|Open selection|Copy commit/) + 1;
+    await session.scrollDown(1, x, y);
+  }
   await session.click("Abandon revision…");
 }
 

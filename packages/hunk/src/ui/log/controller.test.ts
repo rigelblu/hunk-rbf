@@ -484,6 +484,39 @@ describe("LogController", () => {
     await controller.close();
   });
 
+  test("problems-only recovery refresh stays quiet for ordinary and empty history", async () => {
+    for (const entries of [["one", "two"], []]) {
+      const { runtime, setHistory } = createTestRuntime(entries);
+      const controller = new LogController(runtime);
+      await controller.loadMore();
+      setHistory(entries);
+      expect(
+        await controller.refreshAfterMutation(() => true, [], undefined, "problems-only"),
+      ).toBe(true);
+      expect(controller.getSnapshot().notice).toBe("");
+      await controller.close();
+    }
+  });
+
+  test("problems-only recovery refresh preserves actual errors and selection uncertainty", async () => {
+    const { runtime, setHistory } = createTestRuntime(["one", "two"]);
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    setHistory(["replacement"]);
+    expect(await controller.refreshAfterMutation(() => true, [], undefined, "problems-only")).toBe(
+      true,
+    );
+    expect(controller.getSnapshot().notice).toContain("Couldn’t uniquely identify selected change");
+    runtime.reopenSource = async () => {
+      throw new Error("history unreadable");
+    };
+    expect(await controller.refreshAfterMutation(() => true, [], undefined, "problems-only")).toBe(
+      false,
+    );
+    expect(controller.getSnapshot().notice).toContain("history unreadable");
+    await controller.close();
+  });
+
   test("a refresh after a mutation reads again when a refresh was already in flight", async () => {
     const { runtime } = createTestRuntime(["one", "two", "three"]);
     const reopenSource = runtime.reopenSource.bind(runtime);
