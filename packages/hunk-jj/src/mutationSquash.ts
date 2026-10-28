@@ -146,6 +146,13 @@ function destinationReplaced(
     ).length;
   return (
     !destinationChange.after.some((revision) => revision.revisionId === destination.revisionId) &&
+    // A rewritten unchosen version can hide its own effects inside the destination group.
+    destinationChange.before.every(
+      (before) =>
+        before.revisionId === destination.revisionId ||
+        sources.some((source) => source.revisionId === before.revisionId) ||
+        destinationChange.after.some((after) => after.revisionId === before.revisionId),
+    ) &&
     newVersionsOf(destinationChange).length > 0 &&
     destinationChange.after.length === expected
   );
@@ -334,7 +341,9 @@ export const squashKind: JjMutationKind<"squash"> = {
       ) ||
       !destinationReplaced(destinationChange, destination, sources)
     )
-      return { refused: "JJ's preview is not a squash of this revision into this destination." };
+      return {
+        refused: "Hunk could not verify JJ's preview for all chosen revisions and the destination.",
+      };
     const rewritten = findRewrittenDestination(
       destinationChange,
       destination,
@@ -454,7 +463,7 @@ export const squashKind: JjMutationKind<"squash"> = {
       ) ||
       !destinationReplaced(destinationChange, destination, sources)
     )
-      return verdict("unexpected", "JJ ran, but the result is not the squash that was confirmed.");
+      return verdict("unexpected", "JJ ran, but Hunk could not verify the complete squash result.");
 
     const { rebased, newlyConflicted } = describeOthers(
       change,
