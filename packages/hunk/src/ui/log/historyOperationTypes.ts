@@ -5,9 +5,13 @@ import type {
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
 } from "../../extension-api/types";
-import type { HistoryMutationModal, HistoryMutationModalFrame } from "./mutationFlow";
+import type {
+  HistoryMutationModal,
+  HistoryMutationModalFrame,
+  HistoryMutationToggle,
+} from "./mutationFlow";
 import type { RevisionSourcePanelActions, RevisionSourcePanelState } from "./RevisionSourcePanel";
-export type HistoryOperationKind = "squash" | "rebase";
+export type HistoryOperationKind = "squash" | "rebase" | "abandon";
 export interface HistoryInspectionToken {
   readonly visit: symbol;
   readonly inspection: number;
@@ -26,8 +30,10 @@ export interface HistoryOperationSnapshot {
   readonly attempt: number;
   readonly operation: HistoryOperationKind | null;
   readonly suspended: boolean;
-  /** Reveal only the current Squash preparation after its short feedback delay. */
+  /** Reveal the current retained preparation after its short feedback delay. */
   readonly squashCheckingVisible: boolean;
+  /** Offer the existing marks recovery after ending a refused Abandon attempt. */
+  readonly reviewUnresolved?: boolean;
   readonly sources: readonly ExtensionVcsHistoryCommit[];
   readonly placement: "onto" | "after" | "before";
   readonly prepared: ExtensionVcsMutationPrepared | null;
@@ -36,8 +42,6 @@ export interface HistoryOperationSnapshot {
   readonly reason: string;
   readonly providerText: string;
   readonly details: boolean;
-  /** Distinguish the on-demand receipt from nested failure output. */
-  readonly fullResult: boolean;
   /** Retain dismissible success presentation without holding the modal slot. */
   readonly resultNotice: string | null;
   readonly focus: number;
@@ -57,7 +61,8 @@ export interface HistoryOperationViewFlow {
   choosePlacement(visit: symbol, placement: "onto" | "after" | "before", attempt?: number): void;
   cancelVisit(visit: symbol, attempt?: number): Promise<void>;
   cancelConfirmation(visit: symbol, attempt: number): Promise<void>;
-  toggleSkipEmptied(visit: symbol, attempt: number): Promise<void>;
+  confirmationToggles(): readonly HistoryMutationToggle[];
+  toggleConfirmation(id: string, visit: symbol, attempt: number): Promise<void>;
   apply(visit: symbol, attempt: number): void;
   updateView(
     update: Pick<Partial<HistoryOperationSnapshot>, "focus" | "details" | "scroll">,

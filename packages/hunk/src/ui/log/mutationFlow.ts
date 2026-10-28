@@ -1,8 +1,8 @@
 /**
  * Declares the one flow every history mutation command calls.
  *
- * A command resolves its targets, optionally opens its own picker or mode in
- * the flow's modal slot, then starts a request. The flow owns everything after
+ * Inside an established retained visit, a command validates targets, optionally
+ * opens its picker or mode in the modal slot, then starts a request. The flow owns
  * that: prepare, confirmation, Apply, refresh and result. A feature supplies
  * words and a modal, never a dialog of its own in `LogApp`.
  */
@@ -32,8 +32,8 @@ export interface HistoryMutationToggle {
 }
 
 export interface HistoryMutationStartOptions {
-  /** Called with the request that was cancelled or refused, so your picker or mode can reopen where it was. */
-  reopen?: (previous: ExtensionVcsMutationRequest) => void;
+  /** Synchronously reopen the picker with the shown/refused request, after cleanup. Do not defer flow calls. */
+  reopen?: (previous: ExtensionVcsMutationRequest) => undefined;
   toggles?: readonly HistoryMutationToggle[];
 }
 
@@ -85,11 +85,11 @@ export interface HistoryMutationModal {
 }
 
 export interface HistoryMutationFlow {
-  /** Applies the target rule, the arity and the immutable-row check. Shows the refusal dialog and returns null when refused. */
+  /** Validates current targets/arity/immutability; reports a history notice and returns null when refused. Does not create a visit. */
   resolveTargets(arity: HistoryMutationArity): readonly ExtensionVcsHistoryCommit[] | null;
-  /** Runs prepare, confirmation, Apply, refresh and result for one request. */
+  /** Within an established visit, runs prepare, confirmation, Apply, refresh and result. */
   start(request: ExtensionVcsMutationRequest, options?: HistoryMutationStartOptions): void;
-  /** Mounts your picker or mode in the flow's one modal slot. Returns the function that closes it without a choice. */
+  /** Within an established visit, mounts a picker/mode. Its current closer cancels the visit; replaced closers do nothing. */
   openModal(modal: HistoryMutationModal): () => void;
   /** Moves the history's highlight to this revision when it is a loaded row. Returns false when it is not loaded. */
   highlight(commit: ExtensionVcsHistoryCommit): boolean;

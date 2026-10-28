@@ -1,4 +1,6 @@
 import type { HistoryQueryTarget } from "../../core/history/queryReplacement";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { formatKeyChord } from "../lib/keymap";
 import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
 import { expect, test } from "bun:test";
@@ -13,6 +15,7 @@ import { createInteractiveSessionInitialization } from "../../core/session/initi
 import type {
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationRequest,
+  ExtensionVcsMutationResult,
 } from "../../extension-api/types";
 import type { InteractiveHistoryRuntime } from "../history/types";
 import { ThemeController } from "../theme/controller";
@@ -46,19 +49,28 @@ async function createTestOperationHistory(
     boundedScope?: boolean;
     sourceRef?: string;
     sourceSubject?: string;
+    sourceRevisionId?: string;
+    divergentSource?: boolean;
     keybindings?: InteractiveHistoryRuntime["keybindings"];
     theme?: "nord" | "github-light-default";
+    autoRefresh?: boolean;
+    watch?: Pick<InteractiveHistoryRuntime, "historyWatchPlan" | "historyWatchSignature">;
   } = {},
 ) {
   let refreshFailure = false;
+  let historyReadCount = 0;
   let commits = Array.from({ length: count }, (_, index) => ({
-    revisionId: `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
-    displayId: String(index + 1).repeat(8),
-    logicalId: `change-${index}`,
+    revisionId:
+      index === 0 && options.sourceRevisionId
+        ? options.sourceRevisionId
+        : `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+    displayId: options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8),
+    logicalId: `change-${options.divergentSource && index === 1 ? 0 : index}`,
     isImmutable: immutableDestination && index === 1,
     parentRevisionIds: [],
     subject:
-      index === 0 && options.sourceSubject !== undefined
+      (index === 0 || (options.divergentSource && index === 1)) &&
+      options.sourceSubject !== undefined
         ? options.sourceSubject
         : `History subject ${index}${" long description".repeat(subjectLength)}`,
     authorName: "Test",
@@ -74,7 +86,10 @@ async function createTestOperationHistory(
       ...(options.boundedScope
         ? { scope: { kind: "bounded" as const, boundaryRevisionId: "boundary" } }
         : {}),
-      read: async () => ({ commits: entries, done: true }),
+      read: async () => {
+        historyReadCount++;
+        return { commits: entries, done: true };
+      },
       close: async () => {},
     };
   };
@@ -135,6 +150,7 @@ async function createTestOperationHistory(
       return makeSource();
     },
     close: async () => {},
+    ...options.watch,
     ...(options.editableQuery
       ? {
           queryReplacement: {
@@ -174,7 +190,7 @@ async function createTestOperationHistory(
           flow.finishInspection(outcome.inspectionToken);
       }}
       sessionViewPreferences={preferences}
-      autoRefreshEnabled={false}
+      autoRefreshEnabled={options.autoRefresh ?? false}
       onAutoRefreshEnabledChange={() => {}}
       refreshOnMountGeneration={0}
       themeController={new ThemeController({ initialTheme: options.theme ?? "nord" })}
@@ -233,6 +249,7 @@ async function createTestOperationHistory(
     outcomes,
     copied,
     applied,
+    historyReadCount: () => historyReadCount,
     key,
     click,
     frame: () => flushTestFrame(setup),
@@ -241,6 +258,9 @@ async function createTestOperationHistory(
     },
     failRefresh: () => {
       refreshFailure = true;
+    },
+    recoverRefresh: () => {
+      refreshFailure = false;
     },
     close: async () => {
       await act(async () => {
@@ -252,6 +272,413 @@ async function createTestOperationHistory(
     },
   };
 }
+
+for (const [width, height] of [
+  [80, 30],
+  [120, 40],
+  [32, 12],
+  [31, 12],
+  [32, 11],
+] as const)
+  test(`Abandon menu mounts a captured in-history ready controls at ${width}x${height}`, async () => {
+    const f = await createTestOperationHistory(width, height, 3);
+    try {
+      f.runtime.mutations!.availability = async () => ({
+        kind: "supported",
+        providerVersion: "test",
+        kinds: ["abandon"],
+      });
+      const prepare = f.runtime.mutations!.prepare;
+      f.runtime.mutations!.prepare = async (request, signal) => {
+        const result = await prepare(request, signal);
+        if (result.kind !== "ready") return result;
+        const facts = result.prepared.facts.revisions[0]!;
+        return {
+          kind: "ready",
+          prepared: {
+            ...result.prepared,
+            facts: {
+              ...result.prepared.facts,
+              revisions: [
+                { ...facts, description: "Stored source title\nStored full second line" },
+              ],
+            },
+            projection: {
+              headline: "Abandon exact prepared source",
+              named: [{ label: "Source", revision: { revisionId: facts.revisionId } }],
+              notes: [],
+              warnings: [],
+            },
+          },
+        };
+      };
+      await f.key("f10");
+      await f.click("Commit");
+      await f.click("Abandon revision…");
+      let frame = await f.frame();
+      expect(f.flow.getSnapshot().phase).toBe("confirmation");
+      expect(frame).not.toContain("Choose abandon sources");
+      if (width >= 32 && height >= 12) {
+        expect(frame).toContain("1 revision will be abandoned.");
+        expect(frame).toContain("Enter Abandon");
+        expect(frame).toContain("Esc Cancel");
+        expect(frame).not.toContain("Abandon revision?");
+        expect(frame).not.toContain("Details");
+        expect(frame).not.toContain("Stored full second line");
+      } else {
+        expect(frame).not.toContain("Enter Abandon");
+        expect(frame).toContain("Resize");
+      }
+      if (process.env.HK50_CAPTURE_DIR)
+        writeFileSync(
+          join(process.env.HK50_CAPTURE_DIR, `abandon-confirmation-${width}x${height}.txt`),
+          frame,
+        );
+      await f.key("escape");
+      expect(f.applied).toEqual([]);
+      expect(f.flow.getSnapshot().visit).toBeNull();
+      expect(f.outcomes).toEqual([]);
+      frame = await f.frame();
+      expect(frame).not.toContain("Abandon revision?");
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const [width, height] of [
+  [80, 24],
+  [32, 12],
+] as const)
+  for (const exactPrefix of ["deadbeef", "cafefeed"])
+    test(`Abandon keeps its captured identity offscreen at ${width}x${height} for ${exactPrefix}`, async () => {
+      const sourceId = `${exactPrefix}${"a".repeat(32)}`;
+      const f = await createTestOperationHistory(width, height, 40, false, 0, {
+        sourceRevisionId: sourceId,
+        sourceSubject: "Same divergent title",
+        divergentSource: true,
+      });
+      try {
+        f.runtime.mutations!.availability = async () => ({
+          kind: "supported",
+          providerVersion: "test",
+          kinds: ["abandon"],
+        });
+        await f.key("m");
+        await f.key("end");
+        const before = f.controller.getSnapshot();
+        expect(before.selected).toBe(39);
+        expect(await f.frame()).not.toContain("Same divergent title");
+        await f.key("f10");
+        await f.click("Commit");
+        await f.click("Abandon revision…");
+        const prepared = f.flow.getSnapshot().prepared!;
+        expect(prepared.request).toEqual({
+          kind: "abandon",
+          sources: [{ revisionId: sourceId, logicalId: "change-0" }],
+        });
+        expect(f.controller.getSnapshot().selected).toBe(before.selected);
+        // The existing dock can clamp forward to keep B visible, never jump back to A.
+        expect(f.controller.getSnapshot().top).toBeGreaterThanOrEqual(before.top);
+        const heading = `Abandon · sameid00 / ${exactPrefix}`;
+        let frame = await f.frame();
+        expect(frame).toContain(heading);
+        expect(frame).toContain("1 revision will be abandoned.");
+        expect(frame).toContain("Enter Abandon");
+        if (width === 80) expect(frame).toContain(`${heading} · Same divergent title`);
+        else expect(frame).not.toContain("Same divergent title");
+        await f.key("home");
+        expect(await f.frame()).toContain(heading);
+        await f.key("end");
+        frame = await f.frame();
+        expect(frame).toContain(heading);
+        expect(f.flow.getSnapshot().prepared).toBe(prepared);
+        await act(async () => f.setup.resize(31, 12));
+        expect(await f.frame()).not.toContain("Enter Abandon");
+        await f.key("enter");
+        expect(f.applied).toEqual([]);
+        await act(async () => f.setup.resize(width, height));
+        expect(await f.frame()).toContain(heading);
+        await f.key("enter");
+        expect(f.applied).toEqual([prepared.handleId]);
+      } finally {
+        await f.close();
+      }
+    });
+
+test("Abandon resize to28x7 renders only resize guidance, then restores the same prepared target", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["abandon"],
+    });
+    await f.key("f10");
+    await f.click("Commit");
+    await f.click("Abandon revision…");
+    const prepared = f.flow.getSnapshot().prepared;
+    await act(async () => f.setup.resize(28, 7));
+    const frame = await f.frame();
+    expect(frame).toContain("Resize");
+    expect(frame).not.toContain("Apply");
+    if (process.env.HK50_CAPTURE_DIR)
+      writeFileSync(join(process.env.HK50_CAPTURE_DIR, "abandon-resize-28x7.txt"), frame);
+    await act(async () => f.setup.resize(80, 24));
+    expect(await f.frame()).toContain("Enter Abandon");
+    expect(f.flow.getSnapshot().prepared).toBe(prepared);
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("auto-refresh watch callback waits through Abandon confirmation, Apply and cleanup before rereading", async () => {
+  let signature = "before";
+  const signatures: string[] = [];
+  let finishApply!: (result: ExtensionVcsMutationResult) => void;
+  const applying = new Promise<ExtensionVcsMutationResult>((resolve) => {
+    finishApply = resolve;
+  });
+  let finishCleanup!: () => void;
+  const cleanup = new Promise<void>((resolve) => {
+    finishCleanup = resolve;
+  });
+  const actual: ExtensionVcsMutationResult = {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "Native command settled",
+    },
+    change: { kind: "read", value: { operations: [], revisions: [], bookmarks: [] } },
+    verdict: {
+      outcome: "completed",
+      headline: "Abandon actual result",
+      notes: [],
+      warnings: [],
+      named: [],
+    },
+    isWorkingCopyStale: false,
+  };
+  let close = async () => {};
+  try {
+    const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+      autoRefresh: true,
+      watch: {
+        historyWatchPlan: { coverage: "poll-only", targets: [] },
+        historyWatchSignature: () => {
+          signatures.push(signature);
+          return signature;
+        },
+      },
+    });
+    close = f.close;
+    const waitFor = async (predicate: () => boolean, description: string) => {
+      const deadline = Date.now() + 15_000;
+      while (!predicate()) {
+        if (Date.now() > deadline)
+          throw new Error(
+            `Timed out waiting for ${description}: ${JSON.stringify({ signatures, reads: f.historyReadCount(), phase: f.flow.getSnapshot().phase, notice: f.controller.getSnapshot().notice })}`,
+          );
+        await act(async () => {
+          await Bun.sleep(10);
+        });
+        await f.frame();
+      }
+    };
+    await waitFor(() => signatures.length >= 1, "the pre-watch baseline");
+    expect(f.historyReadCount()).toBe(1);
+    const readPhases: string[] = [];
+    const reopen = f.runtime.reopenSource!;
+    f.runtime.reopenSource = async (signal) => {
+      readPhases.push(f.flow.getSnapshot().phase);
+      return reopen(signal);
+    };
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["abandon"],
+    });
+    f.runtime.mutations!.apply = async (handle) => {
+      f.applied.push(handle);
+      return applying;
+    };
+    let cleaning = false;
+    f.runtime.mutations!.dispose = async () => {
+      cleaning = true;
+      await cleanup;
+    };
+    await f.key("f10");
+    await f.click("Commit");
+    await f.click("Abandon revision…");
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    signature = "after";
+    // Let the production watch timer read the changed provider signature and request refresh.
+    await waitFor(
+      () => signatures.includes("after"),
+      "the changed provider signature to reach the watch callback",
+    );
+    await f.frame();
+    expect(signatures).toContain("after");
+    expect(f.controller.getSnapshot().notice).toContain("refresh will run");
+    expect(f.historyReadCount()).toBe(1);
+    expect(readPhases).toEqual([]);
+
+    await f.key("enter");
+    expect(f.flow.getSnapshot().phase).toBe("applying");
+    expect(f.applied).toHaveLength(1);
+    expect(f.historyReadCount()).toBe(1);
+    await act(async () => finishApply(actual));
+    await waitFor(() => cleaning, "post-run refresh and held cleanup");
+    expect(f.flow.getSnapshot().phase).toBe("applying");
+    expect(f.flow.getSnapshot().visit).not.toBeNull();
+    expect(f.historyReadCount()).toBe(2);
+    expect(readPhases).toEqual(["applying"]);
+    expect(await f.frame()).not.toContain("Abandon actual result");
+
+    await act(async () => finishCleanup());
+    await waitFor(() => f.historyReadCount() === 3, "deferred automatic refresh after the result");
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(readPhases).toEqual(["applying", "result"]);
+    expect(await f.frame()).toContain("Abandon actual result");
+    expect(f.applied).toHaveLength(1);
+  } finally {
+    await act(async () => {
+      finishApply(actual);
+      finishCleanup();
+    });
+    await close();
+  }
+}, 30_000);
+
+test("keyboard Retry keeps its focus on failure and returns to visible Close on success", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  f.runtime.mutations!.availability = async () => ({
+    kind: "supported",
+    providerVersion: "test",
+    kinds: ["abandon"],
+  });
+  let disposed = 0;
+  f.runtime.mutations!.dispose = async () => {
+    disposed++;
+  };
+  f.runtime.mutations!.apply = async (handle) => {
+    f.applied.push(handle);
+    return {
+      kind: "ran",
+      process: {
+        started: true,
+        exitCode: 0,
+        signal: null,
+        wasInterrupted: false,
+        terminal: "captured",
+        terminalRestored: true,
+        text: "",
+      },
+      change: { kind: "read", value: { operations: [], revisions: [], bookmarks: [] } },
+      verdict: {
+        outcome: "completed",
+        headline: "Abandon actual result",
+        notes: [],
+        warnings: [],
+        named: [],
+      },
+      isWorkingCopyStale: false,
+    };
+  };
+  try {
+    await f.key("f10");
+    await f.click("Commit");
+    await f.click("Abandon revision…");
+    f.failRefresh();
+    await f.key("enter");
+    const actual = f.flow.getSnapshot().result;
+    const settledDisposals = disposed;
+    const failedFrame = await f.frame();
+    expect(failedFrame).toContain("History out of date");
+    expect(failedFrame).not.toContain("Abandon History subject");
+    await f.key("o");
+    expect(await f.frame()).toContain("Test refresh failure");
+    await f.key("escape");
+    await f.key("escape");
+    expect(await f.frame()).toContain("History out of date");
+    expect(f.flow.getSnapshot().result).toBe(actual);
+    expect(await f.key("r")).toContain("History out of date");
+    expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+    f.recoverRefresh();
+    const refreshed = await f.key("r");
+    expect(refreshed).not.toContain("Retry refresh");
+    expect(refreshed).not.toContain("History out of date");
+    expect(f.flow.getSnapshot().result).toBeNull();
+    expect(f.flow.getSnapshot().prepared).toBeNull();
+    expect(f.applied).toHaveLength(1);
+    expect(disposed).toBe(settledDisposals);
+    await f.key("escape");
+    expect(f.flow.getSnapshot().phase).toBe("idle");
+    expect(f.applied).toHaveLength(1);
+  } finally {
+    await f.close();
+  }
+});
+
+test("ordinary Refresh completes mutation recovery without replaying the action", async () => {
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+    keybindings: { "hunk.history.refresh": "ctrl+r" },
+  });
+  let prepared!: ExtensionVcsMutationPrepared;
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready") prepared = result.prepared;
+    return result;
+  };
+  f.runtime.mutations!.apply = async (handle) => {
+    f.applied.push(handle);
+    return createTestCleanSquashResult(prepared);
+  };
+  let reopens = 0;
+  const reopen = f.runtime.reopenSource!;
+  f.runtime.reopenSource = async () => {
+    reopens++;
+    return reopen();
+  };
+  try {
+    await f.key("\x12");
+    expect(reopens).toBe(1);
+    await f.key("m");
+    await f.key("down");
+    await f.key("m");
+    await f.key("S");
+    expect(f.flow.squashDestinationReady()).toBe(true);
+    f.failRefresh();
+    await f.key("enter");
+    expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+    expect(f.controller.getSnapshot().marks).toHaveLength(2);
+    await f.key("escape");
+    await f.key("\x12");
+    expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+    await act(async () => {
+      expect(await f.flow.beginSources("rebase")).toBe(false);
+    });
+    f.recoverRefresh();
+    await f.key("\x12");
+    expect(f.flow.getSnapshot().refreshFailed).toBe(false);
+    expect(f.controller.getSnapshot().marks.map((mark) => mark.mark.revisionId)).toEqual([
+      f.originalIds[1]!,
+    ]);
+    expect(f.applied).toHaveLength(1);
+    await act(async () => {
+      expect(await f.flow.beginSources("rebase")).toBe(true);
+    });
+  } finally {
+    await f.close();
+  }
+});
 
 test("ordinary history hides marks and x controls, preserves Space paging and Enter review", async () => {
   const f = await createTestOperationHistory();
@@ -1266,14 +1693,12 @@ for (const [width, height] of [
       expect(f.flow.getSnapshot().resultNotice).toBeNull();
       expect(f.controller.getSelection()).toEqual(range);
       expect(f.controller.getSnapshot().marks).toHaveLength(1);
-      await act(async () => f.flow.openResult());
-      text = await f.frame();
-      expect(text).toContain("Operation result");
-      expect(text).not.toContain("Squash error output");
-      await f.key("end");
-      text = await f.frame();
-      expect(text).toContain("Esc Close");
+      text = await f.key("f10");
+      expect(text).toContain("Refresh history");
+      expect(text).not.toContain("Operation result");
       await f.key("escape");
+      expect(f.flow.getSnapshot().result).toBeNull();
+      expect(f.flow.getSnapshot().prepared).toBeNull();
       expect(f.flow.getSnapshot().modal).toBeNull();
       expect(f.flow.getSnapshot().resultNotice).toBeNull();
       expect(f.applied).toHaveLength(1);
@@ -1471,6 +1896,367 @@ test("upper context preserves focused entry with custom query and scrolling warn
     expect(ready).toContain("Enter Squash");
     expect(ready).toContain("PgUp/PgDn");
     expect(lines.length).toBeLessThanOrEqual(16);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const [width, height, eligible] of [
+  [80, 24, true],
+  [120, 30, true],
+  [40, 16, true],
+  [33, 13, false],
+  [33, 14, true],
+  [28, 7, false],
+] as const) {
+  test(`private descriptor confirmation retains controls at ${width}x${height}`, async () => {
+    const f = await createTestOperationHistory(width, height, 3);
+    try {
+      let prepares = 0;
+      const prepare = f.runtime.mutations!.prepare;
+      f.runtime.mutations!.prepare = async (request, signal) => {
+        prepares++;
+        return prepare(request, signal);
+      };
+      await act(async () => {
+        await f.flow.beginSources("rebase");
+        f.flow.openModal({
+          presentation: "docked",
+          render: () => <text>Private destination</text>,
+          rows: () => 4,
+          handleKey: () => false,
+        });
+        f.flow.start(
+          {
+            kind: "rebase",
+            sources: [{ revisionId: f.originalIds[0]! }],
+            destination: { revisionId: f.originalIds[1]! },
+            placement: "onto",
+            skipEmptied: false,
+          },
+          {
+            toggles: [
+              {
+                id: "empty",
+                label: "Abandon the moved revision if this empties it",
+                shortLabel: "abandon if empty",
+                key: "s",
+                isOn: (r) => r.kind === "rebase" && r.skipEmptied,
+                apply: (r, on) => (r.kind === "rebase" ? { ...r, skipEmptied: on } : r),
+              },
+              {
+                id: "fixture",
+                label: "Fixture option",
+                shortLabel: "fixture",
+                key: "t",
+                isOn: (r) => r.kind === "rebase" && r.placement === "after",
+                apply: (r, on) =>
+                  r.kind === "rebase" ? { ...r, placement: on ? "after" : "onto" } : r,
+              },
+            ],
+          },
+        );
+      });
+      let frame = await f.frame();
+      if (eligible) {
+        expect(frame).toContain("s abandon if empty: off");
+        expect(frame).toContain("t fixture: off");
+        for (const label of ["Cancel", "Apply", "Details"]) expect(frame).toContain(label);
+        for (let step = 0; !frame.includes("Fixture option: off") && step < 100; step++)
+          frame = await f.key("down");
+        expect(frame).toContain("Fixture option: off");
+        await f.click("t fixture: off");
+        frame = await f.frame();
+        expect(frame).toContain("t fixture: on");
+        expect(prepares).toBe(2);
+        await f.key("t");
+        expect(await f.frame()).toContain("t fixture: off");
+        expect(prepares).toBe(3);
+      } else {
+        expect(frame).toContain("Resize");
+        expect(frame).toContain("to continue.");
+        expect(frame).not.toContain("Apply");
+        await f.key("t");
+        expect(prepares).toBe(1);
+      }
+      if (process.env.HK50_CAPTURE_DIR)
+        writeFileSync(
+          join(process.env.HK50_CAPTURE_DIR, `private-descriptors-${width}x${height}.txt`),
+          frame,
+        );
+      expect(f.applied).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test("private dock serializes batched navigation, blocks commands and yields input to search", async () => {
+  const f = await createTestOperationHistory(80, 24, 8, false, 0, { editableQuery: true });
+  try {
+    const keys: string[] = [];
+    const entered: string[] = [];
+    let textInput = false;
+    await act(async () => {
+      await f.flow.beginSources("rebase");
+      f.flow.openModal({
+        presentation: "docked",
+        rows: () => 4,
+        render: () => <text>Private destination</text>,
+        statusLine: () => "Private status",
+        rowMark: () => ({ tags: ["private-tag"], muted: true }),
+        handleKey: (key, frame) => {
+          keys.push(key.name);
+          if (key.name === "return" || key.name === "enter") {
+            entered.push(frame.highlighted!.revisionId);
+            return true;
+          }
+          return textInput && ["f", "b", "j", "k", "/"].includes(key.name);
+        },
+      });
+    });
+    let frame = await f.frame();
+    expect(frame).toContain("Private status");
+    expect(frame).toContain("[private-tag]");
+    await act(async () => f.setup.mockInput.pressKey("\x1b[B\r"));
+    await f.frame();
+    expect(entered).toEqual([f.originalIds[1]!]);
+    expect(f.outcomes).toEqual([]);
+    await f.click("History subject 2");
+    expect(f.controller.getSnapshot().selected).toBe(2);
+    const marks = f.controller.getSnapshot().marks;
+    let lines = (await f.frame()).split("\n");
+    const sourceY = lines.findIndex((line) => line.includes("History subject 0"));
+    expect(sourceY).toBeGreaterThan(0);
+    const checkboxX = lines[sourceY]!.indexOf("✓");
+    expect(checkboxX).toBeGreaterThan(0);
+    await act(async () => f.setup.mockMouse.click(checkboxX, sourceY));
+    await f.frame();
+    expect(f.controller.getSnapshot().marks).toEqual(marks);
+    expect(f.controller.getSnapshot().selected).toBe(2);
+    lines = (await f.frame()).split("\n");
+    const otherY = lines.findIndex((line) => line.includes("History subject 3"));
+    await act(async () =>
+      f.setup.mockMouse.click(
+        lines[otherY]!.indexOf("History subject 3"),
+        otherY,
+        MouseButton.LEFT,
+        { modifiers: { ctrl: true } },
+      ),
+    );
+    await f.frame();
+    expect(f.controller.getSnapshot().marks).toEqual(marks);
+    expect(f.controller.getSnapshot().selected).toBe(2);
+    expect(f.outcomes).toEqual([]);
+    const selected = f.controller.getSnapshot().selected;
+    textInput = true;
+    for (const key of ["f", "b", "j", "k", "/"]) await f.key(key);
+    expect(f.controller.getSnapshot().selected).toBe(selected);
+    expect(await f.frame()).not.toContain("/ search commits");
+    textInput = false;
+    for (const key of ["space", "L", "f10", "q"]) await f.key(key);
+    expect(f.controller.getSnapshot().marks).toHaveLength(1);
+    expect(f.outcomes).toEqual([]);
+    expect(f.flow.getSnapshot().phase).toBe("destination");
+    await f.key("/");
+    expect(await f.frame()).toContain("/ search commits");
+    const count = keys.length;
+    await f.key("x");
+    expect(keys).toHaveLength(count);
+    await f.key("escape");
+    expect(f.flow.getSnapshot().visit).not.toBeNull();
+    await f.key("escape");
+    expect(await f.frame()).toContain("Private status");
+    await f.key("/");
+    await f.key("\x03");
+    await f.frame();
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.outcomes).toEqual([]);
+    expect(f.controller.getSnapshot().selected).toBe(0);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const height of [18, 14])
+  for (const graph of [false, true]) {
+    test(`private dock reserves four rows and retains reading position at 80x${height}, graph ${graph}`, async () => {
+      const f = await createTestOperationHistory(80, height, 12);
+      try {
+        await act(async () => {
+          if (graph) f.controller.togglePresentation("graph");
+        });
+        await f.frame();
+        const before = f.controller.getSnapshot().top;
+        let close = () => {};
+        const modal = {
+          presentation: "docked" as const,
+          rows: () => 4,
+          render: () => (
+            <box style={{ height: 4, flexShrink: 0, flexDirection: "column" }}>
+              <text>Four-row private dock</text>
+            </box>
+          ),
+          rowMark: () => ({ tags: ["private-role"], muted: true }),
+          handleKey: () => false,
+        };
+        await act(async () => {
+          await f.flow.beginSources("rebase");
+          close = f.flow.openModal(modal);
+        });
+        let frame = await f.frame();
+        expect(f.controller.getSnapshot().top).toBe(before);
+        const dockLine = frame
+          .split("\n")
+          .findIndex((line) => line.includes("Four-row private dock"));
+        expect(dockLine).toBeGreaterThan(0);
+        expect(frame.split("\n").slice(dockLine).join("\n")).not.toContain("History subject");
+        expect(frame).toContain("[private-role]");
+        const obsolete = close;
+        await act(async () => {
+          close = f.flow.openModal(modal);
+          obsolete();
+        });
+        expect(f.flow.getSnapshot().visit).not.toBeNull();
+        expect(f.controller.getSnapshot().top).toBe(before);
+        await act(async () =>
+          f.flow.start(
+            {
+              kind: "rebase",
+              sources: [{ revisionId: f.originalIds[0]! }],
+              destination: { revisionId: f.originalIds[1]! },
+              placement: "onto",
+              skipEmptied: false,
+            },
+            {
+              reopen: () => {
+                close = f.flow.openModal(modal);
+              },
+            },
+          ),
+        );
+        await f.frame();
+        expect(f.controller.getSnapshot().top).toBe(before);
+        await f.key("escape");
+        frame = await f.frame();
+        expect(frame).toContain("Four-row private dock");
+        expect(f.controller.getSnapshot().top).toBe(before);
+        if (process.env.HK50_CAPTURE_DIR)
+          writeFileSync(
+            join(process.env.HK50_CAPTURE_DIR, `private-dock-80x${height}-graph-${graph}.txt`),
+            frame,
+          );
+        await act(async () => close());
+        expect(await f.frame()).not.toContain("private-role");
+        expect(f.controller.getSnapshot().top).toBe(before);
+      } finally {
+        await f.close();
+      }
+    });
+  }
+
+test("Abandon unresolved recovery ends its refusal before r opens Review marks without removing intent", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    await f.key("m");
+    f.removeHistory();
+    await act(async () => {
+      await f.controller.refresh();
+    });
+    await f.key("f10");
+    await f.click("Commit");
+    await f.click("Abandon revision…");
+    expect(await f.frame()).toContain("The marked revision couldn’t be resolved.");
+    expect(await f.frame()).toContain("r Review unresolved");
+    const marks = f.controller.getSnapshot().marks;
+    const frame = await f.key("r");
+    expect(frame).toContain("Review marks");
+    expect(f.controller.getSnapshot().marks).toEqual(marks);
+    expect(f.flow.getSnapshot().phase).toBe("idle");
+    expect(f.applied).toEqual([]);
+    await f.key("r");
+    expect(f.controller.getSnapshot().marks).toHaveLength(0);
+    expect(f.flow.getSnapshot().phase).toBe("idle");
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Abandon joins marked refresh as preparation and never queues early Enter", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const original = f.runtime.reopenSource!;
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    await f.key("m");
+    f.runtime.reopenSource = async (signal) => {
+      await gate;
+      return original(signal);
+    };
+    let refresh!: Promise<boolean>;
+    await act(async () => {
+      refresh = f.controller.refresh();
+      await Bun.sleep(0);
+    });
+    await f.frame();
+    let entry!: Promise<boolean>;
+    await act(async () => {
+      entry = f.flow.beginSources("abandon");
+      await Bun.sleep(0);
+    });
+    await f.key("enter");
+    expect(f.applied).toEqual([]);
+    await act(async () => {
+      await Bun.sleep(450);
+    });
+    expect(await f.frame()).toContain("Preparing…");
+    expect(await f.frame()).not.toContain("Enter Abandon");
+    await act(async () => {
+      release();
+      await refresh;
+      await entry;
+    });
+    expect(await f.frame()).toContain("Enter Abandon");
+    expect(f.applied).toEqual([]);
+  } finally {
+    release();
+    await f.close();
+  }
+});
+
+test("Abandon resize cannot activate an old ready mouse target before the next paint", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    await f.key("f10");
+    await f.click("Commit");
+    await f.click("Abandon revision…");
+    const rows = (await f.frame()).split("\n");
+    const y = rows.findIndex((row) => row.includes("Enter Abandon"));
+    const x = rows[y]!.indexOf("Enter Abandon") + 1;
+    await act(async () => {
+      f.setup.resize(24, 24);
+      await f.setup.mockMouse.click(x, y, MouseButton.LEFT);
+    });
+    expect(f.applied).toEqual([]);
+    expect(await f.frame()).toContain("Resize to continue.");
   } finally {
     await f.close();
   }

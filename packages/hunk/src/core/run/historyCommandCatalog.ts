@@ -342,13 +342,13 @@ const HISTORY_COMMANDS = [
     helpSection: "Commit",
   },
   {
-    id: "hunk.history.operationResult",
-    title: "Operation result…",
+    id: "hunk.history.abandon",
+    title: "Abandon revision…",
     category: "history",
     defaultKeys: [],
     locus: "host-only",
     publicToExtensions: false,
-    group: "file",
+    group: "commit",
     helpSection: "Commit",
   },
   {
