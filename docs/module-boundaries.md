@@ -35,7 +35,9 @@ packages/hunk/src/main.tsx        final CLI composition and entrypoint
 Other workspaces are bounded units rather than one tier in that stack:
 
 - `packages/hunk-{git,jj,sapling}` implement private bundled providers through
-  `hunkdiff/extension` and explicit `@hunk/vcs/*` leaves.
+  `hunkdiff/extension` and explicit `@hunk/vcs/*` leaves. The `process-group` leaf owns
+  original process-group settlement shared with the host; `utf8` supplies strict
+  literal decoding and input receipts. Neither leaf imports Hunk app or UI code.
 - `packages/session-broker{,-core,-bun,-node}` form a runtime-neutral broker stack plus listener
   adapters. They do not import Hunk source internals.
 - `packages/term-video` owns terminal capture tooling and does not import Hunk source internals.

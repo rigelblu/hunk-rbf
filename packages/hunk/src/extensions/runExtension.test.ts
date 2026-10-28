@@ -14,7 +14,7 @@ function bundledMetadata(id: string) {
 
 describe("runExtensionFactory", () => {
   test("advertises history expression input through the current extension API", () => {
-    expect(HUNK_EXTENSION_API_VERSION).toBe(34);
+    expect(HUNK_EXTENSION_API_VERSION).toBe(35);
   });
 
   test("applies a synchronous factory before returning, with nothing to await", () => {
@@ -2757,4 +2757,79 @@ test("malformed graph attestation accessors still close the captured source once
   }).history!;
   await expect(history.open({}, hk191Context)).rejects.toThrow("invalid accessor");
   expect(closes).toBe(1);
+});
+
+test("API 35 snapshots optional description reader methods with their receiver and safe failures", async () => {
+  let captures = 0;
+  let changed = false;
+  const reader = {
+    marker: "original-reader",
+    get read() {
+      captures++;
+      return async function (this: { marker: string }) {
+        expect(this.marker).toBe("original-reader");
+        if (changed) throw new Error("private-description-payload");
+        return { kind: "cancelled" } as never;
+      };
+    },
+    settle: async () => {
+      throw new Error("private-description-payload");
+    },
+    dispose: async () => {
+      throw new Error("private-description-payload");
+    },
+  };
+  const adapter = toInternalVcsAdapter({
+    id: "description-api-test",
+    name: "Test",
+    detect: () => null,
+    mutations: {
+      descriptions: reader,
+      availability: async () => ({ kind: "unsupported", reason: "test" }),
+      prepare: async () => {
+        throw new Error("private-description-payload");
+      },
+      apply: async () => {
+        throw new Error("private-description-payload");
+      },
+      dispose: () => undefined,
+    },
+  });
+  expect(captures).toBe(1);
+  const descriptions = adapter.mutations!.descriptions!;
+  changed = true;
+  await expect(
+    descriptions.read({ revisionId: "id" }, { cwd: "/repo", readId: "read" }),
+  ).rejects.toThrow("could not be completed safely");
+  await expect(descriptions.settle("read", { cwd: "/repo" })).rejects.toThrow(
+    "could not be completed safely",
+  );
+  await expect(descriptions.dispose("observation")).rejects.toThrow(
+    "could not be completed safely",
+  );
+  expect(captures).toBe(1);
+});
+
+test("API 35 keeps description readers optional and rejects partial readers at registration", () => {
+  const mutations = {
+    availability: async () => ({ kind: "unsupported" as const, reason: "test" }),
+    prepare: async () => ({ kind: "cancelled" as const }),
+    apply: async () => ({ kind: "not-run" as const, reason: "cancelled" as const }),
+    dispose: () => undefined,
+  };
+  const adapter = toInternalVcsAdapter({
+    id: "legacy-mutations",
+    name: "Test",
+    detect: () => null,
+    mutations,
+  });
+  expect(adapter.mutations!.descriptions).toBeUndefined();
+  expect(() =>
+    toInternalVcsAdapter({
+      id: "partial-reader",
+      name: "Test",
+      detect: () => null,
+      mutations: { ...mutations, descriptions: { read: () => undefined } as never },
+    }),
+  ).toThrow("read(), settle() and dispose()");
 });

@@ -1122,7 +1122,7 @@ export function toInternalVcsAdapter(
 function toInternalMutationCapability(value: unknown): ExtensionVcsMutationCapability | undefined {
   if (value === undefined) return undefined;
   const fields = isPlainObject(value)
-    ? snapshotProperties(value, ["availability", "prepare", "apply", "dispose"])
+    ? snapshotProperties(value, ["availability", "prepare", "apply", "dispose", "descriptions"])
     : undefined;
   if (
     !fields ||
@@ -1135,6 +1135,24 @@ function toInternalMutationCapability(value: unknown): ExtensionVcsMutationCapab
       "registerVcsAdapter mutations must provide availability(), prepare(), apply() and dispose() functions.",
     );
   }
+  const readerValue = fields.descriptions;
+  const readerFields =
+    readerValue === undefined
+      ? undefined
+      : isPlainObject(readerValue)
+        ? snapshotProperties(readerValue, ["read", "settle", "dispose"])
+        : undefined;
+  if (
+    readerValue !== undefined &&
+    (!readerFields ||
+      typeof readerFields.read !== "function" ||
+      typeof readerFields.settle !== "function" ||
+      typeof readerFields.dispose !== "function")
+  ) {
+    throw new Error(
+      "registerVcsAdapter mutations.descriptions must provide read(), settle() and dispose() functions.",
+    );
+  }
   const capability = fields as unknown as ExtensionVcsMutationCapability;
   /** Runs one capability call and translates what it throws or rejects with. */
   const guarded = async <Result>(call: () => Result | Promise<Result>): Promise<Result> => {
@@ -1144,12 +1162,61 @@ function toInternalMutationCapability(value: unknown): ExtensionVcsMutationCapab
       throw toUserFacingError(error);
     }
   };
+  const reader = readerFields as unknown as NonNullable<
+    ExtensionVcsMutationCapability["descriptions"]
+  >;
+  const describeHandles = new Set<string>();
+  /** Keeps content-bearing capability errors out of generic extension diagnostics. */
+  const guardedDescription = async <Result>(
+    call: () => Result | Promise<Result>,
+  ): Promise<Result> => {
+    try {
+      return await call();
+    } catch {
+      throw new Error("The description operation could not be completed safely.");
+    }
+  };
   return {
+    ...(readerFields
+      ? {
+          descriptions: {
+            read: (source, context) =>
+              guardedDescription(() => reader.read.call(readerValue, source, context)),
+            settle: (readId, context) =>
+              guardedDescription(() => reader.settle.call(readerValue, readId, context)),
+            dispose: (observationId) =>
+              guardedDescription(() => reader.dispose.call(readerValue, observationId)),
+          } as NonNullable<ExtensionVcsMutationCapability["descriptions"]>,
+        }
+      : {}),
     availability: (context) => guarded(() => capability.availability.call(value, context)),
-    prepare: (request, context) => guarded(() => capability.prepare.call(value, request, context)),
-    apply: (handleId, execution, context) =>
-      guarded(() => capability.apply.call(value, handleId, execution, context)),
-    dispose: (handleId) => guarded(() => capability.dispose.call(value, handleId)),
+    prepare: async (request, context) => {
+      const result = await (request.kind === "describe" ? guardedDescription : guarded)(() =>
+        capability.prepare.call(value, request, context),
+      );
+      if (request.kind === "describe" && result.kind === "ready")
+        describeHandles.add(result.prepared.handleId);
+      return result;
+    },
+    apply: async (handleId, execution, context) => {
+      const describe = describeHandles.delete(handleId);
+      const result = await (describe ? guardedDescription : guarded)(() =>
+        capability.apply.call(value, handleId, execution, context),
+      );
+      if (
+        describe &&
+        result.kind === "not-run" &&
+        result.reason === "changed" &&
+        result.refreshed.kind === "ready"
+      ) {
+        describeHandles.add(result.refreshed.prepared.handleId);
+      }
+      return result;
+    },
+    dispose: (handleId) =>
+      (describeHandles.delete(handleId) ? guardedDescription : guarded)(() =>
+        capability.dispose.call(value, handleId),
+      ),
   };
 }
 

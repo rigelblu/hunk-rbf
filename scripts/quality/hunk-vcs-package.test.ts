@@ -11,8 +11,10 @@ const EXPECTED_EXPORTS = [
   "./diff-target",
   "./large-file",
   "./path",
+  "./process-group",
   "./review-info",
   "./source",
+  "./utf8",
 ];
 const tempDirs: string[] = [];
 

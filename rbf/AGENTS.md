@@ -40,3 +40,5 @@ rb-drive — not in this repo. Don't start cold; resume.
 - Build and release with the Bun upstream pins: stop unless `bun --version` matches the `packageManager` field in `packages/hunk/package.json`
 - Keep `rbf/RBF_VERSION`, the RBF changelog heading, feature brief, ship plan, and released test-suite entries on the same version
 - Use Changesets only when intentionally preparing an upstream package release
+- Run tests in the existing cmux workspace, creating a new tab
+- Run human verification in the existing cmux workspace, splitting the pane to the right
