@@ -818,6 +818,12 @@ export function LogApp({
     "hunk.history.rebase": () => {
       void operations.beginSources("rebase");
     },
+    "hunk.history.undo": () => {
+      void operations.beginSources("undo");
+    },
+    "hunk.history.redo": () => {
+      void operations.beginSources("redo");
+    },
     "hunk.history.abandon": () => {
       void operations.beginSources("abandon");
     },
@@ -921,6 +927,9 @@ export function LogApp({
         disabled: !runtime.historyWatchSignature,
         action: () => onAutoRefreshEnabledChange(!autoRefreshEnabled),
       },
+      { kind: "separator" },
+      commandItem("hunk.history.undo"),
+      commandItem("hunk.history.redo"),
       { kind: "separator" },
       commandItem("hunk.app.quit"),
     ],

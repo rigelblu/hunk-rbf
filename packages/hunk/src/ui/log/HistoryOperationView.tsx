@@ -1,4 +1,5 @@
 /** Draw the retained source/destination docks and shared mutation confirmation/result slot. */
+import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { RevisionSourcePanel } from "./RevisionSourcePanel";
@@ -499,7 +500,12 @@ export function planHistoryOperationOverlay(
       : confirming
         ? [
             action("cancel", "Cancel", 0, cancel),
-            action("apply", "Apply", 1, () => flow.apply(s.visit!, s.attempt)),
+            action(
+              "apply",
+              s.operation === "undo" ? "Undo" : s.operation === "redo" ? "Redo" : "Apply",
+              1,
+              () => flow.apply(s.visit!, s.attempt),
+            ),
             ...(detailsAllowed
               ? [
                   action("details", "Details", 2, () =>
@@ -796,14 +802,18 @@ export function HistoryOperationView({
           : s.details
             ? "Action details"
             : confirming
-              ? s.operation === "abandon"
-                ? "Abandon revision?"
-                : `Confirm ${s.operation}`
+              ? isHistoryRecoveryOperation(s.operation)
+                ? `${s.operation === "undo" ? "Undo" : "Redo"} repository operation`
+                : s.operation === "abandon"
+                  ? "Abandon revision?"
+                  : `Confirm ${s.operation}`
               : busy
                 ? "Action"
-                : s.visit && !s.result && s.request
-                  ? `Cannot ${s.request.kind}`
-                  : "Action result"
+                : isHistoryRecoveryOperation(s.operation) && !s.result
+                  ? `Cannot ${s.operation}`
+                  : s.visit && !s.result && s.request
+                    ? `Cannot ${s.request.kind}`
+                    : "Action result"
       }
       width={modalWidth}
       height={confirmDialogHeight(bodyRows + toggleRows.length + cueRows + actionRows.length)}

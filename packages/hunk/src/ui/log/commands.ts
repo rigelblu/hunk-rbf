@@ -181,7 +181,10 @@ export function historyCommand(id: HistoryCommandId) {
 /** Build history help from effective session bindings rather than shipped defaults. */
 export function buildHistoryHelpSections(
   commands: readonly AppCommand[],
-  operation?: { phase: HistoryOperationPhase; operation: "squash" | "rebase" | "abandon" | null },
+  operation?: {
+    phase: HistoryOperationPhase;
+    operation: "squash" | "rebase" | "abandon" | "undo" | "redo" | null;
+  },
 ): readonly HelpSection[] {
   const order: readonly HistoryCommandHelpSection[] = ["Navigation", "Commit", "Application"];
   const byId = new Map(commands.map((command) => [command.id, command]));

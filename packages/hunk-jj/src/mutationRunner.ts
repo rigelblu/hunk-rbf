@@ -1,7 +1,7 @@
 /**
  * Prepares and applies history changes by running plain `jj` processes.
  *
- * A history command asks to abandon, squash, rebase or split. `prepare` reads
+ * A history command asks to abandon, squash, rebase, split or recover an operation. `prepare` reads
  * the facts, asks the kind for a plan, previews it with a dry run that jj
  * never makes current, and returns the kind's words for the confirm step.
  * `apply` checks that nothing moved since that preview, lets the host run the
@@ -34,9 +34,11 @@ import {
   isJjMutationRefusal,
   type JjDryRun,
   type JjAbandonCommand,
+  type JjRecoveryProof,
   type JjMutationKind,
   type JjMutationPlan,
 } from "./mutationKind";
+import { recoveryEffectKey } from "./mutationRecovery";
 import { JJ_MUTATION_KINDS, listJjMutationKinds } from "./mutationKinds";
 
 /** The lowest jj the mutation tests have passed on. */
@@ -93,6 +95,8 @@ interface JjSession {
   env?: Record<string, string | undefined>;
   cwd: string;
   signal?: AbortSignal;
+  /** Recovery reads refuse divergent heads instead of letting JJ integrate them. */
+  preserveOperationHeads?: boolean;
 }
 
 /** One observed revision, plus whether jj still shows it. */
@@ -125,6 +129,7 @@ interface PreparedMutation {
   /** The jj subcommand, which the command's own operation is recognised by. */
   commandWord: string;
   fingerprint: string;
+  recovery?: JjRecoveryProof;
 }
 
 /** One revision address handed to jj, and the exact revision it has to resolve to. */
@@ -159,6 +164,11 @@ async function runJj(session: JjSession, args: readonly string[]) {
     // A read or a dry run keeps no commit, so it must never start the user's signing helper.
     "--config",
     "signing.behavior=drop",
+    ...(session.preserveOperationHeads &&
+    !args.includes("--version") &&
+    !args.some((arg) => /^--at-(?:op|operation)(?:=|$)/.test(arg))
+      ? ["--at-op", "@"]
+      : []),
     ...args,
   ];
   return runAbortableCommand(command, {
@@ -177,7 +187,13 @@ function jjText(result: { stdout: string; stderr: string }): string {
 async function readJj(session: JjSession, args: readonly string[]): Promise<string> {
   const result = await runJj(session, ["--ignore-working-copy", ...args]);
   if (result.exitCode !== 0) {
-    throw new JjReadError("JJ could not read the repository.", jjText(result));
+    const text = jjText(result);
+    throw new JjReadError(
+      session.preserveOperationHeads && /resolved to more than one operation/i.test(text)
+        ? "The repository has multiple operation heads. Reconcile them with JJ before using Undo or Redo."
+        : "JJ could not read the repository.",
+      text,
+    );
   }
   return result.stdout;
 }
@@ -473,7 +489,12 @@ async function readOperations(
         operationId: record.o,
         description: record.d,
         isSnapshot: record.s,
-        isOwn: carriesToken && (record.s || record.d.startsWith(`${commandWord} `)),
+        isOwn:
+          carriesToken &&
+          (record.s ||
+            (commandWord === "undo" || commandWord === "redo"
+              ? new RegExp(`^${commandWord}: restore to operation [0-9a-f]{128}$`).test(record.d)
+              : record.d.startsWith(`${commandWord} `))),
       };
     });
 }
@@ -762,6 +783,61 @@ async function verifyAddresses(
   }
 }
 
+/** Resolve one native operation prefix to full metadata without snapshotting the working copy. */
+async function readRecoveryOperation(session: JjSession, prefix: string) {
+  if (!/^[0-9a-f]{8,128}$/.test(prefix))
+    throw new JjReadError("JJ named an invalid recovery operation.", prefix);
+  const output = await readJj(session, [
+    "--at-op",
+    prefix,
+    "op",
+    "log",
+    "--no-graph",
+    "-n",
+    "1",
+    "-T",
+    OPERATION_TEMPLATE,
+  ]);
+  const records = parseJsonLines<{ o: string; d: string; s: boolean; p: string[] }>(output);
+  const record = records[0];
+  if (
+    records.length !== 1 ||
+    !record ||
+    !/^[0-9a-f]{128}$/.test(record.o) ||
+    !record.o.startsWith(prefix) ||
+    typeof record.d !== "string" ||
+    !Array.isArray(record.p) ||
+    !record.p.every((id) => /^[0-9a-f]{128}$/.test(id))
+  )
+    throw new JjReadError("JJ's recovery operation could not be verified.", output);
+  return record;
+}
+
+/** Attest native recovery output against the recorded owned command and target metadata. */
+async function readRecoveryProof(
+  session: JjSession,
+  kind: string,
+  text: string,
+  change: ExtensionVcsMutationChange,
+): Promise<JjRecoveryProof> {
+  const restored = [
+    ...text.matchAll(/^Restored to operation: ([0-9a-f]{8,128}) \([^\r\n]+\) [^\r\n]+$/gm),
+  ];
+  const undone = [...text.matchAll(/^Undid operation: ([0-9a-f]{8,128}) \([^\r\n]+\) [^\r\n]+$/gm)];
+  if (restored.length !== 1 || undone.length !== (kind === "undo" ? 1 : 0))
+    throw new JjReadError("JJ did not identify one exact recovery target.", text);
+  const state = await readRecoveryOperation(session, restored[0]![1]!);
+  const target = kind === "undo" ? await readRecoveryOperation(session, undone[0]![1]!) : state;
+  const own = change.operations.filter((op) => op.isOwn && !op.isSnapshot);
+  if (
+    own.length !== 1 ||
+    own[0]!.description !== `${kind}: restore to operation ${state.o}` ||
+    (kind === "undo" && (target.p.length !== 1 || target.p[0] !== state.o))
+  )
+    throw new JjReadError("JJ's recorded recovery does not match its target.", text);
+  return { targetOperationId: target.o, restoredOperationId: state.o, targetDescription: target.d };
+}
+
 /** Runs the plan with `--no-integrate-operation` and reads what it would change. */
 async function runDryRun(
   session: JjSession,
@@ -808,7 +884,17 @@ async function runDryRun(
       : null;
   if (commandWord === "abandon" && !abandonCommand)
     throw new JjReadError("Hunk could not read JJ's abandon operation.", text);
-  return { kind: "change", change, ...(abandonCommand ? { abandonCommand } : {}), text };
+  const recovery =
+    commandWord === "undo" || commandWord === "redo"
+      ? await readRecoveryProof(session, commandWord, text, change)
+      : undefined;
+  return {
+    kind: "change",
+    change,
+    ...(abandonCommand ? { abandonCommand } : {}),
+    ...(recovery ? { recovery } : {}),
+    text,
+  };
 }
 
 /** Words one refusal the runner itself decides. */
@@ -828,6 +914,12 @@ async function prepareMutation(
   const kind = JJ_MUTATION_KINDS[request.kind] as JjMutationKind | undefined;
   if (!kind) return refuse("This JJ provider cannot do that yet.");
 
+  // Explicit @ refuses ambiguity in every otherwise unpinned read/preview, including the
+  // pending snapshot. A check before an auto-reconciling read would leave a writer race there.
+  session = {
+    ...session,
+    preserveOperationHeads: request.kind === "undo" || request.kind === "redo",
+  };
   let facts: ExtensionVcsMutationFacts | undefined;
   try {
     const providerVersion = await readJjVersion(session);
@@ -915,7 +1007,14 @@ async function prepareMutation(
       request,
       facts,
       ...(dryRun?.kind === "change" ? { preview: dryRun.change } : {}),
-      ...(dryRun ? { previewText: dryRun.text } : {}),
+      ...(dryRun
+        ? {
+            previewText:
+              dryRun.kind === "change" && dryRun.recovery
+                ? `Native target: ${dryRun.recovery.targetOperationId}\nRestored state: ${dryRun.recovery.restoredOperationId}\n${dryRun.text}`
+                : dryRun.text,
+          }
+        : {}),
       projection,
       ...(plan.description === undefined ? {} : { description: plan.description }),
       isInteractive: plan.interactive,
@@ -930,6 +1029,7 @@ async function prepareMutation(
         addresses,
         commandWord,
         fingerprint: pending.fingerprint,
+        ...(dryRun?.kind === "change" && dryRun.recovery ? { recovery: dryRun.recovery } : {}),
       },
     };
   } catch (error) {
@@ -985,6 +1085,12 @@ function confirmedShape(mutation: PreparedMutation): string {
     followsRevision: bookmark.followsRevision,
   }));
   return JSON.stringify({
+    recovery: mutation.recovery
+      ? {
+          ...mutation.recovery,
+          effects: prepared.preview ? recoveryEffectKey(prepared.preview) : null,
+        }
+      : null,
     named: prepared.facts.revisions.map((revision) => revision.revisionId),
     hasPreview: prepared.preview !== undefined,
     revisions: revisions.map((entry) => JSON.stringify(entry)).sort(),
@@ -1062,6 +1168,9 @@ function followRecordedRevisions(
       };
     case "split":
       return { ...request, source: follow(request.source) };
+    case "undo":
+    case "redo":
+      return request;
   }
 }
 
@@ -1122,7 +1231,10 @@ export function createJjMutationCapability({
       if (execution.signal.aborted) return { kind: "not-run", reason: "cancelled" };
 
       // The user's cancel and the host's bound both stop the final check.
-      const checking = openSession(context.cwd, anySignal(execution.signal, context.signal));
+      const checking = {
+        ...openSession(context.cwd, anySignal(execution.signal, context.signal)),
+        preserveOperationHeads: confirmed.recovery !== undefined,
+      };
       let running = confirmed;
 
       // The final check. Nothing moved: the same operation, and the same pending files with the
@@ -1229,6 +1341,9 @@ export function createJjMutationCapability({
         args: [
           // A handed-over command keeps the user's pager and colors; a captured one must stay plain text.
           ...(terminal === "captured" ? ["--no-pager", "--color", "never"] : []),
+          ...(running.recovery
+            ? ["--config", "ui.quiet=false", "--config", "ui.log-word-wrap=false"]
+            : []),
           // jj accepts an unknown config key silently and records the command line on each operation it writes.
           "--config",
           `hunk.attempt=${token}`,
@@ -1241,7 +1356,10 @@ export function createJjMutationCapability({
 
       // The read-back and the stale check run on their own clock: a command that was interrupted, or
       // stopped at the host's bound, may still have written, and the result must say what it wrote.
-      const readingBack = openSession(context.cwd, AbortSignal.timeout(READ_BACK_TIMEOUT_MS));
+      const readingBack = {
+        ...openSession(context.cwd, AbortSignal.timeout(READ_BACK_TIMEOUT_MS)),
+        preserveOperationHeads: running.recovery !== undefined,
+      };
       let change: Extract<ExtensionVcsMutationResult, { kind: "ran" }>["change"];
       let headOperationId = prepared.facts.operationId;
       try {
@@ -1279,6 +1397,19 @@ export function createJjMutationCapability({
               return null;
             })
           : null;
+      let recoveryVerificationDiagnostic: string | undefined;
+      const actualRecovery =
+        running.recovery && change.kind === "read"
+          ? await readRecoveryProof(readingBack, commandWord, process.text, change.value).catch(
+              (error) => {
+                recoveryVerificationDiagnostic =
+                  error instanceof JjReadError
+                    ? [error.message, error.providerText].join("\n")
+                    : String(error);
+                return null;
+              },
+            )
+          : null;
       const verdict = kind.judge({
         request: prepared.request,
         facts: prepared.facts,
@@ -1287,7 +1418,12 @@ export function createJjMutationCapability({
         preview: prepared.preview ?? null,
         change: change.kind === "read" ? change.value : null,
         ...(commandWord === "abandon" ? { abandonCommand } : {}),
+        ...(running.recovery
+          ? { recovery: { confirmed: running.recovery, actual: actualRecovery } }
+          : {}),
       });
+      if (recoveryVerificationDiagnostic)
+        verdict.notes.push(`Recovery verification: ${recoveryVerificationDiagnostic}`);
       if (abandonVerificationDiagnostic)
         verdict.notes.push(`Abandon verification: ${abandonVerificationDiagnostic}`);
       // Two rewriting commands that collide both exit 0, so only a second working-copy read shows a stale one.
@@ -1297,7 +1433,7 @@ export function createJjMutationCapability({
         return null;
       });
       if (
-        commandWord === "abandon" &&
+        (commandWord === "abandon" || running.recovery !== undefined) &&
         (!after || (after.files.kind === "unknown" && !after.isStale))
       ) {
         verdict.warnings.push("Hunk couldn’t check whether the working copy is current.");

@@ -409,6 +409,17 @@ source without closing it, and ignores `source.scope` for an expression source. 
 cutoff parents are validated direct parents omitted by the query; ordinary graph links retain
 direct ancestry without enabling range review. These facts do not extend the session wire.
 
+### Repository recovery
+
+API 34 adds targetless Undo/Redo to the existing optional mutation capability. The File menu
+enters `HistoryMutationFlowController` without revision-source selection. The coordinator keeps
+its one-command lifecycle; pure JJ recovery kinds word the preview/verdict, and `mutationRunner`
+owns native reads, private full target/restored-state proof, file guards and independent readback.
+Explicit native `@` reads refuse divergent operation heads before recovery preparation can
+reconcile them. Recovery keeps no durable stack and adds no session/broker protocol. Current
+confirmation/Details, inline clean notices and unresolved cleanup/refresh recovery remain shared;
+Retry refresh never dispatches again. Unknown post-run working-copy health retains a warning.
+
 ## Public contract rules
 
 The authoring surface is the `hunkdiff/extension` export — a façade over
