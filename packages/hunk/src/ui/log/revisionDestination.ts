@@ -14,6 +14,7 @@ import type {
   HistoryMutationFlow,
   HistoryMutationModal,
   HistoryMutationModalFrame,
+  HistoryMutationModalOwner,
 } from "./mutationFlow";
 import {
   RevisionDestinationPanel,
@@ -166,15 +167,15 @@ export function openRevisionDestinationMode(
   const sources = Object.freeze([...options.sources]) as DestinationSources;
   let placementId = options.initialPlacementId ?? placements[0]?.id;
   let found = options.candidate && !flow.highlight(options.candidate) ? options.candidate : null;
-  let initialHighlight: string | null | undefined;
+  let owner: HistoryMutationModalOwner | null = null;
+  let initialHighlight: number | undefined;
   let ended = false;
-  const current = () => !ended && activeModes.get(flow) === token;
+  const current = () => !ended && activeModes.get(flow) === token && owner?.isCurrent() === true;
   /** Follow loaded history focus, retaining a found unloaded commit only until focus moves. */
-  const state = (frame: HistoryMutationModalFrame): RevisionDestinationState => {
-    const highlightedId = frame.highlighted?.revisionId ?? null;
-    if (initialHighlight === undefined) initialHighlight = highlightedId;
-    if (found && highlightedId !== initialHighlight) found = null;
-    return Object.freeze({ sources, candidate: found ?? frame.highlighted, placementId });
+  const state = (): RevisionDestinationState => {
+    const highlight = owner?.readHighlight();
+    if (found && highlight?.generation !== initialHighlight) found = null;
+    return Object.freeze({ sources, candidate: found ?? highlight?.commit ?? null, placementId });
   };
   /** Refuse a source locally and ask host eligibility only for the current destination. */
   const refusal = (value: RevisionDestinationState) => {
@@ -193,9 +194,9 @@ export function openRevisionDestinationMode(
     closeSlot();
   };
   /** Forward an eligible complete choice once; the host replaces the slot with its next step. */
-  const choose = (frame: HistoryMutationModalFrame) => {
+  const choose = () => {
     if (!current()) return;
-    const value = state(frame);
+    const value = state();
     if (refusal(value) || !value.candidate) return;
     ended = true;
     activeModes.delete(flow);
@@ -210,11 +211,16 @@ export function openRevisionDestinationMode(
     }
   };
   const modal: HistoryMutationModal = {
+    attach(nextOwner) {
+      owner = nextOwner;
+      // Placement republication keeps the same found-candidate lifetime.
+      initialHighlight ??= owner.readHighlight().generation;
+    },
     presentation: "docked",
     rows: (frame) => revisionDestinationPanelRows(host, frame),
-    statusLine: (frame) => refusal(state(frame)) ?? "Choose the destination, then preview.",
-    rowMark(commit, frame) {
-      const value = state(frame);
+    statusLine: () => refusal(state()) ?? "Choose the destination, then preview.",
+    rowMark(commit) {
+      const value = state();
       if (sources.some((source) => source.revisionId === commit.revisionId))
         return { tags: ["source"] };
       if (!found && commit.revisionId === value.candidate?.revisionId)
@@ -222,19 +228,18 @@ export function openRevisionDestinationMode(
       return null;
     },
     render(frame) {
-      const value = state(frame);
+      const value = state();
       const reason = refusal(value);
       const legends = destinationLegends(host);
       const actions = legends.actions.map((action) => ({
         ...action,
         run:
           action.id === "choose"
-            ? () => choose(frame)
+            ? choose
             : action.id === "cancel"
               ? close
               : () => {
-                  if (current())
-                    host.actions?.find((item) => item.id === action.id)?.run(state(frame));
+                  if (current()) host.actions?.find((item) => item.id === action.id)?.run(state());
                 },
       }));
       const placementActions = placements.map((placement) => ({
@@ -277,7 +282,7 @@ export function openRevisionDestinationMode(
         theme: frame.theme,
       });
     },
-    handleKey(key, frame) {
+    handleKey(key) {
       if (!current()) return false;
       if (
         key.eventType === "release" ||
@@ -295,12 +300,12 @@ export function openRevisionDestinationMode(
       );
       if (key.eventType === "repeat" || key.repeated) return owned;
       if (action) {
-        action.run(state(frame));
+        action.run(state());
         return true;
       }
       if (placement) {
         setPlacement(placement.id);
-        refusal(state(frame));
+        refusal(state());
         return true;
       }
       if (key.name === "escape") {
@@ -308,7 +313,7 @@ export function openRevisionDestinationMode(
         return true;
       }
       if (key.name === "enter" || key.name === "return") {
-        choose(frame);
+        choose();
         return true;
       }
       return false;

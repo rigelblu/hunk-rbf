@@ -41,11 +41,24 @@ function createTestDestinationFlow() {
     theme: resolveTheme("github-dark-default", null),
     highlighted: b,
   };
+  let highlightedId = frame.highlighted?.revisionId ?? null;
+  let highlightGeneration = 0;
   const flow: HistoryMutationFlow = {
     resolveTargets: () => [a],
     start: () => {},
     openModal(next) {
       modal = next;
+      next.attach?.({
+        isCurrent: () => modal === next,
+        readHighlight() {
+          const id = frame.highlighted?.revisionId ?? null;
+          if (id !== highlightedId) {
+            highlightedId = id;
+            highlightGeneration += 1;
+          }
+          return { commit: frame.highlighted, generation: highlightGeneration };
+        },
+      });
       return () => {
         if (modal === next) modal = null;
       };

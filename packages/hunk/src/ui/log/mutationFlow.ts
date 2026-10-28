@@ -60,8 +60,19 @@ export interface HistoryMutationRowMark {
   muted?: boolean;
 }
 
+/** Read live focus and liveness from the retained visit that owns one mounted slot. */
+export interface HistoryMutationModalOwner {
+  isCurrent(): boolean;
+  readHighlight(): {
+    readonly commit: ExtensionVcsHistoryCommit | null;
+    readonly generation: number;
+  };
+}
+
 /** A dialog or a mode of yours, mounted in the flow's one slot. */
 export interface HistoryMutationModal {
+  /** Capture owner facts before publication; attaching must not mutate the flow. */
+  attach?(owner: HistoryMutationModalOwner): void;
   /**
    * overlay: a dialog over the list that takes every key.
    * docked: a panel under the list. The list stays visible and live, and the flow's navigation keys keep working.
