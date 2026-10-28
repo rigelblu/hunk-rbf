@@ -322,6 +322,64 @@ for (const pointer of ["match", "choose"] as const) {
   });
 }
 
+for (const pointer of ["back", "input", "search"] as const) {
+  test(`Find ignores a retained ${pointer} control after closing and reopening`, async () => {
+    const opened: string[] = [];
+    const f = await createTestFlow(undefined, {
+      expressions: (text) => ({ names: text }),
+      query: {
+        async open(target) {
+          if (target.kind !== "expression") throw new Error("Unexpected target");
+          opened.push(target.expression);
+          return { read: async () => ({ commits: [], done: true }), close: async () => {} };
+        },
+        async accept() {
+          throw new Error("Unexpected accept");
+        },
+      },
+    });
+    await f.flow.beginSources("rebase");
+    const visit = f.flow.getSnapshot().visit!;
+    f.flow.continueSources(visit);
+    await tickTestFlow();
+    const attempt = f.flow.getSnapshot().attempt;
+    f.flow.openDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    f.flow.editDestinationSearch(visit, attempt, "old draft");
+    /** Retain a production control from the closed search instance. */
+    function retainedTestAction(tree: unknown): (() => void) | undefined {
+      if (Array.isArray(tree)) return tree.map(retainedTestAction).find(Boolean);
+      if (!isValidElement<Record<string, unknown>>(tree)) return undefined;
+      if (pointer === "input" && typeof tree.props.onInput === "function") {
+        const handler = tree.props.onInput as (draft: string) => void;
+        return () => handler("stale draft");
+      }
+      if (pointer !== "input" && Array.isArray(tree.props.actions)) {
+        const action = (tree.props.actions as ConfirmDialogAction[]).find(
+          (item) => item.id === pointer,
+        );
+        if (action) return action.run;
+      }
+      return retainedTestAction(tree.props.children);
+    }
+    const stale = retainedTestAction(
+      HistoryDestinationSearchPanel({ flow: f.flow, frame: f.frame(), rows: 5 }),
+    );
+    expect(stale).toBeDefined();
+    f.flow.closeDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    f.flow.openDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    f.flow.editDestinationSearch(visit, attempt, "new draft");
+    stale!();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().find?.draft).toBe("new draft");
+    expect(f.flow.getSnapshot().find?.phase).toBe("typed");
+    expect(opened).toEqual([]);
+    expect(f.applied).toEqual([]);
+  });
+}
+
 test("Find Back waits for late cursor cleanup and never leaks a result into a later visit", async () => {
   const page = deferredTestFlow<Awaited<ReturnType<HistoryDestinationLookup["query"]["open"]>>>();
   let closed = 0;

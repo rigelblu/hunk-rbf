@@ -516,7 +516,7 @@ describe("real operation selection PTY", () => {
           await session.waitForText(/Confirm rebase/, { timeout: 20_000 });
           await session.click("Apply");
           const text = await session.waitForText(/Moved /, { timeout: 25_000 });
-          expect(text).toContain("Operation result");
+          expect(text).toContain("Action result");
           const child = placement === "onto" ? f.source[1] : f.destination[1];
           const parent = placement === "onto" ? f.destination[1] : f.source[1];
           expect(

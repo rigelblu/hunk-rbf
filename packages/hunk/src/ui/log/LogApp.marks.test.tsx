@@ -215,6 +215,7 @@ async function createTestOperationHistory(
   const flow = new HistoryMutationFlowController(
     controller,
     runtime.mutations,
+    undefined,
     runtime.destinationLookup,
   );
   const setup = await testRender(

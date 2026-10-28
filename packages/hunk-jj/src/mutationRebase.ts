@@ -256,7 +256,9 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
     if (dryRun.kind === "no-operation")
       return {
         refused:
-          dryRun.text.trim() === "Nothing changed."
+          /^(?:Skipped rebase of 1 commits that were already in place\.\r?\n)?Nothing changed\.$/.test(
+            dryRun.text.trim(),
+          )
             ? "The revision is already in that position. Nothing would change."
             : "Hunk could not recognize the rebase preview.",
         providerText: dryRun.text,
