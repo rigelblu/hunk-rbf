@@ -10,12 +10,18 @@ Fork-specific product guidance for Hunk. The upstream project README remains at 
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.16.1)
+hunk 0.23.0 (Hunk RBF 0.17.0)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
 
 If one source is malformed, only that value reads `0.0.0-unknown`. The other still shows its real version, and neither ever substitutes for the other.
+
+## 🟠⋯ HK-50 local release
+
+Hunk RBF `0.17.0` adds Abandon directly in JJ history. Highlight one mutable revision, press `a` or choose Commit > Abandon revision…, inspect the captured target, then press Enter to abandon or Esc to cancel. One marked revision takes precedence over the highlight; multiple marked revisions are refused. Browsing does not change the captured target. Its content is struck through while the action is active.
+
+The actual result appears beside history. If history cannot refresh afterward, Retry refresh rereads it without repeating Abandon. Squash and Abandon show errors inline; the saved Operation result viewer and detailed result reports have been removed. Undo belongs to a future feature. Local installation is verified in the release receipt; remote integration and publication remain pending.
 
 ## 🟠⋯ HK-94 local release
 
