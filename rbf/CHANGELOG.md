@@ -22,14 +22,21 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
-- 2026-10-27 - fix (ux) | show JJ's stale-working-copy error and repair hint before Abandon without the operation reference or documentation link (#hk-50)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
-
-- 2026-10-27 - fix (ux) | explain immutable Abandon refusal once while retaining the captured revision's identity (#hk-50)
 
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+# 🔵⋯ v0.17.0 (2026-10-27)
+
+Local release of HK-50.1–HK-50.4: abandon one revision in history and use the shared mutation runtime. The build also includes the previously uncut Squash, selection, Rebase and related fixes listed below; inclusion does not establish new verification or human acceptance for those features. Remote integration and publication remain pending.
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-10-27 - fix (ux) | show JJ's stale-working-copy error and repair hint before Abandon without the operation reference or documentation link (#hk-50)
+
+- 2026-10-27 - fix (ux) | explain immutable Abandon refusal once while retaining the captured revision's identity (#hk-50)
 
 ## 🟠⋯ Removed for End Users
 
@@ -66,11 +73,11 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-20 - fix (ux) | wait 400 ms before showing Squash preparation feedback while checking the destination immediately (#hk-27)
 
-- 2026-10-20 - fix (ux) | resume history review immediately after a clean Squash, keep concise feedback visible, and reopen exact effects and recovery on demand (#hk-27)
+- 2026-10-20 - fix (ux) | resume history review immediately after a clean Squash and keep concise feedback visible; current errors and refresh recovery remain inline (#hk-27)
 
 - 2026-10-20 - fix (ux) | keep surviving selections after actual Squash readback and refresh, including a selected destination, and prevent delayed input from restoring cleared selections (#hk-27)
 
-- 2026-10-15 - fix (ux) | keep Squash actions compact, read contextual messages inline, and open full output only when recovering from a failure (#hk-27)
+- 2026-10-15 - fix (ux) | keep Squash actions compact and read contextual messages and failures inline (#hk-27)
 - 2026-10-16 - fix (ux) | browse Squash destinations without flashing progress for checks that finish within 200 ms (#hk-27)
 
 - 2026-10-11 - fix (ux) | retain history cursor ownership and the highlighted terminal row while refresh stages replacement pages (#hk-28 dependency for hk-27)
