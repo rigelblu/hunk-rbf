@@ -240,8 +240,10 @@ export function buildAppMenus({
       ])
     : [];
 
+  const fileEntries = toMenuEntries(commands, specs.file);
+
   return {
-    file: toMenuEntries(commands, specs.file),
+    file: fileEntries,
     view: [
       ...toMenuEntries(commands, specs.view),
       ...fileViewEntries,

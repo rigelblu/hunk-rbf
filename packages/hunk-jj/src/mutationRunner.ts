@@ -33,6 +33,7 @@ import type {
 import {
   isJjMutationRefusal,
   type JjDryRun,
+  type JjAbandonCommand,
   type JjMutationKind,
   type JjMutationPlan,
 } from "./mutationKind";
@@ -605,6 +606,98 @@ async function readChange(
   return { operations, revisions, bookmarks: diffBookmarks(bookmarksBefore, bookmarksAfter) };
 }
 
+/** Reads only the owned command's edge, so a prior snapshot cannot disguise exact removal. */
+async function readCommandChange(
+  session: JjSession,
+  change: ExtensionVcsMutationChange,
+  token: string,
+  commandWord: string,
+): Promise<ExtensionVcsMutationChange | null> {
+  const own = change.operations.filter((operation) => operation.isOwn && !operation.isSnapshot);
+  if (own.length === 0) return null;
+  if (own.length !== 1) throw new JjReadError("JJ recorded more than one command operation.", "");
+  const id = own[0]!.operationId;
+  const records = parseJsonLines<{ o: string; p: string[] }>(
+    await readJj(session, [
+      "--at-op",
+      id,
+      "op",
+      "log",
+      "--no-graph",
+      "-n",
+      "1",
+      "-T",
+      OPERATION_TEMPLATE,
+    ]),
+  );
+  const record = records[0];
+  if (records.length !== 1 || record?.o !== id || record.p.length !== 1)
+    throw new JjReadError("Hunk could not read the command's exact operation boundary.", "");
+  const edge = await readChange(session, record.p[0]!, id, token, commandWord);
+  if (edge.operations.length !== 1 || !edge.operations[0]!.isOwn || edge.operations[0]!.isSnapshot)
+    throw new JjReadError("Hunk could not attest the command's exact operation boundary.", "");
+  return edge;
+}
+
+/** Follows only an exact singleton source rewrite made by this command's own snapshot. */
+async function readAbandonCommand(
+  session: JjSession,
+  change: ExtensionVcsMutationChange,
+  source: ExtensionVcsMutationRevision,
+  token: string,
+): Promise<JjAbandonCommand | null> {
+  const edge = await readCommandChange(session, change, token, "abandon");
+  if (!edge) return null;
+  const contains = (id: string) =>
+    edge.revisions.some((entry) => entry.before.some((revision) => revision.revisionId === id));
+  if (contains(source.revisionId)) return { change: edge, source };
+  const snapshots = change.operations.filter(
+    (operation) => operation.isOwn && operation.isSnapshot,
+  );
+  if (!source.isWorkingCopy || source.isDivergent || snapshots.length !== 1)
+    throw new JjReadError("Hunk could not attest the revision this abandon acted on.", "");
+  // Reuse the exact-edge reader with the snapshot's already attested identity.
+  const snapshot = snapshots[0]!;
+  const record = parseJsonLines<{ o: string; p: string[] }>(
+    await readJj(session, [
+      "--at-op",
+      snapshot.operationId,
+      "op",
+      "log",
+      "--no-graph",
+      "-n",
+      "1",
+      "-T",
+      OPERATION_TEMPLATE,
+    ]),
+  );
+  if (record.length !== 1 || record[0]!.o !== snapshot.operationId || record[0]!.p.length !== 1)
+    throw new JjReadError("Hunk could not read the source snapshot's exact boundary.", "");
+  const recorded = await readChange(
+    session,
+    record[0]!.p[0]!,
+    snapshot.operationId,
+    token,
+    "abandon",
+  );
+  const entry = recorded.revisions.find((entry) =>
+    entry.before.some((revision) => revision.revisionId === source.revisionId),
+  );
+  const after = entry?.after[0];
+  if (
+    recorded.operations.length !== 1 ||
+    !recorded.operations[0]!.isOwn ||
+    !recorded.operations[0]!.isSnapshot ||
+    entry?.before.length !== 1 ||
+    entry.after.length !== 1 ||
+    !after?.isWorkingCopy ||
+    after.logicalId !== source.logicalId ||
+    !contains(after.revisionId)
+  )
+    throw new JjReadError("Hunk could not follow the exact source through its snapshot.", "");
+  return { change: edge, source: after };
+}
+
 /**
  * Turns a kind's arguments into jj's, choosing how each revision is addressed.
  *
@@ -709,7 +802,13 @@ async function runDryRun(
   if (!isOnlyTheCommand) {
     throw new JjReadError("The repository changed while Hunk was reading it. Try again.", text);
   }
-  return { kind: "change", change, text };
+  const abandonCommand =
+    commandWord === "abandon"
+      ? await readAbandonCommand(session, change, facts.revisions[0]!, token)
+      : null;
+  if (commandWord === "abandon" && !abandonCommand)
+    throw new JjReadError("Hunk could not read JJ's abandon operation.", text);
+  return { kind: "change", change, ...(abandonCommand ? { abandonCommand } : {}), text };
 }
 
 /** Words one refusal the runner itself decides. */
@@ -1067,11 +1166,17 @@ export function createJjMutationCapability({
           // Something moved: prepare again once and run only when the user would confirm the same thing.
           const { preparation, mutation } = await prepareMutation(
             checking,
-            followRecordedRevisions(confirmed.prepared.request, recorded),
+            confirmed.prepared.request.kind === "abandon"
+              ? confirmed.prepared.request
+              : followRecordedRevisions(confirmed.prepared.request, recorded),
           );
           const isSame =
             mutation !== undefined &&
-            confirmedShape(mutation) === confirmedShape(confirmed) &&
+            (confirmed.prepared.request.kind === "abandon"
+              ? mutation.prepared.facts.revisions.length === 1 &&
+                mutation.prepared.facts.revisions[0]?.revisionId ===
+                  confirmed.prepared.facts.revisions[0]?.revisionId
+              : confirmedShape(mutation) === confirmedShape(confirmed)) &&
             // The operation moving again during this one re-preview is "different". It never loops.
             (await readCurrentOperation(checking)) === mutation.prepared.facts.operationId;
           if (!isSame) {
@@ -1079,7 +1184,12 @@ export function createJjMutationCapability({
             return {
               kind: "not-run",
               reason: "changed",
-              detail: "History or your files changed after this preview was shown.",
+              detail:
+                confirmed.prepared.request.kind === "abandon"
+                  ? preparation.kind === "refused"
+                    ? preparation.reason
+                    : "The captured revision could not be validated. Refresh history, then try again."
+                  : "History or your files changed after this preview was shown.",
               revisions: standings.map(({ revision, standing }) => ({
                 revision: { revisionId: revision.revisionId, logicalId: revision.logicalId },
                 state: standing.state,
@@ -1152,6 +1262,23 @@ export function createJjMutationCapability({
           reason: error instanceof JjReadError ? error.message : String(error),
         };
       }
+      // Keep aggregate effects even if the extra exact-source attestation cannot be read.
+      let abandonVerificationDiagnostic: string | undefined;
+      const abandonCommand =
+        commandWord === "abandon" && change.kind === "read"
+          ? await readAbandonCommand(
+              readingBack,
+              change.value,
+              prepared.facts.revisions[0]!,
+              token,
+            ).catch((error) => {
+              abandonVerificationDiagnostic =
+                error instanceof JjReadError
+                  ? [error.message, error.providerText].filter(Boolean).join("\n")
+                  : String(error);
+              return null;
+            })
+          : null;
       const verdict = kind.judge({
         request: prepared.request,
         facts: prepared.facts,
@@ -1159,9 +1286,25 @@ export function createJjMutationCapability({
         process,
         preview: prepared.preview ?? null,
         change: change.kind === "read" ? change.value : null,
+        ...(commandWord === "abandon" ? { abandonCommand } : {}),
       });
+      if (abandonVerificationDiagnostic)
+        verdict.notes.push(`Abandon verification: ${abandonVerificationDiagnostic}`);
       // Two rewriting commands that collide both exit 0, so only a second working-copy read shows a stale one.
-      const after = await readPendingFiles(readingBack, headOperationId).catch(() => null);
+      let workingCopyDiagnostic: string | undefined;
+      const after = await readPendingFiles(readingBack, headOperationId).catch((error) => {
+        workingCopyDiagnostic = String(error);
+        return null;
+      });
+      if (
+        commandWord === "abandon" &&
+        (!after || (after.files.kind === "unknown" && !after.isStale))
+      ) {
+        verdict.warnings.push("Hunk couldn’t check whether the working copy is current.");
+        const diagnostic =
+          after?.files.kind === "unknown" ? after.files.reason : workingCopyDiagnostic;
+        if (diagnostic) verdict.notes.push(`Working-copy check: ${diagnostic}`);
+      }
       return { kind: "ran", process, change, verdict, isWorkingCopyStale: after?.isStale ?? false };
     },
 

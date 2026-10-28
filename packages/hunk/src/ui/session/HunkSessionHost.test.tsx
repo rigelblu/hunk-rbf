@@ -11,6 +11,7 @@ import { createTestExtensionSession } from "../../../../../test/helpers/extensio
 import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import { setDetectedTerminalColors } from "../../core/theme/terminalColors";
 import { createEmptyExtensionLoadResult } from "../../extensions/types";
+import type { ExtensionVcsMutationPrepared } from "../../extension-api/types";
 import type { InteractiveHistoryRuntime } from "../history/types";
 import { LogController } from "../log/controller";
 import { PreviousInputs } from "./previousInputs";
@@ -110,6 +111,32 @@ async function settle(setup: Awaited<ReturnType<typeof testRender>>) {
   });
 }
 
+/** Activate one visible session control through its mounted mouse target. */
+async function clickSessionTestText(setup: Awaited<ReturnType<typeof testRender>>, text: string) {
+  const lines = setup.captureCharFrame().split("\n");
+  const row = lines.findIndex((line) => line.includes(text));
+  if (row < 0) throw new Error(`Missing ${text}:\n${lines.join("\n")}`);
+  await act(async () => setup.mockMouse.click(lines[row]!.indexOf(text), row));
+  await settle(setup);
+}
+
+/** Await the standalone Escape decoder before issuing the next session gesture. */
+async function pressSessionTestEscape(setup: Awaited<ReturnType<typeof testRender>>) {
+  await act(async () => {
+    const decoded = new Promise<void>((resolve) => {
+      const acknowledgeEscape = (key: KeyEvent) => {
+        if (key.name !== "escape") return;
+        setup.renderer.keyInput.off("keypress", acknowledgeEscape);
+        resolve();
+      };
+      setup.renderer.keyInput.prependListener("keypress", acknowledgeEscape);
+    });
+    setup.mockInput.pressEscape();
+    await decoded;
+  });
+  await settle(setup);
+}
+
 /** Preview the trailing custom theme from one known committed bundled theme. */
 async function previewTrailingCustomTheme(
   setup: Awaited<ReturnType<typeof testRender>>,
@@ -193,6 +220,176 @@ test("routes repeated history reviews through fresh runtimes and returns instead
     await history.controller.close();
   }
 });
+
+for (const didRun of [true, false])
+  test(`embedded review omits the saved viewer ${didRun ? "after a mutation" : "before any mutation"} without losing its filter`, async () => {
+    const history = await createHistoryRoute(["Source A", "Review B"]);
+    history.runtime.promptSaveViewPreferences = false;
+    const commits = history.controller.getSnapshot().rows.map((row) => row.commit);
+    const source = commits[0]!;
+    const sourceFacts = {
+      revisionId: source.revisionId,
+      parents: source.parentRevisionIds.map((revisionId) => ({ revisionId })),
+      description: source.subject,
+      isEmpty: false,
+      hasConflict: false,
+      isDivergent: false,
+      isWorkingCopy: false,
+      isImmutable: false,
+      isRoot: false,
+      bookmarks: [],
+    };
+    const prepare = mock(async (request: ExtensionVcsMutationPrepared["request"]) => ({
+      kind: "ready" as const,
+      prepared: {
+        handleId: "session-preview",
+        request,
+        facts: {
+          providerVersion: "test",
+          operationId: "before-operation",
+          files: { kind: "clean" as const },
+          revisions: [sourceFacts],
+        },
+        projection: { headline: "Abandon Source A", named: [], notes: [], warnings: [] },
+        isInteractive: false,
+      },
+    }));
+    const apply = mock(async () => ({
+      kind: "ran" as const,
+      process: {
+        started: true,
+        exitCode: 0,
+        signal: null,
+        wasInterrupted: false,
+        terminal: "captured" as const,
+        terminalRestored: true,
+        text: "",
+      },
+      change: {
+        kind: "read" as const,
+        value: {
+          operations: [
+            {
+              operationId: "session-actual-operation",
+              description: "abandon source",
+              isOwn: true,
+              isSnapshot: false,
+            },
+          ],
+          revisions: [{ before: [sourceFacts], after: [] }],
+          bookmarks: [],
+        },
+      },
+      verdict: {
+        outcome: "completed" as const,
+        headline: "Abandoned Source A",
+        named: [],
+        notes: [],
+        warnings: [],
+      },
+      isWorkingCopyStale: false,
+    }));
+    const dispose = mock(async () => {});
+    history.runtime.mutations = {
+      availability: async () => ({
+        kind: "supported",
+        providerVersion: "test",
+        kinds: ["abandon"],
+      }),
+      prepare,
+      apply,
+      dispose,
+    };
+    const reopenSource = mock(async () => ({
+      read: async () => ({ commits: commits.slice(1), done: true }),
+      close: async () => {},
+    }));
+    history.runtime.reopenSource = reopenSource;
+    const quit = mock(() => undefined);
+    const stop = mock(() => undefined);
+    const interruptClaims = new Set<() => boolean>();
+    const claimInterrupt = (claim: () => boolean) => {
+      interruptClaims.add(claim);
+      return () => interruptClaims.delete(claim);
+    };
+    const prepareReview = mock(async () => {
+      const bootstrap = createTestVcsAppBootstrap({
+        changesetId: "current-result-review",
+        files: [createTestDiffFile({ id: "review.ts", path: "review.ts" })],
+      });
+      bootstrap.extensions = history.runtime.extensionSession.current;
+      return {
+        bootstrap,
+        initialization: history.runtime.initialization,
+        borrowsExtensions: true,
+      };
+    });
+    const setup = await testRender(
+      <HunkSessionHost
+        initialRoute={history}
+        initialization={history.runtime.initialization}
+        externalQuitSignal={new AbortController().signal}
+        claimInterrupt={claimInterrupt}
+        onQuit={quit}
+        deps={{
+          prepareReview: prepareReview as never,
+          createReviewRuntime: (() => ({
+            hostClient: undefined,
+            reviewProducer: undefined,
+            stop,
+          })) as never,
+        }}
+      />,
+      { width: 100, height: 28, exitOnCtrlC: false },
+    );
+    try {
+      await settle(setup);
+      if (didRun) {
+        await clickSessionTestText(setup, "Commit");
+        await clickSessionTestText(setup, "Abandon revision…");
+        expect(setup.captureCharFrame()).toContain("1 revision will be abandoned.");
+        await clickSessionTestText(setup, "Enter Abandon");
+        expect(setup.captureCharFrame()).toContain("Abandoned Source A");
+        await pressSessionTestEscape(setup);
+        await act(async () => history.controller.select(0, 20));
+        await settle(setup);
+      }
+      await act(async () => setup.mockInput.pressEnter());
+      await settle(setup);
+      expect(setup.captureCharFrame()).toContain("review.ts");
+      expect(prepareReview).toHaveBeenCalledTimes(1);
+      const baselineRefreshes = reopenSource.mock.calls.length;
+      const baselineDisposals = dispose.mock.calls.length;
+      expect(apply).toHaveBeenCalledTimes(didRun ? 1 : 0);
+      expect(prepare).toHaveBeenCalledTimes(didRun ? 1 : 0);
+      expect(reopenSource).toHaveBeenCalledTimes(didRun ? 1 : 0);
+      expect(dispose).toHaveBeenCalledTimes(didRun ? 1 : 0);
+
+      // Keep a live focused filter across File-menu navigation.
+      await act(async () => setup.mockInput.pressTab());
+      await act(async () => setup.mockInput.typeText("review"));
+      await settle(setup);
+      expect([...interruptClaims].some((claim) => claim())).toBe(false);
+      await clickSessionTestText(setup, "File");
+      expect(setup.captureCharFrame()).not.toContain("Operation result");
+      await pressSessionTestEscape(setup);
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain("review.ts");
+      expect(frame).toContain("filter: review");
+      expect(prepareReview).toHaveBeenCalledTimes(1);
+      expect(reopenSource).toHaveBeenCalledTimes(baselineRefreshes);
+      expect(dispose).toHaveBeenCalledTimes(baselineDisposals);
+      expect(apply).toHaveBeenCalledTimes(didRun ? 1 : 0);
+      expect(stop).not.toHaveBeenCalled();
+      expect(quit).not.toHaveBeenCalled();
+      await act(async () => setup.mockInput.typeText(".ts"));
+      await settle(setup);
+      expect(setup.captureCharFrame()).toContain("filter: review.ts");
+    } finally {
+      setup.renderer.destroy();
+      await history.controller.close();
+    }
+  });
 
 test("keeps one previous-input list across history reviews for the whole session", async () => {
   const history = await createHistoryRoute();
@@ -551,6 +748,9 @@ test("quits the session from a standalone review route", async () => {
   );
   try {
     await setup.renderOnce();
+    await clickSessionTestText(setup, "File");
+    expect(setup.captureCharFrame()).not.toContain("Operation result…");
+    await pressSessionTestEscape(setup);
     await act(async () => setup.mockInput.pressKey("q"));
     await settle(setup);
     expect(stop).toHaveBeenCalledTimes(1);

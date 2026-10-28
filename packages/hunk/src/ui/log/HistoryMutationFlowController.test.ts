@@ -8,8 +8,10 @@ import type {
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationPreparation,
   ExtensionVcsMutationResult,
+  ExtensionVcsHistoryCommit,
 } from "../../extension-api/types";
 import type { HistoryMutationRuntime } from "../history/types";
+import type { HistoryMutationModal, HistoryMutationToggle } from "./mutationFlow";
 import { resolveTheme } from "../themes";
 import { createTestRevisionSourcePanelController } from "../../../../../test/helpers/revision-source-panel";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
@@ -17,6 +19,7 @@ import {
   HistoryOperationView,
   planHistoryOperationOverlay,
   squashDockLayout,
+  abandonDockLayout,
 } from "./HistoryOperationView";
 
 const retained: Array<{
@@ -31,6 +34,41 @@ afterEach(async () => {
 });
 /** Let queued input, provider settlement and subscriber callbacks complete. */
 const tickTestFlow = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+const testCustomModal = (
+  handleKey: HistoryMutationModal["handleKey"] = () => false,
+): HistoryMutationModal => ({
+  presentation: "docked",
+  render: () => null,
+  rows: () => 4,
+  statusLine: () => "Private destination",
+  handleKey,
+});
+const testCustomRequest = (): ExtensionVcsMutationRequest => ({
+  kind: "rebase",
+  sources: [{ revisionId: "A" }],
+  destination: { revisionId: "B" },
+  placement: "onto",
+  skipEmptied: false,
+});
+const testCustomToggles: readonly HistoryMutationToggle[] = [
+  {
+    id: "empty",
+    label: "Abandon the moved revision if this empties it",
+    shortLabel: "abandon if empty",
+    key: "s",
+    isOn: (r) => r.kind === "rebase" && r.skipEmptied,
+    apply: (r, on) => (r.kind === "rebase" ? { ...r, skipEmptied: on } : r),
+  },
+  {
+    id: "fixture",
+    label: "Fixture option",
+    shortLabel: "fixture",
+    key: "t",
+    isOn: (r) => r.kind === "rebase" && r.placement === "after",
+    apply: (r, on) => (r.kind === "rebase" ? { ...r, placement: on ? "after" : "onto" } : r),
+  },
+];
 /** Build deferred provider work so cancellation races are deterministic. */
 function deferredTestFlow<T>() {
   let resolve!: (value: T) => void;
@@ -42,8 +80,10 @@ function deferredTestFlow<T>() {
   return { promise, resolve, reject };
 }
 /** Observe the real controller and inject only the provider boundary. */
-async function createTestFlow() {
-  const controller = await createTestRevisionSourcePanelController();
+async function createTestFlow(
+  revisions?: () => ExtensionVcsHistoryCommit[] | Promise<ExtensionVcsHistoryCommit[]>,
+) {
+  const controller = await createTestRevisionSourcePanelController(revisions);
   const disposed: string[] = [];
   const applied: string[] = [];
   let preparation = 0;
@@ -277,7 +317,7 @@ test("small-terminal keys cannot apply a hidden action; Cancel starts focused", 
   await tickTestFlow();
   expect(f.applied).toEqual([]);
 });
-test("one Apply runs once; actual result ends marks and remains reopenable", async () => {
+test("one Apply runs once; closing a start failure clears the current result", async () => {
   const f = await createTestFlow();
   await f.confirm();
   const s = f.flow.getSnapshot();
@@ -289,10 +329,9 @@ test("one Apply runs once; actual result ends marks and remains reopenable", asy
   expect(f.flow.getSnapshot().visit).toBeNull();
   expect(f.controller.getSnapshot().marks).toHaveLength(0);
   f.flow.closeResult();
-  f.flow.openResult();
-  expect(f.flow.getSnapshot().result?.kind).toBe("not-run");
+  expect(f.flow.getSnapshot().result).toBeNull();
 });
-test("saved results do not suppress invocation restoration on a later cancelled visit", async () => {
+test("a later cancelled visit restores its invocation after a closed result", async () => {
   const f = await createTestFlow();
   await f.confirm();
   const s = f.flow.getSnapshot();
@@ -416,7 +455,7 @@ test("rejected toggle disposal retains the same sources with a visible reason", 
   f.runtime.dispose = async () => {
     throw new Error("Test cleanup failure");
   };
-  await f.flow.toggleSkipEmptied(s.visit!, s.attempt);
+  await f.flow.toggleConfirmation("skipEmptied", s.visit!, s.attempt);
   expect(f.flow.getSnapshot().phase).toBe("destination");
   expect(f.flow.getSnapshot().reason).toContain("Could not discard");
   expect(f.flow.indicator("A")).toBe("✓");
@@ -853,7 +892,7 @@ test("Squash refuses unresolved intent inline without falling back to a ready hi
 });
 
 for (const cleanupFails of [false, true])
-  test(`clean Squash notice waits for cleanup and retains full result (${cleanupFails})`, async () => {
+  test(`clean Squash notice waits for cleanup and keeps only active recovery (${cleanupFails})`, async () => {
     const f = await createTestFlow();
     let prepared!: ExtensionVcsMutationPrepared;
     f.runtime.prepare = async (request) => ({
@@ -886,15 +925,13 @@ for (const cleanupFails of [false, true])
       expect(f.flow.getSnapshot().refreshFailed).toBe(true);
       expect(f.flow.getSnapshot().resultNotice).toBeNull();
       f.flow.closeResult();
-      f.flow.openResult();
-      expect(
-        planHistoryOperationOverlay(f.flow, f.frame()).actions.map((action) => action.label),
-      ).toContain("Retry refresh");
+      expect(f.flow.getSnapshot().phase).toBe("idle");
+      expect(f.flow.getSnapshot().result).toBeTruthy();
       f.runtime.dispose = async () => {};
-      f.flow.getSnapshot().modal!.handleKey({ name: "r" } as KeyEvent, f.frame());
-      await tickTestFlow();
+      await f.flow.retryRefresh();
       expect(f.flow.getSnapshot().refreshFailed).toBe(false);
-      expect(f.flow.getSnapshot().fullResult).toBe(true);
+      expect(f.flow.getSnapshot().result).toBeNull();
+      expect(f.flow.getSnapshot().prepared).toBeNull();
     } else {
       expect(f.flow.getSnapshot().phase).toBe("idle");
       expect(f.flow.getSnapshot().modal).toBeNull();
@@ -903,11 +940,840 @@ for (const cleanupFails of [false, true])
       expect(f.flow.getSnapshot().resultNotice).not.toBeNull();
       f.flow.dismissResultNotice(attempt);
       expect(f.flow.getSnapshot().resultNotice).toBeNull();
-      f.flow.openResult();
-      expect(f.flow.getSnapshot().fullResult).toBe(true);
-      expect(f.flow.getSnapshot().result).toBeTruthy();
-      expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
-      f.flow.closeResult();
+      expect(f.flow.getSnapshot().result).toBeNull();
+      expect(f.flow.getSnapshot().prepared).toBeNull();
       expect(f.flow.getSnapshot().resultNotice).toBeNull();
     }
   });
+
+/** Exercise Abandon through the retained public entry and the real selection controller. */
+async function confirmAbandonTest(f: Awaited<ReturnType<typeof createTestFlow>>) {
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["squash", "rebase", "abandon"],
+    providerVersion: "test",
+  });
+  expect(await f.flow.beginSources("abandon")).toBe(true);
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  return f.flow.getSnapshot().prepared!;
+}
+/** Make a started failed outcome explicit: failure can still leave proved repository effects. */
+function abandonedTestResult(prepared: ExtensionVcsMutationPrepared): ExtensionVcsMutationResult {
+  return {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 1,
+      signal: null,
+      wasInterrupted: true,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "Interrupted after write",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [],
+        bookmarks: [],
+        revisions: [{ before: [prepared.facts.revisions[0]!], after: [] }],
+      },
+    },
+    verdict: {
+      outcome: "failed",
+      headline: "Source was abandoned despite interruption",
+      notes: [],
+      warnings: [],
+      named: [],
+      selectAfter: { revisionId: "B" },
+    },
+    isWorkingCopyStale: false,
+  };
+}
+
+test("Abandon is ready inline; Enter dispatches once and Esc cancels without dispatch", async () => {
+  const f = await createTestFlow();
+  const prepared = await confirmAbandonTest(f);
+  expect(prepared.request).toEqual({ kind: "abandon", sources: [{ revisionId: "A" }] });
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  const view = abandonDockLayout(f.flow, f.frame());
+  expect(view.lines).toEqual(["1 revision will be abandoned."]);
+  expect(view.actions.map((a) => a.id)).toEqual(["abandon", "cancel"]);
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  expect(f.disposed).toEqual([prepared.handleId]);
+  await confirmAbandonTest(f);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
+});
+
+test("Abandon freezes explicit selection over a separate range before availability resolves", async () => {
+  const f = await createTestFlow();
+  f.controller.toggleMark(0);
+  await f.controller.select(2, 20, { extend: true });
+  const gate = deferredTestFlow<Awaited<ReturnType<HistoryMutationRuntime["availability"]>>>();
+  f.runtime.availability = () => gate.promise;
+  const entry = f.flow.beginSources("abandon");
+  await tickTestFlow();
+  await f.controller.select(1, 20);
+  gate.resolve({ kind: "supported", kinds: ["abandon"], providerVersion: "test" });
+  expect(await entry).toBe(true);
+  expect(f.flow.getSnapshot().prepared?.request).toEqual({
+    kind: "abandon",
+    sources: [{ revisionId: "A" }],
+  });
+  expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["A"]);
+});
+
+test("Abandon refuses plural marks and an unmarked review range before preparation", async () => {
+  for (const marks of [false, true]) {
+    const f = await createTestFlow();
+    let prepared = 0;
+    f.runtime.prepare = async () => {
+      prepared++;
+      return { kind: "cancelled" };
+    };
+    if (marks) {
+      f.controller.toggleMark(0);
+      f.controller.toggleMark(1);
+    } else await f.controller.select(2, 20, { extend: true });
+    await f.flow.beginSources("abandon");
+    expect(prepared).toBe(0);
+    expect(f.flow.getSnapshot().reason).toContain(marks ? "2 are marked" : "review range");
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+  }
+});
+
+test("Abandon withholds Enter below its execution boundary and resize never queues it", async () => {
+  const f = await createTestFlow();
+  await confirmAbandonTest(f);
+  expect(abandonDockLayout(f.flow, f.frame(32, 12)).actions.map((a) => a.id)).toEqual([
+    "abandon",
+    "cancel",
+  ]);
+  for (const [w, h] of [
+    [31, 12],
+    [32, 11],
+    [24, 12],
+  ]) {
+    const view = abandonDockLayout(f.flow, f.frame(w, h));
+    expect(view.lines).toEqual(["Resize to continue."]);
+    expect(view.actions.map((a) => a.id)).toEqual(["cancel"]);
+    f.flow.handleKey({ name: "return" } as KeyEvent, f.frame(w, h));
+    await tickTestFlow();
+    expect(f.applied).toEqual([]);
+  }
+  expect(abandonDockLayout(f.flow, f.frame()).actions[0]!.id).toBe("abandon");
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+});
+
+test("later not-run feedback cannot expose a previous closed result", async () => {
+  for (const reason of ["cancelled", "stale-handle", "start-failed"] as const) {
+    const f = await createTestFlow();
+    const p = await confirmAbandonTest(f);
+    const actual = abandonedTestResult(p);
+    f.runtime.apply = async () => actual;
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    f.flow.closeResult();
+    await confirmAbandonTest(f);
+    f.runtime.apply = async () =>
+      reason === "start-failed"
+        ? { kind: "not-run", reason, text: "Could not spawn JJ" }
+        : { kind: "not-run", reason };
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    f.flow.closeResult();
+    expect(f.flow.getSnapshot().result).toBeNull();
+    expect(f.flow.getSnapshot().operation).toBe("abandon");
+  }
+});
+
+test("current failed and unread diagnostics clear on settled Close", async () => {
+  const f = await createTestFlow();
+  for (const outcome of ["failed", "unread"] as const) {
+    const prepared = await confirmAbandonTest(f);
+    const actual = abandonedTestResult(prepared);
+    if (actual.kind !== "ran") throw Error("Expected a started command");
+    actual.process.exitCode = 1;
+    actual.process.wasInterrupted = false;
+    actual.process.text = `${outcome} full native diagnostic`;
+    actual.verdict.outcome = outcome === "unread" ? "unexpected" : "failed";
+    actual.verdict.headline = `${outcome} actual command`;
+    if (outcome === "unread") actual.change = { kind: "unread", reason: "Effects unavailable" };
+    f.runtime.apply = async () => actual;
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(f.flow.getSnapshot().result).toBe(actual);
+    f.flow.updateView({ details: true });
+    const plan = planHistoryOperationOverlay(f.flow, f.frame());
+    expect(plan.lines.join("\n")).toContain(actual.process.text);
+    if (outcome === "unread") expect(plan.lines.join("\n")).toContain("Effects unavailable");
+    expect(plan.actions.map((a) => a.id)).toEqual(["back"]);
+    f.flow.updateView({ details: false });
+    f.flow.closeResult();
+    expect(f.flow.getSnapshot().result).toBeNull();
+    expect(f.flow.getSnapshot().prepared).toBeNull();
+  }
+});
+
+for (const operation of ["squash", "abandon"] as const)
+  test(`terminal cancellation clears a not-run ${operation} attempt`, async () => {
+    const f = await createTestFlow();
+    if (operation === "abandon") await confirmAbandonTest(f);
+    else {
+      await f.flow.beginSources("squash");
+      await f.controller.select(1, 20);
+      await tickTestFlow();
+    }
+    const pending = deferredTestFlow<ExtensionVcsMutationResult>();
+    f.runtime.apply = async () => pending.promise;
+    const ready = f.flow.getSnapshot();
+    f.flow.apply(ready.visit!, ready.attempt);
+    const cancelled = f.flow.cancelVisit(ready.visit!);
+    pending.resolve({ kind: "not-run", reason: "cancelled" });
+    await cancelled;
+    const settled = f.flow.getSnapshot();
+    expect(settled.phase).toBe("idle");
+    expect(settled.refreshFailed).toBe(false);
+    expect(settled.result).toBeNull();
+    expect(settled.prepared).toBeNull();
+    expect(settled.request).toBeNull();
+    expect(settled.sources).toEqual([]);
+  });
+
+test("terminal custom cancellation clears a changed not-run attempt after disposal", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  f.flow.openModal(testCustomModal());
+  f.flow.start(testCustomRequest());
+  await tickTestFlow();
+  const refreshed = f.prepareTest(testCustomRequest());
+  f.runtime.apply = async () => ({
+    kind: "not-run",
+    reason: "changed",
+    detail: "Review the changed request",
+    revisions: [],
+    refreshed: { kind: "ready", prepared: refreshed },
+  });
+  const ready = f.flow.getSnapshot();
+  f.flow.apply(ready.visit!, ready.attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  const changed = f.flow.getSnapshot();
+  await f.flow.cancelConfirmation(changed.visit!, changed.attempt);
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().result).toBeNull();
+  expect(f.flow.getSnapshot().request).toBeNull();
+  expect(f.flow.getSnapshot().sources).toEqual([]);
+  expect(f.disposed).toContain(refreshed.handleId);
+});
+
+test("clean Abandon retains only its notice without a saved viewer", async () => {
+  const f = await createTestFlow();
+  const prepared = await confirmAbandonTest(f);
+  const result = abandonedTestResult(prepared);
+  if (result.kind !== "ran" || result.change.kind !== "read") throw Error("Expected readback");
+  result.process.exitCode = 0;
+  result.process.wasInterrupted = false;
+  result.verdict.outcome = "completed";
+  result.verdict.headline = "1 revision was abandoned.";
+  result.change.value.operations.push({
+    operationId: "owned-abandon",
+    description: "abandon source",
+    isOwn: true,
+    isSnapshot: false,
+  });
+  f.runtime.apply = async () => result;
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().resultNotice).toBe("1 revision was abandoned.");
+  expect(f.flow.getSnapshot().result).toBeNull();
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect("openResult" in f.flow).toBe(false);
+  f.flow.dismissResultNotice();
+  expect(f.flow.getSnapshot().resultNotice).toBeNull();
+});
+
+test("closed recovery rejects a new action without losing its attempt or focus hints", async () => {
+  const f = await createTestFlow();
+  f.controller.toggleMark(0);
+  const prepared = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(prepared);
+  f.runtime.apply = async (handle) => {
+    f.applied.push(handle);
+    return actual;
+  };
+  const refresh = f.controller.refreshAfterMutation.bind(f.controller);
+  let reads = 0;
+  f.controller.refreshAfterMutation = async (guard, removed) =>
+    ++reads === 1 ? false : refresh(guard, removed);
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  f.flow.closeResult();
+  const pending = f.flow.getSnapshot();
+  expect(await f.flow.beginSources("abandon")).toBe(false);
+  expect(await f.flow.beginSources("rebase")).toBe(false);
+  expect(f.flow.getSnapshot().attempt).toBe(pending.attempt);
+  expect(f.flow.getSnapshot().operation).toBe("abandon");
+  expect(f.flow.getSnapshot().result).toBe(actual);
+  await f.flow.retryRefresh();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("B");
+  expect(f.flow.getSnapshot().result).toBeNull();
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(f.applied).toHaveLength(1);
+  expect(reads).toBe(2);
+});
+
+test("captured interruption waits for actual result and failed refresh, then remains in Hunk", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const pending = deferredTestFlow<ExtensionVcsMutationResult>();
+  let signal: AbortSignal | undefined;
+  f.runtime.apply = async (_id, next) => {
+    signal = next;
+    return pending.promise;
+  };
+  f.controller.refreshAfterMutation = async () => false;
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.handleKey({ name: "c", ctrl: true } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(signal?.aborted).toBe(true);
+  expect(planHistoryOperationOverlay(f.flow, f.frame()).actions).toEqual([]);
+  const settlement = f.flow.cancelVisit(visit);
+  pending.resolve(abandonedTestResult(p));
+  await settlement;
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.getSnapshot().result?.kind).toBe("ran");
+  expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().result?.kind).toBe("ran");
+  expect(await f.flow.beginSources("abandon")).toBe(false);
+});
+
+test("Abandon exact removed selection is pruned only after successful refresh and Retry keeps parent focus", async () => {
+  const f = await createTestFlow();
+  f.controller.toggleMark(0);
+  const p = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(p);
+  f.runtime.apply = async () => actual;
+  const refresh = f.controller.refreshAfterMutation.bind(f.controller);
+  let calls = 0;
+  f.controller.refreshAfterMutation = async (guard, removed) =>
+    ++calls === 1 ? false : refresh(guard, removed);
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["A"]);
+  const oldAttempt = f.flow.getSnapshot().attempt;
+  f.flow.closeResult();
+  expect(await f.flow.beginSources("abandon")).toBe(false);
+  expect(f.flow.getSnapshot().attempt).toBe(oldAttempt);
+  f.flow.closeResult(oldAttempt);
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  await f.flow.retryRefresh();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("B");
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().result).toBeNull();
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(calls).toBe(2);
+});
+
+test("divergent Abandon prunes only the proved removed exact source, while ordinary rewrites retain intent", async () => {
+  for (const effect of ["removed", "snapshot-sibling", "rewrite"]) {
+    const removed = effect !== "rewrite";
+    const row = (revisionId: string, logicalId: string): ExtensionVcsHistoryCommit => ({
+      revisionId,
+      logicalId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    });
+    let rows = removed
+      ? [row("A", "same"), row("B", "same"), row("C", "other")]
+      : [row("A", "same"), row("C", "other")];
+    const f = await createTestFlow(() => rows);
+    f.controller.toggleMark(0);
+    const p = await confirmAbandonTest(f);
+    const source = p.facts.revisions[0]!;
+    const sibling = { ...source, revisionId: "B" };
+    const result = abandonedTestResult(p);
+    if (result.kind !== "ran") throw Error("Expected actual result");
+    const actual = {
+      ...result,
+      verdict: { ...result.verdict, selectAfter: removed ? { revisionId: "B" } : undefined },
+      change: {
+        kind: "read" as const,
+        value: {
+          operations: [],
+          bookmarks: [],
+          revisions: [
+            {
+              before: removed ? [source, sibling] : [source],
+              after: removed
+                ? [{ ...sibling, revisionId: effect === "snapshot-sibling" ? "B2" : "B" }]
+                : [{ ...source, revisionId: "A2" }],
+            },
+          ],
+        },
+      },
+    };
+    f.runtime.apply = async () => actual;
+    rows = removed
+      ? [row(effect === "snapshot-sibling" ? "B2" : "B", "same"), row("C", "other")]
+      : [row("A2", "same"), row("C", "other")];
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(
+      removed ? [] : ["A2"],
+    );
+  }
+});
+
+test("a rejected Apply cannot expose browsing before its preview cleanup settles", async () => {
+  const f = await createTestFlow();
+  await confirmAbandonTest(f);
+  const cleanup = deferredTestFlow<void>();
+  f.runtime.apply = async () => {
+    throw Error("Unreadable provider settlement");
+  };
+  f.runtime.dispose = async () => cleanup.promise;
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("applying");
+  expect(f.flow.getSnapshot().visit).not.toBeNull();
+  expect(planHistoryOperationOverlay(f.flow, f.frame()).actions).toEqual([]);
+  cleanup.resolve();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.getSnapshot().reason).toContain("Unreadable provider settlement");
+  expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+});
+
+test("Abandon provider refusals stay inline without Details and stale repair remains flow-owned", async () => {
+  for (const stale of [false, true]) {
+    const f = await createTestFlow();
+    f.runtime.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    f.runtime.prepare = async () => ({
+      kind: "refused",
+      reason: stale ? "arbitrary provider reason" : "The root revision cannot be abandoned.",
+      providerText: "Native full diagnostic",
+      isWorkingCopyStale: stale,
+    });
+    expect(await f.flow.beginSources("abandon")).toBe(false);
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    const plan = abandonDockLayout(f.flow, f.frame());
+    expect(plan.actions.some((a) => a.id === "apply")).toBe(false);
+    expect(plan.lines.join("\n")).not.toContain("Native full diagnostic");
+    if (stale)
+      expect(plan.lines.join(" ").replace(/\s+/g, " ")).toContain("so they leave the files");
+    expect(plan.actions.map((a) => a.id)).toEqual(["cancel"]);
+    expect(f.applied).toEqual([]);
+  }
+});
+
+test("known immutable Abandon refuses before provider preparation; unsupported and empty remain explained", async () => {
+  const f = await createTestFlow(() => [
+    {
+      revisionId: "A",
+      displayId: "A",
+      subject: "Protected",
+      isImmutable: true,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    },
+  ]);
+  let prepares = 0;
+  f.runtime.prepare = async () => {
+    prepares++;
+    return { kind: "cancelled" };
+  };
+  expect(await f.flow.beginSources("abandon")).toBe(false);
+  expect(prepares).toBe(0);
+  expect(f.flow.getSnapshot().reason).toBe("This revision is immutable. JJ will not rewrite it.");
+  expect(planHistoryOperationOverlay(f.flow, f.frame()).actions.some((a) => a.id === "apply")).toBe(
+    false,
+  );
+  const unsupported = await createTestFlow();
+  unsupported.runtime.availability = async () => ({
+    kind: "unsupported",
+    reason: "Needs JJ 0.46.0 or newer",
+  });
+  expect(await unsupported.flow.beginSources("abandon")).toBe(false);
+  expect(unsupported.flow.getSnapshot().reason).toContain("0.46.0");
+  const empty = await createTestFlow(() => []);
+  expect(await empty.flow.beginSources("abandon")).toBe(false);
+  expect(empty.flow.getSnapshot().reason).toBe("No revisions to abandon in this view.");
+});
+
+test("private descriptors dispose before reprepare and share the multiple-row size guard", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  f.flow.openModal(testCustomModal());
+  f.flow.start(testCustomRequest(), { toggles: testCustomToggles });
+  await tickTestFlow();
+  const old = f.flow.getSnapshot();
+  const small = planHistoryOperationOverlay(f.flow, f.frame(33, 13));
+  expect(small.tooSmall).toBe(true);
+  expect(small.actions.map((a) => a.id)).not.toContain("apply");
+  f.flow.handleKey({ name: "t" } as KeyEvent, f.frame(33, 13));
+  expect(f.flow.getSnapshot().attempt).toBe(old.attempt);
+  const fit = planHistoryOperationOverlay(f.flow, f.frame(33, 14));
+  expect(fit.tooSmall).toBe(false);
+  expect(fit.lines.join("\n")).toContain("Fixture option: off");
+  const disposal = deferredTestFlow<void>();
+  f.runtime.dispose = async () => disposal.promise;
+  const requests: ExtensionVcsMutationRequest[] = [];
+  f.runtime.prepare = async (r) => {
+    requests.push(r);
+    return { kind: "ready", prepared: f.prepareTest(r) };
+  };
+  f.flow.handleKey({ name: "t" } as KeyEvent, f.frame(33, 14));
+  await tickTestFlow();
+  expect(requests).toEqual([]);
+  expect(f.flow.getSnapshot().phase).toBe("preparing");
+  disposal.resolve();
+  await tickTestFlow();
+  expect(requests).toMatchObject([{ kind: "rebase", placement: "after" }]);
+  expect(f.flow.getSnapshot().focus).toBe(0);
+  expect(planHistoryOperationOverlay(f.flow, f.frame()).lines.join("\n")).toContain(
+    "Fixture option: on",
+  );
+  f.flow.apply(old.visit!, old.attempt);
+  expect(f.applied).toEqual([]);
+});
+
+test("private confirmation Cancel cleans up then reopens once, and an obsolete closer has no authority", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const modal = testCustomModal();
+  const oldClose = f.flow.openModal(modal);
+  const reopened: ExtensionVcsMutationRequest[] = [];
+  f.flow.start(testCustomRequest(), {
+    reopen: (r) => {
+      reopened.push(r);
+      f.flow.openModal(modal);
+    },
+  });
+  await tickTestFlow();
+  oldClose();
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  const old = f.flow.getSnapshot();
+  const disposal = deferredTestFlow<void>();
+  f.runtime.dispose = async () => disposal.promise;
+  const cancelled = f.flow.cancelConfirmation(old.visit!, old.attempt);
+  expect(reopened).toEqual([]);
+  disposal.resolve();
+  await cancelled;
+  expect(reopened).toEqual([old.request!]);
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  await f.flow.cancelConfirmation(old.visit!, old.attempt);
+  expect(reopened).toHaveLength(1);
+});
+
+test("private preparation refusal stays visible until Close then reopens once or ends without a callback", async () => {
+  for (const reopen of [false, true]) {
+    const f = await createTestFlow();
+    await f.flow.beginSources("rebase");
+    f.flow.openModal(testCustomModal());
+    const reopened: ExtensionVcsMutationRequest[] = [];
+    f.runtime.prepare = async () => ({ kind: "refused", reason: "Private refusal" });
+    f.flow.start(
+      testCustomRequest(),
+      reopen
+        ? {
+            reopen: (r) => {
+              reopened.push(r);
+              f.flow.openModal(testCustomModal());
+            },
+          }
+        : {},
+    );
+    await tickTestFlow();
+    expect(reopened).toEqual([]);
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
+    const close = planHistoryOperationOverlay(f.flow, f.frame()).actions[0]!;
+    close.run();
+    close.run();
+    await tickTestFlow();
+    expect(reopened).toHaveLength(reopen ? 1 : 0);
+    expect(f.flow.getSnapshot().visit === null).toBe(!reopen);
+    expect(f.flow.getSnapshot().phase).toBe(reopen ? "destination" : "idle");
+  }
+});
+
+test("private modal replacement preserves invocation; current closer and Ctrl+C end it without leaking keys", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const oldClose = f.flow.openModal(testCustomModal());
+  await f.controller.select(1, 20);
+  const keys: string[] = [];
+  const close = f.flow.openModal(
+    testCustomModal((key) => {
+      keys.push(key.name);
+      return false;
+    }),
+  );
+  oldClose();
+  expect(f.controller.getSnapshot().selected).toBe(1);
+  expect(f.flow.getSnapshot().visit).not.toBeNull();
+  close();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().selected).toBe(0);
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  await f.flow.beginSources("rebase");
+  f.flow.openModal(
+    testCustomModal((key) => {
+      keys.push(key.name);
+      return false;
+    }),
+  );
+  f.flow.getSnapshot().modal!.handleKey({ name: "c", ctrl: true } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(keys).toEqual([]);
+  expect(f.flow.getSnapshot().visit).toBeNull();
+});
+
+test("private Enter observes settled navigation and a throwing reopen ends cleanly", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const seen: string[] = [];
+  f.flow.openModal(
+    testCustomModal((key, frame) => {
+      if (key.name === "return") seen.push(frame.highlighted!.revisionId);
+      return true;
+    }),
+  );
+  const moving = f.controller.select(2, 20);
+  f.flow.getSnapshot().modal!.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await moving;
+  await tickTestFlow();
+  expect(seen).toEqual(["C"]);
+  f.flow.start(testCustomRequest(), {
+    reopen: () => {
+      throw Error("Owner failed");
+    },
+  });
+  await tickTestFlow();
+  const s = f.flow.getSnapshot();
+  await f.flow.cancelConfirmation(s.visit!, s.attempt);
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  expect(f.controller.getSnapshot().notice).toContain("Owner failed");
+});
+
+test("private start options work without a custom picker; cleanup failure blocks reopen until recovered", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const reopened: ExtensionVcsMutationRequest[] = [];
+  f.flow.start(testCustomRequest(), {
+    reopen: (r) => {
+      reopened.push(r);
+      f.flow.openModal(testCustomModal());
+    },
+  });
+  await tickTestFlow();
+  let broken = true;
+  f.runtime.dispose = async () => {
+    if (broken) throw Error("Private cleanup failure");
+  };
+  const s = f.flow.getSnapshot();
+  await f.flow.cancelConfirmation(s.visit!, s.attempt);
+  expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+  expect(reopened).toEqual([]);
+  const recovery = f.flow.getSnapshot();
+  f.flow.openModal(testCustomModal());
+  f.flow.start(testCustomRequest());
+  expect(f.flow.getSnapshot()).toBe(recovery);
+  f.flow.closeResult();
+  await tickTestFlow();
+  expect(reopened).toEqual([]);
+  expect(f.flow.getSnapshot().visit).toBe(s.visit);
+  broken = false;
+  await f.flow.retryRefresh();
+  f.flow.closeResult();
+  await tickTestFlow();
+  expect(reopened).toEqual([s.request!]);
+});
+
+test("private descriptor-only Cancel ends the visit, and throwing reopen cannot leak a visit", async () => {
+  for (const rejects of [false, true]) {
+    const f = await createTestFlow();
+    await f.flow.beginSources("rebase");
+    await f.controller.select(1, 20);
+    f.flow.start(
+      testCustomRequest(),
+      rejects
+        ? {
+            reopen: () => {
+              f.flow.openModal(testCustomModal());
+              throw Error("Owner failure");
+            },
+          }
+        : { toggles: testCustomToggles },
+    );
+    await tickTestFlow();
+    const s = f.flow.getSnapshot();
+    await f.flow.cancelConfirmation(s.visit!, s.attempt);
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.controller.getSnapshot().selected).toBe(0);
+    if (rejects) expect(f.controller.getSnapshot().notice).toContain("Owner failure");
+  }
+});
+
+test("private admission cannot replace initial capture, refusal or failed cleanup", async () => {
+  const f = await createTestFlow();
+  const availability =
+    deferredTestFlow<Awaited<ReturnType<HistoryMutationRuntime["availability"]>>>();
+  f.runtime.availability = async () => availability.promise;
+  const entry = f.flow.beginSources("rebase");
+  const initial = f.flow.getSnapshot();
+  f.flow.openModal(testCustomModal());
+  f.flow.start(testCustomRequest());
+  expect(f.flow.getSnapshot()).toBe(initial);
+  availability.resolve({ kind: "supported", kinds: ["rebase"], providerVersion: "test" });
+  await entry;
+  f.flow.openModal(testCustomModal());
+  f.runtime.prepare = async () => ({ kind: "refused", reason: "Private refusal" });
+  f.flow.start(testCustomRequest());
+  await tickTestFlow();
+  const refusal = f.flow.getSnapshot();
+  f.flow.openModal(testCustomModal());
+  f.flow.start(testCustomRequest());
+  expect(f.flow.getSnapshot()).toBe(refusal);
+  f.flow.closeResult();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().visit).toBeNull();
+});
+
+test("private highlight and closer follow loaded identity after row reordering", async () => {
+  const row = (revisionId: string): ExtensionVcsHistoryCommit => ({
+    revisionId,
+    logicalId: revisionId,
+    displayId: revisionId,
+    subject: revisionId,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  });
+  let rows = [row("A"), row("B"), row("C")];
+  const f = await createTestFlow(() => rows);
+  await f.flow.beginSources("rebase");
+  const close = f.flow.openModal(testCustomModal());
+  expect(f.flow.highlight(rows[1]!)).toBe(true);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("B");
+  expect(f.flow.highlight(row("outside"))).toBe(false);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("B");
+  rows = [row("C"), row("B"), row("A")];
+  await f.controller.refreshAfterMutation(() => true);
+  close();
+  await tickTestFlow();
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  expect(f.controller.getSnapshot().selected).toBe(2);
+});
+
+test("Abandon checking captures exact A and refuses validation that follows its rewrite A2", async () => {
+  let id = "A";
+  let gate: ReturnType<typeof deferredTestFlow<void>> | null = null;
+  const f = await createTestFlow(async () => {
+    if (gate) await gate.promise;
+    return [
+      {
+        revisionId: id,
+        logicalId: "L",
+        displayId: id,
+        subject: id,
+        parentRevisionIds: [],
+        authorName: "Test",
+        authoredAt: "2026-10-14T00:00:00Z",
+        decorations: [],
+      },
+    ];
+  });
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  let preparations = 0;
+  f.runtime.prepare = async () => {
+    preparations++;
+    return { kind: "cancelled" };
+  };
+  f.controller.toggleMark(0);
+  gate = deferredTestFlow<void>();
+  const refresh = f.controller.refresh();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().markStatus).toBe("checking");
+  const entry = f.flow.beginSources("abandon");
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe("A");
+  id = "A2";
+  gate.resolve();
+  await refresh;
+  await entry;
+  expect(preparations).toBe(0);
+  expect(f.applied).toEqual([]);
+  expect(f.flow.getSnapshot().reason).toContain("captured revision changed");
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  expect(f.controller.getOperationTargets()).toMatchObject({ kind: "ready", revisionIds: ["A2"] });
+});
+
+test("Abandon cleanup failure remains explicit and exposes its native diagnostic", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const result = abandonedTestResult(p);
+  if (result.kind !== "ran") throw Error("expectedran");
+  result.process = {
+    ...result.process,
+    exitCode: 0,
+    wasInterrupted: false,
+    signal: null,
+    terminalRestored: false,
+    text: "owned helper did not settle",
+  };
+  result.verdict = {
+    ...result.verdict,
+    outcome: "completed",
+    headline: "1 revision was abandoned.",
+  };
+  f.runtime.apply = async () => result;
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  const layout = abandonDockLayout(f.flow, f.frame());
+  expect(layout.lines).toContain("Action cleanup failed.");
+  expect(layout.actions.map((a) => a.id)).toContain("output");
+  layout.actions.find((a) => a.id === "output")!.run();
+  const full = planHistoryOperationOverlay(f.flow, f.frame()).lines.join("\n");
+  expect(full).toContain("owned helper did not settle");
+  expect(full).toContain("Cleanup complete: no");
+});
