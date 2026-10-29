@@ -12,6 +12,7 @@ export function RevisionIdControl({
   onCopy,
   primaryMouseOnly = false,
   strikethrough = false,
+  attributes = TextAttributes.NONE,
 }: {
   displayRevision: string;
   revisionColor: string;
@@ -23,6 +24,7 @@ export function RevisionIdControl({
   onCopy: () => void;
   primaryMouseOnly?: boolean;
   strikethrough?: boolean;
+  attributes?: number;
 }) {
   const activate = (event: TuiMouseEvent, action: () => void) => {
     event.stopPropagation();
@@ -38,7 +40,9 @@ export function RevisionIdControl({
     >
       <text
         fg={revisionColor}
-        attributes={strikethrough ? TextAttributes.STRIKETHROUGH : TextAttributes.NONE}
+        attributes={
+          attributes | (strikethrough ? TextAttributes.STRIKETHROUGH : TextAttributes.NONE)
+        }
         onMouseUp={(event: TuiMouseEvent) => {
           activate(event, onRevisionClick ?? onCopy);
         }}

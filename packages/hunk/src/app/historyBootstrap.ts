@@ -16,9 +16,9 @@ import {
   createInteractiveSessionInitialization,
   type InteractiveSessionInitialization,
 } from "../core/session/initialization";
-import type { HistoryQueryReplacement, HistoryQueryTarget } from "../core/history/queryReplacement";
-import type { HistoryDestinationLookup } from "../core/history/destinationLookup";
 import { buildJjFindDestinationExpressions } from "@hunk/jj";
+import type { HistoryDestinationLookup } from "../core/history/destinationLookup";
+import type { HistoryQueryReplacement, HistoryQueryTarget } from "../core/history/queryReplacement";
 import type {
   ExtensionVcsHistoryCommit,
   ExtensionVcsHistoryInput,
@@ -99,7 +99,7 @@ export interface HistoryBootstrap {
   readonly historyWatchSignature?: (signal?: AbortSignal) => string | Promise<string>;
   /** Present only when the selected provider accepts expression input. */
   queryReplacement?: HistoryQueryReplacement;
-  /** Provider-composed lookup that never accepts a replacement history query. */
+  /** Borrow provider query reads without replacing the accepted history view. */
   destinationLookup?: HistoryDestinationLookup;
   reopenSource(signal?: AbortSignal): Promise<VcsHistorySource>;
   acceptSource(source: VcsHistorySource): Promise<void>;

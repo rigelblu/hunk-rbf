@@ -1,4 +1,5 @@
 import type { HistoryGraphRow } from "../../core/history/types";
+import type { LogRebasePresentation } from "./rebasePresentation";
 import type { LogPresentation } from "./presentation";
 import { projectResponsiveLogRow } from "./responsiveLayout";
 import { historyDayKey } from "./formatting";
@@ -24,6 +25,7 @@ export interface LogViewportGeometry {
 export interface LogEntryDimensions {
   width?: number;
   presentation?: LogPresentation;
+  rebase?: LogRebasePresentation | null;
 }
 
 /** Measure the same responsive commit plan that the mounted history renders. */
@@ -36,6 +38,7 @@ export function commitEntryHeight(
   return projectResponsiveLogRow({
     row,
     width,
+    rebase: dimensions.rebase,
     presentation: dimensions.presentation ?? {
       graph: !groupByDay,
       unicode: true,
@@ -59,6 +62,7 @@ export function planLogViewportGeometry({
   requestedSelectedRowOffset,
   width,
   presentation,
+  rebase,
 }: {
   rows: readonly HistoryGraphRow[];
   selected: number;
@@ -68,6 +72,7 @@ export function planLogViewportGeometry({
   requestedSelectedRowOffset?: number | null;
   width?: number;
   presentation?: LogPresentation;
+  rebase?: LogRebasePresentation | null;
 }): LogViewportGeometry {
   if (
     rows.length === 0 ||
@@ -82,7 +87,7 @@ export function planLogViewportGeometry({
   const commitHeight = (index: number) => {
     let height = measured.get(index);
     if (height === undefined) {
-      height = commitEntryHeight(rows[index]!, groupByDay, { width, presentation });
+      height = commitEntryHeight(rows[index]!, groupByDay, { width, presentation, rebase });
       measured.set(index, height);
     }
     return height;

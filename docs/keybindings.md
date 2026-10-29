@@ -128,6 +128,7 @@ History-specific commands:
 | `hunk.history.create`                  | Create and start editing a revision      | `n`, `ctrl+n`                |
 | `hunk.history.createBetween`           | Create between chosen revisions          | `alt+n`                      |
 | `hunk.history.squash`                  | Squash selected or focused revisions     | `S`                          |
+| `hunk.history.rebaseScope`             | Choose the admitted Rebase scope         | _(none)_                     |
 | `hunk.history.rebase`                  | Choose rebase sources                    | `R`                          |
 | `hunk.history.abandon`                 | Abandon one revision                     | `a`                          |
 | `hunk.history.openFirstParent`         | Compare with first parent                | _(none)_                     |

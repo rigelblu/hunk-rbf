@@ -1018,9 +1018,17 @@ describe("interactive hunk log", () => {
       await session.waitForText(/Second history commit/, { timeout: 15_000 });
       await session.press("f10");
       await session.click("Auto-refresh history:");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Open") && !text.includes("Auto-refresh history:"),
+      );
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/, { timeout: 5_000 });
       await session.press("escape");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Open") && !text.includes("Auto-refresh history:"),
+      );
 
       await session.press("enter");
       await session.waitForText(/historyValue = 'second'/, { timeout: 15_000 });
