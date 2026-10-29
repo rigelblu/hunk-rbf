@@ -10,9 +10,13 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (SECURITY ux) | show a failed history_revset's error as plain text, so control sequences in the revset can't reach my terminal or clipboard (#hk-94)
 
+- 2026-11-01 - fix (ux) | omit redundant bookmark-movement narration from Squash previews while retaining actionable warnings (#hk-47)
+
 ## 🟠⋯ Added for End Users
 
 - 2026-10-27 - feat (ux) | squash several exact selected JJ revisions into one destination in a single operation, preserving surviving selections (#hk-47.3)
+
+- 2026-10-29 - feat (ux) | explain a Rebase move beside its graph with metadata-first rows, compact destination and Find, and quiet progress (#hk-28.2)
 
 - 2026-10-27 - feat (ux) | find a Rebase destination by bookmark, tag or revision ID without changing the current history view (#hk-46)
 

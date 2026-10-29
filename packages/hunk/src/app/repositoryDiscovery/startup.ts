@@ -6,7 +6,7 @@ import type { VcsCatalog } from "../../core/vcs/types";
 import { resolveExtensionVcsAdapters } from "../../extensions/apply";
 import { expandHomePath } from "../../extensions/discovery";
 import type { ResolvedConfiguredExtensions } from "../extensionBootstrap";
-import type { NativeProvider, RepositoryResult } from "./types";
+import type { NativeProvider } from "./types";
 
 import type { RepositorySelectionPlan } from "../../core/run/repositorySelection";
 export type { RepositorySelectionPlan } from "../../core/run/repositorySelection";

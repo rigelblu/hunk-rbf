@@ -1,12 +1,12 @@
 /** Draw the retained source/destination docks and shared mutation confirmation/result slot. */
 import { resolveHistoryErrorColor } from "./colorPolicy";
+import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { RevisionSourcePanel } from "./RevisionSourcePanel";
 import { planRevisionDestinationPanel } from "./revisionDestination";
 import { RevisionDestinationPanel } from "./RevisionDestinationPanel";
-import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import {
   ConfirmDialog,
   DialogActionRow,
@@ -244,7 +244,7 @@ export function abandonDockLayout(
       : s.phase === "applying"
         ? [s.reason || "Running action…"]
         : s.phase === "preparing"
-          ? [s.reason || (s.squashCheckingVisible ? "Preparing…" : "")]
+          ? [s.reason || (s.checkingVisible ? "Preparing…" : "")]
           : ready
             ? [`${sourceCount} revision will be abandoned.`]
             : result && s.result
@@ -349,7 +349,7 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
   );
   const chromeRows =
     (result ? 2 : 0) + actionRows.length + (destinationHint && !inlineHint ? 1 : 0);
-  const refusal = flow.destinationRefusal(flow.destinationCandidate(frame.highlighted));
+  const refusal = flow.destinationRefusal(frame.highlighted);
   const outcome = result
     ? squashOutcomePresentation(
         s.result,
@@ -364,7 +364,7 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
         ...(result
           ? outcome!.lines
           : s.phase === "preparing"
-            ? s.squashCheckingVisible
+            ? s.checkingVisible
               ? ["Checking squash…"]
               : []
             : s.reason
@@ -427,9 +427,16 @@ export function destinationLayout(
   frame: HistoryMutationModalFrame,
 ) {
   const s = flow.getSnapshot();
+  const width = Math.max(1, frame.terminalWidth - 2);
+  const title = fitText(`Choose ${s.operation} destination`, width, "…");
   const refusal = flow.destinationRefusal(flow.destinationCandidate(frame.highlighted));
-  const actions: ConfirmDialogAction[] = [
-    ...(!refusal
+  const matchingRebase = Boolean(flow.hasBuiltInRebasePresentation?.());
+  let tooSmall =
+    matchingRebase &&
+    (frame.terminalWidth < 33 || frame.terminalHeight - (frame.historyHeaderRows ?? 0) < 9);
+  const hasDetails = Boolean(s.providerText || (matchingRebase && s.reason));
+  let actions: ConfirmDialogAction[] = [
+    ...(!refusal && !tooSmall
       ? [
           {
             id: "preview",
@@ -439,7 +446,7 @@ export function destinationLayout(
           },
         ]
       : []),
-    ...(flow.canFindDestination()
+    ...(flow.canFindDestination() && !tooSmall
       ? [
           {
             id: "find",
@@ -449,15 +456,18 @@ export function destinationLayout(
           },
         ]
       : []),
+    ...(matchingRebase && !tooSmall
+      ? [{ id: "scope", keyLabel: "", label: "Scope", run: () => flow.openRebaseScope?.() }]
+      : []),
     {
       id: "cancel",
       keyLabel: "Esc",
-      label: s.focus === 1 && s.providerText ? "[Cancel]" : "Cancel",
+      label: s.focus === 1 && hasDetails ? "[Cancel]" : "Cancel",
       run: () => {
         void flow.cancelVisit(s.visit!, s.attempt);
       },
     },
-    ...(s.providerText
+    ...(hasDetails && !tooSmall
       ? [
           {
             id: "details",
@@ -468,6 +478,14 @@ export function destinationLayout(
         ]
       : []),
   ];
+  const actionWidth =
+    actions.reduce(
+      (n, action) => n + measureTextWidth(`${action.keyLabel} ${action.label}`) + 2,
+      0,
+    ) +
+    (actions.length - 1) * 3;
+  const split = measureTextWidth(title) + actionWidth + 1 > width;
+  let actionRows = layoutDialogActionRows(actions, width);
   const placements: ConfirmDialogAction[] = (
     [
       ["onto", "o", "Onto"],
@@ -480,6 +498,59 @@ export function destinationLayout(
     label: s.placement === placement ? `[${label}]` : label,
     run: () => flow.choosePlacement(s.visit!, placement, s.attempt),
   }));
+  let placementRows = tooSmall ? [] : layoutDialogActionRows(placements, width);
+  const candidate = flow.destinationCandidate(frame.highlighted);
+  const pinnedLines =
+    matchingRebase && s.foundDestination && candidate
+      ? [
+          fitText(
+            `Destination (not in view): ${sanitizeTerminalLine(candidate.displayId)} · ${sanitizeTerminalLine(candidate.subject)}`,
+            width,
+            "…",
+          ),
+          ...wrapText(
+            `<< ${s.placement} >> rebase revisions ${s.sources.map((source) => source.displayId).join(" ")} ${s.placement} ${candidate.displayId}`,
+            width,
+          ),
+        ]
+      : [];
+  const requiredContextLines = [...pinnedLines, ...wrapText(refusal ?? "", width).filter(Boolean)];
+  const availableContextRows = () =>
+    Math.max(
+      1,
+      frame.terminalHeight -
+        (frame.historyHeaderRows ?? 0) -
+        8 -
+        placementRows.length -
+        actionRows.length,
+    );
+  // Keep exact target and scope complete; a diagnostic excerpt must never replace them.
+  if (matchingRebase && !tooSmall && requiredContextLines.length > availableContextRows()) {
+    tooSmall = true;
+    actions = actions.filter((action) => action.id === "cancel");
+    actionRows = layoutDialogActionRows(actions, width);
+    placementRows = [];
+  }
+  const allContextLines = !matchingRebase
+    ? []
+    : tooSmall
+      ? wrapText("Enlarge terminal to preview.", width)
+      : [...requiredContextLines, ...(!refusal ? wrapText(s.reason, width).filter(Boolean) : [])];
+  // Retain the complete native reason in Details while keeping pointer actions on screen.
+  const contextBudget = availableContextRows();
+  const contextOverflow = !tooSmall && allContextLines.length > contextBudget;
+  const contextLines = contextOverflow
+    ? requiredContextLines.length === contextBudget
+      ? requiredContextLines
+      : [
+          ...allContextLines.slice(0, contextBudget - 1),
+          fitText("More… Details shows the full message.", width, "…"),
+        ]
+    : allContextLines;
+  const compactRows = Math.max(
+    tooSmall ? 2 : 4,
+    contextLines.length + placementRows.length + actionRows.length,
+  );
   return {
     ...planRevisionDestinationPanel(
       s.operation ?? "rebase",
@@ -487,7 +558,13 @@ export function destinationLayout(
       actions,
       s.operation === "rebase" ? placements : [],
     ),
+    matchingRebase,
+    tooSmall,
+    contextLines,
+    contextOverflow,
     actions,
+    actionWidth,
+    ...(matchingRebase ? { title, actionRows, placementRows, split, rows: compactRows } : {}),
   };
 }
 /** Plan the same provider body bounds for visible rows, scroll cues, mouse and keyboard. */
@@ -638,6 +715,83 @@ export function planHistoryOperationOverlay(
   };
 }
 
+/** Keep an owned Rebase's actual outcome compact while retaining complete native Details and recovery. */
+export function rebaseResultDockLayout(
+  flow: HistoryOperationViewFlow,
+  frame: HistoryMutationModalFrame,
+) {
+  const s = flow.getSnapshot();
+  const width = Math.max(1, frame.terminalWidth - 2);
+  const compact = frame.terminalWidth < 32 || frame.terminalHeight < 12;
+  const choices = [
+    { id: "close", label: "Close", run: () => flow.closeResult(s.attempt) },
+    ...(frame.terminalWidth >= 32 && frame.terminalHeight >= 12
+      ? [
+          {
+            id: "details",
+            label: "Details",
+            run: () => flow.updateView({ details: true, scroll: 0 }, s),
+          },
+        ]
+      : []),
+    ...(s.refreshFailed && frame.terminalWidth >= 32
+      ? [{ id: "retry", label: "Retry refresh", run: () => void flow.retryRefresh(s.attempt) }]
+      : []),
+  ];
+  const focus = Math.max(0, Math.min(s.focus, choices.length - 1));
+  const actions: ConfirmDialogAction[] = choices.map((choice, index) => ({
+    ...choice,
+    keyLabel: compact ? (choice.id === "close" ? "Esc" : "r") : "",
+    label: focus === index ? `[${choice.label}]` : choice.label,
+    focused: focus === index,
+  }));
+  const actionRows = layoutDialogActionRows(actions, width, 0);
+  const hintLines = compact
+    ? []
+    : wrapText("Tab/Shift-Tab Actions · Enter Activate · Esc Close", width);
+  const footerRows = actionRows.length + hintLines.length;
+  const all = mutationOutcomeLines(s.result, [
+    s.reason,
+    s.providerText,
+    ...(s.refreshFailed
+      ? ["History could not be refreshed. Retry refresh before another action."]
+      : []),
+  ]).flatMap((line) => wrapText(line, width));
+  const budget = Math.max(
+    1,
+    frame.terminalHeight - 8 - (frame.historyHeaderRows ?? 0) - footerRows,
+  );
+  const overflow = all.length > budget;
+  const bodyRows = overflow ? Math.max(1, budget - 1) : all.length;
+  const maxScroll = Math.max(0, all.length - bodyRows);
+  const top = Math.min(Math.max(0, s.scroll), maxScroll);
+  const lines = all.slice(top, top + bodyRows);
+  if (overflow)
+    lines.push(
+      fitText(
+        `PgUp/PgDn Messages · ${top + 1}–${Math.min(all.length, top + bodyRows)}/${all.length}`,
+        width,
+        "…",
+      ),
+    );
+  return {
+    actions,
+    actionRows,
+    lines,
+    bodyRows,
+    maxScroll,
+    top,
+    overflow,
+    focus,
+    hintLines,
+    footerRows,
+    rows: Math.max(
+      frame.terminalWidth < 32 || frame.terminalHeight < 12 ? 2 : 4,
+      lines.length + footerRows,
+    ),
+  };
+}
+
 /** Render one complete operation phase without inventing provider facts or results. */
 export function HistoryOperationView({
   flow,
@@ -649,6 +803,117 @@ export function HistoryOperationView({
   const s = flow.getSnapshot();
   const theme = frame.theme;
   const width = Math.max(1, frame.terminalWidth - 2);
+  if (s.rebaseResultInline && s.phase === "result" && !s.details) {
+    const layout = rebaseResultDockLayout(flow, frame);
+    return (
+      <box
+        style={{
+          height: layout.rows,
+          width: frame.terminalWidth,
+          paddingLeft: 1,
+          paddingRight: 1,
+          flexDirection: "column",
+          backgroundColor: theme.panel,
+        }}
+        onMouseScroll={(event) => {
+          event.stopPropagation();
+          if (layout.overflow)
+            flow.updateView(
+              {
+                scroll: Math.max(
+                  0,
+                  Math.min(
+                    layout.maxScroll,
+                    layout.top + (event.scroll?.direction === "up" ? -1 : 1),
+                  ),
+                ),
+              },
+              s,
+            );
+        }}
+      >
+        <box style={{ height: layout.rows - layout.footerRows, flexDirection: "column" }}>
+          {layout.lines.map((line, index) => (
+            <text key={index} fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
+              {line}
+            </text>
+          ))}
+        </box>
+        {layout.actionRows.map((actions, index) => (
+          <DialogActionRow key={index} actions={actions} theme={theme} primaryMouseOnly compact />
+        ))}
+        {layout.hintLines.map((line, index) => (
+          <text key={`hint-${index}`} fg={theme.muted} style={{ height: 1, flexShrink: 0 }}>
+            {line}
+          </text>
+        ))}
+      </box>
+    );
+  }
+  if (s.rebaseScopeOpen) {
+    const back = () => flow.closeRebaseScope?.(s.visit!);
+    const modalWidth = Math.min(64, Math.max(1, frame.terminalWidth - 4));
+    return (
+      <ConfirmDialog
+        title="Rebase scope"
+        width={modalWidth}
+        height={confirmDialogHeight(3, true)}
+        terminalWidth={frame.terminalWidth}
+        terminalHeight={frame.terminalHeight}
+        theme={theme}
+        compact
+        primaryMouseOnly
+        onClose={back}
+        actions={[
+          { id: "choose", keyLabel: "Enter", label: "Revisions", focused: true, run: back },
+          { id: "back", keyLabel: "Esc", label: "Back", run: back },
+        ]}
+      >
+        <text fg={theme.text}>Revisions [current]</text>
+        <text fg={theme.muted}>
+          {fitText("Branch — unavailable in this build", Math.max(1, modalWidth - 4), "…")}
+        </text>
+        <text fg={theme.muted}>
+          {fitText("Descendants — unavailable in this build", Math.max(1, modalWidth - 4), "…")}
+        </text>
+      </ConfirmDialog>
+    );
+  }
+  if (s.phase === "preparing" && flow.hasBuiltInRebasePresentation?.()) {
+    const rows = destinationLayout(flow, frame).rows;
+    const actions: ConfirmDialogAction[] = [
+      {
+        id: "cancel",
+        keyLabel: "Esc",
+        label: "Cancel",
+        run: () => void flow.cancelVisit(s.visit!, s.attempt),
+      },
+    ];
+    const actionRows = layoutDialogActionRows(actions, width);
+    const messages = wrapText(s.reason || (s.checkingVisible ? "Checking rebase…" : " "), width);
+    return (
+      <box
+        style={{
+          height: rows,
+          width: frame.terminalWidth,
+          paddingLeft: 1,
+          paddingRight: 1,
+          flexDirection: "column",
+        }}
+      >
+        <box style={{ height: Math.max(1, rows - actionRows.length), flexDirection: "column" }}>
+          {messages.slice(0, Math.max(1, rows - actionRows.length)).map((line, index) => (
+            <text key={index} fg={theme.muted} style={{ height: 1 }}>
+              {line}
+            </text>
+          ))}
+        </box>
+        {actionRows.map((row, index) => (
+          <DialogActionRow key={index} actions={row} theme={theme} primaryMouseOnly compact />
+        ))}
+      </box>
+    );
+  }
   if (s.phase === "sources")
     return (
       <RevisionSourcePanel
@@ -751,8 +1016,53 @@ export function HistoryOperationView({
     const layout = destinationLayout(flow, frame);
     if (s.find)
       return <HistoryDestinationSearchPanel flow={flow} frame={frame} rows={layout.rows} />;
+    if (layout.matchingRebase)
+      return (
+        <box
+          style={{
+            height: layout.rows,
+            width: frame.terminalWidth,
+            paddingLeft: 1,
+            paddingRight: 1,
+            flexDirection: "column",
+            backgroundColor: theme.background,
+          }}
+        >
+          <box
+            style={{
+              height: layout.rows - layout.actionRows.length - layout.placementRows.length,
+              flexDirection: "column",
+              flexShrink: 0,
+            }}
+          >
+            {layout.contextLines.map((text, index) => (
+              <text key={index} fg={theme.muted} style={{ height: 1 }}>
+                {text}
+              </text>
+            ))}
+          </box>
+          {layout.placementRows.map((actions, index) => (
+            <DialogActionRow
+              key={`placement-${index}`}
+              actions={actions}
+              theme={theme}
+              primaryMouseOnly
+              compact
+            />
+          ))}
+          {layout.actionRows.map((actions, index) => (
+            <DialogActionRow
+              key={`action-${index}`}
+              actions={actions}
+              theme={theme}
+              primaryMouseOnly
+              compact
+            />
+          ))}
+        </box>
+      );
     const source = s.sources[0]!;
-    const candidate = flow.destinationCandidate(frame.highlighted);
+    const candidate = frame.highlighted;
     const same = candidate?.revisionId === source.revisionId;
     return (
       <RevisionDestinationPanel

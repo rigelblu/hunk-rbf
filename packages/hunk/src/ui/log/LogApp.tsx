@@ -1,4 +1,6 @@
 import { useSessionActivity } from "../session/useSessionActivity";
+import { RebaseHistoryRow } from "./RebaseHistoryRow";
+import type { LogRebasePresentation } from "./rebasePresentation";
 import { HistoryResultNotice, historyResultNoticeLayout } from "./HistoryOperationView";
 import {
   MouseButton,
@@ -341,13 +343,47 @@ export function LogApp({
       },
     };
   };
+  const desiredRebasePresentation = useMemo<LogRebasePresentation | null>(() => {
+    if (!operations.hasBuiltInRebasePresentation()) return null;
+    if (operation.phase === "result")
+      return {
+        selectingSources: false,
+        sourceRevisionIds: [],
+        sourceLabels: [],
+        placement: operation.placement,
+      };
+    const selectingSources = operation.phase === "sources";
+    const destination = selectingSources
+      ? null
+      : operations.destinationCandidate(snapshot.rows[snapshot.selected]?.commit ?? null);
+    const targetIndex = snapshot.rows.findIndex(
+      (row) => row.commit.revisionId === destination?.revisionId,
+    );
+    const previous =
+      targetIndex > 0 ? snapshot.rows[targetIndex - 1]?.commit.nativeGraph : undefined;
+    return {
+      selectingSources,
+      sourceRevisionIds: selectingSources
+        ? snapshot.marks.flatMap((mark) => (mark.kind === "resolved" ? [mark.revisionId] : []))
+        : operation.sources.map((source) => source.revisionId),
+      sourceLabels: operation.sources.map((source) => sanitizeTerminalLine(source.displayId)),
+      destinationRevisionId: destination?.revisionId,
+      destinationLabel: destination ? sanitizeTerminalLine(destination.displayId) : undefined,
+      placement: operation.placement,
+      annotationPrefix: previous ? (previous.after.at(-1) ?? previous.body[2]) : undefined,
+    };
+  }, [operations, operation, snapshot.marks, snapshot.rows, snapshot.selected]);
+  // Geometry and paint consume the same adopted context; layout effects settle changes before paint.
+  const rebasePresentation = controller.getRebasePresentation();
   const operationDocked = operation.modal?.presentation === "docked" && !operation.suspended;
+  const reservesOperationRows = operationDocked || Boolean(operation.rebaseScopeOpen);
   const replacesStatus =
-    operationDocked &&
+    reservesOperationRows &&
     !operations.hasCustomModal() &&
     (operation.phase !== "destination" ||
       operation.operation === "squash" ||
-      operation.operation === "describe") &&
+      operation.operation === "describe" ||
+      Boolean(desiredRebasePresentation)) &&
     !statusLineState.prompt;
   const resultNotice = !operation.modal ? operation.resultNotice : null;
   const resultNoticeRows = resultNotice
@@ -396,25 +432,32 @@ export function LogApp({
     contextWidth,
     "…",
   );
-  const actionContext = squashContext || Boolean(capturedAbandonSource);
+  const rebaseContext = Boolean(desiredRebasePresentation);
+  const actionContext = squashContext || Boolean(capturedAbandonSource) || rebaseContext;
   const historyContextLines = [
-    ...(squashContext
-      ? ["Squash"]
-      : operationDocked && operation.operation === "abandon"
-        ? [
-            operation.phase === "result"
-              ? operation.result
-                ? "Abandon · Result"
-                : capturedAbandonSource
-                  ? abandonContext
-                  : "Cannot abandon"
-              : abandonContext,
-          ]
-        : operationDocked && operation.operation === "describe"
-          ? ["Edit summary"]
-          : selectionFooter
-            ? wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
-            : []),
+    ...(rebaseContext
+      ? [
+          operation.phase === "result"
+            ? `Rebase · Result${operation.refreshFailed ? " · History may be out of date" : ""}`
+            : `Rebase · ${operation.phase === "sources" ? operations.sourceState().selectedCount : operation.sources.length} source${(operation.phase === "sources" ? operations.sourceState().selectedCount : operation.sources.length) === 1 ? "" : "s"} · Scope: Revisions`,
+        ]
+      : squashContext
+        ? ["Squash"]
+        : operationDocked && operation.operation === "abandon"
+          ? [
+              operation.phase === "result"
+                ? operation.result
+                  ? "Abandon · Result"
+                  : capturedAbandonSource
+                    ? abandonContext
+                    : "Cannot abandon"
+                : abandonContext,
+            ]
+          : operationDocked && operation.operation === "describe"
+            ? ["Edit summary"]
+            : selectionFooter
+              ? wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
+              : []),
     ...(operation.operation === "abandon" && operation.refreshFailed
       ? ["History out of date"]
       : []),
@@ -425,7 +468,9 @@ export function LogApp({
       !(historyContextLines.length && row.kind === "blank" && index === queryView.top.length - 1),
   );
   const queryRows = historyQueryViewRows(queryView) - (queryView.top.length - queryTop.length);
-  const operationRows = operationDocked ? (operation.modal?.rows?.(operationFrame()) ?? 0) : 0;
+  const operationRows = reservesOperationRows
+    ? (operation.modal?.rows?.(operationFrame()) ?? 0)
+    : 0;
   const selectionStatusLines: string[] = [];
   if (selectionFooter && (snapshot.search || transientNotice || snapshot.notice)) {
     const room = Math.max(
@@ -478,7 +523,9 @@ export function LogApp({
     scopeLines = scopeLines.slice(0, scopeBudget);
   }
   const markColumnWidth =
-    operation.visit && operation.operation === "rebase"
+    operation.visit &&
+    operation.operation === "rebase" &&
+    (!desiredRebasePresentation || operation.phase === "sources")
       ? LOG_MARK_COLUMN_WIDTH
       : LOG_FOCUS_CELLS_WIDTH;
   // Render and measure the same effective width when Rebase adds its source rail.
@@ -922,6 +969,7 @@ export function LogApp({
     "hunk.history.squash": () => {
       void operations.beginSources("squash");
     },
+    "hunk.history.rebaseScope": () => operations.openRebaseScope(),
     "hunk.history.rebase": () => {
       void operations.beginSources("rebase");
     },
@@ -986,6 +1034,10 @@ export function LogApp({
   const commands = buildHistoryCommands({
     getSnapshot: controller.getSnapshot,
     getOperation: operations.getSnapshot,
+    canRebaseScope: () =>
+      operations.hasBuiltInRebasePresentation() &&
+      ["sources", "destination"].includes(operations.getSnapshot().phase) &&
+      !operations.getSnapshot().find,
     handlers: Object.fromEntries(
       Object.entries(commandHandlers).map(([id, handler]) => [
         id,
@@ -1120,6 +1172,8 @@ export function LogApp({
       { kind: "separator" },
       commandItem("hunk.history.openFirstParent"),
       commandItem("hunk.history.openParent"),
+      { kind: "separator" },
+      commandItem("hunk.history.rebaseScope"),
     ],
     help: [commandItem("hunk.app.toggleHelp"), commandItem("hunk.history.showAbout")],
   };
@@ -1308,8 +1362,9 @@ export function LogApp({
     timer.unref?.();
     return () => clearInterval(timer);
   }, []);
-  useEffect(() => {
-    controller.setViewport(rowProjectionWidth, viewportBodyHeight);
+  useLayoutEffect(() => () => controller.clearRebasePresentation(), [controller]);
+  useLayoutEffect(() => {
+    controller.setViewport(rowProjectionWidth, viewportBodyHeight, desiredRebasePresentation);
     const geometry = controller.planViewport(viewportBodyHeight, rowProjectionWidth);
     if (
       geometry.entries.at(-1)?.index !== undefined &&
@@ -1323,6 +1378,7 @@ export function LogApp({
     snapshot.historyDone,
     snapshot.presentation,
     rowProjectionWidth,
+    desiredRebasePresentation,
     snapshot.rows,
     snapshot.selected,
     snapshot.top,
@@ -1377,6 +1433,11 @@ export function LogApp({
       consume();
       return;
     }
+    const findOperation = operations.getSnapshot();
+    if (findOperation.find && findOperation.modal) {
+      if (findOperation.modal.handleKey(key, operationFrame())) consume();
+      return;
+    }
     const liveSummary = operations.getSnapshot();
     if (
       liveSummary.operation === "describe" &&
@@ -1386,11 +1447,6 @@ export function LogApp({
     ) {
       operations.handleKey(key, operationFrame());
       consume();
-      return;
-    }
-    if (operation.find && operation.modal) {
-      // Find owns typing; unmatched editing keys continue only to its focused native field.
-      if (operation.modal.handleKey(key, operationFrame())) consume();
       return;
     }
     if (operation.modal?.presentation === "overlay") {
@@ -1633,7 +1689,10 @@ export function LogApp({
   }
   /** Scroll history from its rows or breathing space in very short terminals. */
   const scrollHistory = (event: TuiMouseEvent) => {
-    if (operations.getSnapshot().find) return;
+    if (!activity.active || operations.getSnapshot().find) {
+      event.stopPropagation();
+      return;
+    }
     menu.closeMenu();
     const direction = event.scroll?.direction;
     const delta = direction === "up" ? -3 : direction === "down" ? 3 : 0;
@@ -1710,6 +1769,12 @@ export function LogApp({
           {historyContextLines.map((line, index) => (
             <text
               key={index}
+              onMouseUp={(event: TuiMouseEvent) => {
+                if (desiredRebasePresentation && event.button === MouseButton.LEFT) {
+                  event.stopPropagation();
+                  executeCommand("hunk.history.rebaseScope");
+                }
+              }}
               fg={actionContext && index === 0 ? theme.text : theme.muted}
               style={{ height: 1 }}
             >
@@ -1769,6 +1834,7 @@ export function LogApp({
               presentation: snapshot.presentation,
               width: rowProjectionWidth,
               now: relativeTimeNow,
+              rebase: rebasePresentation,
             });
             const operationMark =
               (operation.operation === "abandon" && !operation.details) ||
@@ -1790,7 +1856,7 @@ export function LogApp({
             /** Resolve the clicked exact row after the stored close intent, never an obsolete array index. */
             const selectCapturedRow = (after?: () => void, extend = false) => {
               const navigate = () => {
-                if (!activity.active) return;
+                if (!activity.active || operations.getSnapshot().find) return;
                 const current = controller
                   .getSnapshot()
                   .rows.findIndex((entry) => entry.commit.revisionId === row.commit.revisionId);
@@ -1807,8 +1873,7 @@ export function LogApp({
             /** Apply revision-cell actions without treating source selection as review navigation. */
             const handleRevisionMouseUp = (event: TuiMouseEvent) => {
               event.stopPropagation();
-              if (!activity.active) return;
-              if (operations.getSnapshot().find) return;
+              if (!activity.active || operations.getSnapshot().find) return;
               if (event.button !== MouseButton.LEFT) return;
               clearTransientNotice();
               if (event.modifiers.ctrl) {
@@ -1842,7 +1907,8 @@ export function LogApp({
                   else if (!operations.getSnapshot().visit) void openSelected();
                 });
             };
-            const sourceSelected = operationMark?.tags.includes("from");
+            const sourceSelected =
+              operationMark?.tags.includes("from") || Boolean(projected.rebase?.role);
             const rowBackground = (
               inlineSummaryRevisionId !== undefined ? inlineSummaryRow : index === snapshot.selected
             )
@@ -1861,23 +1927,25 @@ export function LogApp({
                 : undefined;
             // Description entry keeps real selection labels before a draft or native editor is ready.
             // Other operations retain their existing role cues on the measured row.
-            const membership = [
-              squashRole === "from"
-                ? "From"
-                : squashRole === "into"
-                  ? "Into"
-                  : persistentSelected &&
-                      (!operation.visit ||
-                        operation.operation === "describe" ||
-                        operation.operation === "describe-editor")
-                    ? "Selected"
-                    : "",
-              ...(operationMark?.tags
-                .filter((tag) => tag !== squashRole)
-                .map((tag) => (tag === "Abandon" ? tag : `[${tag}]`)) ?? []),
-            ]
-              .filter(Boolean)
-              .join(" ");
+            const membership = projected.rebase
+              ? ""
+              : [
+                  squashRole === "from"
+                    ? "From"
+                    : squashRole === "into"
+                      ? "Into"
+                      : persistentSelected &&
+                          (!operation.visit ||
+                            operation.operation === "describe" ||
+                            operation.operation === "describe-editor")
+                        ? "Selected"
+                        : "",
+                  ...(operationMark?.tags
+                    .filter((tag) => tag !== squashRole)
+                    .map((tag) => (tag === "Abandon" ? tag : `[${tag}]`)) ?? []),
+                ]
+                  .filter(Boolean)
+                  .join(" ");
             const title = membership
               ? formatHistoryTitle(
                   row.commit,
@@ -1889,6 +1957,84 @@ export function LogApp({
               : undefined;
             const titlePalette = resolveHistoryTitlePalette(theme, rowBackground, useColor);
             const titlePrefix = planHistoryTitlePrefix(row.commit);
+            const handleRowMouseUp = (event: TuiMouseEvent) => {
+              if (!activity.active) return;
+              clearTransientNotice();
+              if (
+                event.button !== MouseButton.LEFT ||
+                operations.getSnapshot().find ||
+                operation.modal?.presentation === "overlay"
+              )
+                return;
+              if (event.modifiers.ctrl) {
+                lastClick.current = { index: -1, at: 0 };
+                const visit = operations.getSnapshot().visit;
+                if (visit && operations.getSnapshot().phase === "sources")
+                  operations.toggleSource(visit, row.commit.revisionId);
+                return;
+              }
+              if (event.modifiers.shift) {
+                if (operations.getSnapshot().visit && operations.getSnapshot().phase !== "sources")
+                  return;
+                lastClick.current = { index: -1, at: 0 };
+                selectCapturedRow(undefined, true);
+                return;
+              }
+              const now = Date.now();
+              const shouldOpen =
+                lastClick.current.index === index && now - lastClick.current.at < 400;
+              selectCapturedRow(() => {
+                if (shouldOpen && !operations.getSnapshot().visit) void openSelected();
+              });
+              lastClick.current = { index, at: now };
+            };
+            const revisionControl = (
+              <RevisionIdControl
+                displayRevision={projected.displayId}
+                strikethrough={abandonPreview}
+                revisionColor={logPalette.commitId}
+                copyColor={logPalette.copyAction}
+                copyIcon={projected.copyIcon}
+                onRevisionClick={() => {
+                  if (!activity.active || operations.getSnapshot().find) return;
+                  clearTransientNotice();
+                  selectCapturedRow(() => {
+                    if (!operations.getSnapshot().visit) void openSelected();
+                  });
+                }}
+                attributes={
+                  projected.rebase && index === snapshot.selected
+                    ? TextAttributes.BOLD | TextAttributes.UNDERLINE
+                    : TextAttributes.NONE
+                }
+                primaryMouseOnly
+                onMarkClick={() => {
+                  if (!activity.active) return;
+                  lastClick.current = { index: -1, at: 0 };
+                  const visit = operations.getSnapshot().visit;
+                  if (visit && operations.getSnapshot().phase === "sources")
+                    operations.toggleSource(visit, row.commit.revisionId);
+                }}
+                onShiftClick={() => {
+                  if (!activity.active || operations.getSnapshot().find) return;
+                  if (
+                    operations.getSnapshot().visit &&
+                    operations.getSnapshot().phase !== "sources"
+                  )
+                    return;
+                  clearTransientNotice();
+                  lastClick.current = { index: -1, at: 0 };
+                  selectCapturedRow(undefined, true);
+                }}
+                onCopy={() => {
+                  if (!activity.active || operations.getSnapshot().find) return;
+                  clearTransientNotice();
+                  if (controller.getSelectedRow()?.commit.revisionId === row.commit.revisionId)
+                    copySelected(row);
+                  else selectCapturedRow(() => copySelected(row));
+                }}
+              />
+            );
             return (
               <box
                 key={row.commit.revisionId}
@@ -1935,309 +2081,367 @@ export function LogApp({
                       </text>
                     </box>
                   ) : null}
-                  <box
-                    style={{
-                      height: projected.textRowCount,
-                      width: "100%",
-                      flexDirection: "row",
-                      backgroundColor: rowBackground,
-                    }}
-                    onMouseUp={(event: TuiMouseEvent) => {
-                      clearTransientNotice();
-                      if (
-                        event.button !== MouseButton.LEFT ||
-                        operations.getSnapshot().find ||
-                        operation.modal?.presentation === "overlay"
-                      )
-                        return;
-                      if (
-                        operations.requestSummaryClose(() => {
-                          const currentIndex = controller
-                            .getSnapshot()
-                            .rows.findIndex(
-                              (current) => current.commit.revisionId === row.commit.revisionId,
-                            );
-                          if (currentIndex >= 0)
-                            void controller.select(currentIndex, viewportBodyHeight);
-                          else
-                            controller.setNotice(
-                              "The clicked revision is no longer in this history view.",
-                            );
-                        })
-                      ) {
-                        event.stopPropagation();
-                        return;
+                  {projected.rebase ? (
+                    <RebaseHistoryRow
+                      projected={projected}
+                      margin={markColumnWidth}
+                      background={rowBackground}
+                      theme={theme}
+                      onMouseUp={handleRowMouseUp}
+                      revisionControl={revisionControl}
+                      renderGraph={(text) => <HistoryGraphLine text={text} colors={graphColors} />}
+                      title={splitHistoryTitle(row.commit, title).map((span, spanIndex) => (
+                        <span key={spanIndex} fg={titlePalette[span.role]}>
+                          {span.text}
+                        </span>
+                      ))}
+                      sourceMark={
+                        operation.phase === "sources" ? (
+                          <RevisionSourceMark
+                            selected={operations.indicator(row.commit.revisionId) === "✓"}
+                            editable={
+                              !operation.suspended &&
+                              !menu.activeMenuId &&
+                              marksDialogIndex === null &&
+                              !statusLineState.prompt
+                            }
+                            height={projected.textRowCount}
+                            theme={theme}
+                            onMouseGesture={() => {
+                              lastClick.current = { index: -1, at: 0 };
+                            }}
+                            onToggle={() => {
+                              const visit = operations.getSnapshot().visit;
+                              if (visit) operations.toggleSource(visit, row.commit.revisionId);
+                            }}
+                          />
+                        ) : undefined
                       }
-                      if (event.modifiers.ctrl) {
-                        lastClick.current = { index: -1, at: 0 };
-                        const visit = operation.visit;
-                        if (visit && operations.getSnapshot().phase === "sources")
-                          operations.toggleSource(visit, row.commit.revisionId);
-                        return;
-                      }
-                      if (event.modifiers.shift) {
-                        if (
-                          operations.getSnapshot().visit &&
-                          operations.getSnapshot().phase !== "sources"
-                        )
-                          return;
-                        lastClick.current = { index: -1, at: 0 };
-                        void controller.select(index, viewportBodyHeight, { extend: true });
-                        return;
-                      }
-                      const now = Date.now();
-                      const shouldOpen =
-                        lastClick.current.index === index && now - lastClick.current.at < 400;
-                      void controller.select(index, viewportBodyHeight).then(() => {
-                        if (shouldOpen && !operations.getSnapshot().visit) void openSelected();
-                      });
-                      lastClick.current = { index, at: now };
-                    }}
-                  >
-                    <box
-                      style={{
-                        width: LOG_FOCUS_CELLS_WIDTH,
-                        height: projected.textRowCount,
-                        flexShrink: 0,
-                      }}
-                    >
-                      <text
-                        fg={theme.accent}
-                      >{`${operation.operation === "rebase" && operation.visit && index === snapshot.selected ? ">" : " "}${selected && (snapshot.selectionAnchor !== null || snapshot.visualSelectionActive) ? "|" : " "}`}</text>
-                    </box>
-                    {operation.visit && operation.operation === "rebase" ? (
-                      <RevisionSourceMark
-                        selected={operations.indicator(row.commit.revisionId) === "✓"}
-                        editable={
-                          operation.phase === "sources" &&
-                          !operation.suspended &&
-                          !menu.activeMenuId &&
-                          marksDialogIndex === null &&
-                          !statusLineState.prompt
-                        }
-                        height={projected.textRowCount}
-                        theme={theme}
-                        onMouseGesture={() => {
-                          lastClick.current = { index: -1, at: 0 };
-                        }}
-                        onToggle={() => {
-                          const visit = operation.visit;
-                          if (visit) operations.toggleSource(visit, row.commit.revisionId);
-                        }}
-                      />
-                    ) : null}
-                    {projected.graphWidth ? (
+                    />
+                  ) : (
+                    <>
                       <box
                         style={{
-                          width: projected.graphWidth,
                           height: projected.textRowCount,
-                          flexDirection: "column",
+                          width: "100%",
+                          flexDirection: "row",
+                          backgroundColor: rowBackground,
+                        }}
+                        onMouseUp={(event: TuiMouseEvent) => {
+                          clearTransientNotice();
+                          if (
+                            event.button !== MouseButton.LEFT ||
+                            operation.modal?.presentation === "overlay"
+                          )
+                            return;
+                          if (
+                            operations.requestSummaryClose(() => {
+                              const currentIndex = controller
+                                .getSnapshot()
+                                .rows.findIndex(
+                                  (current) => current.commit.revisionId === row.commit.revisionId,
+                                );
+                              if (currentIndex >= 0)
+                                void controller.select(currentIndex, viewportBodyHeight);
+                              else
+                                controller.setNotice(
+                                  "The clicked revision is no longer in this history view.",
+                                );
+                            })
+                          ) {
+                            event.stopPropagation();
+                            return;
+                          }
+                          if (event.modifiers.ctrl) {
+                            lastClick.current = { index: -1, at: 0 };
+                            const visit = operation.visit;
+                            if (visit && operations.getSnapshot().phase === "sources")
+                              operations.toggleSource(visit, row.commit.revisionId);
+                            return;
+                          }
+                          if (event.modifiers.shift) {
+                            if (
+                              operations.getSnapshot().visit &&
+                              operations.getSnapshot().phase !== "sources"
+                            )
+                              return;
+                            lastClick.current = { index: -1, at: 0 };
+                            void controller.select(index, viewportBodyHeight, { extend: true });
+                            return;
+                          }
+                          const now = Date.now();
+                          const shouldOpen =
+                            lastClick.current.index === index && now - lastClick.current.at < 400;
+                          void controller.select(index, viewportBodyHeight).then(() => {
+                            if (shouldOpen && !operations.getSnapshot().visit) void openSelected();
+                          });
+                          lastClick.current = { index, at: now };
                         }}
                       >
-                        <HistoryGraphLine text={projected.graph} colors={graphColors} />
-                        <HistoryGraphLine text={projected.continuation} colors={graphColors} />
-                        {projected.textRowCount === 3 ? (
-                          <HistoryGraphLine text={projected.convergence} colors={graphColors} />
-                        ) : null}
-                      </box>
-                    ) : null}
-                    <box
-                      style={{
-                        width: projected.textWidth,
-                        height: projected.textRowCount,
-                        flexDirection: "column",
-                      }}
-                    >
-                      <box style={{ width: projected.textWidth, height: 1, flexDirection: "row" }}>
                         <box
-                          style={{ width: projected.leftWidth, height: 1, flexDirection: "row" }}
+                          style={{
+                            width: LOG_FOCUS_CELLS_WIDTH,
+                            height: projected.textRowCount,
+                            flexShrink: 0,
+                          }}
                         >
-                          {inlineSummaryRow && operation.summary?.draft ? (
-                            <>
-                              {membership ? (
-                                <text fg={theme.text}>
-                                  <b>{membership}</b>{" "}
-                                </text>
-                              ) : null}
-                              {titlePrefix.width ? (
-                                <text>
-                                  {titlePrefix.spans.map((span, index) => (
-                                    <span key={index} fg={titlePalette[span.role]}>
-                                      {span.text}
-                                    </span>
-                                  ))}{" "}
-                                </text>
-                              ) : null}
-                              <HistorySummaryField
-                                draft={operation.summary.draft}
-                                width={Math.max(
-                                  1,
-                                  projected.leftWidth -
-                                    (membership ? measureTextWidth(membership) + 1 : 0) -
-                                    (titlePrefix.width ? titlePrefix.width + 1 : 0),
-                                )}
-                                theme={theme}
-                                flow={operations}
-                                onFocus={menu.closeMenu}
-                                visit={operation.visit}
-                                attempt={operation.attempt}
-                                enabled={() =>
-                                  renderer.width >= 60 &&
-                                  renderer.height >= 16 &&
-                                  operations.getSnapshot().summary?.draft ===
-                                    operation.summary?.draft &&
-                                  !operation.details &&
-                                  !operation.summary?.discard &&
-                                  operation.phase !== "applying" &&
-                                  operation.phase !== "result"
-                                }
-                              />
-                            </>
-                          ) : (
-                            <text fg={theme.text} style={{ height: 1 }}>
-                              {membership ? (
-                                <>
-                                  <span
-                                    fg={rolePalette?.fg ?? theme.text}
-                                    attributes={TextAttributes.BOLD}
-                                  >
-                                    {membership}
-                                  </span>{" "}
-                                </>
-                              ) : null}
-                              {splitHistoryTitle(row.commit, title).map((span, spanIndex) => (
-                                <span
-                                  key={spanIndex}
-                                  fg={titlePalette[span.role]}
-                                  attributes={contentAttributes}
-                                >
-                                  {span.text}
-                                </span>
-                              ))}
-                            </text>
-                          )}
-                        </box>
-                        {projected.columnGap ? (
-                          <box style={{ width: projected.columnGap }} />
-                        ) : null}
-                        <box
-                          style={{ width: projected.rightWidth, height: 1, alignItems: "flex-end" }}
-                          onMouseUp={handleRevisionMouseUp}
-                        >
-                          <RevisionIdControl
-                            displayRevision={projected.displayId}
-                            strikethrough={abandonPreview}
-                            revisionColor={logPalette.commitId}
-                            copyColor={logPalette.copyAction}
-                            copyIcon={projected.copyIcon}
-                            onRevisionClick={() => {
-                              if (operations.getSnapshot().find) return;
-                              clearTransientNotice();
-                              selectCapturedRow(() => {
-                                if (!operations.getSnapshot().visit) void openSelected();
-                              });
-                            }}
-                            primaryMouseOnly
-                            onMarkClick={() => {
-                              lastClick.current = { index: -1, at: 0 };
-                              const visit = operation.visit;
-                              if (visit && operations.getSnapshot().phase === "sources")
-                                operations.toggleSource(visit, row.commit.revisionId);
-                            }}
-                            onShiftClick={() => {
-                              if (
-                                operations.getSnapshot().visit &&
-                                operations.getSnapshot().phase !== "sources"
-                              )
-                                return;
-                              clearTransientNotice();
-                              lastClick.current = { index: -1, at: 0 };
-                              selectCapturedRow(undefined, true);
-                            }}
-                            onCopy={() => {
-                              if (operations.getSnapshot().find) return;
-                              clearTransientNotice();
-                              if (
-                                controller.getSelectedRow()?.commit.revisionId ===
-                                row.commit.revisionId
-                              )
-                                copySelected(row);
-                              else selectCapturedRow(() => copySelected(row));
-                            }}
-                          />
-                        </box>
-                      </box>
-                      <box style={{ width: projected.textWidth, height: 1, flexDirection: "row" }}>
-                        <box style={{ width: projected.metadataWidth, height: 1 }}>
-                          <CommitMetadataText
-                            author={projected.author}
-                            strikethrough={abandonPreview}
-                            relativeTime={projected.relativeTime}
-                            authorColor={logPalette.author}
-                            separatorColor={logPalette.separator}
-                            relativeTimeColor={logPalette.relativeTime}
-                          />
-                        </box>
-                        {projected.metadataGap ? (
-                          <box style={{ width: projected.metadataGap }} />
-                        ) : null}
-                        {projected.inlineRefLine ? (
                           <text
-                            style={{ width: measureTextWidth(projected.inlineRefLine), height: 1 }}
-                            fg={logPalette.decoration}
-                            attributes={contentAttributes}
-                          >
-                            {projected.inlineRefLine}
-                          </text>
+                            fg={theme.accent}
+                          >{`${operation.operation === "rebase" && operation.visit && index === snapshot.selected ? ">" : " "}${selected && (snapshot.selectionAnchor !== null || snapshot.visualSelectionActive) ? "|" : " "}`}</text>
+                        </box>
+                        {operation.visit && operation.operation === "rebase" ? (
+                          <RevisionSourceMark
+                            selected={operations.indicator(row.commit.revisionId) === "✓"}
+                            editable={
+                              operation.phase === "sources" &&
+                              !operation.suspended &&
+                              !menu.activeMenuId &&
+                              marksDialogIndex === null &&
+                              !statusLineState.prompt
+                            }
+                            height={projected.textRowCount}
+                            theme={theme}
+                            onMouseGesture={() => {
+                              lastClick.current = { index: -1, at: 0 };
+                            }}
+                            onToggle={() => {
+                              const visit = operation.visit;
+                              if (visit) operations.toggleSource(visit, row.commit.revisionId);
+                            }}
+                          />
                         ) : null}
-                        {projected.summaryGap ? (
-                          <box style={{ width: projected.summaryGap }} />
-                        ) : null}
-                        {projected.secondary ? (
+                        {projected.graphWidth ? (
                           <box
-                            style={{ width: projected.secondaryWidth, height: 1 }}
-                            onMouseUp={handleRevisionMouseUp}
+                            style={{
+                              width: projected.graphWidth,
+                              height: projected.textRowCount,
+                              flexDirection: "column",
+                            }}
                           >
-                            <text fg={logPalette.decoration} attributes={contentAttributes}>
-                              {projected.secondary}
-                            </text>
+                            <HistoryGraphLine text={projected.graph} colors={graphColors} />
+                            <HistoryGraphLine text={projected.continuation} colors={graphColors} />
+                            {projected.textRowCount === 3 ? (
+                              <HistoryGraphLine text={projected.convergence} colors={graphColors} />
+                            ) : null}
                           </box>
                         ) : null}
-                      </box>
-                      {projected.textRowCount === 3 ? (
-                        <text
-                          style={{ width: projected.textWidth, height: 1 }}
-                          fg={operationMark?.muted ? theme.muted : logPalette.decoration}
-                          attributes={projected.refLine ? contentAttributes : TextAttributes.NONE}
+                        <box
+                          style={{
+                            width: projected.textWidth,
+                            height: projected.textRowCount,
+                            flexDirection: "column",
+                          }}
                         >
-                          {projected.refLine || " "}
-                        </text>
-                      ) : null}
-                    </box>
-                  </box>
-                  {/* Cutoff markers are not revisions: they carry no checkbox and continue the
+                          <box
+                            style={{ width: projected.textWidth, height: 1, flexDirection: "row" }}
+                          >
+                            <box
+                              style={{
+                                width: projected.leftWidth,
+                                height: 1,
+                                flexDirection: "row",
+                              }}
+                            >
+                              {inlineSummaryRow && operation.summary?.draft ? (
+                                <>
+                                  {membership ? (
+                                    <text fg={theme.text}>
+                                      <b>{membership}</b>{" "}
+                                    </text>
+                                  ) : null}
+                                  {titlePrefix.width ? (
+                                    <text>
+                                      {titlePrefix.spans.map((span, index) => (
+                                        <span key={index} fg={titlePalette[span.role]}>
+                                          {span.text}
+                                        </span>
+                                      ))}{" "}
+                                    </text>
+                                  ) : null}
+                                  <HistorySummaryField
+                                    draft={operation.summary.draft}
+                                    width={Math.max(
+                                      1,
+                                      projected.leftWidth -
+                                        (membership ? measureTextWidth(membership) + 1 : 0) -
+                                        (titlePrefix.width ? titlePrefix.width + 1 : 0),
+                                    )}
+                                    theme={theme}
+                                    flow={operations}
+                                    onFocus={menu.closeMenu}
+                                    visit={operation.visit}
+                                    attempt={operation.attempt}
+                                    enabled={() =>
+                                      renderer.width >= 60 &&
+                                      renderer.height >= 16 &&
+                                      operations.getSnapshot().summary?.draft ===
+                                        operation.summary?.draft &&
+                                      !operation.details &&
+                                      !operation.summary?.discard &&
+                                      operation.phase !== "applying" &&
+                                      operation.phase !== "result"
+                                    }
+                                  />
+                                </>
+                              ) : (
+                                <text fg={theme.text} style={{ height: 1 }}>
+                                  {membership ? (
+                                    <>
+                                      <span
+                                        fg={rolePalette?.fg ?? theme.text}
+                                        attributes={TextAttributes.BOLD}
+                                      >
+                                        {membership}
+                                      </span>{" "}
+                                    </>
+                                  ) : null}
+                                  {splitHistoryTitle(row.commit, title).map((span, spanIndex) => (
+                                    <span
+                                      key={spanIndex}
+                                      fg={titlePalette[span.role]}
+                                      attributes={contentAttributes}
+                                    >
+                                      {span.text}
+                                    </span>
+                                  ))}
+                                </text>
+                              )}
+                            </box>
+                            {projected.columnGap ? (
+                              <box style={{ width: projected.columnGap }} />
+                            ) : null}
+                            <box
+                              style={{
+                                width: projected.rightWidth,
+                                height: 1,
+                                alignItems: "flex-end",
+                              }}
+                              onMouseUp={handleRevisionMouseUp}
+                            >
+                              <RevisionIdControl
+                                displayRevision={projected.displayId}
+                                strikethrough={abandonPreview}
+                                revisionColor={logPalette.commitId}
+                                copyColor={logPalette.copyAction}
+                                copyIcon={projected.copyIcon}
+                                onRevisionClick={() => {
+                                  clearTransientNotice();
+                                  selectCapturedRow(() => {
+                                    if (!operations.getSnapshot().visit) void openSelected();
+                                  });
+                                }}
+                                primaryMouseOnly
+                                onMarkClick={() => {
+                                  lastClick.current = { index: -1, at: 0 };
+                                  const visit = operation.visit;
+                                  if (visit && operations.getSnapshot().phase === "sources")
+                                    operations.toggleSource(visit, row.commit.revisionId);
+                                }}
+                                onShiftClick={() => {
+                                  if (
+                                    operations.getSnapshot().visit &&
+                                    operations.getSnapshot().phase !== "sources"
+                                  )
+                                    return;
+                                  clearTransientNotice();
+                                  lastClick.current = { index: -1, at: 0 };
+                                  selectCapturedRow(undefined, true);
+                                }}
+                                onCopy={() => {
+                                  clearTransientNotice();
+                                  if (
+                                    controller.getSelectedRow()?.commit.revisionId ===
+                                    row.commit.revisionId
+                                  )
+                                    copySelected(row);
+                                  else selectCapturedRow(() => copySelected(row));
+                                }}
+                              />
+                            </box>
+                          </box>
+                          <box
+                            style={{ width: projected.textWidth, height: 1, flexDirection: "row" }}
+                          >
+                            <box style={{ width: projected.metadataWidth, height: 1 }}>
+                              <CommitMetadataText
+                                author={projected.author}
+                                strikethrough={abandonPreview}
+                                relativeTime={projected.relativeTime}
+                                authorColor={logPalette.author}
+                                separatorColor={logPalette.separator}
+                                relativeTimeColor={logPalette.relativeTime}
+                              />
+                            </box>
+                            {projected.metadataGap ? (
+                              <box style={{ width: projected.metadataGap }} />
+                            ) : null}
+                            {projected.inlineRefLine ? (
+                              <text
+                                style={{
+                                  width: measureTextWidth(projected.inlineRefLine),
+                                  height: 1,
+                                }}
+                                fg={logPalette.decoration}
+                                attributes={contentAttributes}
+                              >
+                                {projected.inlineRefLine}
+                              </text>
+                            ) : null}
+                            {projected.summaryGap ? (
+                              <box style={{ width: projected.summaryGap }} />
+                            ) : null}
+                            {projected.secondary ? (
+                              <box
+                                style={{ width: projected.secondaryWidth, height: 1 }}
+                                onMouseUp={handleRevisionMouseUp}
+                              >
+                                <text fg={logPalette.decoration} attributes={contentAttributes}>
+                                  {projected.secondary}
+                                </text>
+                              </box>
+                            ) : null}
+                          </box>
+                          {projected.textRowCount === 3 ? (
+                            <text
+                              style={{ width: projected.textWidth, height: 1 }}
+                              fg={operationMark?.muted ? theme.muted : logPalette.decoration}
+                              attributes={
+                                projected.refLine ? contentAttributes : TextAttributes.NONE
+                              }
+                            >
+                              {projected.refLine || " "}
+                            </text>
+                          ) : null}
+                        </box>
+                      </box>
+                      {/* Cutoff markers are not revisions: they carry no checkbox and continue the
                       graph lanes, which start after the focus and mark cells. */}
-                  <box
-                    style={{
-                      width: "100%",
-                      flexDirection: "column",
-                      paddingLeft: markColumnWidth,
-                    }}
-                  >
-                    {projected.nativeAfter.map((line, afterIndex) => (
-                      <HistoryGraphLine
-                        key={`after-${afterIndex}`}
-                        text={line}
-                        colors={graphColors}
-                      />
-                    ))}
-                    {projected.cutoffs.map((line, cut) => (
-                      <HistoryGraphLine key={cut} text={line} colors={graphColors} />
-                    ))}
-                    {projected.cutoffConvergence ? (
-                      <HistoryGraphLine text={projected.cutoffConvergence} colors={graphColors} />
-                    ) : null}
-                  </box>
+                      <box
+                        style={{
+                          width: "100%",
+                          flexDirection: "column",
+                          paddingLeft: markColumnWidth,
+                        }}
+                      >
+                        {projected.nativeAfter.map((line, afterIndex) => (
+                          <HistoryGraphLine
+                            key={`after-${afterIndex}`}
+                            text={line}
+                            colors={graphColors}
+                          />
+                        ))}
+                        {projected.cutoffs.map((line, cut) => (
+                          <HistoryGraphLine key={cut} text={line} colors={graphColors} />
+                        ))}
+                        {projected.cutoffConvergence ? (
+                          <HistoryGraphLine
+                            text={projected.cutoffConvergence}
+                            colors={graphColors}
+                          />
+                        ) : null}
+                      </box>
+                    </>
+                  )}
                 </box>
               </box>
             );
@@ -2278,7 +2482,11 @@ export function LogApp({
           ))}
         </box>
       ) : null}
-      {operationDocked ? operation.modal!.render(operationFrame()) : null}
+      {operationDocked ? (
+        operation.modal!.render(operationFrame())
+      ) : operation.rebaseScopeOpen ? (
+        <box style={{ height: operationRows, width: "100%" }} />
+      ) : null}
       {resultNotice ? (
         <HistoryResultNotice
           text={resultNotice}
