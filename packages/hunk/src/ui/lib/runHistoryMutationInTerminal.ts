@@ -52,6 +52,7 @@ export async function runHistoryMutationInTerminal(
     renderer: TerminalOwner;
     claimInterrupt?: (claim: () => boolean, nativeSignal?: boolean) => () => void;
     onRestoreFailure: () => void;
+    onUnsettled?: (settleOriginal: () => Promise<boolean>) => void;
     run: (
       invocation: ExtensionVcsMutationInvocation,
       signal: AbortSignal,
@@ -72,6 +73,7 @@ export async function runHistoryMutationInTerminal(
   };
   let withdraw: (() => void) | undefined;
   let interrupt: (() => void) | undefined;
+  let nativeSettled = false;
   /** Restore trusted UI input only after the command releases its terminal. */
   const restore = async () => {
     await (options.drain ?? drainTerminalInput)();
@@ -90,6 +92,7 @@ export async function runHistoryMutationInTerminal(
     result = await options.run(invocation, signal, (handler) => {
       interrupt = handler;
     });
+    nativeSettled = result.terminalRestored;
     if (result.started && (result.exitCode !== 0 || result.signal) && !signal.aborted)
       await (options.acknowledge ?? acknowledgeTerminalFailure)(result.exitCode, signal);
   } catch (error) {
@@ -105,6 +108,8 @@ export async function runHistoryMutationInTerminal(
         text: `${result.text}\nHunk could not restore terminal input: ${String(error)}`.trim(),
       };
       options.onRestoreFailure();
+      // Native ownership is already affirmative here; renderer failure still quarantines input.
+      if (nativeSettled) options.onUnsettled?.(async () => true);
     } finally {
       withdraw?.();
     }

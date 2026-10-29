@@ -239,6 +239,17 @@ async function createTestOperationHistory(
     });
     return flushTestFrame(setup);
   };
+  /** Reach clipped menu entries with the same wheel input available to a pointer user. */
+  const clickMenuItem = async (text: string) => {
+    for (let i = 0; i < 20 && !(await flushTestFrame(setup)).includes(text); i++) {
+      await act(async () => {
+        await setup.mockMouse.scroll(4, 3, "down");
+        // Let the native mouse-hover frame following the wheel event reach React before the next gesture.
+        await Bun.sleep(25);
+      });
+    }
+    return click(text);
+  };
   await flushTestFrame(setup);
   return {
     setup,
@@ -252,6 +263,7 @@ async function createTestOperationHistory(
     historyReadCount: () => historyReadCount,
     key,
     click,
+    clickMenuItem,
     frame: () => flushTestFrame(setup),
     removeHistory: () => {
       commits = [];

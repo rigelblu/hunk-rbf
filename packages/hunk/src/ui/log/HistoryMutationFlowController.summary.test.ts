@@ -710,7 +710,7 @@ test("unsupported summary provider explains refusal without claiming an active r
   expect(f.applied).toHaveLength(0);
 });
 
-test("summary capture reads only the highlighted revision while marks and a review range remain separate", async () => {
+test("summary capture honors one explicit selection over highlight and preserves a separate review range", async () => {
   const f = await createSummaryTestFlow("before\nbody", false, true);
   await f.controller.queueRevisionSelection({ revisionId: "exact-B" });
   await f.controller.select(1, 12);
@@ -720,12 +720,21 @@ test("summary capture reads only the highlighted revision while marks and a revi
     observed: string[] = [];
   f.runtime.descriptions!.read = async (source, ...rest) => {
     observed.push(source.revisionId);
-    return read(source, ...rest);
+    const result = await read(source, ...rest);
+    return result.kind === "read"
+      ? {
+          ...result,
+          observation: {
+            ...result.observation,
+            revision: { ...result.observation.revision, ...source },
+          },
+        }
+      : result;
   };
   await f.flow.beginSources("describe");
   await waitTestState(() => f.flow.summaryReady());
-  expect(observed).toEqual(["exact-A"]);
-  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["exact-A"]);
+  expect(observed).toEqual(["exact-B"]);
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["exact-B"]);
   expect(
     f.controller
       .getSnapshot()

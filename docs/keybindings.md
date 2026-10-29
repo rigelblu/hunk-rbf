@@ -68,8 +68,8 @@ View includes Hunk's shared theme selector and an optional **Graph view** that r
 day-grouped timeline with commit-topology lanes. It uses `Up`/`Down` or `j`/`k` to move; press `v` first to
 extend a contiguous commit selection with those same keys. `Shift+Up`/`Shift+Down` or uppercase `K`/`J` extend
 directly, and `Escape` collapses the selection. `PageUp`/`PageDown`, `b`/`f`, or `Shift+Space`/`Space` page
-through history; `Ctrl-U` moves up half a page and `d` or `Ctrl-D` moves down half a page; `g`/`G` or `Home`/`End` jump,
-`/` to search, `n`/`N` for matches, `t` to choose a theme, `Ctrl+R` to refresh, `y` to copy the focused commit's full id,
+through history; `Ctrl-U` moves up half a page and `d`/`Ctrl-D` moves down; `g`/`G` or `Home`/`End` jump,
+`/` to search, `n`/`N` for matches, `t` to choose a theme, `Ctrl-R` to refresh, `y` to copy the focused commit's full id,
 `Enter` to open the selection in normal Hunk review, and `q` or `Ctrl-C` to quit. With a mouse, Shift-click a row to extend the
 selection when the terminal forwards modifiers, click a commit id to open it immediately, click the adjacent copy
 icon to copy its full immutable id, click elsewhere on a row to select it, or double-click a row to open it.
@@ -78,9 +78,9 @@ can interleave unrelated commits or hide intermediate commits. Quitting the open
 **Compare with first parent** and **Compare with parent…** actions compare the selected commit against
 an ordered provider-owned parent; they do not navigate the history selection to that parent.
 
-Commit → **Undo** and **Redo** recover the provider’s next eligible repository operation immediately.
-Their defaults are `u` and `r`, and they work without a highlighted revision. Clean success refreshes history
-quietly; problems appear inline, with **Esc Close** and refresh-only retry when needed.
+Commit → **Undo** (`u`) and **Redo** (`r`) recover the provider’s next eligible repository operation
+directly, without a highlighted revision or confirmation. Verified clean recovery refreshes history
+quietly. Problems appear inline; pending or unreadable files refuse before native recovery.
 
 With a provider that accepts revset expressions (Jujutsu), `L` or **View → Edit revset…** opens an editor for the
 complete active revset: `F2` or `Enter` applies it, `F3` restores the launch policy, `Esc` or `Ctrl-C` cancels (neither quits Hunk from the editor), and
@@ -124,6 +124,7 @@ History-specific commands:
 | `hunk.history.toggleWorkspaceNames`    | Toggle workspace names                   | _(none)_                     |
 | `hunk.history.toggleDecorations`       | Toggle ref decorations                   | _(none)_                     |
 | `hunk.history.editSummary`             | Edit one selected or highlighted summary | `e`                          |
+| `hunk.history.editDescription`         | Edit the full description in JJ's editor | `E`                          |
 | `hunk.history.create`                  | Create and start editing a revision      | `n`, `ctrl+n`                |
 | `hunk.history.createBetween`           | Create between chosen revisions          | `alt+n`                      |
 | `hunk.history.squash`                  | Squash selected or focused revisions     | `S`                          |
@@ -235,7 +236,9 @@ habits, so a checkout you review cannot rearrange them.
 
 Ordinary history uses m to select/unselect the focused revision and M to clear selected revisions; Navigate exposes the same actions. Focus, explicit revision selection, and the v/Shift review range remain separate. Space pages and Enter opens the highlighted revision or review range.
 
-Commit > Edit summary… (e) captures one highlighted mutable JJ revision. Edit its first physical
+Commit > Edit summary… (e) captures one explicitly selected mutable JJ revision, or the highlight
+when none is selected. Multiple selections refuse the action; with no explicit selection, leave
+any review range first. Edit its first physical
 line in place and retain the complete original description suffix. Enter Save requires a fresh
 check of that exact text and its effects; Esc Cancel protects a changed draft with Keep editing
 and Discard. Ctrl+U clears the summary and Ctrl+Y recovers cleared text. Typing is quiet; actual
@@ -244,10 +247,15 @@ keeping the draft and editing history, then requires another fresh Save.
 Multiline paste is refused atomically. Field letters remain literal; F10 opens the existing menus.
 See [fork usage and limits](../rbf/README.md#-edit-a-jj-summary-in-history-local-release).
 
+Commit > Edit full description… (E) uses the same target rule and opens JJ's configured editor
+with stored text. Save and quit there to return directly to history. A verified clean save or no-op
+returns quietly, without a success notice or dismissal. In an inline field E is text;
+use the Commit menu to switch, with the existing Keep editing/Discard guard for a dirty draft.
+
 Commit > Squash revision… (S) captures the resolved explicit selection once, or the settled highlighted revision when there is no selection or review range, then opens destination choice directly. Checking, failed, or unresolved selection refuses the whole capture. A review range alone is not a Squash source. Selected Into is excluded from the effective sources before provider capability checks. Enter Squash runs the existing provider command when the destination is ready; Escape cancels. Squash has no source picker, Continue, Inspect, or separate confirmation. Selection survives cancellation and completion; after history refresh, actual readback removes only revision IDs proved removed. Surviving selected revisions, including Into, remain selected.
 
 Commit > Rebase revision… (R) retains editable source selection: Space or a primary checkmark click toggles membership, I (or i) inspects the highlighted diff and returns to that selection, and Enter Continue locks a single source before destination choice. PageUp/PageDown and history navigation remain available. Lowercase r opens mark recovery when explicitly offered; Ctrl+R refreshes history. File > Refresh history is available during source selection. Rebase's operation membership clears when its visit ends; destination choice locks edits. Confirmation starts focused on Cancel; Tab/Shift-Tab choose Cancel, Apply or Details, Enter activates the focused choice, and Escape returns to the destination. Rebase offers Onto (o), After (A), Before (B), and the s abandon-if-empty toggle.
 
-Clean Squash/Abandon completion shows a persistent nonblocking actual-count notice: ordinary history keys work immediately, and Esc Dismiss consumes only dismissal. No saved-result command or viewer is provided. Refusals and attention results stay inline, with current failure diagnostics shown directly and r Retry refresh when needed. After Close, Ctrl+R / File > Refresh history still retries unresolved refresh/cleanup without repeating the mutation. Old history stays labelled out of date and new mutations stay blocked until recovery succeeds. Jujutsu owns final-description handling and opens its configured editor only when its native command requires it.
+Clean Squash/Abandon completion shows a persistent nonblocking actual-count notice: ordinary history keys work immediately, and Esc Dismiss consumes only dismissal. No saved-result command or viewer is provided. Refusals and attention results show current failure diagnostics inline, with r Retry refresh when needed. PgUp/PgDn or the mouse wheel scroll overflowing messages while Esc Close and necessary refresh actions remain visible. After Close, Ctrl+R / File > Refresh history still retries unresolved refresh/cleanup without repeating the mutation. Old history stays labelled out of date and new mutations stay blocked until recovery succeeds. Jujutsu owns final-description handling and opens its configured editor only when its native command requires it.
 
 In history, `u` runs Undo and `r` runs Redo directly. `Ctrl+R` refreshes history; `Ctrl+U` moves up half a page. These bindings are configurable, and menus/help show effective keys. Open editors and dialogs own their input; explicitly displayed `r Retry refresh` and `r Review unresolved` keep their contextual actions. Review-surface `u` still moves up half a page.

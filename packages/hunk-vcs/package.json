@@ -22,6 +22,10 @@
       "types": "./src/large-file.ts",
       "import": "./src/large-file.ts"
     },
+    "./native-environment": {
+      "types": "./src/native-environment.ts",
+      "import": "./src/native-environment.ts"
+    },
     "./path": {
       "types": "./src/path.ts",
       "import": "./src/path.ts"

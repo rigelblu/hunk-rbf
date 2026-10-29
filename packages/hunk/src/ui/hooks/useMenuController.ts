@@ -111,11 +111,16 @@ export function useMenuController(menus: AppMenus, onOpen?: (menuId: MenuId) => 
     }
   }, [openMenuId, openMenuItemIndex, activeMenuItemIndex]);
 
-  const moveMenuItem = (delta: number) => {
+  const moveMenuItem = (delta: number, options: { wrap?: boolean } = {}) => {
     const menuId = liveMenuId.current;
     const entries = menuId ? menuEntries(liveMenus.current, menuId) : [];
     const from = liveItemIndex.current < 0 && delta < 0 ? 0 : liveItemIndex.current;
     const next = nextMenuItemIndex(entries, from, delta);
+    if (
+      options.wrap === false &&
+      ((delta > 0 && next <= liveItemIndex.current) || (delta < 0 && next >= liveItemIndex.current))
+    )
+      return;
     liveItemIndex.current = next;
     setActiveMenuItemIndex(next);
     setMenuFocusRequest({ itemIndex: next });
