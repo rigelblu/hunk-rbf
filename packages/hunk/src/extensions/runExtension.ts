@@ -1191,11 +1191,11 @@ function toInternalMutationCapability(value: unknown): ExtensionVcsMutationCapab
       : {}),
     availability: (context) => guarded(() => capability.availability.call(value, context)),
     prepare: async (request, context) => {
-      const result = await (request.kind === "describe" ? guardedDescription : guarded)(() =>
+      const description = request.kind === "describe" || request.kind === "describe-editor";
+      const result = await (description ? guardedDescription : guarded)(() =>
         capability.prepare.call(value, request, context),
       );
-      if (request.kind === "describe" && result.kind === "ready")
-        describeHandles.add(result.prepared.handleId);
+      if (description && result.kind === "ready") describeHandles.add(result.prepared.handleId);
       return result;
     },
     apply: async (handleId, execution, context) => {

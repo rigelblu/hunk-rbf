@@ -184,6 +184,7 @@ export type {
   ExtensionVcsDescriptionReadResult,
   ExtensionVcsDescriptionReader,
   ExtensionVcsDescribeRequest,
+  ExtensionVcsDescribeEditorRequest,
   ExtensionVcsMutationInputReceipt,
   ExtensionVcsMutationUtf8Input,
   ExtensionVcsMutationInputOutcome,

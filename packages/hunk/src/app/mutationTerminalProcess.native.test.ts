@@ -10,6 +10,71 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+for (const mode of ["delayed", "missing", "read-error"] as const)
+  unixTest(
+    `original PTY ${mode} keeps a truthful terminal outcome and retries only that receipt`,
+    async () => {
+      const spawn = Bun.spawn;
+      let forwardExit: (() => void) | undefined;
+      let originalReceipt: (() => Promise<boolean>) | undefined;
+      let terminalStarts = 0;
+      const start = spyOn(Bun, "spawn").mockImplementation(((...args: unknown[]) => {
+        const [command, options] = args as [
+          unknown,
+          { terminal?: Bun.TerminalOptions | Bun.Terminal } | undefined,
+        ];
+        const terminal = options?.terminal;
+        if (!terminal || terminal instanceof Bun.Terminal) return Reflect.apply(spawn, Bun, args);
+        terminalStarts++;
+        const exit = terminal.exit;
+        return Reflect.apply(spawn, Bun, [
+          command,
+          {
+            ...options,
+            terminal: {
+              ...terminal,
+              exit: (owner: Bun.Terminal, status: number, signal: string | null) => {
+                forwardExit = () => exit?.(owner, mode === "read-error" ? 1 : status, signal);
+                if (mode === "read-error") forwardExit();
+              },
+            },
+          },
+        ]);
+      }) as typeof Bun.spawn);
+      try {
+        const result = await runHandedOverMutationProcess(
+          {
+            executable: process.execPath,
+            args: ["-e", "process.exit(0)"],
+            cwd: process.cwd(),
+            terminal: "handed-over",
+          },
+          new AbortController().signal,
+          undefined,
+          {
+            onUnsettled: (receipt) => {
+              originalReceipt = receipt;
+            },
+          },
+        );
+        expect(result).toMatchObject({ started: true, exitCode: 0, terminalRestored: false });
+        expect(originalReceipt).toBeDefined();
+        if (mode === "missing") {
+          expect(await originalReceipt!()).toBe(false);
+          expect(await originalReceipt!()).toBe(false);
+        }
+        if (mode !== "read-error") forwardExit!();
+        expect(await originalReceipt!()).toBe(true);
+        expect(terminalStarts).toBe(1);
+      } finally {
+        forwardExit?.();
+        await originalReceipt?.();
+        start.mockRestore();
+      }
+    },
+    10_000,
+  );
+
 /** Check process existence without signalling unrelated processes. */
 function processExists(pid: number) {
   try {
@@ -116,6 +181,7 @@ for (const mode of ["caught", "then-abort"] as const)
 unixTest(
   "PTY close failure retains a started successful command and prevents input restoration",
   async () => {
+    let settleOriginal: (() => Promise<boolean>) | undefined;
     const close = Bun.Terminal.prototype.close;
     const failure = spyOn(Bun.Terminal.prototype, "close").mockImplementation(
       function (this: Bun.Terminal) {
@@ -132,12 +198,21 @@ unixTest(
           terminal: "handed-over",
         },
         new AbortController().signal,
+        undefined,
+        {
+          onUnsettled: (settle) => {
+            settleOriginal = settle;
+          },
+        },
       );
       expect(result).toMatchObject({ started: true, exitCode: 0, terminalRestored: false });
       expect(result.text).toContain("test PTY close failure");
+      expect(settleOriginal).toBeDefined();
+      expect(await settleOriginal!()).toBe(false);
     } finally {
       failure.mockRestore();
     }
+    expect(await settleOriginal!()).toBe(true);
   },
 );
 

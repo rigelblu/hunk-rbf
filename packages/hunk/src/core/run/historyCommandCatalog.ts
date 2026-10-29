@@ -353,6 +353,16 @@ const HISTORY_COMMANDS = [
     helpSection: "Commit",
   },
   {
+    id: "hunk.history.editDescription",
+    title: "Edit full description…",
+    category: "history",
+    defaultKeys: ["E"],
+    locus: "host-only",
+    publicToExtensions: false,
+    group: "commit",
+    helpSection: "Commit",
+  },
+  {
     id: "hunk.history.create",
     title: "New revision",
     category: "history",

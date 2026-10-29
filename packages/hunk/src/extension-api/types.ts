@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 35;
+export const HUNK_EXTENSION_API_VERSION = 36;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -1281,6 +1281,7 @@ export type ExtensionVcsMutationKind =
   | "abandon"
   | "create"
   | "describe"
+  | "describe-editor"
   | "squash"
   | "rebase"
   | "split"
@@ -1396,6 +1397,13 @@ export interface ExtensionVcsDescribeRequest {
   description: string;
 }
 
+/** Requests full native-editor authoring without supplying or implicitly clearing text. */
+export interface ExtensionVcsDescribeEditorRequest {
+  kind: "describe-editor";
+  source: ExtensionVcsMutationRevisionRef;
+  originalObservationId: string;
+}
+
 export interface ExtensionVcsMutationInputReceipt {
   encoding: "utf-8";
   byteLength: number;
@@ -1422,7 +1430,8 @@ export type ExtensionVcsDescribeReadback =
       kind: "read";
       operationId: string;
       revision: ExtensionVcsMutationRevision;
-      comparison: "exact" | "native-normalized" | "different";
+      /** Editor-authored identifies native text; complete effect evidence still determines the verdict. */
+      comparison: "exact" | "native-normalized" | "different" | "editor-authored";
       normalization?: "trailing-newline-added";
     }
   | { kind: "unread"; reason: string };
@@ -1520,7 +1529,8 @@ export type ExtensionVcsMutationRequest =
     }
   | { kind: "undo" }
   | { kind: "redo" }
-  | ExtensionVcsDescribeRequest;
+  | ExtensionVcsDescribeRequest
+  | ExtensionVcsDescribeEditorRequest;
 
 /** A revision the kind wants called out. `label` is the text the user reads: "Source", "Destination", "First part". */
 export interface ExtensionVcsMutationNamedRevision {
