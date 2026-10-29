@@ -13,6 +13,12 @@ export const MUTATION_OTHER_TOOLS_NOTICE =
 export const MUTATION_STALE_NOTICE =
   "The working copy is behind the repository.\nHunk will not change history until it is brought forward.\njj workspace update-stale brings it forward. It first records unsaved edits into another version of the working-copy revision, so they leave the files.";
 
+export const HISTORY_REFRESH_FAILURE =
+  "History refresh failed. Retry refresh before another action.";
+const MUTATION_START_FAILURE = "The command could not be started. Nothing ran.";
+const MUTATION_CLEANUP_FAILURE = "Action cleanup failed.";
+const MUTATION_INTERRUPTED = "The action was interrupted.";
+
 /** Name one exact observed version without assuming logical identity is unique. */
 function identity(ref: ExtensionVcsMutationRevisionRef, full: boolean) {
   const shorten = (id: string) => (full ? id : id.slice(0, 8));
@@ -386,9 +392,7 @@ export function mutationOutcomeLines(
     return mutationSafeLines([
       ...new Set(
         [
-          result.reason === "start-failed"
-            ? "The command could not be started. Nothing ran."
-            : "The command did not run.",
+          result.reason === "start-failed" ? MUTATION_START_FAILURE : "The command did not run.",
           ...(result.reason === "start-failed"
             ? [result.text]
             : result.reason === "changed"
@@ -406,8 +410,8 @@ export function mutationOutcomeLines(
     if (result.change.value.operations.some((operation) => !operation.isOwn))
       lines.push("Another writer recorded changes while this action ran.");
   }
-  if (!result.process.terminalRestored) lines.push("Action cleanup failed.");
-  if (result.process.wasInterrupted) lines.push("The action was interrupted.");
+  if (!result.process.terminalRestored) lines.push(MUTATION_CLEANUP_FAILURE);
+  if (result.process.wasInterrupted) lines.push(MUTATION_INTERRUPTED);
   if (result.isWorkingCopyStale) lines.push(MUTATION_STALE_NOTICE);
   if (
     result.verdict.outcome === "failed" ||
@@ -421,6 +425,61 @@ export function mutationOutcomeLines(
     lines.push(result.process.text);
   return mutationSafeLines([...new Set([...lines, ...diagnostics].filter(Boolean))]);
 }
+/** Choose the actual Squash error from structured result facts rather than message wording. */
+function squashErrorMessage(
+  result: ExtensionVcsMutationResult | null,
+  recoveryError: string | null,
+) {
+  if (result?.kind === "not-run" && result.reason === "start-failed") return MUTATION_START_FAILURE;
+  if (result?.kind === "ran") {
+    if (result.verdict.outcome === "failed" || result.verdict.outcome === "unexpected")
+      return result.verdict.headline;
+    if (result.change.kind === "unread") return result.change.reason;
+    if (!result.process.terminalRestored) return MUTATION_CLEANUP_FAILURE;
+    if (result.process.wasInterrupted) return MUTATION_INTERRUPTED;
+    if (result.isWorkingCopyStale) return MUTATION_STALE_NOTICE;
+    if (!result.process.started || result.process.exitCode !== 0 || result.process.signal)
+      return result.process.text || "Squash did not complete.";
+  }
+  return recoveryError;
+}
+
+/** Condense an unverified Squash result and retain distinct errors and truthful known outcomes. */
+export function squashOutcomePresentation(
+  result: ExtensionVcsMutationResult | null,
+  diagnostics: readonly string[] = [],
+  recoveryError: string | null = null,
+  hasSettlementError = false,
+) {
+  if (
+    result?.kind === "ran" &&
+    result.verdict.outcome === "unexpected" &&
+    result.change.kind === "unread" &&
+    result.process.started &&
+    !result.process.signal &&
+    result.process.terminalRestored &&
+    !result.process.wasInterrupted &&
+    !result.isWorkingCopyStale &&
+    result.verdict.warnings.length === 0 &&
+    result.verdict.notes.length === 0 &&
+    !hasSettlementError
+  )
+    return { lines: ["Error: Couldn’t verify squash."], errorPrefix: true };
+  const lines = mutationOutcomeLines(result, [
+    ...diagnostics,
+    ...(recoveryError ? [recoveryError] : []),
+  ]);
+  const error = squashErrorMessage(result, recoveryError);
+  const first = error && mutationSafeLines([error]).find((line) => line.trim().length > 0);
+  if (!first) return { lines, errorPrefix: false };
+  const index = lines.indexOf(first);
+  if (index >= 0) lines.splice(index, 1);
+  return {
+    lines: [first.startsWith("Error:") ? first : `Error: ${first}`, ...lines],
+    errorPrefix: true,
+  };
+}
+
 /** Keep the shared Rebase/custom Details projection outside Squash and Abandon outcomes. */
 export function mutationResultLines(
   result: ExtensionVcsMutationResult | null,

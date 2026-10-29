@@ -11,6 +11,8 @@ import {
   mutationEffectKey,
   mutationResultLines,
   mutationOutcomeLines,
+  squashOutcomePresentation,
+  HISTORY_REFRESH_FAILURE,
   creationOutcomeLines,
   abandonStaleRefusalText,
 } from "./mutationPresentation";
@@ -551,3 +553,134 @@ test("creation failure retains native errors, interruption, unknown consequences
   ])
     expect(lines).toContain(text);
 });
+
+for (const outcome of ["completed", "no-op"] as const) {
+  test(`Squash ${outcome} stays plain without host errors, regardless of message wording`, () => {
+    const result = createTestMutationResult();
+    result.verdict.outcome = outcome;
+    result.verdict.headline = "Error: this provider wording is not severity";
+    expect(squashOutcomePresentation(result).errorPrefix).toBe(false);
+  });
+  test(`Squash ${outcome} refresh failure labels the error, never its outcome`, () => {
+    const result = createTestMutationResult();
+    result.verdict.outcome = outcome;
+    result.verdict.headline =
+      outcome === "completed" ? "1 revision was squashed." : "Nothing changed.";
+    const view = squashOutcomePresentation(result, [], HISTORY_REFRESH_FAILURE);
+    expect(view.errorPrefix).toBe(true);
+    expect(view.lines[0]).toBe(
+      "Error: History refresh failed. Retry refresh before another action.",
+    );
+    expect(view.lines).toContain(result.verdict.headline);
+    expect(view.lines).toContain("Provider consequence");
+    expect(view.lines).not.toContain(`Error: ${result.verdict.headline}`);
+  });
+}
+
+for (const outcome of ["failed", "unexpected"] as const)
+  test(`Squash ${outcome} labels the structured result and keeps diagnostics`, () => {
+    const result = createTestMutationResult();
+    result.verdict.outcome = outcome;
+    result.verdict.headline = "Could not verify Squash.";
+    const view = squashOutcomePresentation(result);
+    expect(view.errorPrefix).toBe(true);
+    expect(view.lines[0]).toBe("Error: Could not verify Squash.");
+    expect(view.lines).toContain("diagnostic text");
+  });
+
+for (const kind of ["read", "cleanup", "stale", "interrupted"] as const)
+  test(`Squash promotes its actual ${kind} error ahead of a completed headline`, () => {
+    const result = createTestMutationResult();
+    result.verdict.headline = "1 revision was squashed.";
+    if (kind === "read") result.change = { kind: "unread", reason: "Readback unavailable" };
+    if (kind === "cleanup") result.process.terminalRestored = false;
+    if (kind === "stale") result.isWorkingCopyStale = true;
+    if (kind === "interrupted") result.process.wasInterrupted = true;
+    const view = squashOutcomePresentation(result);
+    expect(view.errorPrefix).toBe(true);
+    expect(view.lines[0]).toStartWith("Error:");
+    expect(view.lines[0]).not.toContain("1 revision was squashed.");
+    expect(view.lines).toContain("1 revision was squashed.");
+  });
+
+test("Squash start failure is labelled without labelling cancellation", () => {
+  expect(
+    squashOutcomePresentation({ kind: "not-run", reason: "start-failed", text: "spawn failed" })
+      .lines[0],
+  ).toBe("Error: The command could not be started. Nothing ran.");
+  expect(squashOutcomePresentation({ kind: "not-run", reason: "cancelled" }).errorPrefix).toBe(
+    false,
+  );
+  expect(squashOutcomePresentation(null).errorPrefix).toBe(false);
+});
+
+test("Squash multiline host recovery keeps each diagnostic once", () => {
+  const result = createTestMutationResult();
+  result.verdict.headline = "1 revision was squashed.";
+  const reason = "Result read failed.\nHandle cleanup failed.";
+  for (const settled of [result, null]) {
+    const view = squashOutcomePresentation(settled, [reason], reason);
+    expect(view.errorPrefix).toBe(true);
+    expect(view.lines[0]).toBe("Error: Result read failed.");
+    expect(view.lines.filter((line) => line === "Result read failed.")).toHaveLength(0);
+    expect(view.lines.filter((line) => line === "Handle cleanup failed.")).toHaveLength(1);
+  }
+});
+
+/** Supply the ordinary unknown-effect result without distinct warning or cleanup facts. */
+function createTestUnverifiedSquashResult() {
+  const result = createTestMutationResult();
+  result.verdict = {
+    ...result.verdict,
+    outcome: "unexpected",
+    headline: "Hunk could not read back the result of this squash.",
+    warnings: [],
+    notes: [],
+  };
+  result.change = { kind: "unread", reason: "JJ could not read the repository." };
+  result.process.text = "Command output was shown in the terminal and was not captured.";
+  return result;
+}
+
+test("ordinary unverified Squash uses the approved concise message without mutating evidence", () => {
+  const result = createTestUnverifiedSquashResult();
+  const before = structuredClone(result);
+  expect(
+    squashOutcomePresentation(
+      result,
+      ["Refresh temporarily unavailable"],
+      "Refresh temporarily unavailable",
+    ),
+  ).toEqual({ lines: ["Error: Couldn’t verify squash."], errorPrefix: true });
+  expect(result).toEqual(before);
+});
+
+for (const fact of [
+  "warning",
+  "note",
+  "stale",
+  "interrupted",
+  "cleanup",
+  "not-started",
+  "signal",
+  "settlement",
+] as const)
+  test(`unverified Squash retains distinct ${fact} diagnostics`, () => {
+    const result = createTestUnverifiedSquashResult();
+    if (fact === "warning") result.verdict.warnings = ["Important warning"];
+    if (fact === "note") result.verdict.notes = ["Important consequence"];
+    if (fact === "stale") result.isWorkingCopyStale = true;
+    if (fact === "interrupted") result.process.wasInterrupted = true;
+    if (fact === "cleanup") result.process.terminalRestored = false;
+    if (fact === "not-started") result.process.started = false;
+    if (fact === "signal") result.process.signal = "SIGTERM";
+    const view = squashOutcomePresentation(
+      result,
+      ["Host cleanup detail"],
+      "Host cleanup detail",
+      fact === "settlement",
+    );
+    expect(view.lines).toContain("Host cleanup detail");
+    expect(view.lines).toContain("JJ could not read the repository.");
+    expect(view.lines).not.toContain("Error: Couldn’t verify squash.");
+  });

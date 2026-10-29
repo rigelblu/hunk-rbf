@@ -225,9 +225,9 @@ function describeBookmark(bookmark: ExtensionVcsMutationBookmarkChange): string 
 }
 
 /**
- * Words every bookmark move in the change, and warns about targets Git cannot hold. In a squash
- * the bookmarks that move are the removed source's. The two warnings carry the same wording as
- * abandon's, because the user meets the same repository state from either command.
+ * Previews routine bookmark moves and reports targets Git cannot hold. Completed outcomes omit
+ * routine movement and ownership narration. Native bookmark facts and actionable warnings keep
+ * their existing meaning.
  */
 function describeBookmarks(change: ExtensionVcsMutationChange, tense: "will" | "did") {
   const notes: string[] = [];
@@ -247,16 +247,12 @@ function describeBookmarks(change: ExtensionVcsMutationChange, tense: "will" | "
           ? `Bookmark ${name} will point at the root revision. Git cannot hold it.`
           : `Bookmark ${name} now points at the root revision. Git cannot hold it.`,
       );
-    } else {
-      notes.push(
-        tense === "will"
-          ? `Bookmark ${name} moves to the source's parent.`
-          : `Bookmark ${name} moved to the source's parent.`,
-      );
+    } else if (tense === "will") {
+      notes.push(`Bookmark ${name} moves to the source's parent.`);
     }
   }
-  // Said once, and also when every move is a warning, so the user knows who moves the bookmarks.
-  if (notes.length + warnings.length > 0)
+  // Explain bookmark ownership before dispatch without repeating it after completion.
+  if (tense === "will" && notes.length + warnings.length > 0)
     notes.push("JJ leaves the source's bookmarks on the source's parents. Hunk moves none.");
   return { notes, warnings };
 }
@@ -473,7 +469,7 @@ export const squashKind: JjMutationKind<"squash"> = {
     const bookmarks = describeBookmarks(change, "did");
     const completed = verdict(
       "completed",
-      `Squashed ${sourceLabel} into ${describeRevision(destination)}`,
+      `${countOf(sources.length, "revision")} ${sources.length === 1 ? "was" : "were"} squashed.`,
     );
     if (rebased.length > 0)
       completed.notes.push(`${countOf(rebased.length, "other revision")} rebased.`);

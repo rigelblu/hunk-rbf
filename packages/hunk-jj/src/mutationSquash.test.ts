@@ -554,7 +554,7 @@ describe("squashKind.judge", () => {
   test("completes and selects the destination as rewritten", () => {
     const verdict = judge(createTestChange(source, destination));
     expect(verdict.outcome).toBe("completed");
-    expect(verdict.headline).toBe('Squashed sourcech "Source" into destchan "Destination"');
+    expect(verdict.headline).toBe("1 revision was squashed.");
     expect(verdict.selectAfter).toEqual({
       revisionId: "e".repeat(40),
       logicalId: "destchangeid",
@@ -562,11 +562,32 @@ describe("squashKind.judge", () => {
     expect(verdict.warnings).toEqual([]);
   });
 
+  test("ordinary bookmark movement adds no completed-result narration", () => {
+    const change = createTestChange(source, destination, {
+      bookmarks: [
+        {
+          name: "topic",
+          before: [{ revisionId: source.revisionId }],
+          after: [{ revisionId: "p".repeat(40) }],
+          isConflicted: false,
+          followsRevision: false,
+        },
+      ],
+    });
+    const verdict = judge(change);
+    expect(verdict.outcome).toBe("completed");
+    expect(verdict.headline).toBe("1 revision was squashed.");
+    expect(verdict.notes).toEqual([]);
+    expect(verdict.warnings).toEqual([]);
+    expect(change.bookmarks[0]!.after).toEqual([{ revisionId: "p".repeat(40) }]);
+  });
+
   test("completes with a warning that names a conflict in the destination", () => {
     const change = createTestChange(source, destination);
     change.revisions[1]!.after = [{ ...change.revisions[1]!.after[0]!, hasConflict: true }];
     const verdict = judge(change);
     expect(verdict.outcome).toBe("completed");
+    expect(verdict.headline).toBe("1 revision was squashed.");
     expect(verdict.warnings).toEqual(["JJ created conflicts in the destination."]);
   });
 
@@ -856,7 +877,11 @@ describe("plural Squash integrity", () => {
           preview: f.change,
           change: f.change,
         }),
-      ).toMatchObject({ outcome: "completed", selectAfter: { revisionId: "e".repeat(40) } });
+      ).toMatchObject({
+        outcome: "completed",
+        headline: "2 revisions were squashed.",
+        selectAfter: { revisionId: "e".repeat(40) },
+      });
       const retained = structuredClone(f.change);
       retained.revisions
         .find((e) => e.before.some((r) => r.revisionId === first.revisionId))!
