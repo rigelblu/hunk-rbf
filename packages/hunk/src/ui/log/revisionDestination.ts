@@ -235,7 +235,9 @@ export function openRevisionDestinationMode(
         ...action,
         run:
           action.id === "choose"
-            ? choose
+            ? () => {
+                if (current()) owner!.enqueue(choose);
+              }
             : action.id === "cancel"
               ? close
               : () => {
@@ -260,10 +262,20 @@ export function openRevisionDestinationMode(
         actionRows: reserved.actionRows.map((row) =>
           row
             .filter((action) => !reason || action.id !== "choose")
-            .map((action) => actions.find((actual) => actual.id === action.id)!),
+            .map((action) => ({
+              ...action,
+              run: actions.find((actual) => actual.id === action.id)!.run,
+            })),
         ),
         placementRows: reserved.placementRows.map((row) =>
-          row.map((action) => placementActions.find((actual) => actual.id === action.id)!),
+          row.map((action) => {
+            const actual = placementActions.find((actual) => actual.id === action.id)!;
+            return {
+              ...action,
+              label: fitText(actual.label, measureTextWidth(action.label), "…"),
+              run: actual.run,
+            };
+          }),
         ),
       };
       const describe = (commit: ExtensionVcsHistoryCommit) =>

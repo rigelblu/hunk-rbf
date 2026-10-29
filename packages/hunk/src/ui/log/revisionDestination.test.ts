@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 import { createTestRevisionSourcePanelController } from "../../../../../test/helpers/revision-source-panel";
+import { createTestPagedDestinationController } from "../../../../../test/helpers/revision-destination";
+import type { ReactElement } from "react";
+import type { RevisionDestinationPanelLayout } from "./RevisionDestinationPanel";
+import { measureTextWidth } from "../lib/text";
 import type { HistoryMutationRuntime } from "../history/types";
 import type { KeyEvent } from "@opentui/core";
 import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
@@ -50,6 +54,7 @@ function createTestDestinationFlow() {
       modal = next;
       next.attach?.({
         isCurrent: () => modal === next,
+        enqueue: (action) => action(),
         readHighlight() {
           const id = frame.highlighted?.revisionId ?? null;
           if (id !== highlightedId) {
@@ -208,6 +213,118 @@ test("source candidates refuse locally and stale mode callbacks cannot choose ov
   close();
   expect(f.isOpen()).toBe(false);
 });
+
+test("rendered long action and active placement labels fit their measured terminal cells", () => {
+  const f = createTestDestinationFlow();
+  const calls: string[] = [];
+  const host: RevisionDestinationHost = {
+    operationLabel: "move",
+    availability: () => ({ kind: "eligible" }),
+    actions: [
+      {
+        id: "find",
+        label: "Find destination by revision",
+        key: "F",
+        run: () => calls.push("find"),
+      },
+    ],
+    placements: [
+      { id: "onto", label: "A very long placement name", key: "o" },
+      { id: "after", label: "Another long placement", key: "A" },
+    ],
+    onChoose: () => calls.push("choose"),
+  };
+  openRevisionDestinationMode(f.flow, host, { sources: [f.a] });
+  for (const terminalWidth of [80, 42, 28, 24]) {
+    const frame = { ...f.frame, terminalWidth };
+    const rendered = f.modal().render(frame) as ReactElement<{
+      layout: RevisionDestinationPanelLayout;
+    }>;
+    const layout = rendered.props.layout;
+    expect(layout.rows).toBe(f.modal().rows!(frame));
+    for (const row of [...layout.actionRows, ...layout.placementRows]) {
+      const cells = row.reduce(
+        (sum, action) => sum + measureTextWidth(`${action.keyLabel} ${action.label}`) + 2,
+        Math.max(0, row.length - 1) * 3,
+      );
+      expect(cells).toBeLessThanOrEqual(terminalWidth - 2);
+    }
+    layout.actionRows
+      .flat()
+      .find((action) => action.id === "find")!
+      .run();
+  }
+  expect(calls).toEqual(["find", "find", "find", "find"]);
+});
+
+for (const ending of ["choose", "replace", "cancel"] as const)
+  test(`destination Preview click waits for the delayed page and honors ${ending}`, async () => {
+    let release!: () => void;
+    const nextPage = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { controller, pageStarted } = await createTestPagedDestinationController(nextPage);
+    const runtime: HistoryMutationRuntime = {
+      availability: async () => ({
+        kind: "supported",
+        kinds: ["rebase"],
+        providerVersion: "test",
+      }),
+      prepare: async () => ({ kind: "refused", reason: "Not used by this destination host" }),
+      apply: async () => ({ kind: "not-run", reason: "cancelled" }),
+      dispose: async () => {},
+    };
+    const flow = new HistoryMutationFlowController(controller, runtime);
+    const calls: string[] = [];
+    try {
+      await flow.beginSources("rebase");
+      flow.continueSources(flow.getSnapshot().visit!);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const source = controller.getSelectedRow()!.commit;
+      await controller.select(1, 20);
+      await pageStarted;
+      const host: RevisionDestinationHost = {
+        operationLabel: "move",
+        availability: () => ({ kind: "eligible" }),
+        actions: [
+          {
+            id: "find",
+            label: "Find",
+            key: "F",
+            run: (state) => calls.push(state.candidate!.revisionId),
+          },
+        ],
+        onChoose: (_sources, candidate) => calls.push(candidate.revisionId),
+      };
+      const close = openRevisionDestinationMode(flow, host, { sources: [source] });
+      const navigation = controller.move(1, 20);
+      const frame: HistoryMutationModalFrame = {
+        terminalWidth: 80,
+        terminalHeight: 24,
+        theme: resolveTheme("github-dark-default", null),
+        highlighted: controller.getSelectedRow()!.commit,
+      };
+      const rendered = flow.getSnapshot().modal!.render(frame) as ReactElement<{
+        layout: RevisionDestinationPanelLayout;
+      }>;
+      rendered.props.layout.actionRows
+        .flat()
+        .find((action) => action.id === "choose")!
+        .run();
+      expect(calls).toEqual([]);
+      if (ending === "replace") openRevisionDestinationMode(flow, host, { sources: [source] });
+      if (ending === "cancel") close();
+      release();
+      await navigation;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(calls).toEqual(ending === "choose" ? ["C"] : []);
+    } finally {
+      release();
+      await flow.shutdown();
+      await controller.close();
+    }
+  });
 
 test("placement replacement closes through the current real flow and restores first invocation focus", async () => {
   const controller = await createTestRevisionSourcePanelController();

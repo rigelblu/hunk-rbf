@@ -3,6 +3,7 @@ import { createCliRenderer } from "@opentui/core";
 import { createRoot, useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { useSyncExternalStore } from "react";
 import { createTestRevisionSourcePanelController } from "../../helpers/revision-source-panel";
+import { createTestPagedDestinationController } from "../../helpers/revision-destination";
 import { HistoryMutationFlowController } from "../../../packages/hunk/src/ui/log/HistoryMutationFlowController";
 import type { HistoryMutationRuntime } from "../../../packages/hunk/src/ui/history/types";
 import {
@@ -12,7 +13,18 @@ import {
 } from "../../../packages/hunk/src/ui/log/revisionDestination";
 import { resolveTheme } from "../../../packages/hunk/src/ui/themes";
 
-const controller = await createTestRevisionSourcePanelController();
+const delayedPage = process.argv.includes("--delayed-page");
+const longLabels = process.argv.includes("--long-labels");
+let releasePage = () => {};
+const controller = delayedPage
+  ? (
+      await createTestPagedDestinationController(
+        new Promise<void>((resolve) => {
+          releasePage = resolve;
+        }),
+      )
+    ).controller
+  : await createTestRevisionSourcePanelController();
 const runtime: HistoryMutationRuntime = {
   availability: async () => ({ kind: "supported", kinds: ["rebase"], providerVersion: "test" }),
   prepare: async () => ({
@@ -45,7 +57,12 @@ const host: RevisionDestinationHost = {
   ...(process.argv.includes("--placements")
     ? {
         placements: [
-          { id: "onto", label: "Onto", key: "o", hint: "Onto hint" },
+          {
+            id: "onto",
+            label: longLabels ? "A very long placement name" : "Onto",
+            key: "o",
+            hint: "Onto hint",
+          },
           { id: "after", label: "After", key: "A", hint: "After hint" },
           { id: "before", label: "Before", key: "B", hint: "Before hint" },
         ],
@@ -56,7 +73,7 @@ const host: RevisionDestinationHost = {
     {
       id: "find",
       key: "F",
-      label: "Find",
+      label: longLabels ? "Find destination by revision" : "Find",
       run(state) {
         status = `Action ${state.candidate?.revisionId ?? "none"} ${state.placementId ?? "none"}`;
         openRevisionDestinationMode(flow, host, {
@@ -87,6 +104,10 @@ function DestinationHostTestFixture() {
   };
   const modal = operation.modal;
   useKeyboard(async (key) => {
+    if (delayedPage && key.name === "r") {
+      releasePage();
+      return;
+    }
     if (modal?.handleKey(key, frame)) return;
     if (key.name === "down") await controller.move(1, 20);
     if (key.name === "up") await controller.move(-1, 20);
