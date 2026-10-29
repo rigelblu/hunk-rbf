@@ -1,3 +1,4 @@
+import { rebasePresentationKey, type LogRebasePresentation } from "./rebasePresentation";
 import { createHistoryLaneCheckpoint, planHistoryPage } from "../../core/history/lanePlanner";
 import type { HistoryGraphRow, HistoryLaneCheckpoint } from "../../core/history/types";
 import {
@@ -181,6 +182,7 @@ export class LogController {
   private queryToken = 0;
   private queryCandidate: HistoryRefreshCandidate | null = null;
   private viewportBodyHeight = 1;
+  private rebasePresentation: LogRebasePresentation | null = null;
   private viewportWidth = 80;
   private viewportAnchorOffset: number | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -394,24 +396,48 @@ export class LogController {
       bodyHeight,
       width,
       presentation: this.snapshot.presentation,
+      rebase: this.rebasePresentation,
       groupByDay: !this.snapshot.presentation.graph,
       requestedSelectedRowOffset: this.viewportAnchorOffset,
     });
   }
 
+  /** Expose the exact row context currently used by viewport geometry. */
+  getRebasePresentation() {
+    return this.rebasePresentation;
+  }
+
+  /** Release view-local row presentation when history unmounts. */
+  clearRebasePresentation() {
+    this.setViewport(this.viewportWidth, this.viewportBodyHeight, null);
+  }
+
   /** Retain the closest feasible selected-title row when terminal dimensions change. */
-  setViewport(width: number, bodyHeight: number) {
+  setViewport(width: number, bodyHeight: number, rebase = this.rebasePresentation) {
     const safeWidth = Math.max(1, width),
       safeHeight = Math.max(1, bodyHeight);
-    if (safeWidth === this.viewportWidth && safeHeight === this.viewportBodyHeight) return;
+    const changedPresentation =
+      rebasePresentationKey(rebase) !== rebasePresentationKey(this.rebasePresentation);
+    if (
+      safeWidth === this.viewportWidth &&
+      safeHeight === this.viewportBodyHeight &&
+      !changedPresentation
+    )
+      return;
     this.viewportAnchorOffset = this.planViewport().selectedRowOffset;
     this.viewportWidth = safeWidth;
+    this.rebasePresentation = rebase;
     this.clampViewport(safeHeight);
+    if (changedPresentation) this.publish({});
   }
 
   /** Supply the same width/presentation to every geometry and oversized-entry calculation. */
   private entryDimensions() {
-    return { width: this.viewportWidth, presentation: this.snapshot.presentation };
+    return {
+      width: this.viewportWidth,
+      presentation: this.snapshot.presentation,
+      rebase: this.rebasePresentation,
+    };
   }
 
   /** Keep the selected commit visible across grouped and graph viewport projections. */
@@ -1537,6 +1563,7 @@ export class LogController {
     const currentGeometry = planLogViewportGeometry({
       width,
       presentation: current.presentation,
+      rebase: this.rebasePresentation,
       requestedSelectedRowOffset: this.viewportAnchorOffset,
       rows: current.rows,
       selected: current.selected,
@@ -1547,6 +1574,7 @@ export class LogController {
     const geometry = planLogViewportGeometry({
       width,
       presentation: { ...current.presentation, graph },
+      rebase: this.rebasePresentation,
       rows,
       selected,
       requestedTop,
@@ -1562,6 +1590,7 @@ export class LogController {
             commitEntryHeight(rows[selected]!, !graph, {
               width,
               presentation: { ...current.presentation, graph },
+              rebase: this.rebasePresentation,
             }) - bodyHeight,
           )
         : 0,

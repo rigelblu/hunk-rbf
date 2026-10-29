@@ -1,4 +1,3 @@
-import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
 import type { HistoryQueryTarget } from "../../core/history/queryReplacement";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -48,6 +47,7 @@ async function createTestOperationHistory(
   subjectLength = 0,
   options: {
     color?: boolean;
+    destinationLookup?: InteractiveHistoryRuntime["destinationLookup"];
     editableQuery?: boolean;
     boundedScope?: boolean;
     sourceRef?: string;
@@ -59,7 +59,6 @@ async function createTestOperationHistory(
     sourceGraph?: string;
     keybindings?: InteractiveHistoryRuntime["keybindings"];
     theme?: "nord" | "github-light-default";
-    destinationLookup?: HistoryDestinationLookup;
     autoRefresh?: boolean;
     commits?: ExtensionVcsHistoryCommit[];
     graph?: boolean;
@@ -153,7 +152,6 @@ async function createTestOperationHistory(
     isInteractive: false,
   });
   const runtime: InteractiveHistoryRuntime = {
-    destinationLookup: options.destinationLookup,
     input: {
       kind: "history",
       color: "never",
@@ -196,6 +194,7 @@ async function createTestOperationHistory(
           },
         }
       : {}),
+    destinationLookup: options.destinationLookup,
     mutations: {
       availability: async () => ({
         kind: "supported",
@@ -215,7 +214,7 @@ async function createTestOperationHistory(
   const flow = new HistoryMutationFlowController(
     controller,
     runtime.mutations,
-    undefined,
+    () => true,
     runtime.destinationLookup,
   );
   const setup = await testRender(
@@ -639,7 +638,7 @@ test("owner cancellation prevents retained destination actions from starting old
 });
 
 for (const width of [80, 120])
-  test(`Find preserves three match rows with actions beside the header at ${width} columns`, async () => {
+  test(`compact Find keeps header actions and scrolls every match at ${width} columns`, async () => {
     const f = await createTestOperationHistory(width, 18, 12, false, 0, {
       destinationLookup: {
         expressions: () => ({ names: "names" }),
@@ -671,8 +670,16 @@ for (const width of [80, 120])
       await f.key("F");
       await f.key("tests");
       await f.key("enter");
-      const frame = await f.frame();
-      expect(frame, frame).toContain("Third target");
+      let frame = await f.frame();
+      expect(frame, frame).toContain("First target");
+      expect(frame, frame).toContain("Second target");
+      expect(frame).not.toContain("Third target");
+      await f.key("down");
+      await f.key("down");
+      frame = await f.frame();
+      expect(frame).toContain("Third target");
+      expect(f.flow.getSnapshot().find?.selected).toBe(2);
+      expect(f.applied).toHaveLength(0);
       expect(
         frame.split("\n").find((line) => line.includes("Find rebase destination")),
         frame,
@@ -1440,10 +1447,12 @@ for (const width of [33, 40, 80, 120])
       for (const char of 'qRoAB /"雪') await f.key(char);
       expect(f.flow.getSnapshot().find?.draft).toBe('qRoAB /"雪');
       expect(f.outcomes).toEqual([]);
-      await f.click("22222222");
+      // The compact narrow slot leaves only the focused card visible.
+      const visibleId = width < 40 ? "11111111" : "22222222";
+      await f.click(visibleId);
       expect(f.controller.getSnapshot().selected).toBe(selected);
-      const idLine = (await f.frame()).split("\n").find((line) => line.includes("22222222"))!;
-      await f.click("22222222", idLine.indexOf("22222222") + 9);
+      const idLine = (await f.frame()).split("\n").find((line) => line.includes(visibleId))!;
+      await f.click(visibleId, idLine.indexOf(visibleId) + 9);
       expect(f.controller.getSnapshot().selected).toBe(selected);
       expect(f.copied).toEqual([]);
       await f.key("enter");
@@ -1611,8 +1620,9 @@ test("Enter Continue opens destination; locked membership and range resist sourc
   try {
     await f.key("R");
     let frame = await f.key("enter");
-    expect(frame).toContain("Choose rebase destination");
-    expect(frame).toContain("Destination: not chosen");
+    expect(frame).toContain("Scope: Revisions");
+    expect(frame).toContain("This is the source");
+    expect(frame).not.toContain("Enter Preview");
     await f.key("down");
     await f.key("space");
     await f.key("shift+down");
@@ -1686,7 +1696,7 @@ test("destination navigation never inherits source visual-range extension", asyn
     await f.key("shift+down");
     expect(f.controller.getSnapshot().selected).toBe(1);
     expect(f.controller.getSnapshot().marks).toHaveLength(1);
-    expect(await f.frame()).toContain("[destination]");
+    expect(await f.frame()).toContain(`<< onto >> rebase revisions 11111111 onto 22222222`);
   } finally {
     await f.close();
   }

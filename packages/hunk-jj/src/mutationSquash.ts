@@ -225,9 +225,8 @@ function describeBookmark(bookmark: ExtensionVcsMutationBookmarkChange): string 
 }
 
 /**
- * Previews routine bookmark moves and reports targets Git cannot hold. Completed outcomes omit
- * routine movement and ownership narration. Native bookmark facts and actionable warnings keep
- * their existing meaning.
+ * Reports bookmark targets Git cannot hold without narrating routine movement.
+ * Native bookmark facts and actionable warnings keep their existing meaning.
  */
 function describeBookmarks(change: ExtensionVcsMutationChange, tense: "will" | "did") {
   const notes: string[] = [];
@@ -247,13 +246,8 @@ function describeBookmarks(change: ExtensionVcsMutationChange, tense: "will" | "
           ? `Bookmark ${name} will point at the root revision. Git cannot hold it.`
           : `Bookmark ${name} now points at the root revision. Git cannot hold it.`,
       );
-    } else if (tense === "will") {
-      notes.push(`Bookmark ${name} moves to the source's parent.`);
     }
   }
-  // Explain bookmark ownership before dispatch without repeating it after completion.
-  if (tense === "will" && notes.length + warnings.length > 0)
-    notes.push("JJ leaves the source's bookmarks on the source's parents. Hunk moves none.");
   return { notes, warnings };
 }
 

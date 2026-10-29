@@ -9,11 +9,14 @@ import {
   renderHistoryCutoffConvergence,
 } from "../history/staticProjection";
 import { formatHistoryTitle, planHistoryTitlePrefix } from "../history/title";
-import { fitText, measureTextWidth } from "../lib/text";
+import { fitText, measureTextWidth, wrapText } from "../lib/text";
+import type { LogRebasePresentation, RebaseLogRow } from "./rebasePresentation";
 import type { LogPresentation } from "./presentation";
 import { formatHistoryRelativeTime, resolveHistoryAuthorLabel } from "./formatting";
 
 export interface LogResponsiveRow {
+  /** Present only the owned built-in Rebase visit with this measured alternate hierarchy. */
+  rebase?: RebaseLogRow;
   graph: string;
   continuation: string;
   convergence: string;
@@ -71,11 +74,13 @@ export function projectResponsiveLogRow({
   presentation,
   width,
   now,
+  rebase,
 }: {
   row: HistoryGraphRow;
   presentation: LogPresentation;
   width: number;
   now?: number;
+  rebase?: LogRebasePresentation | null;
 }): LogResponsiveRow {
   // Filter semantic workspace metadata before fitting; ordinary refs retain their meaning.
   if (presentation.workspaceNames === false) {
@@ -248,6 +253,106 @@ export function projectResponsiveLogRow({
         ? ""
         : metadata
     : "";
+  if (rebase) {
+    const source = rebase.sourceRevisionIds.includes(row.commit.revisionId);
+    const role = source ? (rebase.selectingSources ? "Selected " : "<< move >>") : "";
+    const roleText = fitText(role, Math.max(0, textWidth - idActionWidth), "…");
+    const identityWidth = measureTextWidth(roleText) + idActionWidth;
+    const metadataRoom = Math.max(0, textWidth - identityWidth - 1);
+    const operationMetadata = fitText(
+      [author, relativeTime].filter(Boolean).join(" · "),
+      metadataRoom,
+      "…",
+    );
+    const decorationText = presentation.decorations ? formatHistoryDecorations(row).trim() : "";
+    const remaining = Math.max(
+      0,
+      metadataRoom - measureTextWidth(operationMetadata) - (operationMetadata ? 1 : 0),
+    );
+    const inlineDecorations =
+      decorationText && measureTextWidth(decorationText) <= remaining ? decorationText : "";
+    const decorations =
+      decorationText && !inlineDecorations ? fitText(decorationText, textWidth, "…") : "";
+    // A repeated pure continuation on an otherwise empty spacer carries no new topology.
+    const duplicateContinuation =
+      rawConvergence === rawContinuation && /^[ │|]*$/u.test(rawConvergence);
+    const bodyRows =
+      decorations ||
+      hasConvergence ||
+      (nativeGraph && rawConvergence.trim() && !duplicateContinuation)
+        ? 3
+        : 2;
+    const destination =
+      !rebase.selectingSources && row.commit.revisionId === rebase.destinationRevisionId;
+    const annotation = destination
+      ? wrapText(
+          `<< ${rebase.placement} >> rebase revisions ${rebase.sourceLabels.join(" ")} ${rebase.placement} ${rebase.destinationLabel ?? ""}`,
+          textWidth,
+        )
+      : [];
+    const annotationBefore = rebase.placement === "before" ? [] : annotation;
+    const annotationAfter = rebase.placement === "before" ? annotation : [];
+    const prefix =
+      rebase.placement === "before"
+        ? (rawNativeAfter.at(-1) ?? rawConvergence ?? rawContinuation)
+        : (rebase.annotationPrefix ?? (presentation.graph ? "" : rawContinuation));
+    const annotationPrefix = /^[ │|]*$/u.test(prefix)
+      ? fitText(prefix, graphContentWidth, "…")
+      : "";
+    return {
+      graph,
+      continuation,
+      convergence,
+      graphWidth,
+      nativeAfter,
+      cutoffs: !row.commit.nativeGraph
+        ? presentation.graph
+          ? renderHistoryCutoffs(row, !presentation.unicode).map((line) =>
+              measureTextWidth(line) <= graphContentWidth ? line : "~",
+            )
+          : (row.cutoffLanes ?? []).map(() => "~")
+        : [],
+      cutoffConvergence: compactionCount
+        ? fitText(
+            renderHistoryCutoffConvergence(row, !presentation.unicode),
+            Math.max(1, graphWidth - 2),
+            "…",
+          )
+        : "",
+      leftWidth: textWidth,
+      rightWidth: idActionWidth,
+      columnGap: 0,
+      textWidth,
+      refLine: decorations,
+      inlineRefLine: inlineDecorations,
+      textRowCount: bodyRows,
+      commitHeight:
+        bodyRows + cutoffCount + compactionCount + nativeAfter.length + annotation.length,
+      metadataWidth: metadataRoom,
+      metadataGap: 0,
+      summaryGap: 0,
+      secondaryWidth: 0,
+      title: formatHistoryTitle(row.commit, textWidth),
+      author: "",
+      relativeTime: "",
+      metadata: operationMetadata,
+      displayId,
+      copyIcon,
+      secondary: "",
+      rebase: {
+        role,
+        roleText,
+        identityWidth,
+        copyStart: measureTextWidth(roleText) + measureTextWidth(displayId) + 1,
+        metadata: operationMetadata,
+        inlineDecorations,
+        decorations,
+        annotationBefore,
+        annotationAfter,
+        annotationPrefix,
+      },
+    };
+  }
   return {
     graph,
     cutoffConvergence: compactionCount

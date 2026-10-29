@@ -1,3 +1,5 @@
+import { MouseButton } from "@opentui/core";
+import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
 import { creationPickerLayout } from "./HistoryCreationPicker";
 import {
@@ -7,8 +9,7 @@ import {
 import { isValidElement } from "react";
 import type { ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
 import { afterEach, expect, jest, test } from "bun:test";
-import { MouseButton, type KeyEvent } from "@opentui/core";
-import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
+import type { KeyEvent } from "@opentui/core";
 import type {
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationRequest,
@@ -26,6 +27,8 @@ import {
   planHistoryOperationOverlay,
   squashDockLayout,
   abandonDockLayout,
+  destinationLayout,
+  rebaseResultDockLayout,
 } from "./HistoryOperationView";
 
 const retained: Array<{
@@ -88,7 +91,7 @@ function deferredTestFlow<T>() {
 /** Observe the real controller and inject only the provider boundary. */
 async function createTestFlow(
   revisions?: () => ExtensionVcsHistoryCommit[] | Promise<ExtensionVcsHistoryCommit[]>,
-  lookup?: HistoryDestinationLookup,
+  destinationLookup?: HistoryDestinationLookup,
 ) {
   const controller = await createTestRevisionSourcePanelController(revisions);
   const disposed: string[] = [];
@@ -144,7 +147,12 @@ async function createTestFlow(
       disposed.push(id);
     },
   };
-  const flow = new HistoryMutationFlowController(controller, runtime, undefined, lookup);
+  const flow = new HistoryMutationFlowController(
+    controller,
+    runtime,
+    () => true,
+    destinationLookup,
+  );
   retained.push({ flow, controller });
   const frame = (width = 80, height = 24) => ({
     terminalWidth: width,
@@ -905,7 +913,7 @@ test("Squash feedback waits400ms while keyboard execution stays blocked", async 
     expect(f.dock().lines).toEqual(["1 revision will be squashed."]);
     expect(f.dock().actions.map((a) => a.id)).toEqual(["squash", "cancel"]);
     jest.advanceTimersByTime(1_000);
-    expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+    expect(f.flow.getSnapshot().checkingVisible).toBe(false);
     await f.controller.select(2, 20);
     await settleTestProgress();
     expect(f.dock().lines).toEqual([]);
@@ -949,7 +957,7 @@ for (const outcome of ["ready", "refused", "error"] as const)
       );
       jest.advanceTimersByTime(2_000);
       expect(f.dock().lines.join("\n")).not.toContain("Checking squash");
-      expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+      expect(f.flow.getSnapshot().checkingVisible).toBe(false);
     } finally {
       await f.close();
     }
@@ -992,20 +1000,20 @@ for (const end of ["cancel", "shutdown"] as const)
         end === "cancel" ? f.flow.cancelVisit(f.flow.getSnapshot().visit!) : f.flow.shutdown();
       expect(jest.getTimerCount()).toBe(0);
       jest.advanceTimersByTime(2_000);
-      expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+      expect(f.flow.getSnapshot().checkingVisible).toBe(false);
       f.pending[0]!.settle.resolve({
         kind: "ready",
         prepared: f.prepareTest(f.pending[0]!.request),
       });
       await settleTestProgress();
       await done;
-      expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+      expect(f.flow.getSnapshot().checkingVisible).toBe(false);
     } finally {
       await f.close();
     }
   });
 
-test("Rebase preparation never owns a delayed Squash feedback timer", async () => {
+test("Rebase starts preparation immediately and reveals checking only after400ms", async () => {
   const f = await createTestFlow();
   const pending = deferredTestFlow<ExtensionVcsMutationPreparation>();
   let request!: ExtensionVcsMutationRequest;
@@ -1022,9 +1030,13 @@ test("Rebase preparation never owns a delayed Squash feedback timer", async () =
     f.flow.previewDestination(f.flow.getSnapshot().visit!);
     await settleTestProgress();
     expect(f.flow.getSnapshot().phase).toBe("preparing");
-    expect(jest.getTimerCount()).toBe(0);
-    jest.advanceTimersByTime(2_000);
-    expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+    expect(request.kind).toBe("rebase");
+    expect(jest.getTimerCount()).toBe(1);
+    expect(f.flow.getSnapshot().checkingVisible).toBe(false);
+    jest.advanceTimersByTime(399);
+    expect(f.flow.getSnapshot().checkingVisible).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(f.flow.getSnapshot().checkingVisible).toBe(true);
     pending.resolve({ kind: "ready", prepared: f.prepareTest(request) });
     await settleTestProgress();
     expect(f.flow.getSnapshot().phase).toBe("confirmation");
@@ -2983,3 +2995,461 @@ for (const scenario of [
       ]);
     else expect(f.controller.getSnapshot().marks).toEqual([]);
   });
+
+test("Rebase scope stays admitted, retains source intent and closes without preparing", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const sourceMarks = f.controller.getSnapshot().marks;
+  expect(f.flow.hasBuiltInRebasePresentation()).toBe(true);
+  f.flow.openRebaseScope();
+  expect(f.flow.getSnapshot().rebaseScopeOpen).toBe(true);
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
+  const view = HistoryOperationView({ flow: f.flow, frame: f.frame() });
+  if (!isValidElement<{ children: unknown }>(view)) throw new Error("Scope view missing");
+  const scope = JSON.stringify(view.props.children);
+  expect(scope).toContain("Revisions [current]");
+  expect(scope).toContain("Branch — unavailable");
+  expect(scope).toContain("Descendants — unavailable");
+  f.flow.closeRebaseScope(f.flow.getSnapshot().visit!);
+  expect(f.controller.getSnapshot().marks).toEqual(sourceMarks);
+  expect(f.flow.getSnapshot().phase).toBe("sources");
+  expect(f.applied).toHaveLength(0);
+});
+
+test("Rebase compact destination and Find share measured space; tiny destinations cannot preview", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  f.flow.continueSources(f.flow.getSnapshot().visit!);
+  await tickTestFlow();
+  await f.controller.select(1, 20);
+  for (const width of [42, 80, 120]) {
+    const layout = destinationLayout(f.flow, f.frame(width, 24));
+    expect(layout.matchingRebase).toBe(true);
+    expect(layout.rows).toBe(4);
+    expect(layout.actions.some((a) => a.id === "preview")).toBe(true);
+  }
+  const small = destinationLayout(f.flow, f.frame(24, 8));
+  expect(small.tooSmall).toBe(true);
+  expect(small.actions.some((a) => a.id === "preview")).toBe(false);
+  f.flow
+    .getSnapshot()
+    .modal!.handleKey({ name: "enter", sequence: "\r" } as KeyEvent, f.frame(24, 8));
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+});
+
+test("custom rebase modal keeps its geometry and cannot acquire the built-in scope UI", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  f.flow.openModal(testCustomModal());
+  expect(f.flow.hasBuiltInRebasePresentation()).toBe(false);
+  f.flow.openRebaseScope();
+  expect(f.flow.getSnapshot().rebaseScopeOpen).not.toBe(true);
+  expect(f.flow.getSnapshot().modal!.rows!(f.frame())).toBe(4);
+});
+
+for (const phase of ["sources", "destination"] as const)
+  test(`Rebase Scope owns Enter, Esc and Space during ${phase}`, async () => {
+    const f = await createTestFlow();
+    await f.flow.beginSources("rebase");
+    if (phase === "destination") {
+      f.flow.continueSources(f.flow.getSnapshot().visit!);
+      await tickTestFlow();
+      await f.controller.select(1, 20);
+      f.flow.choosePlacement(f.flow.getSnapshot().visit!, "before");
+      await tickTestFlow();
+    }
+    const before = f.flow.getSnapshot();
+    const marks = f.controller.getSnapshot().marks;
+    for (const name of ["space", "enter", "escape"]) {
+      f.flow.openRebaseScope();
+      f.flow
+        .getSnapshot()
+        .modal!.handleKey({ name, sequence: name === "enter" ? "\r" : "" } as KeyEvent, f.frame());
+      await tickTestFlow();
+      expect(f.flow.getSnapshot()).toMatchObject({
+        phase,
+        visit: before.visit,
+        placement: before.placement,
+        rebaseScopeOpen: name === "space",
+      });
+      expect(f.controller.getSnapshot().marks).toEqual(marks);
+      expect(f.applied).toHaveLength(0);
+      f.flow.closeRebaseScope(before.visit!);
+    }
+    await f.flow.shutdown();
+  });
+
+test("off-view invalid Rebase target explains why Preview is withheld", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  f.flow.continueSources(f.flow.getSnapshot().visit!);
+  await tickTestFlow();
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.choosePlacement(visit, "before");
+  await tickTestFlow();
+  // A retained Find result can be outside the mounted history rows.
+  const commit = {
+    ...f.controller.getSnapshot().rows[1]!.commit,
+    revisionId: "OFFVIEW",
+    isImmutable: true,
+  };
+  f.flow.destinationCandidate = () => commit;
+  const snapshot = { ...f.flow.getSnapshot(), foundDestination: commit };
+  const getSnapshot = jest.spyOn(f.flow, "getSnapshot").mockReturnValue(snapshot);
+  const layout = destinationLayout(f.flow, f.frame());
+  expect(layout.actions.some((action) => action.id === "preview")).toBe(false);
+  expect(layout.contextLines.join(" ")).toContain("immutable");
+  getSnapshot.mockRestore();
+  await f.flow.shutdown();
+});
+
+test("wrapped Rebase refusal keeps destination, Find and Back at the same height", async () => {
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      open: async () => {
+        throw Error("Find must not query before Search");
+      },
+      accept: async () => {
+        throw Error("Find must not replace history");
+      },
+    },
+  });
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.continueSources(visit);
+  await tickTestFlow();
+  await f.controller.select(1, 20);
+  const reason =
+    "The exact captured destination cannot be used because its parents have changed. ".repeat(4);
+  f.runtime.prepare = async () => ({ kind: "refused", reason });
+  f.flow.previewDestination(visit);
+  await tickTestFlow();
+  const rows = destinationLayout(f.flow, f.frame(42, 24)).rows;
+  expect(rows).toBeGreaterThan(4);
+  f.flow.openDestinationSearch(visit);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().find).not.toBeNull();
+  expect(destinationLayout(f.flow, f.frame(42, 24)).rows).toBe(rows);
+  f.flow.closeDestinationSearch(visit, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  expect(destinationLayout(f.flow, f.frame(42, 24)).rows).toBe(rows);
+  expect(f.flow.getSnapshot().reason).toBe(reason);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("quiet Rebase preparation retains a working mouse Cancel before Checking", async () => {
+  const f = await createTestFlow();
+  const pending = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  let request!: ExtensionVcsMutationRequest;
+  f.runtime.prepare = (value) => {
+    request = value;
+    return pending.promise;
+  };
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.continueSources(visit);
+  await tickTestFlow();
+  await f.controller.select(1, 20);
+  f.flow.previewDestination(visit);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().checkingVisible).toBe(false);
+  /** Find the actual shared action control rather than invoking keyboard cancellation. */
+  function cancelAction(tree: unknown): (() => void) | undefined {
+    if (Array.isArray(tree)) return tree.map(cancelAction).find(Boolean);
+    if (!isValidElement<Record<string, unknown>>(tree)) return;
+    if (Array.isArray(tree.props.actions)) {
+      const action = (tree.props.actions as ConfirmDialogAction[]).find(
+        (item) => item.id === "cancel",
+      );
+      if (action) return action.run;
+    }
+    return cancelAction(tree.props.children);
+  }
+  const cancel = cancelAction(HistoryOperationView({ flow: f.flow, frame: f.frame() }));
+  expect(cancel).toBeDefined();
+  cancel!();
+  pending.resolve({ kind: "ready", prepared: f.prepareTest(request) });
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.disposed).toHaveLength(1);
+  expect(f.applied).toHaveLength(0);
+});
+
+for (const custom of [false, true])
+  test(`${custom ? "custom" : "owned"} Rebase retains its actual-result presentation owner`, async () => {
+    const f = await createTestFlow();
+    if (custom) {
+      await f.flow.beginSources("rebase");
+      f.flow.start(testCustomRequest(), { reopen: () => {} });
+      await tickTestFlow();
+    } else await f.confirm();
+    const confirmed = f.flow.getSnapshot();
+    f.flow.apply(confirmed.visit!, confirmed.attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    const result = f.flow.getSnapshot();
+    expect(result.phase).toBe("result");
+    expect(result.modal?.presentation).toBe(custom ? "overlay" : "docked");
+    expect(Boolean(result.rebaseResultInline)).toBe(!custom);
+    if (!custom) {
+      const layout = rebaseResultDockLayout(f.flow, f.frame());
+      expect(layout.lines.join(" ")).toContain("Nothing ran");
+      expect(layout.actions.map((action) => action.id)).toEqual(["close", "details"]);
+      expect(layout.actions[0]!.focused).toBe(true);
+      f.flow.handleKey({ name: "tab" } as KeyEvent, f.frame());
+      f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+      expect(f.flow.getSnapshot().details).toBe(true);
+      expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
+      f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+      expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+      expect(f.applied).toHaveLength(1);
+      layout.actions[0]!.run();
+      expect(f.flow.getSnapshot().phase).toBe("idle");
+    }
+  });
+
+test("unreadable owned Rebase result retains inline diagnostics and refresh-only recovery", async () => {
+  const f = await createTestFlow();
+  await f.confirm();
+  let applyCalls = 0;
+  f.runtime.apply = async () => {
+    applyCalls++;
+    throw Error("native readback unavailable. ".repeat(12));
+  };
+  const confirmed = f.flow.getSnapshot();
+  f.flow.apply(confirmed.visit!, confirmed.attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({
+    phase: "result",
+    rebaseResultInline: true,
+    refreshFailed: true,
+  });
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  const layout = rebaseResultDockLayout(f.flow, f.frame(42, 18));
+  expect(layout.actions.map((action) => action.id)).toEqual(["close", "details", "retry"]);
+  f.flow.handleKey({ name: "end" } as KeyEvent, f.frame(42, 18));
+  expect(f.flow.getSnapshot().scroll).toBeGreaterThan(0);
+  await f.flow.retryRefresh(f.flow.getSnapshot().attempt);
+  expect(applyCalls).toBe(1);
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+});
+
+for (const custom of [false, true])
+  test(`${custom ? "custom" : "owned"} interrupted Rebase keeps its result owner`, async () => {
+    const f = await createTestFlow();
+    await f.flow.beginSources("rebase");
+    if (custom) {
+      f.flow.start(testCustomRequest(), { reopen: () => {} });
+      await tickTestFlow();
+    } else {
+      f.flow.continueSources(f.flow.getSnapshot().visit!);
+      await tickTestFlow();
+      await f.controller.select(1, 20);
+      f.flow.previewDestination(f.flow.getSnapshot().visit!);
+      await tickTestFlow();
+    }
+    const pending = deferredTestFlow<ExtensionVcsMutationResult>();
+    f.runtime.apply = () => pending.promise;
+    const visit = f.flow.getSnapshot().visit!;
+    f.flow.apply(visit, f.flow.getSnapshot().attempt);
+    const cancelled = f.flow.cancelVisit(visit);
+    pending.resolve({
+      kind: "ran",
+      process: {
+        started: true,
+        exitCode: null,
+        signal: "SIGINT",
+        wasInterrupted: true,
+        terminal: "captured",
+        terminalRestored: true,
+        text: "Interrupted",
+      },
+      change: { kind: "unread", reason: "Readback unavailable" },
+      verdict: {
+        outcome: "failed",
+        headline: "Interrupted after starting",
+        notes: [],
+        warnings: [],
+        named: [],
+      },
+      isWorkingCopyStale: false,
+    });
+    await cancelled;
+    expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", rebaseResultInline: !custom });
+    expect(f.flow.getSnapshot().modal?.presentation).toBe(custom ? "overlay" : "docked");
+  });
+
+test("inline result keeps effective action focus when Details disappears on resize", async () => {
+  const f = await createTestFlow();
+  await f.confirm();
+  f.runtime.apply = async () => {
+    throw Error("Unreadable result");
+  };
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  f.flow.updateView({ focus: 2 });
+  const small = rebaseResultDockLayout(f.flow, f.frame(80, 10));
+  expect(small.actions.find((action) => action.focused)?.id).toBe("retry");
+  f.flow.handleKey({ name: "tab" } as KeyEvent, f.frame(80, 10));
+  expect(
+    rebaseResultDockLayout(f.flow, f.frame(80, 10)).actions.find((action) => action.focused)?.id,
+  ).toBe("close");
+  f.flow.updateView({ focus: 2 });
+  expect(
+    rebaseResultDockLayout(f.flow, f.frame(24, 8)).actions.find((action) => action.focused)?.id,
+  ).toBe("close");
+});
+
+test("owned Rebase admission refusal is inline without provider preparation", async () => {
+  const f = await createTestFlow(() => [
+    {
+      revisionId: "immutable",
+      displayId: "immut",
+      subject: "Protected",
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+      isImmutable: true,
+    },
+  ]);
+  let preparations = 0;
+  f.runtime.prepare = async () => {
+    preparations++;
+    return { kind: "cancelled" };
+  };
+  await f.flow.beginSources("rebase");
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", rebaseResultInline: true });
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  expect(rebaseResultDockLayout(f.flow, f.frame()).lines.join(" ")).toContain("immutable");
+  expect(preparations).toBe(0);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("long Rebase refusal bounds its slot and keeps full native Details reachable", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.continueSources(visit);
+  await tickTestFlow();
+  await f.controller.select(1, 20);
+  const reason = "The captured destination changed; this native diagnostic explains why. ".repeat(
+    40,
+  );
+  f.runtime.prepare = async () => ({ kind: "refused", reason });
+  f.flow.previewDestination(visit);
+  await tickTestFlow();
+  const frame = { ...f.frame(42, 24), historyHeaderRows: 3 };
+  const layout = destinationLayout(f.flow, frame);
+  expect(layout.rows).toBeLessThanOrEqual(13);
+  expect(layout.contextOverflow).toBe(true);
+  expect(layout.contextLines.join(" ")).toContain("More… Details");
+  expect(layout.actions.some((action) => action.id === "cancel")).toBe(true);
+  f.flow.handleKey({ name: "tab" } as KeyEvent, frame);
+  f.flow.handleKey({ name: "tab" } as KeyEvent, frame);
+  f.flow.handleKey({ name: "enter" } as KeyEvent, frame);
+  expect(f.flow.getSnapshot().details).toBe(true);
+  expect(planHistoryOperationOverlay(f.flow, frame).lines.join(" ")).toContain(reason.trim());
+  expect(f.applied).toHaveLength(0);
+});
+
+test("short off-view Rebase keeps complete pinned target or withholds Preview", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  f.flow.continueSources(f.flow.getSnapshot().visit!);
+  await tickTestFlow();
+  const commit = { ...f.controller.getSnapshot().rows[1]!.commit, revisionId: "OFFVIEW" };
+  f.flow.destinationCandidate = () => commit;
+  const getSnapshot = jest
+    .spyOn(f.flow, "getSnapshot")
+    .mockReturnValue({ ...f.flow.getSnapshot(), foundDestination: commit });
+  const layout = destinationLayout(f.flow, { ...f.frame(42, 12), historyHeaderRows: 3 });
+  expect(layout.tooSmall).toBe(true);
+  expect(layout.actions.map((action) => action.id)).toEqual(["cancel"]);
+  expect(layout.contextLines.join(" ")).toContain("Enlarge terminal");
+  expect(layout.contextLines.join(" ")).not.toContain("More… Details");
+  getSnapshot.mockRestore();
+});
+
+for (const action of ["toggle", "continue", "inspect", "reviewMarks", "cancel"] as const)
+  test(`retained source ${action} cannot act beneath Rebase Scope`, async () => {
+    const f = await createTestFlow();
+    await f.flow.beginSources("rebase");
+    const before = f.flow.getSnapshot();
+    const marks = f.controller.getSnapshot().marks;
+    let borrowed = 0;
+    const actions = f.flow.sourceActions({
+      ...f.frame(),
+      inspectHighlighted: () => {
+        borrowed++;
+      },
+      reviewMarks: () => {
+        borrowed++;
+      },
+    });
+    f.flow.openRebaseScope();
+    expect(actions[action]).toBeDefined();
+    actions[action]!();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().phase).toBe("sources");
+    expect(f.flow.getSnapshot().visit).toBe(before.visit);
+    expect(f.flow.getSnapshot().rebaseScopeOpen).toBe(true);
+    expect(f.controller.getSnapshot().marks).toEqual(marks);
+    expect(f.flow.beginInspection(before.visit!)).toBeNull();
+    expect(borrowed).toBe(0);
+    expect(f.applied).toHaveLength(0);
+  });
+
+test("retained destination actions cannot prepare or change placement beneath Rebase Scope", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.continueSources(visit);
+  await tickTestFlow();
+  await f.controller.select(1, 20);
+  f.flow.openRebaseScope();
+  f.flow.choosePlacement(visit, "before");
+  f.flow.previewDestination(visit);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.getSnapshot().placement).toBe("onto");
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(f.flow.getSnapshot().rebaseScopeOpen).toBe(true);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("retained Preview cannot prepare while Find owns the destination", async () => {
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      open: async () => {
+        throw new Error("No search requested");
+      },
+      accept: async () => {},
+    },
+  });
+  let prepared = 0;
+  f.runtime.prepare = async () => {
+    prepared++;
+    return { kind: "refused", reason: "Unexpected preparation" };
+  };
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.continueSources(visit);
+  await tickTestFlow();
+  await f.controller.select(1, 20);
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.previewDestination(visit, attempt);
+  await tickTestFlow();
+  expect(prepared).toBe(0);
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.getSnapshot().find).not.toBeNull();
+  expect(f.flow.getSnapshot().attempt).toBe(attempt);
+});

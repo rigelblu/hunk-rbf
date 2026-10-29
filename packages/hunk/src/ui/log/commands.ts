@@ -22,6 +22,7 @@ export type HistoryCommandHandlers = Record<
 
 export interface BuildHistoryCommandsOptions {
   getSnapshot: () => LogSnapshot;
+  canRebaseScope?: () => boolean;
   handlers: HistoryCommandHandlers;
   resolvedKeys?: ResolvedCommandKeys;
   getOperation?: () => Pick<HistoryOperationSnapshot, "visit" | "phase">;
@@ -148,6 +149,7 @@ export function buildHistoryCommands({
   resolvedKeys,
   getOperation,
   canSwitchRepository = false,
+  canRebaseScope,
 }: BuildHistoryCommandsOptions): AppCommand[] {
   return HISTORY_COMMAND_CATALOG.map((entry) => {
     const keys = resolvedKeys?.get(entry.id) ?? entry.defaultKeys;
@@ -177,6 +179,7 @@ export function buildHistoryCommands({
       defaultKeys: entry.defaultKeys,
       isEnabled: () =>
         (entry.id !== "hunk.app.switchRepository" || canSwitchRepository) &&
+        (entry.id !== "hunk.history.rebaseScope" || canRebaseScope?.() === true) &&
         isHistoryCommandEnabled(entry.id as HistoryCommandId, getSnapshot()) &&
         historyOperationCommandAllowed(entry.id as HistoryCommandId, getOperation?.()),
       publicToExtensions: entry.publicToExtensions,

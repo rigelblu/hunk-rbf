@@ -19,9 +19,9 @@ import {
   getJjHistoryWatchSignature,
   planJjHistoryRangeReview,
 } from "./history";
+export { buildJjFindDestinationExpressions } from "./findDestinationExpression";
 import { resolveJjRepoStoreDirectory } from "./repoStore";
 import { createJjMutationCapability } from "./mutationRunner";
-export { buildJjFindDestinationExpressions } from "./findDestinationExpression";
 import { readJjFileSource } from "./source";
 import { describeDiffRange } from "@hunk/vcs/diff-target";
 import { commitReviewInfo, comparisonReviewInfo } from "@hunk/vcs/review-info";

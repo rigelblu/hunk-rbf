@@ -5,6 +5,7 @@ import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { DialogActionRow, type ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
 import { fitText, measureTextWidth, wrapText } from "../lib/text";
 import { layoutDialogActionRows } from "../lib/dialogActions";
+import { historyDestinationSearchStatus } from "./HistoryDestinationSearch";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 
 /** Keep search and Back reachable while matches use only the dock's remaining rows. */
@@ -59,7 +60,12 @@ export function HistoryDestinationSearchPanel({
   const top = Math.max(0, Math.min(state.selected, state.matches.length - bodyRows));
   const label = width >= 31 ? "Bookmark, tag or revision ID: " : "Find: ";
   const fieldWidth = Math.max(1, width - measureTextWidth(label));
-  const message = state.phase === "failed" ? `Search failed: ${state.reason}` : "";
+  const message =
+    state.phase === "failed"
+      ? `Search failed: ${state.reason}`
+      : flow.hasBuiltInRebasePresentation?.()
+        ? historyDestinationSearchStatus(state)
+        : "";
   const lines = wrapText(message, width);
   return (
     <box

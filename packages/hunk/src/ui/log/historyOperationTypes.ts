@@ -1,6 +1,6 @@
 /** Declare retained operation presentation state without importing its implementation. */
-import type { HistorySummaryState } from "./summaryEditor";
 import type { HistoryDestinationSearchState } from "./HistoryDestinationSearch";
+import type { HistorySummaryState } from "./summaryEditor";
 import type {
   ExtensionVcsHistoryCommit,
   ExtensionVcsMutationPrepared,
@@ -55,7 +55,7 @@ export interface HistoryOperationSnapshot {
   readonly directRecovery?: boolean;
   readonly suspended: boolean;
   /** Reveal the current retained preparation after its short feedback delay. */
-  readonly squashCheckingVisible: boolean;
+  readonly checkingVisible: boolean;
   /** Offer the existing marks recovery after ending a refused Abandon attempt. */
   readonly reviewUnresolved?: boolean;
   readonly creation: CreationDraft | null;
@@ -75,6 +75,9 @@ export interface HistoryOperationSnapshot {
   readonly scroll: number;
   readonly refreshFailed: boolean;
   readonly modal: HistoryMutationModal | null;
+  readonly rebaseScopeOpen?: boolean;
+  /** Retain only owned built-in Rebase outcomes in the shared inline result slot. */
+  readonly rebaseResultInline?: boolean;
   readonly find?: HistoryDestinationSearchState | null;
   readonly foundDestination?: ExtensionVcsHistoryCommit | null;
 }
@@ -82,6 +85,9 @@ export interface HistoryOperationSnapshot {
 /** Let the views issue only the operation transitions they actually expose. */
 export interface HistoryOperationViewFlow {
   getSnapshot(): HistoryOperationSnapshot;
+  hasBuiltInRebasePresentation?(): boolean;
+  openRebaseScope?(): void;
+  closeRebaseScope?(visit: symbol): void;
   sourceState(): RevisionSourcePanelState;
   sourceActions(frame: HistoryMutationModalFrame): RevisionSourcePanelActions;
   destinationRefusal(commit: ExtensionVcsHistoryCommit | null): string | null;

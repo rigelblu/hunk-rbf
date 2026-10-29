@@ -490,7 +490,7 @@ describe("squashKind.project", () => {
     expect(verdict.warnings).toEqual([]);
   });
 
-  test("words where jj leaves the source's bookmarks and skips one that only followed", () => {
+  test("omits routine bookmark narration while retaining conflicted and root warnings", () => {
     const change = createTestChange(source, destination, {
       bookmarks: [
         {
@@ -531,11 +531,7 @@ describe("squashKind.project", () => {
       dryRun: createTestDryRun(change),
     });
     if (isJjMutationRefusal(projection)) throw new Error(projection.refused);
-    expect(projection.notes).toEqual([
-      "The source revision is removed.",
-      "Bookmark topic moves to the source's parent.",
-      "JJ leaves the source's bookmarks on the source's parents. Hunk moves none.",
-    ]);
+    expect(projection.notes).toEqual(["The source revision is removed."]);
     expect(projection.warnings).toEqual([
       "Bookmark merged@origin will be conflicted. Git cannot hold it.",
       "Bookmark rooted will point at the root revision. Git cannot hold it.",
