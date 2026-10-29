@@ -887,6 +887,9 @@ export function LogApp({
     "hunk.history.editSummary": () => {
       void operations.beginSources("describe");
     },
+    "hunk.history.editDescription": () => {
+      void operations.beginSources("describe-editor");
+    },
     "hunk.history.toggleGraph": () => controller.togglePresentation("graph"),
     "hunk.history.toggleNativeGraph": () => controller.toggleNativeGraph(),
     "hunk.history.toggleUnicode": () => controller.togglePresentation("unicode"),
@@ -1097,6 +1100,7 @@ export function LogApp({
       commandItem("hunk.history.redo"),
       { kind: "separator" },
       commandItem("hunk.history.editSummary"),
+      commandItem("hunk.history.editDescription"),
       commandItem("hunk.history.squash"),
       commandItem("hunk.history.rebase"),
       commandItem("hunk.history.create"),

@@ -86,6 +86,7 @@ export function MenuDropdown({
   onHoverItem: (index: number) => void;
   onSelectItem: (entry: Extract<MenuEntry, { kind: "item" }>) => void;
 }) {
+  const wheelPoint = useRef<{ menu: MenuId; x: number; y: number } | null>(null);
   const clampedWidth = Math.max(1, Math.min(activeMenuWidth, terminalWidth - 2));
   const clampedLeft = Math.max(0, Math.min(activeMenuSpec.left, terminalWidth - clampedWidth));
   const visibleRowCount = Math.max(1, terminalHeight - top - 2);
@@ -155,6 +156,7 @@ export function MenuDropdown({
     event.stopPropagation();
     const direction = event.scroll?.direction;
     if (direction !== "up" && direction !== "down") return;
+    wheelPoint.current = { menu: activeMenuId, x: event.x, y: event.y };
     const nextStart = Math.max(
       0,
       Math.min(maxWindowStart, liveWindowStart.current + (direction === "up" ? -1 : 1)),
@@ -209,7 +211,12 @@ export function MenuDropdown({
               backgroundColor:
                 activeMenuItemIndex === index && !entry.disabled ? theme.accentMuted : theme.panel,
             }}
-            onMouseOver={() => {
+            onMouseOver={(event) => {
+              const point = wheelPoint.current;
+              // A moving row can enter a stationary pointer after a wheel repaint; keep wheel focus.
+              if (point?.menu === activeMenuId && point.x === event.x && point.y === event.y)
+                return;
+              wheelPoint.current = null;
               if (!entry.disabled) onHoverItem(index);
             }}
             onMouseUp={() => {

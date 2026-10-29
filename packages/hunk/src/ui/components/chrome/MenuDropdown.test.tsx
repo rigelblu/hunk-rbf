@@ -230,3 +230,70 @@ for (const route of ["wheel", "keyboard"])
       f.setup.renderer.destroy();
     }
   });
+
+for (const height of [8, 11])
+  test(`wheel reaches and clicks both endpoints of a long menu at32x${height}`, async () => {
+    const selected: string[] = [];
+    const entries: MenuEntry[] = Array.from({ length: 20 }, (_, index) => {
+      const label = `COMMAND_${String(index).padStart(2, "0")}`;
+      return {
+        kind: "item",
+        label,
+        action: () => {
+          selected.push(label);
+        },
+      };
+    });
+    /** Preserve the same controlled focus owner as the application menu. */
+    function ControlledTestMenu() {
+      const [index, setIndex] = useState(0);
+      return (
+        <MenuDropdown
+          activeMenuId="commit"
+          activeMenuEntries={entries}
+          activeMenuItemIndex={index}
+          activeMenuSpec={{ id: "commit", label: "Commit", left: 0, width: 8 }}
+          activeMenuWidth={30}
+          terminalWidth={32}
+          terminalHeight={height}
+          theme={resolveTheme("nord", null)}
+          onHoverItem={setIndex}
+          onSelectItem={(entry) => entry.action()}
+        />
+      );
+    }
+    const setup = await testRender(<ControlledTestMenu />, { width: 32, height });
+    try {
+      await act(async () => {
+        await setup.renderOnce();
+      });
+      for (const [direction, label] of [
+        ["down", "COMMAND_19"],
+        ["up", "COMMAND_00"],
+      ] as const) {
+        for (let step = 0; step < 80 && !setup.captureCharFrame().includes(label); step++) {
+          await act(async () => {
+            await setup.mockMouse.scroll(4, 3, direction);
+            await Bun.sleep(25);
+          });
+          // Commit React's changed rows before painting the hit map for the next physical gesture.
+          await act(async () => {
+            await setup.renderOnce();
+          });
+        }
+        const lines = setup.captureCharFrame().split("\n");
+        expect(lines.join("\n")).toContain(label);
+        const row = lines.findIndex((line) => line.includes(label));
+        expect(row).toBeGreaterThanOrEqual(0);
+        await act(async () => {
+          await setup.mockMouse.click(5, row);
+          await Bun.sleep(25);
+          await setup.renderOnce();
+        });
+        expect(selected.at(-1)).toBe(label);
+      }
+      expect(selected).toEqual(["COMMAND_19", "COMMAND_00"]);
+    } finally {
+      await act(async () => setup.renderer.destroy());
+    }
+  });

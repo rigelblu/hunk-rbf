@@ -113,3 +113,9 @@ test("Describe requires an uninterrupted input receipt independently from proces
   input.process.stdin.wasInterrupted = true;
   expect(describeKind.judge(input).outcome).toBe("failed");
 });
+
+test("captured Describe rejects editor-authored readback despite matching native effects", () => {
+  const input = createTestJudgment();
+  input.describeEvidence.description.comparison = "editor-authored" as never;
+  expect(describeKind.judge(input).outcome).toBe("unexpected");
+});

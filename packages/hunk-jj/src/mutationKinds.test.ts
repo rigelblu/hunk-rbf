@@ -29,7 +29,11 @@ const NO_COMPUTED_ACCESS = new Set(["process", "global", "globalThis"]);
 /** Locate each pure kind owner; both recovery directions share one policy module. */
 function kindModuleTestPath(kind: string): string {
   if (kind === "undo" || kind === "redo") return join(import.meta.dir, "mutationRecovery.ts");
-  return join(import.meta.dir, `mutation${kind.charAt(0).toUpperCase()}${kind.slice(1)}.ts`);
+  const name = kind
+    .split("-")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join("");
+  return join(import.meta.dir, `mutation${name}.ts`);
 }
 
 /**

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HistoryCommandInput } from "../core/run/commandInputs";
 import type { VcsAdapter, VcsCatalog, VcsHistorySource } from "../core/vcs/types";
+import type { ExtensionVcsMutationCapability } from "../extension-api/types";
 import { loadHistoryBootstrap } from "./historyBootstrap";
 import { getBundledVcsCatalog } from "./vcsCatalog";
 import * as extensionSessions from "../extensions/session";
@@ -28,6 +29,7 @@ describe("HK-94.4 initial graph ownership", () => {
     rejectNative = false,
     rejectDefaultClose = false,
     initialStyle = "default" as "default" | "native",
+    mutations = undefined as ExtensionVcsMutationCapability | undefined,
   } = {}) {
     const cwd = mkdtempSync(join(tmpdir(), "hunk-appearance-bootstrap-"));
     const configHome = mkdtempSync(join(tmpdir(), "hunk-appearance-config-"));
@@ -78,6 +80,7 @@ describe("HK-94.4 initial graph ownership", () => {
       name: "Test provider",
       detect: () => ({ id: "test", repoRoot: cwd }),
       operations: {},
+      ...(mutations ? { mutations } : {}),
       history: {
         acceptsExpression: true,
         async open(query) {
@@ -142,6 +145,107 @@ describe("HK-94.4 initial graph ownership", () => {
         "extensions:close",
       ]);
     } finally {
+      f.dispose();
+    }
+  });
+
+  test("editor original cleanup gates history cursor and extension retirement through the same bootstrap close", async () => {
+    let nativeClosed = false,
+      retries = 0;
+    const request = {
+      kind: "describe-editor" as const,
+      source: { revisionId: "source" },
+      originalObservationId: "original",
+    };
+    const capability: ExtensionVcsMutationCapability = {
+      descriptions: {
+        read: async () => {
+          throw new Error("No read needed for this retained-owner integration test.");
+        },
+        settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
+        dispose: () => undefined,
+      },
+      availability: async () => ({
+        kind: "supported",
+        kinds: ["describe-editor"],
+        providerVersion: "test",
+      }),
+      prepare: async () => ({
+        kind: "ready",
+        prepared: {
+          handleId: "editor",
+          request,
+          facts: {
+            providerVersion: "test",
+            operationId: "before",
+            files: { kind: "clean" },
+            revisions: [],
+          },
+          projection: { headline: "Edit", notes: [], warnings: [], named: [] },
+          isInteractive: true,
+        },
+      }),
+      apply: async (_id, execution, context) => ({
+        kind: "ran",
+        process: await execution.run({
+          executable: "jj",
+          args: ["describe", "--editor"],
+          cwd: context.cwd,
+          terminal: "handed-over",
+        }),
+        change: { kind: "unread", reason: "settlement test" },
+        verdict: {
+          outcome: "failed",
+          headline: "Editor cleanup is incomplete.",
+          notes: [],
+          warnings: [],
+          named: [],
+        },
+        isWorkingCopyStale: false,
+      }),
+      dispose: () => undefined,
+    };
+    const f = createAppearanceBootstrapTest({ config: "", mutations: capability });
+    const bootstrap = await f.load();
+    let closing: Promise<void> | undefined;
+    try {
+      expect((await bootstrap.mutations!.prepare(request)).kind).toBe("ready");
+      await bootstrap.mutations!.apply(
+        "editor",
+        new AbortController().signal,
+        async (_invocation, _signal, context) => {
+          context.onUnsettled(async () => {
+            retries++;
+            return nativeClosed;
+          });
+          return {
+            started: true,
+            exitCode: 0,
+            signal: null,
+            wasInterrupted: false,
+            terminal: "handed-over",
+            terminalRestored: false,
+            text: "",
+          };
+        },
+      );
+      closing = (async () => {
+        await bootstrap.close();
+        await bootstrap.extensionSession.shutdown();
+      })();
+      for (let i = 0; i < 100 && retries === 0; i++) await Bun.sleep(10);
+      expect(retries).toBeGreaterThan(0);
+      expect(f.events).not.toContain("close:default");
+      expect(f.events).not.toContain("extensions:close");
+      nativeClosed = true;
+      await closing;
+      expect(retries).toBeGreaterThan(1);
+      expect(f.events.slice(-2)).toEqual(["close:default", "extensions:close"]);
+    } finally {
+      nativeClosed = true;
+      await closing;
+      await bootstrap.close();
+      await bootstrap.extensionSession.shutdown();
       f.dispose();
     }
   });

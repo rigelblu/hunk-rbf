@@ -24,6 +24,50 @@ const MENUS_WITH_EXTENSIONS: AppMenus = {
   extensions: [menuItem("Open the probe pane")],
 };
 
+test("nonwrapping wheel bursts reach each endpoint before React rerenders while keyboard moves still wrap", async () => {
+  let controller!: ReturnType<typeof useMenuController>;
+  const ran: string[] = [];
+  const menus: AppMenus = {
+    file: Array.from({ length: 6 }, (_, index) => ({
+      kind: "item" as const,
+      label: String(index),
+      action: () => {
+        ran.push(String(index));
+      },
+    })),
+  };
+  function WheelOwnerTestProbe() {
+    controller = useMenuController(menus);
+    return null;
+  }
+  const setup = await testRender(<WheelOwnerTestProbe />, { width: 32, height: 11 });
+  try {
+    await act(async () => {
+      await setup.renderOnce();
+    });
+    await act(async () => {
+      controller.openMenu("file");
+      for (let i = 0; i < 30; i++) controller.moveMenuItem(1, { wrap: false });
+      controller.activateCurrentMenuItem();
+    });
+    expect(ran).toEqual(["5"]);
+    await act(async () => {
+      controller.openMenu("file");
+      for (let i = 0; i < 30; i++) controller.moveMenuItem(-1, { wrap: false });
+      controller.activateCurrentMenuItem();
+    });
+    expect(ran).toEqual(["5", "0"]);
+    await act(async () => {
+      controller.openMenu("file");
+      controller.moveMenuItem(-1);
+      controller.activateCurrentMenuItem();
+    });
+    expect(ran).toEqual(["5", "0", "5"]);
+  } finally {
+    await act(async () => setup.renderer.destroy());
+  }
+});
+
 describe("useMenuController", () => {
   test("treats an open menu as closed when its spec vanishes, without reopening on return", async () => {
     let controller!: ReturnType<typeof useMenuController>;

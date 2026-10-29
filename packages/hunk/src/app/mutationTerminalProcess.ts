@@ -12,6 +12,10 @@ export async function runHandedOverMutationProcess(
   invocation: ExtensionVcsMutationInvocation,
   signal: AbortSignal,
   setInterrupt?: (handler: () => void) => void,
+  options: {
+    env?: Readonly<Record<string, string>>;
+    onUnsettled?: (settleOriginal: () => Promise<boolean>) => void;
+  } = {},
 ): Promise<ExtensionVcsMutationProcessOutcome> {
   let outcome: ExtensionVcsMutationProcessOutcome = {
     started: false,
@@ -33,6 +37,7 @@ export async function runHandedOverMutationProcess(
   let terminal: Bun.Terminal | undefined;
   const wasRaw = Boolean(process.stdin.isRaw);
   let terminalEnded!: () => void;
+  let ended = false;
   const terminalEOF = new Promise<void>((resolve) => {
     terminalEnded = resolve;
   });
@@ -65,10 +70,24 @@ export async function runHandedOverMutationProcess(
       }
     }, TERMINATION_GRACE_MS);
   };
+  /** Retry only the original native resources; a deadline cannot prove terminal EOF. */
+  const settleOriginal = async () => {
+    if (proc) {
+      await settleMutationProcessGroup(
+        proc.pid,
+        "The editor process group did not stop; Hunk cannot safely reclaim terminal input.",
+      );
+      await proc.exited;
+      if (!ended) await Promise.race([terminalEOF, Bun.sleep(250)]);
+      if (!ended) throw new Error("The editor terminal has not finished closing.");
+    }
+    terminal?.close();
+  };
   try {
     // Bun's PTY spawn creates a foreground process group with PID=PGID and a controlling /dev/tty.
     proc = Bun.spawn([invocation.executable, ...invocation.args], {
       cwd: invocation.cwd,
+      ...(options.env ? { env: options.env } : {}),
       detached: true,
       terminal: {
         cols: process.stdout.columns || 80,
@@ -76,7 +95,10 @@ export async function runHandedOverMutationProcess(
         data: (_terminal, bytes) => {
           process.stdout.write(bytes);
         },
-        exit: () => {
+        exit: (_terminal, status) => {
+          ended = true;
+          if (status !== 0)
+            recordSignalFailure(new Error("The editor terminal closed with a read error."));
           terminalEnded();
         },
       },
@@ -115,10 +137,7 @@ export async function runHandedOverMutationProcess(
     try {
       // Normal JJ exit must also retire an editor/helper that retained the PTY.
       if (proc) {
-        await settleMutationProcessGroup(
-          proc.pid,
-          "The editor process group did not stop; Hunk cannot safely reclaim terminal input.",
-        );
+        await settleOriginal();
         // Final ESRCH proof supersedes an earlier uncertain permission probe, not other errors.
         if ((cleanupFailure as NodeJS.ErrnoException | undefined)?.code === "EPERM")
           cleanupFailure = undefined;
@@ -129,7 +148,6 @@ export async function runHandedOverMutationProcess(
           signal: proc.signalCode ?? null,
           wasInterrupted: interrupted,
         };
-        await Promise.race([terminalEOF, Bun.sleep(250)]);
       }
     } catch (error) {
       outcome = {
@@ -145,15 +163,6 @@ export async function runHandedOverMutationProcess(
         text: `${outcome.text}\n${String(cleanupFailure)}`.trim(),
       };
     try {
-      terminal?.close();
-    } catch (error) {
-      outcome = {
-        ...outcome,
-        terminalRestored: false,
-        text: `${outcome.text}\nCould not close the editor terminal: ${String(error)}`.trim(),
-      };
-    }
-    try {
       if (process.stdin.isTTY) process.stdin.setRawMode(wasRaw);
     } catch (error) {
       outcome = {
@@ -162,6 +171,15 @@ export async function runHandedOverMutationProcess(
         text: `${outcome.text}\nCould not restore terminal mode: ${String(error)}`.trim(),
       };
     }
+    if (!outcome.terminalRestored && proc)
+      options.onUnsettled?.(async () => {
+        try {
+          await settleOriginal();
+          return true;
+        } catch {
+          return false;
+        }
+      });
   }
   return outcome;
 }

@@ -13,6 +13,9 @@ export interface JjDescribeContentWitness {
   parents: { logicalId: string; tree: string }[];
   isWorkingCopy: boolean;
   hasConflict: boolean;
+  isImmutable: boolean;
+  isEmpty: boolean;
+  isRoot: boolean;
 }
 export interface JjDescribeContentScope {
   witnesses: JjDescribeContentWitness[];
@@ -141,16 +144,26 @@ export async function readDescribeContentScope(
       ),
       isWorkingCopy: revision.isWorkingCopy,
       hasConflict: revision.hasConflict,
+      isImmutable: revision.isImmutable,
+      isEmpty: revision.isEmpty,
+      isRoot: revision.isRoot,
     });
   }
   return { witnesses };
 }
 
 /** Ignores dry-run commit identities, comparing complete membership/content/ordered lineage instead. */
-export function describeContentShape(scope: JjDescribeContentScope): string {
+export function describeContentShape(
+  scope: JjDescribeContentScope,
+  editorLogicalId?: string,
+): string {
   return JSON.stringify(
     scope.witnesses
-      .map(({ revisionId: _revision, operationId: _operation, ...witness }) => witness)
+      .map(({ revisionId: _revision, operationId: _operation, ...witness }) =>
+        witness.logicalId === editorLogicalId
+          ? { ...witness, description: "<editor-authored>" }
+          : witness,
+      )
       .sort((a, b) => (a.logicalId < b.logicalId ? -1 : a.logicalId > b.logicalId ? 1 : 0)),
   );
 }

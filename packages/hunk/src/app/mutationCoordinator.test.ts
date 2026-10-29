@@ -77,6 +77,160 @@ const CAPTURED: ExtensionVcsMutationInvocation = {
   cwd: "/repo",
   terminal: "captured",
 };
+const EDITOR_HANDOFF: ExtensionVcsMutationInvocation = {
+  executable: "jj",
+  args: ["describe", "--editor"],
+  cwd: "/repo",
+  terminal: "handed-over",
+};
+
+/** Supply the full-editor contract without exposing an environment or accepting a text payload. */
+function createTestEditorPrepared(): ExtensionVcsMutationPrepared {
+  return {
+    ...createTestPrepared("editor-1"),
+    request: {
+      kind: "describe-editor",
+      source: { revisionId: "a".repeat(40), logicalId: "source" },
+      originalObservationId: "original",
+    },
+    isInteractive: true,
+  };
+}
+
+/** Include the strict reader capability required before the host binds either description action. */
+function createTestEditorCapability(overrides: Partial<ExtensionVcsMutationCapability>) {
+  return createTestCapability({
+    descriptions: {
+      read: async () => {
+        throw new Error("This binding test never reads.");
+      },
+      settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
+      dispose: () => undefined,
+    },
+    ...overrides,
+  });
+}
+
+test("editor binding rejects captured mode and payload before handing over", async () => {
+  for (const invocation of [
+    { ...CAPTURED, args: ["describe", "--editor"] },
+    {
+      ...EDITOR_HANDOFF,
+      stdin: { encoding: "utf-8" as const, text: "forged" },
+    } as unknown as ExtensionVcsMutationInvocation,
+    { ...EDITOR_HANDOFF, cwd: "/elsewhere" },
+  ]) {
+    const prepared = createTestEditorPrepared();
+    let handed = 0;
+    const capability = createTestEditorCapability({
+      prepare: async () => ({ kind: "ready", prepared }),
+      apply: async (_id, execution) => ({
+        kind: "ran",
+        process: await execution.run(invocation),
+        change: { kind: "unread", reason: "fixture" },
+        verdict: { outcome: "failed", headline: "", notes: [], warnings: [], named: [] },
+        isWorkingCopyStale: false,
+      }),
+    });
+    const host = createHistoryMutationCoordinator({ capability, cwd: "/repo" });
+    expect((await host.prepare(prepared.request)).kind).toBe("ready");
+    const result = await host.apply(prepared.handleId, new AbortController().signal, async () => {
+      handed++;
+      return createTestOutcome();
+    });
+    expect(result).toMatchObject({
+      kind: "ran",
+      process: {
+        started: false,
+        startFailure: {
+          code: invocation.terminal === "captured" ? "wrong-terminal" : "payload-mismatch",
+        },
+      },
+    });
+    expect(handed).toBe(0);
+    await host.close();
+  }
+});
+
+test("editor handoff has frozen first-statement environment, no idle bound, and one consumed binding", async () => {
+  const prepared = createTestEditorPrepared();
+  const key = "HUNK_TEST_EDITOR_ENV_CAPTURE";
+  const old = process.env[key];
+  let runs = 0;
+  const capability = createTestEditorCapability({
+    prepare: async () => ({ kind: "ready", prepared }),
+    apply: async (_id, execution) => ({
+      kind: "ran",
+      process: await execution.run(EDITOR_HANDOFF),
+      change: { kind: "unread", reason: "fixture" },
+      verdict: { outcome: "unexpected", headline: "", notes: [], warnings: [], named: [] },
+      isWorkingCopyStale: false,
+    }),
+  });
+  const host = createHistoryMutationCoordinator({ capability, cwd: "/repo", applyTimeoutMs: 10 });
+  try {
+    process.env[key] = "at-entry";
+    await host.prepare(prepared.request);
+    await host.apply(
+      prepared.handleId,
+      new AbortController().signal,
+      async (_invocation, signal, context) => {
+        runs++;
+        process.env[key] = "later";
+        await Bun.sleep(30);
+        expect(signal.aborted).toBe(false);
+        expect(context.requestKind).toBe("describe-editor");
+        expect(context.nativeEnv[key]).toBe("at-entry");
+        expect(Object.isFrozen(context.nativeEnv)).toBe(true);
+        return createTestOutcome({ terminal: "handed-over" });
+      },
+    );
+    expect(await host.apply(prepared.handleId, new AbortController().signal)).toEqual({
+      kind: "not-run",
+      reason: "stale-handle",
+    });
+    expect(runs).toBe(1);
+  } finally {
+    if (old === undefined) delete process.env[key];
+    else process.env[key] = old;
+    await host.close();
+  }
+});
+
+test("failed editor settlement retains the original receipt through close and blocks native reads", async () => {
+  const prepared = createTestEditorPrepared();
+  let settled = false,
+    attempts = 0;
+  const capability = createTestEditorCapability({
+    prepare: async () => ({ kind: "ready", prepared }),
+    apply: async (_id, execution) => ({
+      kind: "ran",
+      process: await execution.run(EDITOR_HANDOFF),
+      change: { kind: "unread", reason: "fixture" },
+      verdict: { outcome: "failed", headline: "", notes: [], warnings: [], named: [] },
+      isWorkingCopyStale: false,
+    }),
+  });
+  const host = createHistoryMutationCoordinator({ capability, cwd: "/repo" });
+  await host.prepare(prepared.request);
+  await host.apply(
+    prepared.handleId,
+    new AbortController().signal,
+    async (_invocation, _signal, context) => {
+      context.onUnsettled(async () => {
+        attempts++;
+        return settled;
+      });
+      return createTestOutcome({ terminal: "handed-over", terminalRestored: false });
+    },
+  );
+  expect(host.hasUnsettledReads()).toBe(true);
+  await expect(host.close()).rejects.toThrow();
+  expect(attempts).toBe(1);
+  settled = true;
+  await host.close();
+  expect(attempts).toBe(2);
+});
 
 describe("createHistoryMutationCoordinator", () => {
   test("gives the provider the repository for every call", async () => {
