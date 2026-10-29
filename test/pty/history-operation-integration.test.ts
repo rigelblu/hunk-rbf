@@ -678,8 +678,10 @@ describe("real operation selection PTY", () => {
             f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
           ).toBe(before);
           await session.press("space");
-          text = await session.waitForText(/JJ did not squash /, { timeout: 15_000 });
+          text = await session.waitForText(/Error: JJ did not squash /, { timeout: 15_000 });
+          expect(text).toContain("Error: JJ did not squash ");
           expect(text).not.toContain("Squashed ");
+          expect(text).not.toMatch(/\brevisions? (?:was|were) squashed\./);
           expect(session.isDead).toBe(false);
           expect(text).not.toContain("Error output");
           expect(text).toContain("Esc Close");
@@ -1065,6 +1067,86 @@ jjTest(
     }
   },
 );
+
+for (const sourceCount of [1, 2])
+  jjTest(
+    `completed Squash counts ${sourceCount} sources without routine bookmark narration`,
+    async () => {
+      const f = createOperationPtyTestRepo(0, true);
+      f.jj("bookmark", "create", "topic", "-r", f.source[0]);
+      const bookmarkParent = f
+        .jj("log", "--no-graph", "-r", `parents(commit_id(${f.source[0]}))`, "-T", "commit_id")
+        .trim();
+      const subjects = ["A source", "B destination"];
+      if (sourceCount === 2) {
+        const base = `parents(commit_id(${f.source[0]}))`;
+        f.jj("new", "-r", base, "-m", "C plural source");
+        writeFileSync(join(f.cwd, "c.ts"), "export const third = true;\n");
+        f.jj("status");
+        f.jj("new", "-r", base, "-m", "W plural current");
+        subjects.push("C plural source");
+      }
+      let session: Session | undefined;
+      let phase = "launch history";
+      try {
+        session = await harness.launchHunk({
+          args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+          cwd: f.cwd,
+          env: f.env,
+          cols: 80,
+          rows: 24,
+        });
+        phase = "read source history";
+        await session.waitForText(/A source/, { timeout: 15_000 });
+        for (const [index, subject] of subjects.entries()) {
+          phase = `select ${subject}`;
+          await session.click(subject);
+          await session.press("m");
+          await session.waitForText(new RegExp(`${index + 1} selected`));
+        }
+        phase = "prepare destination";
+        session.writeRaw("S");
+        await session.waitForText(/ From /);
+        await session.click("B destination");
+        await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+        phase = "open editor";
+        await session.press("enter");
+        await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+        phase = "read completed notice";
+        session.writeRaw("e");
+        const text = await session.waitForText(/Esc Dismiss/, { timeout: 20_000 });
+        expect(text).toContain(
+          sourceCount === 1 ? "1 revision was squashed." : "2 revisions were squashed.",
+        );
+        expect(text).not.toContain("Bookmark topic moved to the source's parent.");
+        expect(text).not.toContain(
+          "JJ leaves the source's bookmarks on the source's parents. Hunk moves none.",
+        );
+        expect(text).not.toContain("Esc Close");
+        expect(f.jj("log", "--no-graph", "-r", "topic", "-T", "commit_id").trim()).toBe(
+          bookmarkParent,
+        );
+        expect(text).not.toContain("Squashed ");
+        expect(text).not.toContain("3 revisions were squashed.");
+        expect(
+          f.jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            `change_id(${f.destination[1]})`,
+            "-T",
+            "description",
+          ),
+        ).toBe("PTY chosen description\n");
+      } catch (cause) {
+        const frame = session ? await session.text({ immediate: true }) : "No session returned.";
+        throw new Error(`Squash count check failed during ${phase}:\n${frame}`, { cause });
+      } finally {
+        session?.close();
+      }
+    },
+  );
 
 for (const [cols, rows] of [
   [80, 24],
@@ -1701,8 +1783,9 @@ jjTest(
       await session.press("enter");
       await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
       await session.press("enter");
-      await session.waitForText(/Esc Close/, { timeout: 20_000 });
-      // Bookmark consequences intentionally retain attention rather than a clean notice.
+      const completed = await session.waitForText(/Esc Dismiss/, { timeout: 20_000 });
+      expect(completed).toMatch(/25 revisions were\s+squashed\./);
+      expect(completed).not.toContain("JJ leaves the source's bookmarks");
       await session.press("escape");
       await session.waitForText(/No explicit selection/);
       const files = f

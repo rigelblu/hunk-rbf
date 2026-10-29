@@ -30,8 +30,14 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
-- 2026-11-01 - fix (ux) | edit the highlighted JJ revision with e or E while preserving other selected revisions (#hk-43.3)
+- 2026-11-01 - fix (ux) | report unverified Squash concisely while retaining actionable error details (#hk-47)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-11-01 - fix (ux) | identify Squash errors with a red Error: prefix while keeping the message readable (#hk-47)
+
+- 2026-11-01 - fix (ux) | edit the highlighted JJ revision with e or E while preserving other selected revisions (#hk-43.3)
+
+- 2026-11-01 - fix (ux) | report successful Squash with the revision count and no routine bookmark explanation (#hk-47)
 
 - 2026-10-27 - fix (ux) | keep exact Squash source identities through renewed previews and distinguish removed versions from surviving divergent revisions (#hk-47)
 

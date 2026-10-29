@@ -1658,6 +1658,189 @@ test("plural Squash keeps visible Unicode From and Into IDs with remapped comman
   }
 });
 
+for (const [theme, color] of [
+  ["nord", true],
+  ["github-light-default", true],
+  ["nord", false],
+] as const)
+  test(`Squash error prefix alone is emphasized in ${theme}, color ${color}`, async () => {
+    const f = await createTestOperationHistory(80, 24, 12, false, 0, { theme, color });
+    let prepared!: ExtensionVcsMutationPrepared;
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    f.runtime.mutations!.apply = async () => {
+      const result = createTestCleanSquashResult(prepared);
+      result.verdict.outcome = "failed";
+      result.verdict.headline = "Squash failed.";
+      result.process.exitCode = 1;
+      return result;
+    };
+    try {
+      await f.key("S");
+      await f.key("down");
+      const frame = await f.key("enter");
+      expect(frame).toContain("Error: Squash failed.");
+      expect(frame).toContain("Esc Close");
+      const row = f.setup
+        .captureSpans()
+        .lines.find((line) => line.spans.some((span) => span.text.includes("Error:")))!;
+      const prefix = row.spans.find((span) => span.text.includes("Error:"))!;
+      const message = row.spans.find((span) => span.text.includes("Squash failed."))!;
+      if (color) {
+        const fg = capturedTestColorToHex(prefix.fg)!;
+        const bg = capturedTestColorToHex(prefix.bg)!;
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(4.5);
+        expect(capturedTestColorToHex(message.fg)).toBe(resolveTheme(theme, null).text);
+        const rgb = fg
+          .replace("#", "")
+          .match(/.{2}/g)!
+          .map((part) => parseInt(part, 16));
+        expect(rgb[0]).toBeGreaterThan(rgb[1]!);
+        expect(rgb[0]).toBeGreaterThan(rgb[2]!);
+        expect(prefix.fg).not.toEqual(message.fg);
+      } else expect(prefix.fg).toEqual(message.fg);
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const outcome of ["completed", "no-op"] as const)
+  test(`Squash ${outcome} labels host cleanup failure without inventing a refresh failure`, async () => {
+    const f = await createTestOperationHistory(80, 24);
+    let prepared!: ExtensionVcsMutationPrepared;
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    f.runtime.mutations!.apply = async () => {
+      const result = createTestCleanSquashResult(prepared);
+      result.verdict.outcome = outcome;
+      result.verdict.headline =
+        outcome === "completed" ? "1 revision was squashed." : "Nothing changed.";
+      return result;
+    };
+    f.runtime.mutations!.dispose = async () => {
+      throw new Error("Test cleanup failure");
+    };
+    try {
+      await f.key("S");
+      await f.key("down");
+      const frame = await f.key("enter");
+      expect(frame).toContain("Error: Could not discard the preview: Test cleanup failure");
+      expect(frame).toContain(
+        outcome === "completed" ? "1 revision was squashed." : "Nothing changed.",
+      );
+      expect(frame).not.toContain("History refresh failed");
+      expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+      expect(f.historyReadCount()).toBeGreaterThan(1);
+      expect(frame).toContain("Retry refresh");
+      expect(frame).toContain("Esc Close");
+    } finally {
+      f.runtime.mutations!.dispose = async () => {};
+      await f.close();
+    }
+  });
+
+for (const settlementError of [false, true])
+  test(`compact unverified Squash keeps controls and host settlement evidence ${settlementError}`, async () => {
+    const f = await createTestOperationHistory(80, 24);
+    let prepared!: ExtensionVcsMutationPrepared;
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    f.runtime.mutations!.apply = async (handle) => {
+      f.applied.push(handle);
+      const result = createTestCleanSquashResult(prepared);
+      result.verdict.outcome = "unexpected";
+      result.verdict.headline = "Hunk could not read back the result of this squash.";
+      result.change = { kind: "unread", reason: "JJ could not read the repository." };
+      result.process.text = "Command output was shown in the terminal and was not captured.";
+      return result;
+    };
+    if (settlementError)
+      f.runtime.mutations!.dispose = async () => {
+        throw new Error("Test cleanup failure");
+      };
+    try {
+      f.failRefresh();
+      await f.key("S");
+      await f.key("down");
+      const frame = await f.key("enter");
+      if (settlementError) {
+        expect(frame).toContain("Could not discard the preview: Test cleanup failure");
+        expect(frame).toContain("JJ could not read the repository.");
+      } else {
+        expect(frame).toContain("Error: Couldn’t verify squash.");
+        expect(frame).not.toContain("Hunk could not read back");
+        expect(frame).not.toContain("JJ could not read");
+        expect(frame).not.toContain("Command output was shown");
+        expect(frame).not.toContain("Test refresh failure");
+        expect(f.flow.getSnapshot().result).toMatchObject({
+          change: { kind: "unread", reason: "JJ could not read the repository." },
+        });
+      }
+      expect(frame).toContain("r Retry refresh");
+      expect(frame).toContain("Esc Close");
+      f.runtime.mutations!.dispose = async () => {};
+      f.recoverRefresh();
+      await f.key("r");
+      expect(f.applied).toHaveLength(1);
+      await f.key("escape");
+      expect(f.flow.getSnapshot().result).toBeNull();
+    } finally {
+      f.runtime.mutations!.dispose = async () => {};
+      await f.close();
+    }
+  });
+
+test("Squash scrolling never colors native Error words as the retained prefix", async () => {
+  const f = await createTestOperationHistory(80, 24, 12, false, 0, { color: true });
+  let prepared!: ExtensionVcsMutationPrepared;
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready") prepared = result.prepared;
+    return result;
+  };
+  f.runtime.mutations!.apply = async () => {
+    const result = createTestCleanSquashResult(prepared);
+    result.verdict.outcome = "failed";
+    result.verdict.headline = "Squash failed.";
+    result.process.exitCode = 1;
+    result.process.text = Array.from(
+      { length: 30 },
+      (_, index) => `Error: native detail ${index}`,
+    ).join("\n");
+    return result;
+  };
+  try {
+    await f.key("S");
+    await f.key("down");
+    await f.key("enter");
+    await act(async () => f.setup.resize(24, 12));
+    const first = await f.frame();
+    expect(first).toContain("Error: Squash failed.");
+    await f.key("pagedown");
+    const spans = f.setup.captureSpans().lines.flatMap((line) => line.spans);
+    const native = spans.filter((span) => span.text.includes("Error: native"));
+    expect(native.length).toBeGreaterThan(0);
+    for (const span of native)
+      expect(capturedTestColorToHex(span.fg)).toBe(resolveTheme("nord", null).text);
+    expect(await f.frame()).toContain("Esc Close");
+  } finally {
+    await f.close();
+  }
+});
+
 test("Squash attention keeps all sanitized diagnostics and read-only recovery controls at 24x12", async () => {
   const f = await createTestOperationHistory(80, 24);
   let prepared!: ExtensionVcsMutationPrepared;
