@@ -62,6 +62,15 @@ export function resolveSquashRolePalette(
   return { fg: ensureMinimumContrast(accent, rowBackground, 4.5) };
 }
 
+/** Resolve a readable error label without adding color to monochrome history. */
+export function resolveHistoryErrorColor(theme: AppTheme): string {
+  if (theme.id === "terminal-monochrome") return theme.text;
+  const detected = theme.id === TERMINAL_THEME_ID ? getDetectedTerminalColors() : undefined;
+  const fallback = FALLBACK_TERMINAL_COLORS[theme.appearance];
+  const red = detected?.palette[ANSI_COLOR_INDEX.red] ?? fallback.palette[ANSI_COLOR_INDEX.red];
+  return ensureMinimumContrast(red, theme.panel, 4.5);
+}
+
 /** Resolve whether interactive history may apply the selected Hunk palette. */
 export function interactiveLogUsesColor(
   mode: HistoryColorMode,
