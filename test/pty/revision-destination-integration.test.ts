@@ -10,8 +10,14 @@ afterEach(async () => {
 });
 
 /** Run the actual panel and retained controller with an explicitly fake operation host. */
-async function launchDestinationHostTest(placements: boolean, note: boolean) {
-  const args = [placements ? "--placements" : "", note ? "--note" : ""].filter(Boolean).join(" ");
+async function launchDestinationHostTest(
+  placements: boolean,
+  note: boolean,
+  extraArgs: string[] = [],
+) {
+  const args = [placements ? "--placements" : "", note ? "--note" : "", ...extraArgs]
+    .filter(Boolean)
+    .join(" ");
   const session = await harness.launchShellCommand({
     command: `exec ${harness.shellQuote(process.execPath)} ${harness.shellQuote(fixture)} ${args}`,
     cols: 80,
@@ -65,6 +71,40 @@ test("host action mouse/key state, unloaded found candidate and narrow reflow sh
     await session.press("enter");
     frame = await session.waitForText(/Chosen A into X after/);
     expect(frame).toContain("Closed; focus A");
+  } finally {
+    session.close();
+  }
+});
+
+test("Preview click at a delayed history page chooses the requested row after navigation settles", async () => {
+  const session = await launchDestinationHostTest(false, false, ["--delayed-page"]);
+  try {
+    await session.press("down");
+    await session.click("Enter Preview");
+    const pending = await session.text({ immediate: true });
+    expect(pending).toContain("No choice");
+    expect(pending).not.toContain("Chosen A into B");
+    session.writeRaw("r");
+    const chosen = await session.waitForText(/Chosen A into C none/);
+    expect(chosen).toContain("Closed; focus A");
+  } finally {
+    session.close();
+  }
+});
+
+test("long host controls stay fitted and clickable in a 24-column destination dock", async () => {
+  const session = await launchDestinationHostTest(true, true, ["--long-labels"]);
+  try {
+    session.resize({ cols: 24, rows: 24 });
+    const frame = await session.waitForText(/F Find destination.*…/);
+    expect(frame).toMatch(/o \[A very long.*…/);
+    expect(frame).toContain("Host note");
+    await session.click("F Find destination");
+    await session.waitForText(/Action B onto/);
+    session.writeRaw("A");
+    await session.waitForText(/After hint/);
+    await session.press("enter");
+    await session.waitForText(/Chosen A into X after/);
   } finally {
     session.close();
   }

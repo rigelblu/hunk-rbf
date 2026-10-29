@@ -63,6 +63,8 @@ export interface HistoryMutationRowMark {
 /** Read live focus and liveness from the retained visit that owns one mounted slot. */
 export interface HistoryMutationModalOwner {
   isCurrent(): boolean;
+  /** Serialize an action after pending navigation and discard it if this slot is replaced. */
+  enqueue(action: () => void): void;
   readHighlight(): {
     readonly commit: ExtensionVcsHistoryCommit | null;
     readonly generation: number;

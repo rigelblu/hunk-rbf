@@ -2953,6 +2953,11 @@ export class HistoryMutationFlowController
         !this.snapshot.suspended &&
         this.snapshot.visit === visit &&
         this.snapshot.modal === wrapped,
+      enqueue: (action) => {
+        this.enqueue(visit, () => {
+          if (this.snapshot.modal === wrapped) action();
+        });
+      },
       readHighlight: () => ({
         commit: this.controller.getSelectedRow()?.commit ?? null,
         generation: this.highlightGeneration,
