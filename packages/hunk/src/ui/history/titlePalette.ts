@@ -21,9 +21,10 @@ export function resolveHistoryTitlePalette(
   const detected = theme.id === TERMINAL_THEME_ID ? getDetectedTerminalColors() : undefined;
   const yellow =
     detected?.palette[ANSI_COLOR_INDEX.yellow] ?? fallback.palette[ANSI_COLOR_INDEX.yellow];
+  const red = detected?.palette[ANSI_COLOR_INDEX.red] ?? fallback.palette[ANSI_COLOR_INDEX.red];
   return {
     empty: ensureMinimumContrast(yellow, background),
-    divergent: ensureMinimumContrast(theme.muted, background),
+    divergent: ensureMinimumContrast(red, background),
     undescribed: ensureMinimumContrast(yellow, background),
     text: theme.text,
   };
