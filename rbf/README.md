@@ -138,8 +138,8 @@ Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 re
 
 # 🔵⋯ Recognize divergent JJ versions (unreleased source)
 
-History marks native divergent revisions with **(divergent)** before their summary, including when
-only one version is visible. A revision that is also empty shows **(empty) (divergent)**. IDs such
+History marks native divergent revisions with a red **(divergent)** before their summary, including when
+only one version is visible. The marker keeps contrast on highlighted rows; color-disabled output stays plain. A revision that is also empty shows **(empty) (divergent)**. IDs such
 as `kkkkkkkk/0` and `kkkkkkkk/1` distinguish JJ’s versions; their offsets can change after repository
 operations. Copy still copies the exact physical commit ID.
 

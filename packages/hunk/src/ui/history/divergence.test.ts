@@ -96,12 +96,18 @@ describe("HK-43.2 divergent history presentation", () => {
         expect(measureTextWidth(plain(compact))).toBeLessThanOrEqual(width);
       }
   });
-  test("keeps muted divergence readable without changing yellow or monochrome labels", () => {
+  test("keeps red divergence readable without changing yellow or monochrome labels", () => {
     for (const id of ["github-dark-default", "github-light-default"]) {
       const theme = resolveTheme(id, null);
       for (const background of [theme.background, theme.selectedHunk]) {
         const palette = resolveHistoryTitlePalette(theme, background);
         expect(palette.divergent).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(Number.parseInt(palette.divergent.slice(1, 3), 16)).toBeGreaterThan(
+          Number.parseInt(palette.divergent.slice(3, 5), 16),
+        );
+        expect(Number.parseInt(palette.divergent.slice(1, 3), 16)).toBeGreaterThan(
+          Number.parseInt(palette.divergent.slice(5, 7), 16),
+        );
         expect(contrastRatio(palette.divergent, background)).toBeGreaterThanOrEqual(4.5);
         expect(palette.empty).toBe(palette.undescribed);
         expect(
