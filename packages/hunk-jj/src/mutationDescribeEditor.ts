@@ -7,7 +7,7 @@ export const describeEditorKind: JjMutationKind<"describe-editor"> = {
   revisions: (request) => [request.source],
   plan({ request, facts }) {
     const source = facts.revisions[0];
-    if (!source || source.isRoot || source.isImmutable || source.isDivergent)
+    if (!source || source.isRoot || source.isImmutable)
       return { refused: "This revision cannot be edited." };
     return {
       args: ["describe", "--editor", "-r", { revision: request.source }],
@@ -36,7 +36,7 @@ export const describeEditorKind: JjMutationKind<"describe-editor"> = {
       named: [{ label: "Revision", revision: request.source }],
     });
     if (!process.terminalRestored) return result("failed", "Editor cleanup is incomplete.");
-    if ((describeEvidence?.targetVersions ?? 0) > 1)
+    if (describeEvidence?.unexpectedTargetVersions)
       return result("unexpected", "Edit created another version.");
     if (
       !change ||

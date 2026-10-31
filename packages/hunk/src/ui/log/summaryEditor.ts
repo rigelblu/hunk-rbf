@@ -18,6 +18,8 @@ export interface SummaryDraft extends SummaryEditPoint {
 export interface HistorySummaryState {
   readonly draft: SummaryDraft | null;
   readonly observation: ExtensionVcsDescriptionObservation | null;
+  /** Keeps divergent-origin Retry bound to the captured physical revision across later observations. */
+  readonly exactRetry?: boolean;
   readonly reading: boolean;
   readonly stale: boolean;
   readonly discard: boolean;

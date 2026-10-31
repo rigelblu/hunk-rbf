@@ -13,9 +13,7 @@ const nativeTest = process.platform === "darwin" && Bun.which("jj") ? test : tes
 
 for (const divergent of [false, true])
   nativeTest(
-    divergent
-      ? "review: a divergent change is refused before anything starts"
-      : "review: post-final-check native Describe race reports actual selected-address effects",
+    `review: post-final-check native Describe race reports actual selected-address effects, divergent=${divergent}`,
     async () => {
       const repo = createJjRecoveryTestRepo();
       const originalRaw = "Original summary\n\nORIGINAL BODY END\n";
@@ -165,15 +163,7 @@ for (const divergent of [false, true])
           },
         });
         const original = await host.descriptions!.read({ revisionId, logicalId });
-        if (divergent) {
-          // No version of a divergent change can be edited yet, so nothing ever starts.
-          expect(dispatches).toBe(0);
-          expect(original.kind).toBe("unsupported");
-          expect(original.completion?.settlement.kind).toBe("settled");
-          expect(host.hasUnsettledReads()).toBe(false);
-          expect(heads()).toEqual(initialHeads);
-          return;
-        }
+        expect(original.kind).toBe("read");
         if (original.kind !== "read") throw new Error(JSON.stringify(original));
         expect(original.observation.revision.description).toBe(originalRaw);
         const prepared = await host.prepare({
@@ -182,6 +172,7 @@ for (const divergent of [false, true])
           originalObservationId: original.observation.observationId,
           description: submitted,
         });
+        expect(prepared.kind).toBe("ready");
         if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
         expect(heads()).toEqual(initialHeads);
         const actual = await host.apply(prepared.prepared.handleId, new AbortController().signal);
@@ -216,12 +207,21 @@ for (const divergent of [false, true])
           false,
           true,
         ]);
-        expect(captured[0]!.args).toContain(`change_id(${logicalId})`);
+        expect(captured[0]!.args).toContain(
+          divergent ? `commit_id(${revisionId})` : `change_id(${logicalId})`,
+        );
         expect(externalOperationVersions).toContain(externalRaw);
         if (captured[0]!.exitCode === 0) {
-          // Native logical addressing may overwrite a concurrent body; the result must stay unexpected.
-          expect(versions).toHaveLength(1);
-          expect(versions[0]!.description).toBe(submitted);
+          expect(versions.some((row) => row.description === submitted)).toBe(true);
+          if (divergent) {
+            expect(versions.some((row) => row.description === externalRaw)).toBe(true);
+            expect(versions.some((row) => row.description === siblingRaw)).toBe(true);
+            expect(versions).toHaveLength(3);
+          } else {
+            // Native logical addressing may overwrite a concurrent body; the result must stay unexpected.
+            expect(versions).toHaveLength(1);
+            expect(versions[0]!.description).toBe(submitted);
+          }
         } else expect(versions.some((row) => row.description === externalRaw)).toBe(true);
         expect(heads()).toEqual(after.map((entry) => entry.head));
         await host.descriptions!.dispose(original.observation.observationId);

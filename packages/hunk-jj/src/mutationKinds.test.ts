@@ -4,8 +4,13 @@ import { join } from "node:path";
 import ts from "typescript";
 import { JJ_MUTATION_KINDS, listJjMutationKinds } from "./mutationKinds";
 
-/** The only modules a kind may import: public types, the kind interface, and the shared wording. */
-const ALLOWED_KIND_IMPORTS = new Set(["hunkdiff/extension", "./mutationKind", "./mutationWording"]);
+/** Allows public types and explicitly guarded pure kind helpers. */
+const ALLOWED_KIND_IMPORTS = new Set([
+  "hunkdiff/extension",
+  "./mutationKind",
+  "./mutationWording",
+  "./mutationDescribeIdentity",
+]);
 /** Names that reach a module or a process without an import statement. */
 const SIDE_DOOR_NAMES = new Set([
   "Bun",
@@ -92,7 +97,7 @@ describe("JJ_MUTATION_KINDS", () => {
     expect(keys).toContain("abandon");
   });
 
-  test("keeps every kind module and the shared wording pure", () => {
+  test("keeps every kind module and its shared helpers pure", () => {
     for (const kind of Object.keys(JJ_MUTATION_KINDS)) {
       const path = kindModuleTestPath(kind);
       expect(existsSync(path)).toBe(true);
@@ -100,8 +105,8 @@ describe("JJ_MUTATION_KINDS", () => {
         [],
       );
     }
-    // The two modules a kind may import are held to the same rule, with only public types allowed.
-    for (const shared of ["mutationWording.ts", "mutationKind.ts"]) {
+    // Shared helpers cannot import runtime dependencies or gain process access transitively.
+    for (const shared of ["mutationWording.ts", "mutationKind.ts", "mutationDescribeIdentity.ts"]) {
       const source = readFileSync(join(import.meta.dir, shared), "utf8");
       expect(findPurityTestViolations(source, new Set(["hunkdiff/extension"]))).toEqual([]);
     }

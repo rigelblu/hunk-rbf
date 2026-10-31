@@ -36,11 +36,18 @@ import {
 import {
   readDescribeContentScope,
   describeContentShape,
+  describeRevisionMatchesWitness,
   originalDescribeContentMatches,
   JjDescribeContentError,
   type JjDescribeContentScope,
   type JjDescribeContentPlan,
 } from "./mutationDescribeContent";
+import {
+  readDescribeBranchCorrespondence,
+  readDescribeBranchReadback,
+  describedRevisionId,
+} from "./mutationDescribeBranches";
+import { describeBranchIdentity } from "./mutationDescribeIdentity";
 import {
   createDescriptionWorkRegistry,
   descriptionReadCompletion,
@@ -200,7 +207,11 @@ interface PreparedMutation {
   recovery?: JjRecoveryProof;
   descriptionOriginal?: DescriptionOriginal;
   descriptionContent?: JjDescribeContentPlan;
-  editorAdmission?: { metadata: EditorMetadata[]; policy: EditorMetadataPolicy; bookmarks: string };
+  descriptionMetadata?: {
+    metadata: EditorMetadata[];
+    policy: EditorMetadataPolicy;
+    bookmarks: string;
+  };
 }
 
 function isDescriptionRequest(
@@ -467,18 +478,13 @@ async function readDescriptionConfiguration(session: JjSession): Promise<string>
   return createHash("sha256").update(result.stdout).digest("hex");
 }
 
-/** Resolves the selected logical version and the full source/working-copy descendant scope at one pin. */
-async function readDescriptionContent(
+/** Attests complete structured revision membership independently before deriving any Describe scope. */
+async function readDescriptionMembers(
   session: JjSession,
   operationId: string,
-  logicalId: string,
-): Promise<JjDescribeContentScope> {
-  if (!CHANGE_ID_PATTERN.test(logicalId)) throw new JjDescribeContentError();
-  const targets = await readRevisions(session, operationId, `change_id(${logicalId})`);
-  if (targets.length !== 1 || targets[0]!.isHidden) throw new JjDescribeContentError();
-  const revset = `descendants(commit_id(${targets[0]!.revisionId})) | descendants(@)`;
-  const revisions = await readRevisions(session, operationId, revset);
-  // A complete JSON row can disappear without breaking JSON framing. Independently attest membership.
+  revset: string,
+): Promise<ExtensionVcsMutationRevision[]> {
+  const members = await readRevisions(session, operationId, revset);
   const membership = await readJj(session, [
     "--at-op",
     operationId,
@@ -489,17 +495,93 @@ async function readDescriptionContent(
     "-T",
     'commit_id ++ "\\n"',
   ]);
-  if (!membership.endsWith("\n")) throw new JjDescribeContentError();
+  if (!membership.endsWith("\n") || members.some((member) => member.isHidden))
+    throw new JjDescribeContentError();
   const ids = membership.slice(0, -1).split("\n");
   if (
     ids.some((id) => !COMMIT_ID_PATTERN.test(id)) ||
     new Set(ids).size !== ids.length ||
-    new Set(revisions.map((revision) => revision.revisionId)).size !== revisions.length ||
+    new Set(members.map((member) => member.revisionId)).size !== members.length ||
     JSON.stringify([...ids].sort()) !==
-      JSON.stringify(revisions.map((revision) => revision.revisionId).sort())
+      JSON.stringify(members.map((member) => member.revisionId).sort())
   )
     throw new JjDescribeContentError();
+  return members.map(toPublicRevision);
+}
+
+/** Reads full visible cohorts for the exact source/working-copy descendants or a retained affected scope. */
+async function readDescriptionContent(
+  session: JjSession,
+  operationId: string,
+  sourceId: string,
+  origins?: JjDescribeContentScope,
+): Promise<JjDescribeContentScope> {
+  if (!COMMIT_ID_PATTERN.test(sourceId)) throw new JjDescribeContentError();
+  if (origins && !origins.witnesses.some((witness) => witness.revisionId === sourceId))
+    throw new JjDescribeContentError();
+  let logicalIds: string[];
+  if (origins) {
+    logicalIds = [...new Set(origins.witnesses.map((witness) => witness.logicalId))];
+  } else {
+    const target = await readRevisionById(session, operationId, sourceId);
+    if (!target || target.isHidden) throw new JjDescribeContentError();
+    const affected = await readDescriptionMembers(
+      session,
+      operationId,
+      `descendants(commit_id(${sourceId})) | descendants(@)`,
+    );
+    logicalIds = [...new Set(affected.map((revision) => revision.logicalId!))];
+  }
+  if (
+    !logicalIds.length ||
+    logicalIds.length > 1_000 ||
+    logicalIds.some((id) => !id || !CHANGE_ID_PATTERN.test(id))
+  )
+    throw new JjDescribeContentError();
+  const revisions: ExtensionVcsMutationRevision[] = [];
+  for (let start = 0; start < logicalIds.length; start += CHANGE_ID_CHUNK_SIZE) {
+    const revset = logicalIds
+      .slice(start, start + CHANGE_ID_CHUNK_SIZE)
+      .map((id) => `change_id(${id})`)
+      .join(" | ");
+    revisions.push(...(await readDescriptionMembers(session, operationId, revset)));
+  }
   return readDescribeContentScope((args) => readJj(session, args), operationId, revisions);
+}
+
+/** Resolves the exact nonintegrated status snapshot and requires its only parent to be the captured head. */
+async function describeSnapshotOperations(
+  session: JjSession,
+  before: string,
+  snapshot: string | undefined,
+): Promise<string[]> {
+  if (!snapshot) return [];
+  const records = parseJsonLines<{ o: string; s: boolean; p: string[] }>(
+    await readJj(session, [
+      "--at-op",
+      snapshot,
+      "op",
+      "log",
+      "--no-graph",
+      "-n",
+      "1",
+      "-T",
+      OPERATION_TEMPLATE,
+    ]),
+  );
+  const record = records[0];
+  if (
+    records.length !== 1 ||
+    !record ||
+    !record.o.startsWith(snapshot) ||
+    !/^[0-9a-f]{128}$/.test(record.o) ||
+    record.s !== true ||
+    !Array.isArray(record.p) ||
+    record.p.length !== 1 ||
+    record.p[0] !== before
+  )
+    throw new JjDescribeContentError();
+  return [record.o];
 }
 
 /** Drops the runner's own bookkeeping before a revision leaves this module. */
@@ -789,9 +871,8 @@ async function readBookmarks(
 async function editorBookmarkShape(
   session: JjSession,
   operation: string,
-  scope: JjDescribeContentScope,
+  correspondence: ReadonlyMap<string, string>,
 ): Promise<string> {
-  const affected = new Set(scope.witnesses.map((witness) => witness.logicalId));
   const bookmarks = await readBookmarks(session, operation);
   return JSON.stringify(
     [...bookmarks]
@@ -799,7 +880,7 @@ async function editorBookmarkShape(
         key,
         record.x,
         record.t
-          .map(([revision, logical]) => (affected.has(logical) ? [logical] : [logical, revision]))
+          .map(([revision, logical]) => [logical, describeBranchIdentity(correspondence, revision)])
           .sort(),
       ])
       .sort(),
@@ -1449,15 +1530,23 @@ async function prepareMutation(
     }
     facts = { providerVersion, operationId, revisions, files: pending.files };
 
-    // jj's snapshot gives a pending working copy a new commit id, and a divergent change has no usable change id.
-    if (
-      pending.files.kind === "pending" &&
-      revisions.some((revision) => revision.isDivergent && revision.isWorkingCopy)
-    ) {
-      return refuse(
-        "This working-copy revision is divergent and has unrecorded file changes. Record them with a jj command, or resolve the divergence, then try again.",
-        { facts },
-      );
+    // jj's snapshot gives a pending working copy and every revision above it a new commit id, and a
+    // divergent change has no usable change id. A command would then reach the old commit.
+    const divergent = revisions.filter((revision) => revision.isDivergent);
+    if (pending.files.kind === "pending" && divergent.length > 0) {
+      if (divergent.some((revision) => revision.isWorkingCopy)) {
+        return refuse(
+          "This working-copy revision is divergent and has unrecorded file changes. Record them with a jj command, or resolve the divergence, then try again.",
+          { facts },
+        );
+      }
+      const chosen = divergent.map((revision) => `commit_id(${revision.revisionId})`).join(" | ");
+      if ((await readRevisions(session, operationId, `descendants(@) & (${chosen})`)).length > 0) {
+        return refuse(
+          "The divergent revision you chose is above your working copy, which has unrecorded file changes. Record them with a jj command, such as `jj status`, then try again.",
+          { facts },
+        );
+      }
     }
 
     let descriptionBefore: JjDescribeContentScope | undefined;
@@ -1480,9 +1569,15 @@ async function prepareMutation(
       descriptionBefore = await readDescriptionContent(
         session,
         operationId,
-        facts.revisions[0]!.logicalId!,
+        facts.revisions[0]!.revisionId,
       );
       if (
+        !describeRevisionMatchesWitness(
+          descriptionBefore,
+          operationId,
+          facts.revisions[0]!,
+          request.source.revisionId,
+        ) ||
         !originalDescribeContentMatches(
           descriptionOriginal.content,
           descriptionBefore,
@@ -1521,17 +1616,10 @@ async function prepareMutation(
         facts,
       });
     }
-    const projection = kind.project({ request, facts, plan, dryRun });
-    if (isJjMutationRefusal(projection)) {
-      return refuse(projection.refused, {
-        providerText:
-          projection.providerText ?? (dryRun?.kind === "failed" ? dryRun.text : undefined),
-        facts,
-      });
-    }
 
     let descriptionContent: JjDescribeContentPlan | undefined;
-    let editorAdmission: PreparedMutation["editorAdmission"];
+    let descriptionMetadata: PreparedMutation["descriptionMetadata"];
+    let descriptionRevision: ExtensionVcsMutationRevision | undefined;
     if (
       isDescriptionRequest(request) &&
       descriptionOriginal &&
@@ -1544,8 +1632,29 @@ async function prepareMutation(
           : dryRun?.kind === "change"
             ? (dryRun.change.operations.at(-1)?.operationId ?? operationId)
             : operationId;
-      const expected = await readDescriptionContent(session, end, facts.revisions[0]!.logicalId!);
-      if (request.kind === "describe-editor") {
+      const sourceId = facts.revisions[0]!.revisionId;
+      const expected = await readDescriptionContent(session, end, sourceId, descriptionBefore);
+      const expectedOperations =
+        request.kind === "describe-editor"
+          ? await describeSnapshotOperations(session, operationId, pending.snapshotId)
+          : dryRun?.kind === "change"
+            ? dryRun.change.operations.map((operation) => operation.operationId)
+            : [];
+      const expectedBranches = await readDescribeBranchCorrespondence(
+        (args) => readJj(session, args),
+        end,
+        descriptionBefore,
+        expected,
+        expectedOperations,
+      );
+      const selectedId = describedRevisionId(expectedBranches, sourceId);
+      const selected = await readRevisionById(session, end, selectedId);
+      if (!selected || selected.isHidden) throw new JjDescribeContentError();
+      descriptionRevision = toPublicRevision(selected);
+      if (
+        request.kind === "describe-editor" ||
+        descriptionBefore.witnesses.some((witness) => witness.isDivergent)
+      ) {
         const metadata = await readEditorMetadata(
           (args) => readJj(session, args),
           operationId,
@@ -1560,10 +1669,10 @@ async function prepareMutation(
           },
           metadata,
         );
-        editorAdmission = {
+        descriptionMetadata = {
           metadata,
           policy,
-          bookmarks: await editorBookmarkShape(session, end, expected),
+          bookmarks: await editorBookmarkShape(session, end, expectedBranches),
         };
       }
       if (
@@ -1578,9 +1687,25 @@ async function prepareMutation(
         original: descriptionOriginal.content,
         before: descriptionBefore,
         expected,
+        expectedBranches,
         configuration: descriptionConfiguration,
         pendingFingerprint: pending.fingerprint,
       };
+    }
+
+    const projection = kind.project({
+      request,
+      facts,
+      plan,
+      dryRun,
+      ...(descriptionRevision ? { descriptionRevision } : {}),
+    });
+    if (isJjMutationRefusal(projection)) {
+      return refuse(projection.refused, {
+        providerText:
+          projection.providerText ?? (dryRun?.kind === "failed" ? dryRun.text : undefined),
+        facts,
+      });
     }
 
     const prepared: ExtensionVcsMutationPrepared = {
@@ -1614,7 +1739,7 @@ async function prepareMutation(
         ...(dryRun?.kind === "change" && dryRun.recovery ? { recovery: dryRun.recovery } : {}),
         ...(descriptionOriginal ? { descriptionOriginal } : {}),
         ...(descriptionContent ? { descriptionContent } : {}),
-        ...(editorAdmission ? { editorAdmission } : {}),
+        ...(descriptionMetadata ? { descriptionMetadata } : {}),
       },
     };
   } catch (error) {
@@ -1715,10 +1840,13 @@ function confirmedShape(mutation: PreparedMutation): string {
     isInteractive: prepared.isInteractive,
     ...(mutation.descriptionContent
       ? {
-          descriptionContent: describeContentShape(mutation.descriptionContent.expected),
+          descriptionContent: describeContentShape(
+            mutation.descriptionContent.expected,
+            mutation.descriptionContent.expectedBranches,
+          ),
           descriptionConfiguration: mutation.descriptionContent.configuration,
           descriptionInput: prepared.stdin,
-          editorAdmission: mutation.editorAdmission,
+          descriptionMetadata: mutation.descriptionMetadata,
         }
       : {}),
   });
@@ -1888,7 +2016,16 @@ export function createJjMutationCapability({
             };
           } else {
             const configuration = await readDescriptionConfiguration(session);
-            const content = await readDescriptionContent(session, operationId, revision.logicalId!);
+            const content = await readDescriptionContent(session, operationId, revision.revisionId);
+            if (
+              !describeRevisionMatchesWitness(
+                content,
+                operationId,
+                toPublicRevision(revision),
+                source.revisionId,
+              )
+            )
+              throw new JjDescribeContentError();
             if (
               (await readCurrentOperation(session)) !== operationId ||
               (await readDescriptionConfiguration(session)) !== configuration
@@ -2369,7 +2506,8 @@ export function createJjMutationCapability({
           };
           let content: JjDescribeJudgmentEvidence["content"] = "unknown";
           let consistent = false;
-          let targetVersions: number | undefined;
+          let unexpectedTargetVersions: boolean | undefined;
+          let branches: JjDescribeJudgmentEvidence["branches"] = null;
           try {
             const logicalId = prepared.facts.revisions[0]!.logicalId!;
             const targets = await readRevisions(
@@ -2377,10 +2515,44 @@ export function createJjMutationCapability({
               headOperationId,
               `change_id(${logicalId})`,
             );
-            targetVersions = targets.filter((target) => !target.isHidden).length;
-            if (targets.length !== 1 || targets[0]!.isHidden || !running.descriptionContent)
+            const contentPlan = running.descriptionContent;
+            if (!contentPlan || change.kind !== "read") throw new JjDescribeContentError();
+            const expectedCount = contentPlan.expected.witnesses.filter(
+              (witness) => witness.logicalId === logicalId,
+            ).length;
+            unexpectedTargetVersions =
+              targets.filter((target) => !target.isHidden).length > expectedCount;
+            const sourceId = prepared.facts.revisions[0]!.revisionId;
+            const actual = await readDescriptionContent(
+              readingBack,
+              headOperationId,
+              sourceId,
+              contentPlan.before,
+            );
+            const ownCommands = change.value.operations.filter(
+              (operation) => operation.isOwn && !operation.isSnapshot,
+            );
+            const actualReadback = await readDescribeBranchReadback(
+              (args) => readJj(readingBack, args),
+              headOperationId,
+              contentPlan.before,
+              actual,
+              change.value.operations.map((operation) => operation.operationId),
+              {
+                originalRevisionId: sourceId,
+                commandOperationId:
+                  ownCommands.length === 1 ? ownCommands[0]!.operationId : undefined,
+              },
+            );
+            const actualBranches = actualReadback.correspondence;
+            if (actualBranches)
+              branches = { expected: contentPlan.expectedBranches, actual: actualBranches };
+            const selectedId = actualReadback.revisionId;
+            const selected = await readRevisionById(readingBack, headOperationId, selectedId);
+            if (!selected || selected.isHidden) throw new JjDescribeContentError();
+            const revision = toPublicRevision(selected);
+            if (!describeRevisionMatchesWitness(actual, headOperationId, revision, selectedId))
               throw new JjDescribeContentError();
-            const revision = toPublicRevision(targets[0]!);
             const submitted = prepared.description!;
             const comparison = isEditor
               ? ("editor-authored" as const)
@@ -2391,113 +2563,136 @@ export function createJjMutationCapability({
                     revision.description === `${submitted}\n`
                   ? ("native-normalized" as const)
                   : ("different" as const);
-            const actual = await readDescriptionContent(readingBack, headOperationId, logicalId);
-            content =
-              describeContentShape(actual, isEditor ? logicalId : undefined) ===
-              describeContentShape(
-                running.descriptionContent.expected,
-                isEditor ? logicalId : undefined,
-              )
-                ? "matches"
-                : "different";
-            if (isEditor) {
-              const admission = running.editorAdmission;
-              const metadata = await readEditorMetadata(
-                (args) => readJj(readingBack, args),
-                headOperationId,
-                actual,
-              );
-              let metadataBefore = admission?.metadata;
-              let discardable = discardableRevisions(running.descriptionContent.before);
-              // Attest JJ's snapshot separately: it can reset an author time before the editor opens.
-              const snapshots =
-                change.kind === "read"
-                  ? change.value.operations.filter(
-                      (operation) => operation.isOwn && operation.isSnapshot,
-                    )
-                  : [];
-              if (admission && snapshots.length === 1) {
-                const snapshotOperation = snapshots[0]!.operationId;
-                const snapshotContent = await readDescriptionContent(
-                  readingBack,
-                  snapshotOperation,
-                  logicalId,
-                );
-                const snapshotMetadata = await readEditorMetadata(
+            // Preserve proved selected text when only admission/effect metadata is unavailable.
+            try {
+              // A raw-only branch observation never supplies successful effect evidence.
+              if (!actualBranches) throw new JjDescribeContentError();
+              content =
+                describeContentShape(actual, actualBranches, isEditor ? sourceId : undefined) ===
+                describeContentShape(
+                  contentPlan.expected,
+                  contentPlan.expectedBranches,
+                  isEditor ? sourceId : undefined,
+                )
+                  ? "matches"
+                  : "different";
+              if (isEditor || running.descriptionMetadata) {
+                const admission = running.descriptionMetadata;
+                const metadata = await readEditorMetadata(
                   (args) => readJj(readingBack, args),
-                  snapshotOperation,
-                  snapshotContent,
+                  headOperationId,
+                  actual,
                 );
-                if (
-                  !(await editorMetadataMatches(
+                let metadataBefore = admission?.metadata;
+                let metadataCorrespondence = actualBranches;
+                let discardable = discardableRevisions(contentPlan.before);
+                // Attest JJ's snapshot separately: it can reset an author time before the editor opens.
+                const snapshots = change.value.operations.filter(
+                  (operation) => operation.isOwn && operation.isSnapshot,
+                );
+                if (admission && snapshots.length === 1) {
+                  const snapshotOperation = snapshots[0]!.operationId;
+                  const snapshotContent = await readDescriptionContent(
+                    readingBack,
+                    snapshotOperation,
+                    sourceId,
+                    contentPlan.before,
+                  );
+                  const snapshotMetadata = await readEditorMetadata(
                     (args) => readJj(readingBack, args),
                     snapshotOperation,
-                    admission.metadata,
-                    snapshotMetadata,
+                    snapshotContent,
+                  );
+                  const snapshotBranches = await readDescribeBranchCorrespondence(
+                    (args) => readJj(readingBack, args),
+                    snapshotOperation,
+                    contentPlan.before,
+                    snapshotContent,
+                    [snapshotOperation],
+                  );
+                  if (
+                    !(await editorMetadataMatches(
+                      (args) => readJj(readingBack, args),
+                      snapshotOperation,
+                      admission.metadata,
+                      snapshotMetadata,
+                      admission.policy,
+                      commandStartedAt,
+                      commandEndedAt,
+                      snapshotBranches,
+                      discardable,
+                    ))
+                  )
+                    throw new JjDescribeContentError();
+                  metadataBefore = snapshotMetadata;
+                  const snapshotByOrigin = new Map(
+                    [...snapshotBranches].map(([revision, origin]) => [origin, revision]),
+                  );
+                  metadataCorrespondence = new Map(
+                    [...actualBranches].map(([revision, origin]) => {
+                      const previous = snapshotByOrigin.get(origin);
+                      if (!previous) throw new JjDescribeContentError();
+                      return [revision, previous];
+                    }),
+                  );
+                  discardable = discardableRevisions(snapshotContent);
+                }
+                if (
+                  !admission ||
+                  !metadataBefore ||
+                  !(await editorMetadataMatches(
+                    (args) => readJj(readingBack, args),
+                    headOperationId,
+                    metadataBefore,
+                    metadata,
                     admission.policy,
                     commandStartedAt,
                     commandEndedAt,
+                    metadataCorrespondence,
                     discardable,
+                  )) ||
+                  (await editorBookmarkShape(readingBack, headOperationId, actualBranches)) !==
+                    admission.bookmarks ||
+                  !after ||
+                  after.isStale ||
+                  after.isImportWaiting ||
+                  after.files.kind !== "clean"
+                )
+                  content = "different";
+                // Files that couldn't be read are no proof that something else changed. A stale
+                // checkout can't be read either, but its reason is known.
+                const isUnread = !after || (after.files.kind === "unknown" && !after.isStale);
+                if (
+                  isUnread ||
+                  !(await editorOperationChainMatches(
+                    readingBack,
+                    prepared.facts.operationId,
+                    headOperationId,
+                    change.value.operations,
                   ))
-                ) {
-                  throw new JjDescribeContentError();
-                }
-                metadataBefore = snapshotMetadata;
-                discardable = discardableRevisions(snapshotContent);
+                )
+                  content = "unknown";
               }
+              const allowed = new Set(
+                [...contentPlan.before.witnesses, ...contentPlan.expected.witnesses].map(
+                  (witness) => witness.logicalId,
+                ),
+              );
               if (
-                !admission ||
-                !metadataBefore ||
-                !(await editorMetadataMatches(
-                  (args) => readJj(readingBack, args),
-                  headOperationId,
-                  metadataBefore,
-                  metadata,
-                  admission.policy,
-                  commandStartedAt,
-                  commandEndedAt,
-                  discardable,
-                )) ||
-                (await editorBookmarkShape(readingBack, headOperationId, actual)) !==
-                  admission.bookmarks ||
-                !after ||
-                after.isStale ||
-                after.isImportWaiting ||
-                after.files.kind !== "clean"
+                change.kind === "read" &&
+                change.value.revisions.some(
+                  (entry) => !entry.logicalId || !allowed.has(entry.logicalId),
+                )
               )
                 content = "different";
-              // Files that couldn't be read are no proof that something else changed. A stale
-              // checkout can't be read either, but its reason is known.
-              const isUnread = !after || (after.files.kind === "unknown" && !after.isStale);
-              if (
-                isUnread ||
-                change.kind !== "read" ||
-                !(await editorOperationChainMatches(
-                  readingBack,
-                  prepared.facts.operationId,
-                  headOperationId,
-                  change.value.operations,
-                ))
-              )
+              if (change.value.operations.some((operation) => !operation.isOwn))
                 content = "unknown";
+            } catch {
+              content = "unknown";
             }
-            const allowed = new Set(
-              [
-                ...running.descriptionContent.before.witnesses,
-                ...running.descriptionContent.expected.witnesses,
-              ].map((witness) => witness.logicalId),
-            );
-            if (
-              change.kind === "read" &&
-              change.value.revisions.some(
-                (entry) => !entry.logicalId || !allowed.has(entry.logicalId),
-              )
-            )
-              content = "different";
             consistent =
               (await readCurrentOperation(readingBack)) === headOperationId &&
-              (await readDescriptionConfiguration(readingBack)) ===
-                running.descriptionContent.configuration;
+              (await readDescriptionConfiguration(readingBack)) === contentPlan.configuration;
             if (consistent)
               description = {
                 kind: "read",
@@ -2524,7 +2719,8 @@ export function createJjMutationCapability({
                 fingerprint: running.fingerprint,
                 isImportWaiting: false,
               }),
-            ...(targetVersions === undefined ? {} : { targetVersions }),
+            branches,
+            ...(unexpectedTargetVersions === undefined ? {} : { unexpectedTargetVersions }),
           };
         }
         const verdict = kind.judge({

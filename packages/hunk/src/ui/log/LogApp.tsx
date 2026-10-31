@@ -1639,6 +1639,11 @@ export function LogApp({
     consume();
   });
 
+  // Input focus follows the captured edit row without changing the stored browsing highlight.
+  const inlineSummaryRevisionId =
+    operation.operation === "describe" && operation.summary?.draft && !operation.summary.hidden
+      ? operation.sources[0]?.revisionId
+      : undefined;
   const viewportGeometry = controller.planViewport(viewportBodyHeight, rowProjectionWidth);
   const visible = viewportGeometry.entries;
   const visualSelectionKey = findAppCommandById(commands, "hunk.history.startVisualSelection")
@@ -1843,6 +1848,7 @@ export function LogApp({
           </text>
         ) : (
           visible.map(({ index, row, showDayHeader, height }) => {
+            const inlineSummaryRow = inlineSummaryRevisionId === row.commit.revisionId;
             const selected =
               selection !== undefined &&
               index >= selection.newestIndex &&
@@ -1937,14 +1943,20 @@ export function LogApp({
               theme,
               palette: logPalette,
               graphColors,
-              band:
-                index === snapshot.selected
-                  ? "highlighted"
-                  : useColor && (persistentSelected || sourceSelected)
-                    ? "marked"
-                    : selected
-                      ? "range"
-                      : "none",
+              band: (
+                inlineSummaryRevisionId !== undefined
+                  ? inlineSummaryRow
+                  : index === snapshot.selected
+              )
+                ? "highlighted"
+                : useColor && (persistentSelected || sourceSelected)
+                  ? "marked"
+                  : selected &&
+                      (inlineSummaryRevisionId === undefined ||
+                        snapshot.selectionAnchor !== null ||
+                        snapshot.visualSelectionActive)
+                    ? "range"
+                    : "none",
               color: useColor,
             });
             const rowBackground = rowColors.background;
@@ -1960,13 +1972,17 @@ export function LogApp({
               operation.operation === "squash"
                 ? operationMark?.tags.find((tag) => tag === "from" || tag === "into")
                 : undefined;
-            // Keep operation cues on a measured row even when metadata needs no spill row.
+            // Description entry keeps real selection labels before a draft or native editor is ready.
+            // Other operations retain their existing role cues on the measured row.
             const membership = [
               squashRole === "from"
                 ? "From"
                 : squashRole === "into"
                   ? "Into"
-                  : !operation.visit && persistentSelected
+                  : persistentSelected &&
+                      (!operation.visit ||
+                        operation.operation === "describe" ||
+                        operation.operation === "describe-editor")
                     ? "Selected"
                     : "",
               ...(operationMark?.tags
@@ -2169,11 +2185,13 @@ export function LogApp({
                         <box
                           style={{ width: projected.leftWidth, height: 1, flexDirection: "row" }}
                         >
-                          {operation.operation === "describe" &&
-                          operation.summary?.draft &&
-                          !operation.summary.hidden &&
-                          operation.sources[0]?.revisionId === row.commit.revisionId ? (
+                          {inlineSummaryRow && operation.summary?.draft ? (
                             <>
+                              {membership ? (
+                                <text fg={theme.text}>
+                                  <b>{membership}</b>{" "}
+                                </text>
+                              ) : null}
                               {titlePrefix.width ? (
                                 <text>
                                   {titlePrefix.spans.map((span, index) => (
@@ -2188,6 +2206,7 @@ export function LogApp({
                                 width={Math.max(
                                   1,
                                   projected.leftWidth -
+                                    (membership ? measureTextWidth(membership) + 1 : 0) -
                                     (titlePrefix.width ? titlePrefix.width + 1 : 0),
                                 )}
                                 theme={theme}
