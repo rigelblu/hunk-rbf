@@ -55,7 +55,7 @@ function createRecoveryKind<Kind extends "undo" | "redo">(kind: Kind): JjMutatio
         return {
           refused:
             facts.files.kind === "pending"
-              ? `${label} is unavailable while files have unrecorded changes. Handle those files before trying again.${kind === "redo" ? " Recording new work may make Redo unavailable." : ""}`
+              ? `Error: Nothing to ${kind}`
               : `Pending file changes could not be read. ${label} will not run.`,
         };
       return { args: [kind], preview: "dry-run", interactive: false };

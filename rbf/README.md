@@ -106,7 +106,7 @@ saves automatically. Missing, ambiguous or changing versions stay refused inline
 refreshes history and shows a compact notice; actual refusals or exceptional outcomes stay inline
 with their available recovery and Close actions. Refresh never replays a started Save.
 **Esc Hide** during Save leaves settlement running; **Ctrl+C Interrupt** requests interruption.
-The shared File-menu Undo/Redo handles completed native operations.
+The shared Commit-menu Undo/Redo handles completed native operations.
 
 The separate configured full-description editor action is approved as HK-44 and is not enabled
 by this source candidate. No installation or release is included in this note.
@@ -128,7 +128,7 @@ show actual errors directly beside history with **Esc Close**. **PgUp/PgDn** or 
 mouse wheel scroll long errors while actions stay visible. Close clears the current
 result and preparation even when recovery is unresolved. If history cannot be refreshed,
 **r Retry refresh** rereads it without repeating the command. After Close, ordinary
-**r / File > Refresh history** still retries that recovery. Old rows remain labelled
+**Ctrl+R / File > Refresh history** still retries that recovery. Old rows remain labelled
 out of date and new mutations stay blocked until refresh and cleanup succeed.
 
 Ctrl+C before dispatch cancels the attempt. During a captured command it requests
@@ -146,8 +146,10 @@ required; immutable revisions and unsupported requests explain their refusal.
 The unreleased HK-35 source candidate adds **Commit > Undo** and **Commit > Redo** at the top
 of the Commit menu in interactive JJ history. These actions use native JJ recovery, including
 eligible operations made outside Hunk. They work with an empty filtered history and do not use
-the highlighted revision or marks. There is no default shortcut; open the menu with **F10**,
-or click it. In a short terminal, scroll the menu with the mouse wheel or use Up/Down.
+the highlighted revision or marks. Press **u** for Undo or **r** for Redo, open the menu with **F10**,
+or click it. **Ctrl+R** refreshes history; **Ctrl+U** moves up half a page. Bindings are configurable,
+and menu/help hints show the effective keys. Editors, dialogs and explicitly displayed
+**r Retry refresh** / **r Review unresolved** retain their input ownership. In a short terminal, scroll the menu with the mouse wheel or use Up/Down.
 
 Choosing Undo or Redo runs it directly. Hunk checks the next native target internally and
 refreshes history after verified completion. There is no confirmation, Details screen, routine
@@ -159,7 +161,9 @@ Both directions refuse unrecorded file edits, additions or deletions, and refuse
 file state cannot be read. These are changes since JJ last recorded the working copy, rather
 than every change already in that revision. Hunk preserves the current operation and files
 during preparation/refusal; it does not stash, discard or repair them. Handle pending files
-before retrying, bearing in mind that recording new work may make Redo unavailable. A stale
+before retrying, bearing in mind that recording new work may make Redo unavailable. Pending-file
+refusal reads **Error: Nothing to undo** or **Error: Nothing to redo**, matching jjUI’s wording;
+unreadable file state keeps its distinct diagnostic. A stale
 workspace, multiple operation heads, unavailable native recovery or another workspace's native
 restriction produces a refusal. Hunk never skips or overrides those guards.
 
@@ -168,7 +172,7 @@ Interruption still waits for readback and cleanup and does not promise rollback.
 offers **r Retry refresh**, which rereads history without repeating recovery. Other tools may still
 write after the final check. This feature provides no arbitrary operation restore or saved-result viewer.
 
-This is a candidate for human verification. The installed 0.17.0 binary is unchanged; no local
+This is a candidate for human verification. The installed binary is unchanged by this candidate; no local
 release, installation or publication is implied.
 
 # 🔵⋯ Start history auto-refresh from config
@@ -333,7 +337,7 @@ Run `hunk log --vcs jj` to see where each workspace's recorded head sits in hist
 
 Several workspace names can share a revision. The separate `@` marker identifies the current revision; it does not identify which named workspace opened Hunk. A recorded head can be stale, so its label does not mean someone is actively working there.
 
-Interactive history uses two rows normally. Workspace names fit beside author/time when possible, with a separate current/bookmark group such as `(@, main)`. Names that need more space use one extra row, shared with any real graph join. Plain graph continuations add no row. An ending `…` marks a clipped list. **View → Decorations** controls their visibility. Press `r` to refresh, or enable **File → Auto-refresh history** to follow workspace moves. Refresh keeps the focused revision near its previous screen row; press **Home** to see new commits above it.
+Interactive history uses two rows normally. Workspace names fit beside author/time when possible, with a separate current/bookmark group such as `(@, main)`. Names that need more space use one extra row, shared with any real graph join. Plain graph continuations add no row. An ending `…` marks a clipped list. **View → Decorations** controls their visibility. Press `Ctrl+R` to refresh, or enable **File → Auto-refresh history** to follow workspace moves. Refresh keeps the focused revision near its previous screen row; press **Home** to see new commits above it.
 
 `hunk log --vcs jj --static` uses the existing scrollback format. Terminal output fits the terminal width; output piped to a file includes every name.
 
@@ -386,7 +390,7 @@ Hunk checks the destination immediately and shows “Checking squash…” only 
 
 After a verified clean Squash, the notice says **1 revision was squashed.** or **N revisions were squashed.** Generic history-refresh feedback and bookmark consequences retain their existing behavior. Browse, select or open review immediately; the notice persists until you dismiss it with **Esc Dismiss** or start another operation. Dismissing it preserves selection and the review range. The count excludes Into and rewritten descendants; it does not mean every source disappeared.
 
-Warnings, failures, unread outcomes and refresh trouble show the actual outcome and available error text directly beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while **Esc Close** and necessary **r Retry refresh** stay visible. Retry refresh repeats reads/cleanup only and remains reachable through ordinary r / File > Refresh history after Close. Close clears result and preparation data even during unresolved recovery, preserving only the facts needed to finish that recovery. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
+Warnings, failures, unread outcomes and refresh trouble show the actual outcome and available error text directly beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while **Esc Close** and necessary **r Retry refresh** stay visible. Retry refresh repeats reads/cleanup only and remains reachable through Ctrl+R / File > Refresh history after Close. Close clears result and preparation data even during unresolved recovery, preserving only the facts needed to finish that recovery. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
 
 Rebase retains its separate source workflow: choose **Commit → Rebase revision…** (`R`), edit sources with Space/checkmarks, inspect with I/i, then Continue with one source. Choose Onto/After/Before, review the preview and explicitly Apply. Cancelling confirmation returns to the same destination/source visit. Its existing eligibility, confirmation and cleanup policies remain.
 
@@ -400,7 +404,7 @@ When active, Hunk presents JJ's exact graph prefixes, node glyphs, and connector
 
 Graph view (jj style) is session-local and applies to the active log view. If a custom revset is active, native graph continues to draw JJ's connectors, while range review remains unavailable (`Custom revset: range review unavailable.`). Bounded scope notes (`Older mainline history hidden.`) remain visible above the status line.
 
-The View menu checks only the visible graph style: **Graph view** for Hunk's graph, **Graph view (jj style)** for JJ's graph, and neither in grouped history. Choosing **Graph view** from grouped or JJ history selects Hunk's graph; choosing it again returns to grouped history. **Graph view (jj style)** or `Ctrl+G` selects JJ's graph from grouped or Hunk history, and returns to Hunk's graph when JJ's graph is already visible. Switching graph requires the currently selected revision, anchor, and marks to remain within the loaded history limit; if excluded, Hunk explains the refusal and keeps the accepted view. If JJ configuration changes while a session is running, Hunk requests a normal refresh (`r`) before switching graph styles.
+The View menu checks only the visible graph style: **Graph view** for Hunk's graph, **Graph view (jj style)** for JJ's graph, and neither in grouped history. Choosing **Graph view** from grouped or JJ history selects Hunk's graph; choosing it again returns to grouped history. **Graph view (jj style)** or `Ctrl+G` selects JJ's graph from grouped or Hunk history, and returns to Hunk's graph when JJ's graph is already visible. Switching graph requires the currently selected revision, anchor, and marks to remain within the loaded history limit; if excluded, Hunk explains the refusal and keeps the accepted view. If JJ configuration changes while a session is running, Hunk requests a normal refresh (`Ctrl+R`) before switching graph styles.
 
 # 🔵⋯ Edit the active JJ revset
 

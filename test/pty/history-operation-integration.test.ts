@@ -842,7 +842,7 @@ describe("real operation selection PTY", () => {
         }
         await session.waitForText(/12 selected/);
         f.jj("abandon", "-r", 'description(glob:"Recovery *")');
-        await session.press("r");
+        await session.press(["ctrl", "r"]);
         let text = await session.waitForText(/Resolve your marks/, { timeout: 15_000 });
         expect(text).toContain("12 selected");
         expect(text).not.toContain("Enter Continue");

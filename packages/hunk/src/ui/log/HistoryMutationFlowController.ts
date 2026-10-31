@@ -516,7 +516,7 @@ export class HistoryMutationFlowController
       this.controller.setNotice(
         this.cleanupReason ||
           (this.snapshot.refreshFailed
-            ? "History is out of date. Press r to retry refresh before starting another action."
+            ? "History is out of date. Use Refresh history before starting another action."
             : "Another history change is still active."),
       );
       return false;

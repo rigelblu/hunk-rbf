@@ -729,7 +729,7 @@ test("returning from review still refreshes when the watch signature is unavaila
       "Auto-refresh unavailable: signature unavailable",
     );
     history.names = ["manual"];
-    await fixture.press("r");
+    await fixture.press("\x12");
     expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject manual");
   } finally {
     await fixture.close();
@@ -1289,7 +1289,9 @@ describe("editor rules each pinned by a test", () => {
     for (const editable of [true, false]) {
       const fixture = await createTestEditorHistory({ editable, height: 40 });
       try {
-        const frame = await fixture.press("?");
+        const initial = await fixture.press("?");
+        const scrolled = await fixture.press("END");
+        const frame = initial + scrolled;
         expect(frame.includes("edit revset…")).toBe(editable);
         expect(frame).toContain("refresh");
       } finally {

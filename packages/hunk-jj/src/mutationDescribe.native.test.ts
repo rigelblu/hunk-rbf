@@ -692,7 +692,7 @@ for (const target of ["@", "@--"]) {
         const undo = await repo.host.prepare({ kind: "undo" });
         if (pending) {
           expect(undo).toMatchObject({ kind: "refused" });
-          expect(undo.kind === "refused" && undo.reason).toContain("unrecorded changes");
+          expect(undo.kind === "refused" && undo.reason).toBe("Error: Nothing to undo");
           expect(repo.operation()).toBe(afterSave);
           expect(readFileSync(join(repo.cwd, "three"), "utf8")).toBe("later unrecorded work\n");
           expect(raw()).toBe(submitted);
