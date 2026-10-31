@@ -2,28 +2,40 @@ import type { HistoryCommit } from "../../core/history/types";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 import { fitText } from "../lib/text";
 
-const emptyMarker = "(empty)";
-/** Cells a complete known-empty marker occupies before its title. */
-export const HISTORY_EMPTY_MARKER_WIDTH = emptyMarker.length;
 const descriptionPlaceholder = "(no description set)";
-
-export type HistoryTitleRole = "empty" | "undescribed" | "text";
+type TitleCommit = Pick<HistoryCommit, "subject" | "isEmpty" | "isDivergent">;
+export type HistoryTitleRole = "empty" | "divergent" | "undescribed" | "text";
 export interface HistoryTitleSpan {
   text: string;
   role: HistoryTitleRole;
 }
 
-/** Split an already fitted title into surviving label spans without changing its text or width. */
-export function splitHistoryTitle(
-  commit: Pick<HistoryCommit, "subject" | "isEmpty">,
-  title: string,
-): HistoryTitleSpan[] {
+/** Plan generated ASCII state markers without modifying the semantic subject or editor value. */
+export function planHistoryTitlePrefix(commit: Pick<TitleCommit, "isEmpty" | "isDivergent">) {
+  const markers: HistoryTitleSpan[] = [];
+  if (commit.isEmpty === true) markers.push({ text: "(empty)", role: "empty" });
+  if (commit.isDivergent === true) markers.push({ text: "(divergent)", role: "divergent" });
+  const spans = markers.flatMap((marker, index) =>
+    index ? [{ text: " ", role: "text" as const }, marker] : [marker],
+  );
+  const text = spans.map((span) => span.text).join("");
+  return {
+    markers,
+    spans,
+    text,
+    width: text.length,
+    minimumTitleWidth: text.length ? text.length + 1 + 12 : 12,
+  };
+}
+
+/** Split an already fitted title into surviving metadata spans without changing its text or width. */
+export function splitHistoryTitle(commit: TitleCommit, title: string): HistoryTitleSpan[] {
   const spans: HistoryTitleSpan[] = [];
   let offset = 0;
-  if (commit.isEmpty === true) {
-    const length = Math.min(emptyMarker.length, title.length);
-    spans.push({ text: title.slice(0, length), role: "empty" });
-    offset = length;
+  for (const marker of planHistoryTitlePrefix(commit).markers) {
+    const length = Math.min(marker.text.length, title.length - offset);
+    spans.push({ text: title.slice(offset, offset + length), role: marker.role });
+    offset += length;
     if (title[offset] === " ") {
       spans.push({ text: " ", role: "text" });
       offset += 1;
@@ -38,18 +50,26 @@ export function splitHistoryTitle(
   return spans;
 }
 
-/** Fit a display title while preserving a complete known-empty marker whenever seven cells fit. */
-export function formatHistoryTitle(
-  commit: Pick<HistoryCommit, "subject" | "isEmpty">,
-  width?: number,
-  overflowMarker = ".",
-) {
+/** Fit titles while retaining each complete leading marker whenever its cells fit. */
+export function formatHistoryTitle(commit: TitleCommit, width?: number, overflowMarker = ".") {
   const subject = sanitizeTerminalLine(commit.subject).replaceAll("\t", " ");
-  const title = commit.isEmpty === true ? `${emptyMarker} ${subject}` : subject;
+  const prefix = planHistoryTitlePrefix(commit);
+  const title = prefix.width ? `${prefix.text} ${subject}` : subject;
   if (width === undefined) return title;
-  if (commit.isEmpty !== true || width < emptyMarker.length) {
+  if (!prefix.markers.length || width < prefix.markers[0]!.text.length) {
     return fitText(title, width, overflowMarker);
   }
-  if (width <= emptyMarker.length + 1) return emptyMarker;
-  return `${emptyMarker} ${fitText(subject, width - emptyMarker.length - 1, overflowMarker)}`;
+  let fitted = "";
+  let remaining = width;
+  for (const [index, marker] of prefix.markers.entries()) {
+    const gap = fitted ? 1 : 0;
+    if (remaining <= gap) return fitted;
+    if (remaining < gap + marker.text.length) {
+      const rest = [...prefix.markers.slice(index).map((entry) => entry.text), subject].join(" ");
+      return `${fitted}${gap ? " " : ""}${fitText(rest, remaining - gap, overflowMarker)}`;
+    }
+    fitted += `${gap ? " " : ""}${marker.text}`;
+    remaining -= gap + marker.text.length;
+  }
+  return remaining <= 1 ? fitted : `${fitted} ${fitText(subject, remaining - 1, overflowMarker)}`;
 }

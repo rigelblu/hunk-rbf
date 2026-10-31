@@ -136,6 +136,16 @@ Use `hunk log --vcs jj --all` for full visible ancestry, or pass a revision/revs
 to inspect its ancestry. Those explicit requests keep their previous behavior. Git and
 Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 release; installation and remote publication remain pending.
 
+# 🔵⋯ Recognize divergent JJ versions (unreleased source)
+
+History marks native divergent revisions with **(divergent)** before their summary, including when
+only one version is visible. A revision that is also empty shows **(empty) (divergent)**. IDs such
+as `kkkkkkkk/0` and `kkkkkkkk/1` distinguish JJ’s versions; their offsets can change after repository
+operations. Copy still copies the exact physical commit ID.
+
+This source adds visibility only. Editing divergent revisions with `e` or `E` remains a separate
+planned slice; no divergent version is resolved or removed by displaying it.
+
 # 🔵⋯ Edit a JJ summary in history (local release)
 
 Choose one mutable revision and press **e**, or choose **Commit > Edit summary…**. One explicit

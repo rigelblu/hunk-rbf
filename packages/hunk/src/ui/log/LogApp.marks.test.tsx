@@ -51,6 +51,7 @@ async function createTestOperationHistory(
     sourceSubject?: string;
     sourceRevisionId?: string;
     divergentSource?: boolean;
+    summaryMarkers?: boolean;
     keybindings?: InteractiveHistoryRuntime["keybindings"];
     theme?: "nord" | "github-light-default";
     autoRefresh?: boolean;
@@ -67,6 +68,9 @@ async function createTestOperationHistory(
     displayId: options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8),
     logicalId: `change-${options.divergentSource && index === 1 ? 0 : index}`,
     isImmutable: immutableDestination && index === 1,
+    ...(options.summaryMarkers && index === 0
+      ? { isEmpty: true, isDivergent: false, displayId: "11111111" }
+      : {}),
     parentRevisionIds: [],
     subject:
       (index === 0 || (options.divergentSource && index === 1)) &&
@@ -267,6 +271,11 @@ async function createTestOperationHistory(
     frame: () => flushTestFrame(setup),
     removeHistory: () => {
       commits = [];
+    },
+    markSourceDivergent: () => {
+      commits = commits.map((commit, index) =>
+        index === 0 ? { ...commit, isDivergent: true, displayId: "11111111/0" } : commit,
+      );
     },
     failRefresh: () => {
       refreshFailure = true;
@@ -2605,3 +2614,85 @@ test("New between help explains Before and keeps Space out of history paging", a
     await f.close();
   }
 });
+
+for (const width of [60, 80, 120])
+  test(`HK-43.2 combined markers stay outside the actual summary field at ${width}`, async () => {
+    const f = await createTestOperationHistory(width, 16, 2, false, 0, {
+      summaryMarkers: true,
+      sourceSubject: "Summary",
+    });
+    const raw = "Summary\r\n\r\nbody retained";
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["describe", "undo"],
+    });
+    f.runtime.mutations!.descriptions = {
+      read: async (source) => ({
+        kind: "read",
+        observation: {
+          observationId: "field-observation",
+          profileId: "test-display-only",
+          providerVersion: "test",
+          operationId: "observed",
+          revision: {
+            revisionId: source.revisionId,
+            logicalId: source.logicalId!,
+            description: raw,
+            parents: [],
+            bookmarks: [],
+            isEmpty: true,
+            isDivergent: false,
+            hasConflict: false,
+            isImmutable: false,
+            isWorkingCopy: false,
+            isRoot: false,
+          },
+        },
+        completion: {
+          readId: "field-read",
+          commandStarted: true,
+          wasInterrupted: false,
+          settlement: {
+            kind: "settled",
+            readId: "field-read",
+            proof: {
+              kind: "closed",
+              children: "closed",
+              streams: "collected",
+              tasks: "joined",
+              callbacks: "revoked",
+            },
+          },
+        },
+      }),
+      settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
+      dispose: async () => {},
+    };
+    // This provider supplies a read-only observation; the test never grants native JJ divergence writes.
+    f.runtime.mutations!.prepare = async () => ({
+      kind: "refused",
+      reason: "Read-only field fixture.",
+    });
+    try {
+      await f.key("e");
+      for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
+      expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summary");
+      // Model a peer appearing after the admitted baseline; native divergent entry stays refused.
+      f.markSourceDivergent();
+      await act(async () => {
+        await f.controller.refresh();
+      });
+      expect(await f.frame()).toContain("(empty) (divergent)");
+      await f.key("\x15");
+      await act(async () => f.setup.mockInput.typeText("eEq"));
+      const frame = await f.frame();
+      expect(frame).toContain("(empty) (divergent) eEq");
+      expect(f.flow.getSnapshot().summary?.draft?.text).toBe("eEq");
+      expect(f.flow.getSnapshot().summary?.draft?.suffix).toBe("\r\n\r\nbody retained");
+      expect(f.applied).toEqual([]);
+      expect(f.outcomes).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  });

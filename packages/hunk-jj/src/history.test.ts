@@ -153,6 +153,7 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "false",
     ];
     for (const encoded of ['"unterminated', "false", "{}", "[]"]) {
       fields[14] = encoded;
@@ -332,6 +333,7 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "false",
     ].join("\0");
     expect(parseJjHistory(raw)).toEqual([
       {
@@ -354,6 +356,7 @@ describe("Jujutsu history production", () => {
         ],
         isEmpty: false,
         isImmutable: false,
+        isDivergent: false,
       },
     ]);
   });
@@ -381,6 +384,7 @@ describe("Jujutsu history production", () => {
       "true",
       "",
       "false",
+      "false",
     ].join("\0");
     const parsed = parseJjHistory(raw, false, true)[0]!;
     expect(parsed.parentRevisionIds).toEqual(["b".repeat(40)]);
@@ -406,6 +410,7 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "false",
     ].join("\0");
     const parsed = parseJjHistory(raw, true)[0]!;
     expect(parsed.parentRevisionIds).toEqual(["b".repeat(40)]);
@@ -413,7 +418,7 @@ describe("Jujutsu history production", () => {
   });
 
   test("strictly parses literal true and false for isEmpty and rejects invalid values", () => {
-    const makeRaw = (emptyValue: string) =>
+    const makeRaw = (emptyValue: string, immutableValue = "false") =>
       [
         "a".repeat(40),
         "aaaaaaaa",
@@ -430,15 +435,16 @@ describe("Jujutsu history production", () => {
         "",
         emptyValue,
         "",
+        immutableValue,
         "false",
       ].join("\0");
 
     expect(parseJjHistory(makeRaw("true"))[0]!.isEmpty).toBe(true);
     expect(parseJjHistory(makeRaw("false"))[0]!.isEmpty).toBe(false);
     expect(parseJjHistory(makeRaw("false"))[0]!.isImmutable).toBe(false);
-    const immutableRaw = makeRaw("false").replace(/false$/, "true");
+    const immutableRaw = makeRaw("false", "true");
     expect(parseJjHistory(immutableRaw)[0]!.isImmutable).toBe(true);
-    expect(() => parseJjHistory(makeRaw("false").replace(/false$/, "1"))).toThrow(
+    expect(() => parseJjHistory(makeRaw("false", "1"))).toThrow(
       "Jujutsu returned an invalid history record.",
     );
 
@@ -498,13 +504,13 @@ printf '%s\\0%s\\0%s\\0%s\\0' "Ada" "" "2026-01-01T00:00:00+00:00" "First split"
 printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "0" "" "" "" ""
 printf 'tr'
 sleep 0.02
-printf 'ue\\0\\0false\\0'
+printf 'ue\\0\\0false\\0false\\0'
 printf '%s\\0%s\\0%s\\0%s\\0' "${"b".repeat(40)}" "bbbbbbbb" "${"k".repeat(32)}" "${"a".repeat(40)}"
 printf '%s\\0%s\\0%s\\0%s\\0' "Ada" "" "2026-01-02T00:00:00+00:00" "Second split"
 printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "0" "" "" "" ""
 printf 'fal'
 sleep 0.02
-printf 'se\\0\\0true\\0'
+printf 'se\\0\\0true\\0false\\0'
 `;
     writeFileSync(executable, script);
     chmodSync(executable, 0o755);
@@ -1429,7 +1435,7 @@ const args=process.argv.slice(2);
 if(args.includes("root")){console.log(process.cwd());process.exit(0);}
 if(args.includes("config")){console.log("fixture=true");process.exit(0);}
 for(let i=1;i<=50;i++){
- const record=[i.toString(16).padStart(40,"0"),"abcd1234","logical","",JSON.stringify("Ada"),JSON.stringify("ada@example.invalid"),"2026-01-01T00:00:00Z",JSON.stringify("subject"),"0","","","","","false","","false"].join("\\0");
+ const record=[i.toString(16).padStart(40,"0"),"abcd1234","logical","",JSON.stringify("Ada"),JSON.stringify("ada@example.invalid"),"2026-01-01T00:00:00Z",JSON.stringify("subject"),"0","","","","","false","","false","false"].join("\\0");
  process.stdout.write("@  \\x02HUNK:B1\\x1e"+record+"\\x1eHUNK:E1\\x03\\n|  \\x02HUNK:B2\\x1e\\x1eHUNK:E2\\x03\\n|  \\x02HUNK:B3\\x1e\\x1eHUNK:E3\\x03\\n");
  for(let n=0;n<30;n++)process.stdout.write("|".repeat(4096)+"\\n");
 }
@@ -1443,7 +1449,7 @@ for(let i=1;i<=50;i++){
     graphSnapshotId: "snapshot",
     template: "unused",
     nativeTemplate: "unused",
-    fieldsPerCommit: 16,
+    fieldsPerCommit: 17,
   };
   const source = await openJjHistory({ all: true }, options, prepared, "native");
   const commits = [];
