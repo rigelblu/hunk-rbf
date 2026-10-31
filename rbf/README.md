@@ -10,18 +10,28 @@ Fork-specific product guidance for Hunk. The upstream project README remains at 
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.17.0)
+hunk 0.23.0 (Hunk RBF 0.19.0)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
 
 If one source is malformed, only that value reads `0.0.0-unknown`. The other still shows its real version, and neither ever substitutes for the other.
 
+## 🟠⋯ HK-35 local release
+
+Hunk RBF `0.19.0` runs native **Undo** (`u`) and **Redo** (`r`) directly from the Commit menu. Verified completion returns quietly; problems appear inline. Pending or unreadable files refuse recovery to protect your work. **Ctrl+R** refreshes history and **Ctrl+U** moves up half a page.
+
+Full-description editing with **E** remains available alongside inline **e**. Verified editor saves and no-ops now return to normal history without a success notice or dismissal. Existing keybinding configuration, JJ editor configuration and extension API36 remain compatible.
+
+## 🟠⋯ HK-44 local release
+
+Fork v0.18.0 adds full-description editing with `E` alongside inline summary editing with `e`. Configure the editor through JJ; GUI editor commands must wait until editing finishes, such as `zed --wait`. That release contained earlier HK43/HK35 source. The later direct recovery and quiet editor amendments are included in the current0.19.0 release above.
+
 ## 🟠⋯ HK-50 local release
 
 Hunk RBF `0.17.0` adds Abandon directly in JJ history. Highlight one mutable revision, press `a` or choose Commit > Abandon revision…, inspect the captured target, then press Enter to abandon or Esc to cancel. One marked revision takes precedence over the highlight; multiple marked revisions are refused. Browsing does not change the captured target. Its content is struck through while the action is active.
 
-The actual result appears beside history. If history cannot refresh afterward, Retry refresh rereads it without repeating Abandon. Squash and Abandon show errors inline; the saved Operation result viewer and detailed result reports have been removed. This 0.17.0 release did not include Undo; the source candidate below adds recovery. Local installation is verified in the release receipt; remote integration and publication remain pending.
+The actual result appears beside history. If history cannot refresh afterward, Retry refresh rereads it without repeating Abandon. Squash and Abandon show errors inline; the saved Operation result viewer and detailed result reports have been removed. The current0.19.0 release adds direct Undo/Redo recovery below. Local installation is verified in the release receipt; remote integration and publication remain pending.
 
 ## 🟠⋯ HK-94 local release
 
@@ -80,10 +90,11 @@ Use `hunk log --vcs jj --all` for full visible ancestry, or pass a revision/revs
 to inspect its ancestry. Those explicit requests keep their previous behavior. Git and
 Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 release; installation and remote publication remain pending.
 
-# 🔵⋯ Edit a JJ summary in history (unreleased source)
+# 🔵⋯ Edit a JJ summary in history (local release)
 
-Highlight a mutable revision and press **e**, or choose **Commit > Edit summary…**. Type directly
-in its first-line field; marks and review ranges do not choose the target. The existing separator
+Choose one mutable revision and press **e**, or choose **Commit > Edit summary…**. One explicit
+selection takes precedence over the highlight. Multiple selections refuse the action; without an
+explicit selection, leave any review range before editing. Type directly in its first-line field. The existing separator
 and every remaining character of the description are retained. A failed description read never
 opens a blank writable field. This source candidate requires macOS and JJ 0.46.0.
 
@@ -108,8 +119,47 @@ with their available recovery and Close actions. Refresh never replays a started
 **Esc Hide** during Save leaves settlement running; **Ctrl+C Interrupt** requests interruption.
 The shared Commit-menu Undo/Redo handles completed native operations.
 
-The separate configured full-description editor action is approved as HK-44 and is not enabled
-by this source candidate. No installation or release is included in this note.
+## 🟠⋯ Edit the full description in your configured editor (local release)
+
+Press **E** (Shift+E), or choose **Commit > Edit full description…**. It uses the same single
+revision selection rule as **e**. JJ opens its configured editor with the complete stored message.
+Save and quit using that editor's normal commands. Hunk returns directly to history and reads what
+JJ recorded. There is no extra Apply or return-key acknowledgement. Both commands can be remapped
+independently; **E** typed in the inline summary stays literal text.
+
+Configure the editor through JJ, for example:
+
+```toml
+[ui]
+editor = ["nvim"]
+```
+
+JJ's native configuration and environment, including `JJ_EDITOR`, choose the command. Hunk adds no
+editor setting. A GUI editor command must wait until its editing buffer closes; for Zed, use
+`editor = ["zed", "--wait"]`. A nonwaiting launcher may return before you finish editing. If the command is unavailable, correct
+the JJ configuration and verify `jj describe --editor` in a disposable repository before retrying.
+
+To switch from an unsaved inline summary, use the Commit menu. **Keep editing** returns to that
+draft. **Discard** opens the full editor with stored text, without saving or transferring the draft.
+
+Verified clean save or no-op returns quietly, without a success notice or dismissal. Actual editor failure,
+interruption, pending-file snapshots and uncertain results stay inline. Close dismisses attention;
+Refresh rereads history and never launches the editor again. Commit-menu Undo/Redo uses JJ's native
+operation history. Unconfirmed terminal cleanup blocks further input until the original owner settles.
+
+This initial profile requires macOS and JJ 0.46.0. It refuses configurations whose content, identity
+or signing effects cannot be verified before opening the editor. SSH signing requires standard
+`ssh-keygen`, an absolute configured key or public key, and an absolute allowed-signers file with
+exact principal/public-key rows. Signing profiles with unsupported verifier options, patterns,
+revocation lists or other backends remain unavailable. The native command uses the same captured
+host environment as its observation and checks; explicit read-environment overrides cannot select
+a different writer. This profile is included in the local0.19.0 release.
+
+Extension API **36** adds the separate `describe-editor` request with `source` and
+`originalObservationId`, without description text or stdin. Its actual readback uses
+`comparison: "editor-authored"`; this identifies native authoring and does not alone establish a
+saved verdict. Captured `describe` keeps its exact UTF-8 input contract, including an empty string
+to clear the description. The environment and terminal cleanup context remain private host data.
 
 # 🔵⋯ Abandon one JJ revision from history
 
@@ -143,7 +193,7 @@ required; immutable revisions and unsupported requests explain their refusal.
 
 # 🔵⋯ Undo or Redo a JJ repository operation
 
-The unreleased HK-35 source candidate adds **Commit > Undo** and **Commit > Redo** at the top
+Hunk RBF0.19.0 provides **Commit > Undo** and **Commit > Redo** at the top
 of the Commit menu in interactive JJ history. These actions use native JJ recovery, including
 eligible operations made outside Hunk. They work with an empty filtered history and do not use
 the highlighted revision or marks. Press **u** for Undo or **r** for Redo, open the menu with **F10**,
@@ -172,8 +222,7 @@ Interruption still waits for readback and cleanup and does not promise rollback.
 offers **r Retry refresh**, which rereads history without repeating recovery. Other tools may still
 write after the final check. This feature provides no arbitrary operation restore or saved-result viewer.
 
-This is a candidate for human verification. The installed binary is unchanged by this candidate; no local
-release, installation or publication is implied.
+Both direct recovery slices are included in the local0.19.0 release. Remote integration and publication remain separate.
 
 # 🔵⋯ Start history auto-refresh from config
 
