@@ -861,10 +861,10 @@ test("keyboard Retry keeps its focus on failure and returns to visible Close on 
     expect(f.flow.getSnapshot().result).toBeNull();
     expect(f.flow.getSnapshot().prepared).toBeNull();
     expect(f.flow.getSnapshot().request).toBeNull();
-    expect(await f.key("r")).toContain("History out of date");
+    expect(await f.key("\x12")).toContain("History out of date");
     expect(f.flow.getSnapshot().refreshFailed).toBe(true);
     f.recoverRefresh();
-    const refreshed = await f.key("r");
+    const refreshed = await f.key("\x12");
     expect(refreshed).not.toContain("Retry refresh");
     expect(refreshed).not.toContain("History out of date");
     expect(f.flow.getSnapshot().result).toBeNull();
@@ -2432,6 +2432,13 @@ test("Abandon unresolved recovery ends its refusal before r opens Review marks w
     expect(await f.frame()).toContain("The marked revision couldn’t be resolved.");
     expect(await f.frame()).toContain("r Review unresolved");
     const marks = f.controller.getSnapshot().marks;
+    await f.key("escape");
+    expect(f.flow.getSnapshot().modal).toBeNull();
+    const reads = f.historyReadCount();
+    const refreshed = await f.key("\x12");
+    expect(f.historyReadCount()).toBeGreaterThan(reads);
+    expect(refreshed).not.toContain("Remove unresolved");
+    expect(f.controller.getSnapshot().marks).toEqual(marks);
     const frame = await f.key("r");
     expect(frame).toContain("Review marks");
     expect(f.controller.getSnapshot().marks).toEqual(marks);

@@ -1383,6 +1383,12 @@ export function LogApp({
     if (
       !operation.visit &&
       name === "r" &&
+      !key.ctrl &&
+      !key.shift &&
+      !key.option &&
+      !key.meta &&
+      !key.super &&
+      !key.hyper &&
       snapshot.marks.some((mark) => mark.kind === "unresolved")
     ) {
       setMarksDialogIndex(0);

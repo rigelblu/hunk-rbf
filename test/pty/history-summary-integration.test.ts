@@ -98,10 +98,10 @@ for (const cols of [80, 120])
       expect(beforeTyping).not.toContain("Description body kept");
 
       await session.press(["ctrl", "u"]);
-      await session.type("corrected eE");
+      await session.type("corrected eEur");
       await session.text({
         timeout: 20_000,
-        waitFor: (text) => text.includes("corrected eE") && text.includes("Enter Save"),
+        waitFor: (text) => text.includes("corrected eEur") && text.includes("Enter Save"),
       });
       expect(await session.text()).toContain("ancestor context");
       await saveSummaryTestFrame(session, `ready-${cols}`);
@@ -115,7 +115,7 @@ for (const cols of [80, 120])
       expect(afterTyping).not.toContain("Description body kept");
       await session.press("enter");
       await session.waitForText("Summary saved.", { timeout: 20_000 });
-      const expected = "corrected eE" + original.slice(original.search(/[\r\n]/));
+      const expected = "corrected eEur" + original.slice(original.search(/[\r\n]/));
       expect(rawTestDescription(repo)).toBe(expected);
       for (const [direction, wanted] of [
         ["Undo", original],
@@ -123,14 +123,14 @@ for (const cols of [80, 120])
       ] as const) {
         await session.press("f10");
         await session.click(/(?:^| )Commit(?: |$)/);
-        await session.click(new RegExp(`(?:^|[│ ])${direction} +(?:│|$)`));
+        await session.click(new RegExp(`(?:^|[│ ])${direction} +[ur] +(?:│|$)`));
         await waitForRawTestDescription(repo, wanted);
         const restored = await harness.waitForSnapshot(
           session,
           (text) =>
             direction === "Undo"
-              ? text.includes("third") && !text.includes("corrected eE")
-              : text.includes("corrected eE"),
+              ? text.includes("third") && !text.includes("corrected eEur")
+              : text.includes("corrected eEur"),
           20_000,
         );
         expect(rawTestDescription(repo)).toBe(wanted);

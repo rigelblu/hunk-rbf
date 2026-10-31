@@ -86,7 +86,7 @@ for (const cols of [40, 80, 120])
       ].entries()) {
         await openRecoveryTestMenu(session);
         if (cols === 80 && index === 0) await session.press("enter");
-        else await session.click(new RegExp(`(?:^|[│ ])${direction} +(?:│|$)`));
+        else await session.click(new RegExp(`(?:^|[│ ])${direction} +[ur] +(?:│|$)`));
         await session.waitForText(expected!, { timeout: 15_000 });
         await waitForRecoveryTestDescription(repo, expected!);
         await session.waitIdle();
@@ -119,10 +119,12 @@ nativeTest("dirty Redo refuses inline and preserves pending files and operation 
   const { repo, session } = await launchRecoveryTest(80, true);
   const head = repo.operation();
   await openRecoveryTestMenu(session);
-  await session.click(/(?:^|[│ ])Redo +(?:│|$)/);
-  await session.waitForText(/unrecorded changes/, { timeout: 15_000 });
+  await session.click(/(?:^|[│ ])Redo +r +(?:│|$)/);
+  await session.waitForText("Error: Nothing to redo", { timeout: 15_000 });
   const visible = await session.text();
-  expect(visible).toContain("may make Redo unavailable");
+  expect(visible).toContain("Error: Nothing to redo");
+  expect(visible).not.toContain("unrecorded changes");
+  expect(visible).not.toContain("may make Redo unavailable");
   expect(visible).toContain("Esc Close");
   expect(visible).not.toContain("Details");
   expect(visible).not.toContain("Undo repository operation");
@@ -131,14 +133,14 @@ nativeTest("dirty Redo refuses inline and preserves pending files and operation 
   expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("pending work\n");
   await session.press("escape");
   await session.waitIdle();
-  expect(await session.text()).not.toContain("unrecorded changes");
+  expect(await session.text()).not.toContain("Error: Nothing to redo");
   await session.press("q");
 });
 
 nativeTest("Commit recovery remains direct with an empty filtered history", async () => {
   const { repo, session } = await launchRecoveryTest(80, false, true);
   await openRecoveryTestMenu(session);
-  await session.click(/(?:^|[│ ])Undo +(?:│|$)/);
+  await session.click(/(?:^|[│ ])Undo +u +(?:│|$)/);
   await waitForRecoveryTestDescription(repo, "second");
   await session.waitIdle();
   const visible = await session.text();
@@ -147,3 +149,63 @@ nativeTest("Commit recovery remains direct with an empty filtered history", asyn
   expect(visible).not.toContain("Undo repository operation");
   await session.press("q");
 });
+
+for (const cols of [40, 80, 120])
+  nativeTest(
+    `u/r keyboard recovery and Ctrl+R refresh retain quiet native results at ${cols} columns`,
+    async () => {
+      const { repo, session } = await launchRecoveryTest(cols);
+      for (const [key, expected] of [
+        ["u", "second"],
+        ["u", "first"],
+        ["r", "second"],
+        ["r", "third"],
+      ] as const) {
+        await session.press(key);
+        await waitForRecoveryTestDescription(repo, expected);
+        await session.waitForText(expected, { timeout: 15_000 });
+        await session.waitIdle();
+        const visible = await session.text();
+        expect(visible).not.toContain("completed.");
+        expect(visible).not.toContain("History refreshed.");
+        expect(visible).not.toContain("Details");
+        expect(visible).not.toContain("repository operation");
+      }
+      const head = repo.operation();
+      await session.press(["ctrl", "r"]);
+      await session.waitForText("History refreshed.", { timeout: 15_000 });
+      expect(repo.operation()).toBe(head);
+      expect(repo.description()).toBe("third");
+      await session.press("escape");
+      await openRecoveryTestMenu(session);
+      expect(await session.text()).toMatch(/Undo +u/);
+      expect(await session.text()).toMatch(/Redo +r/);
+      await session.press("escape");
+      await session.press("f10");
+      expect(await session.text()).toMatch(/Refresh history +Ctrl\+R/);
+      await session.press("escape");
+      await session.press("q");
+    },
+  );
+
+for (const cols of [40, 80, 120])
+  nativeTest(
+    `r refuses pending files with only the native-style reason at ${cols} columns`,
+    async () => {
+      const { repo, session } = await launchRecoveryTest(cols, true);
+      const head = repo.operation();
+      await session.press("r");
+      await session.waitForText("Error: Nothing to redo", { timeout: 15_000 });
+      const visible = await session.text();
+      expect(visible).toContain("Esc Close");
+      expect(visible).not.toContain("unrecorded changes");
+      expect(visible).not.toContain("Handle those files");
+      expect(visible).not.toContain("may make Redo unavailable");
+      expect(repo.operation()).toBe(head);
+      expect(repo.description()).toBe("second");
+      expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("pending work\n");
+      await session.press("escape");
+      expect(await session.text()).not.toContain("Error: Nothing to redo");
+      await session.press("q");
+    },
+  );
