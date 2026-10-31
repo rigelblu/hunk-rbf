@@ -10,17 +10,18 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-30 - feat (ux) | recognize native divergent JJ revisions and distinguish their versions in history (#hk-43.2)
 
-## 🟠⋯ Added for Technical Users
-
-- 2026-10-30 - feat (technical) | supply optional native divergence metadata through extension API 37 without changing exact revision identity (#hk-43.2)
-
 ## 🟠⋯ Improved for End Users
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-10-31 - fix (ux) | show native divergent revision labels in red while keeping them readable on selected rows (#hk-43.2)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+## 🟠⋯ Added for Technical Users
+
+- 2026-10-30 - feat (technical) | supply optional native divergence metadata through extension API 37 without changing exact revision identity (#hk-43.2)
 
 ## 🟠⋯ Fixed for Technical Users
 

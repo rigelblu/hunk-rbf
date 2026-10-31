@@ -68,7 +68,7 @@ describe("PTY pager", () => {
       await session.press("space");
       const paged = await harness.waitForSnapshot(
         session,
-        (text) => text.includes("before_23") || text.includes("after_06"),
+        (text) => text.includes("before_23"),
         5_000,
       );
 

@@ -41,7 +41,7 @@ describe("history label colors", () => {
     ]);
   });
 
-  test("keeps labels readable and equally yellow on all built-in normal and selected backgrounds", () => {
+  test("keeps divergent red and empty labels yellow on all built-in normal and selected backgrounds", () => {
     for (const id of BUNDLED_SHIKI_THEME_IDS) {
       const theme = resolveTheme(id, null);
       for (const background of [theme.background, theme.selectedHunk]) {
@@ -49,19 +49,27 @@ describe("history label colors", () => {
         expect(contrastRatio(palette.empty, background)).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(palette.undescribed, background)).toBeGreaterThanOrEqual(4.5);
         expect(palette.empty).toBe(palette.undescribed);
+        expect(contrastRatio(palette.divergent, background)).toBeGreaterThanOrEqual(4.5);
+        const red = Number.parseInt(palette.divergent.slice(1, 3), 16);
+        const green = Number.parseInt(palette.divergent.slice(3, 5), 16);
+        const blue = Number.parseInt(palette.divergent.slice(5, 7), 16);
+        expect(red).toBeGreaterThan(green);
+        expect(red).toBeGreaterThan(blue);
         expect(palette.text).toBe(theme.text);
       }
     }
   });
 
-  test("uses the detected terminal yellow slot and suppresses them in monochrome", () => {
+  test("uses detected terminal red and yellow slots and suppresses them in monochrome", () => {
     const palette = Array<string | undefined>(16);
+    palette[1] = "#ff6655";
     palette[2] = "#55dd77";
     palette[3] = "#ffdd55";
     setDetectedTerminalColors({ background: "#000000", foreground: "#ffffff", palette });
     const theme = resolveTheme("terminal", "dark");
     expect(resolveHistoryTitlePalette(theme)).toMatchObject({
       empty: "#ffdd55",
+      divergent: "#ff6655",
       undescribed: "#ffdd55",
       text: theme.text,
     });
