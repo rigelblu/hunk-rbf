@@ -111,6 +111,7 @@ ReviewIntent + caller facts -> planReviewIntent -> ReviewAction[] -> reducer -> 
 - Keep split and unified views terminal-native and driven from the same normalized diff model.
 - Preserve mouse + keyboard parity for primary actions.
 - Keep the chrome restrained: top menu bar, minimal borders, no redundant metadata headers.
+- Design feedback for professional users. Routine actions stay quiet; do not narrate or recap what the user just did. Show only information that needs attention or a decision, such as warnings, errors, or a required next step.
 
 ## component guidance
 
