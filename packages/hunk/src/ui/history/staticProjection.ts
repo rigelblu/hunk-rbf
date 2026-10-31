@@ -7,7 +7,7 @@ import type {
 import { sanitizeTerminalLine, sanitizeTerminalText } from "../../lib/terminalText";
 import { fitText, measureTextWidth } from "../lib/text";
 import { resolveTheme, type AppTheme } from "../themes";
-import { HISTORY_EMPTY_MARKER_WIDTH, formatHistoryTitle, splitHistoryTitle } from "./title";
+import { planHistoryTitlePrefix, formatHistoryTitle, splitHistoryTitle } from "./title";
 import { resolveHistoryTitlePalette } from "./titlePalette";
 
 export interface HistoryProjectionOptions {
@@ -155,12 +155,17 @@ export function renderHistoryCutoffConvergence(row: HistoryGraphRow, ascii: bool
 }
 
 /** Fit local cutoff rows without confusing a clipped graph gutter with a hidden edge. */
-export function projectHistoryCutoffs(row: HistoryGraphRow, options: HistoryProjectionOptions) {
+export function projectHistoryCutoffs(
+  row: HistoryGraphRow,
+  options: HistoryProjectionOptions,
+  format: "compact" | "medium" = "compact",
+) {
   const theme = options.theme ?? resolveHistoryTheme(undefined);
   const lines = renderHistoryCutoffs(row, options.ascii);
   const convergence = renderHistoryCutoffConvergence(row, options.ascii);
   if (convergence) lines.push(convergence);
-  return lines.map((line) => {
+  return lines.map((rawLine) => {
+    const line = fitStaticHistoryGraph(rawLine, row, options, format);
     const fitted =
       options.width !== undefined && measureTextWidth(line) > options.width
         ? line.includes("~")
@@ -216,6 +221,23 @@ function clampLine(text: string, width: number | undefined) {
   return width === undefined ? text : fitText(text, Math.max(1, width), "…");
 }
 
+/** Reserve divergent markers and the existing title budget before fitting optional graph columns. */
+function fitStaticHistoryGraph(
+  text: string,
+  row: HistoryGraphRow,
+  options: HistoryProjectionOptions,
+  format: "compact" | "medium" = "compact",
+) {
+  const prefix = planHistoryTitlePrefix(row.commit);
+  if (options.width === undefined || row.commit.isDivergent !== true) return text;
+  const displayId = sanitizeTerminalLine(row.commit.displayId).replaceAll("\t", " ");
+  const fixedWidth = format === "medium" ? 6 : measureTextWidth(displayId) + 4;
+  const width = Math.max(0, options.width - fixedWidth - prefix.minimumTitleWidth);
+  // Keep a real attested cutoff when its lane lies beyond the fitted gutter.
+  if (text.includes("~") && measureTextWidth(text) > width) return "~";
+  return fitText(text, width, "…");
+}
+
 /** Apply a semantic theme color only when styling is enabled. */
 function styled(text: string, color: string, enabled: boolean) {
   return enabled ? `${foreground(color)}${text}\x1b[0m` : text;
@@ -238,8 +260,8 @@ function styledGraph(text: string, theme: AppTheme) {
 }
 
 /** Return the zero-based display-cell bounds occupied by a compact row's commit id. */
-export function getHistoryCommitIdBounds(row: HistoryGraphRow, ascii = false) {
-  const graphPrefix = `${renderHistoryGraph(row, ascii)}  `;
+export function getHistoryCommitIdBounds(row: HistoryGraphRow, ascii = false, width?: number) {
+  const graphPrefix = `${fitStaticHistoryGraph(renderHistoryGraph(row, ascii), row, { ascii, color: false, width })}  `;
   const displayId = sanitizeTerminalLine(row.commit.displayId).replaceAll("\t", " ");
   const start = measureTextWidth(graphPrefix);
   return { start, end: start + measureTextWidth(displayId) };
@@ -248,7 +270,7 @@ export function getHistoryCommitIdBounds(row: HistoryGraphRow, ascii = false) {
 /** Render one safe compact history row from symbolic topology and normalized metadata. */
 export function projectHistoryRow(row: HistoryGraphRow, options: HistoryProjectionOptions) {
   const theme = options.theme ?? resolveHistoryTheme(undefined);
-  const graph = renderHistoryGraph(row, options.ascii);
+  const graph = fitStaticHistoryGraph(renderHistoryGraph(row, options.ascii), row, options);
   const displayId = sanitizeTerminalLine(row.commit.displayId).replaceAll("\t", " ");
   const subject = formatHistoryTitle(row.commit);
   const refs = formatHistoryDecorations(row);
@@ -275,9 +297,10 @@ export function projectHistoryRow(row: HistoryGraphRow, options: HistoryProjecti
       suffix = complete;
     } else if (refs) {
       // Reserve visible refs before fitting the subject; never silently discard a list that can
-      // show part of a name. A known-empty marker keeps its cells first, so refs yield only at
+      // show part of a name. Generated state markers keep their cells first, so refs yield only at
       // the narrowest widths.
-      const markerWidth = row.commit.isEmpty === true ? HISTORY_EMPTY_MARKER_WIDTH + 1 : 0;
+      const prefixWidth = planHistoryTitlePrefix(row.commit).width;
+      const markerWidth = prefixWidth ? prefixWidth + 1 : 0;
       const refWidth = Math.min(available - markerWidth, Math.max(3, Math.floor(available / 2)));
       const clippedRefs = markerWidth && refWidth < 3 ? "" : fitHistoryDecorations(row, refWidth);
       // A list clipped down to its delimiters names no ref, so the subject takes its cells.
@@ -308,7 +331,10 @@ export function projectHistoryRow(row: HistoryGraphRow, options: HistoryProjecti
 
 /** Render a themed standalone lane-collapse line for compact static output. */
 export function projectHistoryConvergence(row: HistoryGraphRow, options: HistoryProjectionOptions) {
-  const plain = clampLine(renderHistoryConvergence(row, options.ascii), options.width);
+  const plain = clampLine(
+    fitStaticHistoryGraph(renderHistoryConvergence(row, options.ascii), row, options),
+    options.width,
+  );
   if (!plain || !options.color) return plain;
   const theme = options.theme ?? resolveHistoryTheme(undefined);
   return styledGraph(plain, theme);
@@ -317,8 +343,18 @@ export function projectHistoryConvergence(row: HistoryGraphRow, options: History
 /** Render a complete Git-like medium record, including body and graph continuation. */
 export function projectHistoryRecord(row: HistoryGraphRow, options: HistoryProjectionOptions) {
   const theme = options.theme ?? resolveHistoryTheme(undefined);
-  const graph = renderHistoryGraph(row, options.ascii);
-  const continuation = renderHistoryContinuation(row, options.ascii);
+  const graph = fitStaticHistoryGraph(
+    renderHistoryGraph(row, options.ascii),
+    row,
+    options,
+    "medium",
+  );
+  const continuation = fitStaticHistoryGraph(
+    renderHistoryContinuation(row, options.ascii),
+    row,
+    options,
+    "medium",
+  );
   const fullId = sanitizeTerminalLine(row.commit.revisionId);
   const refs = formatHistoryDecorations(row);
   const authorName = sanitizeTerminalLine(row.commit.authorName).replaceAll("\t", " ");
@@ -333,7 +369,7 @@ export function projectHistoryRecord(row: HistoryGraphRow, options: HistoryProje
       : Math.max(0, options.width - measureTextWidth(titlePrefix));
   const subject = formatHistoryTitle(
     row.commit,
-    row.commit.isEmpty === true ? titleWidth : undefined,
+    planHistoryTitlePrefix(row.commit).width ? titleWidth : undefined,
     "…",
   );
   const body = row.commit.body
@@ -356,18 +392,23 @@ export function projectHistoryRecord(row: HistoryGraphRow, options: HistoryProje
         ]
       : []),
   ];
-  const convergence = renderHistoryConvergence(row, options.ascii);
+  const convergence = fitStaticHistoryGraph(
+    renderHistoryConvergence(row, options.ascii),
+    row,
+    options,
+    "medium",
+  );
   if (convergence) plainLines.push(convergence);
   plainLines.push(prefix(continuation).trimEnd());
-  // Known-empty titles reserve marker cells; other titles retain whole-line grapheme fitting.
+  // Generated title markers reserve their cells before whole-line grapheme fitting.
   const fitted = plainLines.map((line, index) =>
-    row.commit.isEmpty === true &&
+    planHistoryTitlePrefix(row.commit).width > 0 &&
     index === 4 &&
     (options.width === undefined || options.width >= measureTextWidth(titlePrefix))
       ? line
       : clampLine(line, options.width),
   );
-  if (!options.color) return [...fitted, ...projectHistoryCutoffs(row, options)];
+  if (!options.color) return [...fitted, ...projectHistoryCutoffs(row, options, "medium")];
   return fitted
     .map((line, index) => {
       if (!line) return line;
@@ -390,7 +431,7 @@ export function projectHistoryRecord(row: HistoryGraphRow, options: HistoryProje
       }
       return `${styledGraph(lane, theme)}${styled(rest, color, true)}`;
     })
-    .concat(projectHistoryCutoffs(row, options));
+    .concat(projectHistoryCutoffs(row, options, "medium"));
 }
 
 /** Resolve color according to explicit CLI precedence and conventional terminal signals. */

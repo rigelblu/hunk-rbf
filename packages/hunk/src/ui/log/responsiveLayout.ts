@@ -8,7 +8,7 @@ import {
   renderHistoryCutoffs,
   renderHistoryCutoffConvergence,
 } from "../history/staticProjection";
-import { formatHistoryTitle } from "../history/title";
+import { formatHistoryTitle, planHistoryTitlePrefix } from "../history/title";
 import { fitText, measureTextWidth } from "../lib/text";
 import type { LogPresentation } from "./presentation";
 import { formatHistoryRelativeTime, resolveHistoryAuthorLabel } from "./formatting";
@@ -130,7 +130,12 @@ export function projectResponsiveLogRow({
   const minimumGraphWidth = presentation.graph
     ? Math.min(4, Math.max(0, contentWidth - rightWidth - 10))
     : Math.min(3, Math.max(0, contentWidth - rightWidth - 1));
-  const minimumLeftWidth = Math.min(12, Math.max(1, contentWidth - rightWidth - minimumGraphWidth));
+  // Keep the existing title/membership budget beside metadata before clipping optional graph lanes.
+  const desiredTitleWidth = planHistoryTitlePrefix(row.commit).minimumTitleWidth;
+  const minimumLeftWidth = Math.min(
+    desiredTitleWidth,
+    Math.max(1, contentWidth - rightWidth - minimumGraphWidth),
+  );
   const desiredGap = contentWidth > rightWidth + minimumLeftWidth + minimumGraphWidth ? 2 : 0;
   const maximumGraphWidth = Math.max(
     minimumGraphWidth,

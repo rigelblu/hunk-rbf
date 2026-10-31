@@ -14,7 +14,7 @@ function bundledMetadata(id: string) {
 
 describe("runExtensionFactory", () => {
   test("advertises history expression input through the current extension API", () => {
-    expect(HUNK_EXTENSION_API_VERSION).toBe(36);
+    expect(HUNK_EXTENSION_API_VERSION).toBe(37);
   });
 
   test("applies a synchronous factory before returning, with nothing to await", () => {
@@ -1579,6 +1579,134 @@ describe("toInternalVcsAdapter history boundary", () => {
       const source = await adapter.history!.open({}, { cwd: "/repo" });
       await expect(source.read({ limit: 1 })).rejects.toThrow(
         "VCS history commit isEmpty must be a boolean when present.",
+      );
+    }
+  });
+  for (const pageSize of [1, 3])
+    test(`preserves validated isDivergent through real registration with ${pageSize}-commit pages`, async () => {
+      let getterReads = 0;
+      const baseCommit = {
+        revisionId: "1".repeat(40),
+        displayId: "11111111",
+        parentRevisionIds: [],
+        subject: "Empty revision",
+        body: "Semantic body.",
+        authorName: "Ada Lovelace",
+        authorEmail: "ada@example.com",
+        authoredAt: "2026-01-01T00:00:00Z",
+        decorations: [],
+        logicalId: "change-1",
+      };
+      const emptyCommit = {
+        ...baseCommit,
+        revisionId: "2".repeat(40),
+        displayId: "22222222",
+        get isDivergent() {
+          getterReads += 1;
+          return true;
+        },
+      };
+      const nonemptyCommit = {
+        ...baseCommit,
+        revisionId: "3".repeat(40),
+        displayId: "33333333",
+        isDivergent: false,
+      };
+      const legacyCommit = {
+        ...baseCommit,
+        revisionId: "4".repeat(40),
+        displayId: "44444444",
+      };
+
+      let cursor = 0;
+      const commits = [emptyCommit, nonemptyCommit, legacyCommit];
+      const registry = createEmptyExtensionRegistry();
+      const issues: ExtensionLoadIssue[] = [];
+      runExtensionFactory({
+        metadata: bundledMetadata("divergent-vcs"),
+        registry,
+        issues,
+        factory: (hunk) => {
+          hunk.registerVcsAdapter({
+            id: "divergent-vcs",
+            name: "Boundary VCS",
+            detect: () => null,
+            history: {
+              open: () => ({
+                read: async () => {
+                  const page = commits.slice(cursor, cursor + pageSize);
+                  cursor += page.length;
+                  return { commits: page, done: cursor === commits.length };
+                },
+                close() {},
+              }),
+              planReview: (selected) => ({
+                kind: "revision-show",
+                revisionId: selected.revisionId,
+              }),
+            },
+          });
+        },
+      });
+
+      expect(issues).toEqual([]);
+      const adapter = registry.vcsAdapters[0]?.adapter;
+      expect(adapter).toBeDefined();
+      const source = await adapter!.history!.open({}, { cwd: "/repo" });
+      let page = await source.read({ limit: pageSize });
+      const result = { commits: [...page.commits] };
+      while (!page.done) {
+        page = await source.read({ limit: pageSize });
+        result.commits.push(...page.commits);
+      }
+      await source.close();
+
+      expect(getterReads).toBe(1);
+      expect(result.commits).toHaveLength(3);
+      // Known empty
+      expect(result.commits[0]!.isDivergent).toBe(true);
+      expect(result.commits[0]!.subject).toBe("Empty revision");
+      expect(result.commits[0]!.body).toBe("Semantic body.");
+      expect(result.commits[0]!.logicalId).toBe("change-1");
+      // Known nonempty
+      expect(result.commits[1]!.isDivergent).toBe(false);
+      expect(result.commits[1]!.subject).toBe("Empty revision");
+      // Legacy omission remains undefined
+      expect(result.commits[2]!.isDivergent).toBeUndefined();
+      expect("isDivergent" in result.commits[2]!).toBe(false);
+    });
+
+  test("rejects non-boolean isDivergent values without modifying semantic data", async () => {
+    const invalidValues = ["true", "false", 1, 0, null, {}, []];
+    for (const invalid of invalidValues) {
+      const commit = {
+        revisionId: "5".repeat(40),
+        displayId: "55555555",
+        parentRevisionIds: [],
+        subject: "Subject unchanged",
+        authorName: "Ada",
+        authoredAt: "2026-01-01T00:00:00Z",
+        decorations: [],
+        isDivergent: invalid as never,
+      };
+      const adapter = toInternalVcsAdapter({
+        id: "invalid-divergent-vcs",
+        name: "Invalid Empty VCS",
+        detect: () => null,
+        history: {
+          open: () => ({
+            read: async () => ({ commits: [commit], done: true }),
+            close() {},
+          }),
+          planReview: (selected) => ({
+            kind: "revision-show",
+            revisionId: selected.revisionId,
+          }),
+        },
+      });
+      const source = await adapter.history!.open({}, { cwd: "/repo" });
+      await expect(source.read({ limit: 1 })).rejects.toThrow(
+        "VCS history commit isDivergent must be a boolean when present.",
       );
     }
   });

@@ -26,6 +26,7 @@ function createTestRecord(id = 1, description = "subject") {
     "false",
     "",
     "false",
+    "false",
   ].join("\0");
 }
 

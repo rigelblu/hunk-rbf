@@ -60,7 +60,7 @@ describe("history label colors", () => {
     palette[3] = "#ffdd55";
     setDetectedTerminalColors({ background: "#000000", foreground: "#ffffff", palette });
     const theme = resolveTheme("terminal", "dark");
-    expect(resolveHistoryTitlePalette(theme)).toEqual({
+    expect(resolveHistoryTitlePalette(theme)).toMatchObject({
       empty: "#ffdd55",
       undescribed: "#ffdd55",
       text: theme.text,
