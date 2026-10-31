@@ -6,34 +6,57 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
-## 🟠⋯ Added for End Users
-
-- 2026-10-29 - feat (ux) | edit one highlighted JJ summary in history with e, keeping its description body and protecting an unsaved draft (#hk-43.1)
-
-- 2026-10-29 - feat (ux) | run native JJ Undo/Redo directly from Commit, with quiet success and inline problems; refuse unrecorded or unreadable files (#hk-35)
-
 ## 🟠⋯ Improved for End Users
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-10-31 - fix (ux) | use jjUI’s compact pending-file Undo/Redo messages; add u Undo, r Redo and Ctrl+R Refresh history (#hk-35)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
-- 2026-10-29 - fix (ux) | keep menu commands under the pointer and scroll clipped menus with the mouse wheel (#hk-35)
+## 🟠⋯ Fixed for Technical Users
+
+- 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+# 🔵⋯ v0.19.0 (2026-10-31)
+
+Local release of HK-35.1 Undo and HK-35.2 Redo: run native recovery directly from Commit or u/r, with quiet verified completion and protected pending files. Retains installed0.18.0 full-description editing/API36 and adds the accepted quiet editor return. Both recovery slices and the editor refinement have recorded agent and human acceptance. Remote integration and publication remain separate.
+
+## 🟠⋯ Added for End Users
+
+- 2026-10-31 - feat (ux) | undo and redo native JJ operations directly from the Commit menu without confirmation or success overlays (#hk-35.1, #hk-35.2)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-10-31 - fix (ux) | return quietly after a verified full-description editor save or no-op (#hk-44.1)
+- 2026-10-31 - fix (ux) | use compact pending-file Undo/Redo messages and u Undo, r Redo, Ctrl+R Refresh history (#hk-35)
+- 2026-10-31 - fix (ux) | preserve command identity and enabled selection while scrolling clipped menus (#hk-35)
+
+# 🔵⋯ v0.18.0 (2026-10-30)
+
+Local release of HK-44.1: open the configured JJ editor with E and return directly to history. Includes the frozen HK-43 inline-summary and HK-35 recovery code already present in this qualified build; inclusion does not establish new acceptance or release of their remaining scenarios. HK-44 H1–H4 passed. Five unchanged inherited formatting findings are accepted as a release exception. Installation, remote integration and publication are separate steps.
+
+## 🟠⋯ Added for End Users
+
+- 2026-10-29 - feat (ux) | edit a full JJ description in the configured editor with E and return directly to history (#hk-44.1)
+
+- 2026-10-29 - feat (ux) | edit one highlighted JJ summary in history with e, keeping its description body and protecting an unsaved draft (#hk-43.1)
+
+- 2026-10-27 - feat (ux) | preview and confirm native JJ Undo/Redo from history's File menu, refusing unrecorded or unreadable file state to protect work (#hk-35)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-10-29 - fix (ux) | honor one explicitly selected revision for summary and full-description editing, preserving plural selections and review ranges on refusal (#hk-44.1)
 
 - 2026-10-29 - fix (ux) | keep summary typing quiet and shortcuts fixed; show real problems inline and retry a changed revision without losing the draft or editing history (#hk-43.1)
 
 ## 🟠⋯ Added for Technical Users
 
+- 2026-10-29 - feat (technical) | request native full-description authoring separately from captured text and read the actual editor-authored result in extension API 36 (#hk-44.1)
+
 - 2026-10-27 - feat (technical) | use provider-selected Undo/Redo requests through the existing mutation lifecycle in extension API 34 (#hk-35)
 
 - 2026-10-28 - feat (technical) | edit an exact JJ description through a one-use captured-input contract with verified native readback (#hk-43.1)
-
-## 🟠⋯ Fixed for Technical Users
-
-- 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
 
 # 🔵⋯ v0.17.0 (2026-10-27)
 

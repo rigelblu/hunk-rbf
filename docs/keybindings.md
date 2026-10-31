@@ -239,7 +239,7 @@ and Discard. Ctrl+U clears the summary and Ctrl+Y recovers cleared text. Typing 
 refusals appear inline. F3 Retry reads a unique current version of the captured change while
 keeping the draft and editing history, then requires another fresh Save.
 Multiline paste is refused atomically. Field letters remain literal; F10 opens the existing menus.
-See [fork usage and candidate limits](../rbf/README.md#-edit-a-jj-summary-in-history-unreleased-source).
+See [fork usage and limits](../rbf/README.md#-edit-a-jj-summary-in-history-local-release).
 
 Commit > Squash revision… (S) captures the resolved explicit selection once, or the settled highlighted revision when there is no selection or review range, then opens destination choice directly. Checking, failed, or unresolved selection refuses the whole capture. A review range alone is not a Squash source. Selected Into is excluded from the effective sources before provider capability checks. Enter Squash runs the existing provider command when the destination is ready; Escape cancels. Squash has no source picker, Continue, Inspect, or separate confirmation. Selection survives cancellation and completion; after history refresh, actual readback removes only revision IDs proved removed. Surviving selected revisions, including Into, remain selected.
 
