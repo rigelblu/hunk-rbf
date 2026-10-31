@@ -46,9 +46,18 @@ async function launchRecoveryTest(cols = 80, dirty = false, empty = false) {
 async function openRecoveryTestMenu(
   session: Awaited<ReturnType<typeof launchRecoveryTest>>["session"],
 ) {
-  await session.press("f10");
-  await session.click(/(?:^| )Commit(?: |$)/);
-  const menu = await session.text();
+  await harness.pressAndWaitForText(session, "f10", /Refresh history.*Ctrl\+R/, {
+    timeout: 5_000,
+  });
+  const menu = await harness.clickAndWaitForSnapshot(
+    session,
+    /(?:^| )Commit(?: |$)/,
+    (text) =>
+      /(?:^|[│ ])Undo +u +(?:│|$)/m.test(text) &&
+      /(?:^|[│ ])Redo +r +(?:│|$)/m.test(text) &&
+      text.includes("Squash revision"),
+    { timeout: 5_000 },
+  );
   expect(menu.indexOf("Undo")).toBeLessThan(menu.indexOf("Redo"));
   expect(menu.indexOf("Redo")).toBeLessThan(menu.indexOf("Squash revision"));
 }
