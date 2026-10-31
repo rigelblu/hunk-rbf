@@ -141,7 +141,7 @@ nativeTest(
 );
 
 nativeTest(
-  "one explicit revision wins over a different highlight through the actual E command",
+  "the actual E command edits the highlighted revision while preserving a different marked revision",
   async () => {
     const { repo, session } = await openEditorTest();
     await session.press("m");
@@ -150,7 +150,7 @@ nativeTest(
     await session.waitForText("NATIVE_EDITOR_READY", { timeout: 20_000 });
     await session.press("s");
     await waitForEditorReturnTest(session);
-    expect(repo.description()).toBe("full edited title");
+    expect(repo.description()).toBe("third");
     expect(
       repo.run([
         "--ignore-working-copy",
@@ -161,36 +161,61 @@ nativeTest(
         "-T",
         "description.first_line()",
       ]),
-    ).toBe("ancestor context");
+    ).toBe("full edited title");
     await session.press("q");
   },
 );
 
-for (const intent of ["plural", "range"] as const)
-  nativeTest(`actual E refuses ${intent} intent and preserves native history`, async () => {
-    const { repo, session, launches } = await openEditorTest();
-    const before = repo.operation();
-    if (intent === "plural") {
-      await session.press("m");
-      await session.press("down");
-      await session.press("m");
-    } else {
+for (const marked of [false, true])
+  nativeTest(
+    `actual E refuses a review range with marked=${marked} and preserves native history`,
+    async () => {
+      const { repo, session, launches } = await openEditorTest();
+      const before = repo.operation();
+      if (marked) await session.press("m");
       await session.press("v");
       await session.press("down");
       await session.waitForText("Review range: 2", { timeout: 20_000 });
-    }
+      await session.press(["shift", "e"]);
+      await session.waitForText("Leave the review range to edit a description.", {
+        timeout: 20_000,
+      });
+      expect(existsSync(launches)).toBe(false);
+      expect(repo.operation()).toBe(before);
+      if (marked) expect(await session.text()).toContain("Selected");
+      await session.press("escape");
+      await session.press("q");
+    },
+  );
+
+nativeTest(
+  "actual E edits one highlighted revision with plural ordinary marks intact",
+  async () => {
+    const { repo, session } = await openEditorTest();
+    await session.press("m");
+    await session.press("down");
+    await session.press("m");
     await session.press(["shift", "e"]);
-    await session.waitForText(
-      intent === "plural"
-        ? "Select one revision to edit its description."
-        : "Leave the review range to edit a description.",
-      { timeout: 20_000 },
-    );
-    expect(existsSync(launches)).toBe(false);
-    expect(repo.operation()).toBe(before);
-    await session.press("escape");
+    await session.waitForText("NATIVE_EDITOR_READY", { timeout: 20_000 });
+    await session.press("s");
+    await waitForEditorReturnTest(session);
+    expect(repo.description()).toBe("third");
+    expect(
+      repo.run([
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        "@-",
+        "-T",
+        "description.first_line()",
+      ]),
+    ).toBe("full edited title");
+    const frame = await session.text();
+    expect(frame.split("\n").filter((line) => line.includes("Selected"))).toHaveLength(2);
     await session.press("q");
-  });
+  },
+);
 
 nativeTest(
   "short Commit menu keeps Abandon reachable by wheel and primary click after adding full edit",

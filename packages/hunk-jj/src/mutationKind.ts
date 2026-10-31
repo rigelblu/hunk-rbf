@@ -4,7 +4,7 @@
  * A kind names the revisions it needs observed, turns a request into jj
  * arguments, words the confirm step and judges what was read back. The runner
  * owns every process, every read and the final check. A kind module stays
- * pure: it imports only `hunkdiff/extension` types and this file.
+ * pure: it imports public extension types, this contract and import-free identity helpers.
  */
 import type {
   ExtensionVcsDescribeReadback,
@@ -24,8 +24,10 @@ export interface JjDescribeJudgmentEvidence {
   description: ExtensionVcsDescribeReadback;
   content: "matches" | "different" | "unknown";
   consistent: boolean;
-  /** Count exact visible versions when the final native head can be read unambiguously. */
-  targetVersions?: number;
+  /** Retain the full physical-origin correspondences used by the same content/text observation. */
+  branches: { expected: ReadonlyMap<string, string>; actual: ReadonlyMap<string, string> } | null;
+  /** Compare final cohort size with the confirmed cohort, so existing siblings are not new effects. */
+  unexpectedTargetVersions?: boolean;
 }
 
 /** A revision named in a kind's arguments. The runner substitutes the id form. */
@@ -103,6 +105,8 @@ export interface JjMutationKind<Kind extends ExtensionVcsMutationKind = Extensio
     facts: ExtensionVcsMutationFacts;
     plan: JjMutationPlan;
     dryRun: JjDryRun | null;
+    /** The exact selected branch resolved through the complete native Describe correspondence. */
+    descriptionRevision?: ExtensionVcsMutationRevision;
   }): ExtensionVcsMutationProjection | JjMutationRefusal;
   /** Judge what was read back. Compare `change` with `preview` to word a difference. */
   judge(input: {

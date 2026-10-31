@@ -9,10 +9,16 @@ import {
   openSync,
   closeSync,
   constants,
+  chmodSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJjMutationCapability } from "./mutationRunner";
+import {
+  createTestDivergentDescriptionVersions,
+  createTestDivergentDescriptionGraph,
+  configureTestDescriptionSigning,
+} from "../../../test/helpers/jj-divergent-description";
 import { createHistoryMutationCoordinator } from "../../hunk/src/app/mutationCoordinator";
 
 const nativeTest = Bun.which("jj") && process.platform === "darwin" ? test : test.skip;
@@ -810,3 +816,403 @@ nativeTest(
     await repo.host.close();
   },
 );
+
+nativeTest(
+  "divergent exact configured editor preserves its equal-text and equal-tree sibling",
+  async () => {
+    const description = "Edited selected\n\nfull editor body\n";
+    const repo = createTestEditorRepo(description);
+    try {
+      const versions = createTestDivergentDescriptionVersions(repo);
+      const peerBefore = versions.metadata(versions.peer);
+      const targetTree = versions.tree(versions.chosen);
+      const original = join(repo.root, "editor-original.txt");
+      writeFileSync(
+        repo.editor,
+        `const path = process.argv.at(-1)!;\nawait Bun.write(${JSON.stringify(original)}, await Bun.file(path).text());\nawait Bun.write(path, ${JSON.stringify(description)});\n`,
+      );
+      const operation = repo.jj(
+        "--ignore-working-copy",
+        "op",
+        "log",
+        "--no-graph",
+        "-n",
+        "1",
+        "-T",
+        "id",
+      );
+      const read = await repo.host.descriptions!.read(versions.chosen);
+      expect(read.kind).toBe("read");
+      if (read.kind !== "read") throw new Error(`exact divergent editor read ${read.kind}`);
+      expect(read.observation.revision).toMatchObject({ ...versions.chosen, isDivergent: true });
+      const prepared = await repo.host.prepare({
+        kind: "describe-editor",
+        source: versions.chosen,
+        originalObservationId: read.observation.observationId,
+      });
+      expect(prepared.kind).toBe("ready");
+      if (prepared.kind !== "ready")
+        throw new Error(`exact divergent editor prepare ${prepared.kind}`);
+      expect(repo.runs()).toBe(0);
+      expect(
+        repo.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+      ).toBe(operation);
+      const result = await repo.host.apply(
+        prepared.prepared.handleId,
+        new AbortController().signal,
+        repo.handoff,
+      );
+      expect(result.kind).toBe("ran");
+      if (result.kind !== "ran") throw new Error(`exact divergent editor apply ${result.kind}`);
+      expect(result.verdict.outcome).toBe("completed");
+      expect(result.description).toMatchObject({ kind: "read", comparison: "editor-authored" });
+      if (result.description?.kind !== "read") throw new Error("Missing actual editor description");
+      expect(result.description.revision.description).toBe(description);
+      expect(result.description.revision.revisionId).not.toBe(versions.peer.revisionId);
+      expect(readFileSync(original, "utf8").startsWith(versions.raw)).toBe(true);
+      expect(versions.tree(result.description.revision)).toBe(targetTree);
+      expect(versions.metadata(versions.peer)).toBe(peerBefore);
+      expect(repo.ref("@")).toEqual(versions.peer);
+      expect(repo.runs()).toBe(1);
+      const ids = repo
+        .jj(
+          "--ignore-working-copy",
+          "log",
+          "--no-graph",
+          "-r",
+          `change_id(${versions.chosen.logicalId})`,
+          "-T",
+          'commit_id ++ "\\n"',
+        )
+        .trim()
+        .split("\n");
+      expect(ids.sort()).toEqual(
+        [versions.peer.revisionId, result.description.revision.revisionId].sort(),
+      );
+    } finally {
+      await repo.host.close();
+    }
+  },
+  60_000,
+);
+
+for (const dirty of [false, true])
+  nativeTest(
+    `divergent editor no-op with sibling snapshot pending=${dirty}`,
+    async () => {
+      const repo = createTestEditorRepo(null);
+      try {
+        const versions = createTestDivergentDescriptionVersions(repo);
+        const selected = versions.metadata(versions.chosen);
+        const peer = JSON.parse(versions.metadata(versions.peer));
+        const read = await repo.host.descriptions!.read(versions.chosen);
+        if (read.kind !== "read") throw new Error(`divergent no-op read ${read.kind}`);
+        if (dirty) writeFileSync(join(repo.cwd, "one"), "pending sibling editor bytes\n");
+        const operation = repo.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        const prepared = await repo.host.prepare({
+          kind: "describe-editor",
+          source: versions.chosen,
+          originalObservationId: read.observation.observationId,
+        });
+        if (prepared.kind !== "ready") throw new Error(`divergent no-op prepare ${prepared.kind}`);
+        expect(repo.runs()).toBe(0);
+        expect(
+          repo.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(operation);
+        const result = await repo.host.apply(
+          prepared.prepared.handleId,
+          new AbortController().signal,
+          repo.handoff,
+        );
+        if (result.kind !== "ran") throw new Error(`divergent no-op apply ${result.kind}`);
+        expect(result.verdict.outcome).toBe(dirty ? "completed" : "no-op");
+        expect(result.verdict.headline).toBe(
+          dirty
+            ? "Description unchanged. JJ recorded pending file changes."
+            : "Description unchanged.",
+        );
+        expect(versions.metadata(versions.chosen)).toBe(selected);
+        const peerAfter = repo.ref("@");
+        const actual = JSON.parse(versions.metadata(peerAfter));
+        expect(actual.description).toBe(peer.description);
+        expect(actual.author).toEqual(peer.author);
+        expect(repo.runs()).toBe(1);
+        if (dirty) expect(peerAfter.revisionId).not.toBe(versions.peer.revisionId);
+        else expect(peerAfter).toEqual(versions.peer);
+      } finally {
+        await repo.host.close();
+      }
+    },
+    60_000,
+  );
+
+nativeTest(
+  "divergent editor refuses a dirty selected working copy before launching its configured editor",
+  async () => {
+    const repo = createTestEditorRepo("must not be written\n");
+    try {
+      const versions = createTestDivergentDescriptionVersions(repo);
+      repo.jj("edit", "-r", `commit_id(${versions.chosen.revisionId})`);
+      const original = versions.metadata(versions.chosen);
+      const read = await repo.host.descriptions!.read(versions.chosen);
+      if (read.kind !== "read") throw new Error(`dirty editor read ${read.kind}`);
+      const operation = repo.jj(
+        "--ignore-working-copy",
+        "op",
+        "log",
+        "--no-graph",
+        "-n",
+        "1",
+        "-T",
+        "id",
+      );
+      writeFileSync(join(repo.cwd, "one"), "pending selected editor bytes\n");
+      const prepared = await repo.host.prepare({
+        kind: "describe-editor",
+        source: versions.chosen,
+        originalObservationId: read.observation.observationId,
+      });
+      expect(prepared.kind).toBe("refused");
+      if (prepared.kind !== "refused") throw new Error("Dirty divergent editor target admitted");
+      expect(prepared.reason).toContain("divergent and has unrecorded file changes");
+      expect(repo.runs()).toBe(0);
+      expect(
+        repo.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+      ).toBe(operation);
+      expect(versions.metadata(versions.chosen)).toBe(original);
+      expect(readFileSync(join(repo.cwd, "one"), "utf8")).toBe("pending selected editor bytes\n");
+    } finally {
+      await repo.host.close();
+    }
+  },
+  60_000,
+);
+
+nativeTest(
+  "divergent configured editor preserves merged descendants, ordered physical parents and multi-target bookmarks",
+  async () => {
+    const description = "Edited selected\n\nfull editor body\n";
+    const repo = createTestEditorRepo(description);
+    try {
+      const graph = createTestDivergentDescriptionGraph(repo);
+      const read = await repo.host.descriptions!.read(graph.chosen);
+      if (read.kind !== "read") throw new Error(JSON.stringify(read));
+      const prepared = await repo.host.prepare({
+        kind: "describe-editor",
+        source: graph.chosen,
+        originalObservationId: read.observation.observationId,
+      });
+      if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+      const result = await repo.host.apply(
+        prepared.prepared.handleId,
+        new AbortController().signal,
+        repo.handoff,
+      );
+      expect(result).toMatchObject({
+        kind: "ran",
+        verdict: { outcome: "completed" },
+        description: { kind: "read" },
+      });
+      if (result.kind !== "ran" || result.description?.kind !== "read")
+        throw new Error(JSON.stringify(result));
+      graph.assertAfter(result.description.revision.revisionId, description);
+    } finally {
+      await repo.host.close();
+    }
+  },
+  60_000,
+);
+
+for (const dirty of [false, true])
+  nativeTest(
+    `divergent editor verifies SSH signatures with sibling pending=${dirty}`,
+    async () => {
+      const description = "Signed selected\n\neditor body\n";
+      const repo = createTestEditorRepo(description);
+      try {
+        const versions = createTestDivergentDescriptionVersions(repo);
+        const peerBefore = versions.metadata(versions.peer);
+        configureTestDescriptionSigning(repo);
+        const read = await repo.host.descriptions!.read(versions.chosen);
+        if (read.kind !== "read") throw new Error(JSON.stringify(read));
+        if (dirty) writeFileSync(join(repo.cwd, "pending.txt"), "pending sibling bytes\n");
+        const prepared = await repo.host.prepare({
+          kind: "describe-editor",
+          source: versions.chosen,
+          originalObservationId: read.observation.observationId,
+        });
+        if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+        const result = await repo.host.apply(
+          prepared.prepared.handleId,
+          new AbortController().signal,
+          repo.handoff,
+        );
+        expect(result).toMatchObject({
+          kind: "ran",
+          verdict: { outcome: "completed" },
+          description: { kind: "read" },
+        });
+        if (result.kind !== "ran" || result.description?.kind !== "read")
+          throw new Error(JSON.stringify(result));
+        expect(result.description.revision.description).toBe(description);
+        const selected = result.description.revision.revisionId;
+        expect(
+          repo.jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            `commit_id(${selected})`,
+            "-T",
+            "signature.status()",
+          ),
+        ).toBe("good");
+        const peer = repo.ref("@");
+        expect(peer.logicalId).toBe(versions.peer.logicalId);
+        const peerValue = JSON.parse(versions.metadata(peer));
+        expect(peerValue.description).toBe(versions.raw);
+        expect(peerValue.author).toEqual(JSON.parse(peerBefore).author);
+        if (dirty) {
+          expect(peer.revisionId).not.toBe(versions.peer.revisionId);
+          expect(
+            repo.jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `commit_id(${peer.revisionId})`,
+              "-T",
+              "signature.status()",
+            ),
+          ).toBe("good");
+          expect(
+            repo.jj(
+              "--ignore-working-copy",
+              "file",
+              "show",
+              "-r",
+              `commit_id(${peer.revisionId})`,
+              "pending.txt",
+            ),
+          ).toBe("pending sibling bytes\n");
+        } else expect(versions.metadata(peer)).toBe(peerBefore);
+        expect(
+          repo
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `change_id(${versions.chosen.logicalId})`,
+              "-T",
+              'commit_id ++ "\\n"',
+            )
+            .trim()
+            .split("\n")
+            .sort(),
+        ).toEqual([selected, peer.revisionId].sort());
+      } finally {
+        await repo.host.close();
+      }
+    },
+    60_000,
+  );
+
+for (const editor of [false, true])
+  for (const reference of ["bookmark", "parent", "selected"] as const)
+    nativeTest(
+      `divergent ${editor ? "E" : "e"} refuses ${reference === "selected" ? "contradictory selected singleton text" : `a ${reference} pinned to the hidden original despite exact selected text`}`,
+      async () => {
+        const repo = createTestEditorRepo("Changed selected\n");
+        const graph = createTestDivergentDescriptionGraph(repo);
+        const left = repo.ref("left");
+        const wrapper = join(repo.root, "hidden-original-wire");
+        const active = join(repo.root, "after-dispatch");
+        const hit = join(repo.root, "injected-reference.json");
+        writeFileSync(
+          wrapper,
+          `#!${process.execPath}
+import {existsSync,writeFileSync} from "node:fs";
+const args=process.argv.slice(2);
+const p=Bun.spawnSync([${JSON.stringify(Bun.which("jj"))},...args],{stdin:"inherit",stdout:"pipe",stderr:"pipe",env:process.env});
+if(args.includes("describe")&&!args.includes("--no-integrate-operation"))writeFileSync(${JSON.stringify(active)},"active");
+let output=p.stdout.toString();
+const reference=${JSON.stringify(reference)};
+const template=args[args.indexOf("-T")+1]??"";
+if(existsSync(${JSON.stringify(active)})&&((reference==="bookmark"&&args.includes("bookmark")&&args.includes("list"))||((reference==="parent"||reference==="selected")&&args.includes("log")&&template.includes("local_bookmarks.map")))){
+output=output.split("\\n").map(line=>{
+if(!line)return line;
+const row=JSON.parse(line);
+if(reference==="bookmark"&&row.n==="selected"&&row.r===null){
+if(row.t.some(([id])=>id!==${JSON.stringify(graph.chosen.revisionId)}))writeFileSync(${JSON.stringify(hit)},JSON.stringify({reference,logical:${JSON.stringify(graph.chosen.logicalId)}}));
+row.t=row.t.map(([id,logical])=>[${JSON.stringify(graph.chosen.revisionId)},logical]);
+}
+if(reference==="parent"&&row.g===${JSON.stringify(left.logicalId)}){
+if(row.p.some(([id,logical])=>logical===${JSON.stringify(graph.chosen.logicalId)}&&id!==${JSON.stringify(graph.chosen.revisionId)}))writeFileSync(${JSON.stringify(hit)},JSON.stringify({reference,logical:row.g}));
+row.p=row.p.map(([id,logical])=>logical===${JSON.stringify(graph.chosen.logicalId)}?[${JSON.stringify(graph.chosen.revisionId)},logical]:[id,logical]);
+}
+if(reference==="selected"&&args[args.indexOf("-r")+1].startsWith("commit_id(")&&row.g===${JSON.stringify(graph.chosen.logicalId)}&&row.c!==${JSON.stringify(graph.peer.revisionId)}){
+writeFileSync(${JSON.stringify(hit)},JSON.stringify({reference,logical:row.g,original:row.d}));
+row.d="contradictory singleton text";
+}
+return JSON.stringify(row);
+}).join("\\n");
+}
+process.stdout.write(output);process.stderr.write(p.stderr);process.exit(p.exitCode);
+`,
+        );
+        chmodSync(wrapper, 0o755);
+        const host = createHistoryMutationCoordinator({
+          capability: createJjMutationCapability({
+            jjExecutable: wrapper,
+            env: { ...process.env },
+          }),
+          cwd: repo.cwd,
+        });
+        try {
+          const read = await host.descriptions!.read(graph.chosen);
+          if (read.kind !== "read") throw new Error(JSON.stringify(read));
+          const original = {
+            source: graph.chosen,
+            originalObservationId: read.observation.observationId,
+          };
+          const prepared = await host.prepare(
+            editor
+              ? { kind: "describe-editor", ...original }
+              : { kind: "describe", ...original, description: "Changed selected\n" },
+          );
+          if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+          const result = await host.apply(
+            prepared.prepared.handleId,
+            new AbortController().signal,
+            editor ? repo.handoff : undefined,
+          );
+          expect(JSON.parse(readFileSync(hit, "utf8"))).toEqual({
+            reference,
+            logical: reference === "parent" ? left.logicalId : graph.chosen.logicalId,
+            ...(reference === "selected" ? { original: "Changed selected\n" } : {}),
+          });
+          expect(result).toMatchObject({
+            kind: "ran",
+            verdict: { outcome: "unexpected" },
+            description:
+              reference === "selected"
+                ? { kind: "unread" }
+                : { kind: "read", revision: { description: "Changed selected\n" } },
+          });
+        } finally {
+          await host.close();
+          await repo.host.close();
+        }
+      },
+      60_000,
+    );

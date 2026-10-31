@@ -1,6 +1,7 @@
 /** Attests complete resolved native inventories at pinned operations for Describe. */
 import { createHash } from "node:crypto";
 import type { ExtensionVcsMutationRevision } from "hunkdiff/extension";
+import { describeBranchIdentity } from "./mutationDescribeIdentity";
 
 type NativeRead = (args: readonly string[]) => Promise<string>;
 
@@ -10,9 +11,10 @@ export interface JjDescribeContentWitness {
   logicalId: string;
   description: string;
   tree: string;
-  parents: { logicalId: string; tree: string }[];
+  parents: { revisionId: string; logicalId: string; tree: string }[];
   isWorkingCopy: boolean;
   hasConflict: boolean;
+  isDivergent: boolean;
   isImmutable: boolean;
   isEmpty: boolean;
   isRoot: boolean;
@@ -24,6 +26,7 @@ export interface JjDescribeContentPlan {
   original: JjDescribeContentScope;
   before: JjDescribeContentScope;
   expected: JjDescribeContentScope;
+  expectedBranches: ReadonlyMap<string, string>;
   configuration: string;
   pendingFingerprint: string;
 }
@@ -109,7 +112,7 @@ export async function readDescribeContentScope(
   revisions: readonly ExtensionVcsMutationRevision[],
 ): Promise<JjDescribeContentScope> {
   if (revisions.length > 1_000) throw new JjDescribeContentError();
-  const logical = new Set<string>();
+  const physical = new Set<string>();
   const trees = new Map<string, Promise<string>>();
   const tree = (revisionId: string) => {
     let result = trees.get(revisionId);
@@ -121,15 +124,10 @@ export async function readDescribeContentScope(
   };
   const witnesses: JjDescribeContentWitness[] = [];
   for (const revision of revisions) {
-    if (
-      !revision.logicalId ||
-      logical.has(revision.logicalId) ||
-      revision.hasConflict ||
-      revision.isDivergent
-    ) {
+    if (!revision.logicalId || physical.has(revision.revisionId) || revision.hasConflict) {
       throw new JjDescribeContentError();
     }
-    logical.add(revision.logicalId);
+    physical.add(revision.revisionId);
     witnesses.push({
       operationId,
       revisionId: revision.revisionId,
@@ -138,12 +136,14 @@ export async function readDescribeContentScope(
       tree: await tree(revision.revisionId),
       parents: await Promise.all(
         revision.parents.map(async (parent) => ({
+          revisionId: parent.revisionId,
           logicalId: parent.logicalId ?? parent.revisionId,
           tree: await tree(parent.revisionId),
         })),
       ),
       isWorkingCopy: revision.isWorkingCopy,
       hasConflict: revision.hasConflict,
+      isDivergent: revision.isDivergent,
       isImmutable: revision.isImmutable,
       isEmpty: revision.isEmpty,
       isRoot: revision.isRoot,
@@ -152,19 +152,55 @@ export async function readDescribeContentScope(
   return { witnesses };
 }
 
-/** Ignores dry-run commit identities, comparing complete membership/content/ordered lineage instead. */
+/** Checks that an exact selected read agrees with the complete witness at the same operation. */
+export function describeRevisionMatchesWitness(
+  scope: JjDescribeContentScope,
+  operationId: string,
+  revision: ExtensionVcsMutationRevision,
+  expectedRevisionId: string,
+): boolean {
+  const witness = scope.witnesses.find((member) => member.revisionId === expectedRevisionId);
+  return (
+    witness !== undefined &&
+    witness.operationId === operationId &&
+    revision.revisionId === expectedRevisionId &&
+    revision.logicalId === witness.logicalId &&
+    revision.description === witness.description &&
+    revision.isWorkingCopy === witness.isWorkingCopy &&
+    revision.isEmpty === witness.isEmpty &&
+    revision.hasConflict === witness.hasConflict &&
+    revision.isDivergent === witness.isDivergent &&
+    revision.isImmutable === witness.isImmutable &&
+    revision.isRoot === witness.isRoot &&
+    JSON.stringify(
+      revision.parents.map((parent) => [parent.revisionId, parent.logicalId ?? parent.revisionId]),
+    ) === JSON.stringify(witness.parents.map((parent) => [parent.revisionId, parent.logicalId]))
+  );
+}
+
+/** Compares complete content and ordered physical lineage through an attested original-branch mapping. */
 export function describeContentShape(
   scope: JjDescribeContentScope,
-  editorLogicalId?: string,
+  correspondence: ReadonlyMap<string, string>,
+  editorOriginalId?: string,
 ): string {
+  const key = (id: string) => {
+    const original = correspondence.get(id);
+    if (original === undefined) throw new JjDescribeContentError();
+    return original;
+  };
   return JSON.stringify(
     scope.witnesses
-      .map(({ revisionId: _revision, operationId: _operation, ...witness }) =>
-        witness.logicalId === editorLogicalId
-          ? { ...witness, description: "<editor-authored>" }
-          : witness,
-      )
-      .sort((a, b) => (a.logicalId < b.logicalId ? -1 : a.logicalId > b.logicalId ? 1 : 0)),
+      .map(({ revisionId, operationId: _operation, parents, ...witness }) => ({
+        ...witness,
+        revisionId: key(revisionId),
+        parents: parents.map((parent) => ({
+          ...parent,
+          revisionId: describeBranchIdentity(correspondence, parent.revisionId),
+        })),
+        ...(key(revisionId) === editorOriginalId ? { description: "<editor-authored>" } : {}),
+      }))
+      .sort((a, b) => (a.revisionId < b.revisionId ? -1 : a.revisionId > b.revisionId ? 1 : 0)),
   );
 }
 

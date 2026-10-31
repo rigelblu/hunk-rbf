@@ -127,6 +127,12 @@ export class HistoryMutationFlowController
   private refreshDiagnostic = "";
   private pendingRemovedIds: readonly string[] = [];
   private pendingSelectAfter: { revisionId: string; logicalId?: string } | null = null;
+  private pendingMarkReplacement:
+    | {
+        captured: NonNullable<ReturnType<LogController["captureRevisionMark"]>>;
+        revisionId: string;
+      }
+    | undefined;
   private snapshot: HistoryOperationSnapshot;
   private readonly ownedModal: HistoryMutationModal;
   private readonly stopController: () => void;
@@ -191,59 +197,61 @@ export class HistoryMutationFlowController
           ? (this.destinationRefusal(frame.highlighted) ?? "Choose the destination, then preview.")
           : "",
       rowMark: (commit, frame) =>
-        this.snapshot.directRecovery
-          ? { tags: [], muted: false }
-          : {
-              tags:
-                !this.snapshot.visit &&
-                !(
-                  this.snapshot.operation === "abandon" &&
-                  this.snapshot.phase === "result" &&
-                  !this.snapshot.result
-                )
-                  ? []
-                  : this.snapshot.operation === "create" && this.snapshot.creation
-                    ? this.snapshot.creationEntry === "insert"
-                      ? (["after", "before"] as const)
-                          .filter((role) =>
-                            this.snapshot.creation![role].some(
-                              (ref) => ref.revisionId === commit.revisionId,
-                            ),
+        this.snapshot.operation === "describe" || this.snapshot.operation === "describe-editor"
+          ? null
+          : this.snapshot.directRecovery
+            ? { tags: [], muted: false }
+            : {
+                tags:
+                  !this.snapshot.visit &&
+                  !(
+                    this.snapshot.operation === "abandon" &&
+                    this.snapshot.phase === "result" &&
+                    !this.snapshot.result
+                  )
+                    ? []
+                    : this.snapshot.operation === "create" && this.snapshot.creation
+                      ? this.snapshot.creationEntry === "insert"
+                        ? (["after", "before"] as const)
+                            .filter((role) =>
+                              this.snapshot.creation![role].some(
+                                (ref) => ref.revisionId === commit.revisionId,
+                              ),
+                            )
+                            .map((role) => (role === "after" ? "After" : "Before"))
+                        : []
+                      : [
+                          ...(this.snapshot.sources.some(
+                            (source) => source.revisionId === commit.revisionId,
+                          ) &&
+                          !(
+                            this.snapshot.operation === "squash" &&
+                            this.snapshot.sources.length > 1 &&
+                            frame.highlighted?.revisionId === commit.revisionId
                           )
-                          .map((role) => (role === "after" ? "After" : "Before"))
-                      : []
-                    : [
-                        ...(this.snapshot.sources.some(
-                          (source) => source.revisionId === commit.revisionId,
-                        ) &&
-                        !(
-                          this.snapshot.operation === "squash" &&
-                          this.snapshot.sources.length > 1 &&
-                          frame.highlighted?.revisionId === commit.revisionId
-                        )
-                          ? [
-                              this.snapshot.operation === "abandon"
-                                ? "Abandon"
-                                : this.snapshot.operation === "squash"
-                                  ? "from"
-                                  : "source",
-                            ]
-                          : []),
-                        ...(frame.highlighted?.revisionId === commit.revisionId &&
-                        this.snapshot.operation !== "abandon" &&
-                        (!this.snapshot.sources.some(
-                          (source) => source.revisionId === commit.revisionId,
-                        ) ||
-                          (this.snapshot.operation === "squash" &&
-                            this.snapshot.sources.length > 1))
-                          ? [this.snapshot.operation === "squash" ? "into" : "destination"]
-                          : []),
-                      ],
-              muted:
-                frame.highlighted?.revisionId === commit.revisionId &&
-                this.snapshot.operation !== "create" &&
-                Boolean(this.destinationRefusal(commit)),
-            },
+                            ? [
+                                this.snapshot.operation === "abandon"
+                                  ? "Abandon"
+                                  : this.snapshot.operation === "squash"
+                                    ? "from"
+                                    : "source",
+                              ]
+                            : []),
+                          ...(frame.highlighted?.revisionId === commit.revisionId &&
+                          this.snapshot.operation !== "abandon" &&
+                          (!this.snapshot.sources.some(
+                            (source) => source.revisionId === commit.revisionId,
+                          ) ||
+                            (this.snapshot.operation === "squash" &&
+                              this.snapshot.sources.length > 1))
+                            ? [this.snapshot.operation === "squash" ? "into" : "destination"]
+                            : []),
+                        ],
+                muted:
+                  frame.highlighted?.revisionId === commit.revisionId &&
+                  this.snapshot.operation !== "create" &&
+                  Boolean(this.destinationRefusal(commit)),
+              },
       handleKey: (key, frame) => this.handleKey(key, frame),
     };
     this.snapshot = Object.freeze({
@@ -586,6 +594,20 @@ export class HistoryMutationFlowController
       );
       return false;
     }
+    const isDescriptionOperation = operation === "describe" || operation === "describe-editor";
+    // Preserve gesture-time identity and refusal even if a refresh changes rows during settlement.
+    const descriptionStateAtGesture = this.controller.getSnapshot();
+    const descriptionRangeAtGesture =
+      isDescriptionOperation &&
+      (descriptionStateAtGesture.selectionAnchor !== null ||
+        descriptionStateAtGesture.visualSelectionActive);
+    const emptyDescriptionTarget =
+      isDescriptionOperation && descriptionStateAtGesture.rows.length === 0;
+    const resolveDescriptionTarget = isDescriptionOperation
+      ? this.controller.captureRevisionTarget(
+          emptyDescriptionTarget ? { revisionId: null } : undefined,
+        )
+      : null;
     const visit = Symbol(operation);
     this.visitRan = false;
     this.options = {};
@@ -665,28 +687,19 @@ export class HistoryMutationFlowController
         }
         if (!this.isCurrent(visit, attempt)) return;
         let captured: readonly ExtensionVcsHistoryCommit[] = [];
-        if (operation === "describe" || operation === "describe-editor") {
-          const targets = this.controller.getOperationTargets();
+        if (isDescriptionOperation) {
           const state = this.controller.getSnapshot();
+          const selected = resolveDescriptionTarget!();
           const refusal =
-            targets.kind === "blocked"
-              ? targets.reason === "checking"
-                ? "Refreshing history… Selection is still checking."
-                : targets.reason === "refresh-failed"
-                  ? "History refresh failed. Refresh before using this selection."
-                  : "The selected revision could not be resolved."
-              : targets.kind === "empty"
-                ? "No revision is highlighted."
-                : targets.revisionIds.length !== 1
-                  ? "Select one revision to edit its description."
-                  : targets.source === "highlight" &&
-                      (state.selectionAnchor !== null || state.visualSelectionActive)
-                    ? "Leave the review range to edit a description."
-                    : null;
-          const selected =
-            targets.kind === "ready" && targets.revisionIds.length === 1
-              ? state.rows.find((row) => row.commit.revisionId === targets.revisionIds[0])?.commit
-              : undefined;
+            descriptionRangeAtGesture ||
+            state.selectionAnchor !== null ||
+            state.visualSelectionActive
+              ? "Leave the review range to edit a description."
+              : !selected
+                ? emptyDescriptionTarget
+                  ? "No revision is highlighted."
+                  : "The highlighted revision is unavailable."
+                : null;
           if (refusal || !selected || selected.isImmutable) {
             this.finish(visit);
             this.show({
@@ -695,7 +708,7 @@ export class HistoryMutationFlowController
                 refusal ||
                 (selected?.isImmutable
                   ? "This revision is immutable."
-                  : "The selected revision is unavailable."),
+                  : "The highlighted revision is unavailable."),
               result: null,
               ...(operation === "describe"
                 ? { summary: { ...this.snapshot.summary!, reading: false } }
@@ -871,7 +884,13 @@ export class HistoryMutationFlowController
             );
             return;
           }
-          this.publish({ sources: [Object.freeze({ ...source })] });
+          this.publish({
+            sources: [Object.freeze({ ...source })],
+            summary: {
+              ...this.snapshot.summary!,
+              ...(source.isDivergent ? { exactRetry: true } : {}),
+            },
+          });
           await this.readSummary(
             visit,
             attempt,
@@ -1662,6 +1681,10 @@ export class HistoryMutationFlowController
       return;
     const prepared = this.snapshot.prepared!;
     const inlineCreate = this.isInlineCreation();
+    const capturedMark =
+      prepared.request.kind === "describe" || prepared.request.kind === "describe-editor"
+        ? this.controller.captureRevisionMark(prepared.request.source.revisionId)
+        : null;
     const abort = new AbortController();
     this.abort = abort;
     this.show({ phase: "applying", prepared: null, details: false, focus: 0 });
@@ -1798,6 +1821,17 @@ export class HistoryMutationFlowController
             : [];
         this.pendingSelectAfter =
           result.kind === "ran" ? (result.verdict.selectAfter ?? null) : null;
+        this.pendingMarkReplacement =
+          capturedMark &&
+          (prepared.request.kind === "describe" || prepared.request.kind === "describe-editor") &&
+          result.kind === "ran" &&
+          result.verdict.outcome === "completed" &&
+          result.change.kind === "read" &&
+          result.description?.kind === "read" &&
+          result.description.revision.revisionId === this.pendingSelectAfter?.revisionId &&
+          result.description.revision.logicalId === prepared.request.source.logicalId
+            ? { captured: capturedMark, revisionId: this.pendingSelectAfter.revisionId }
+            : undefined;
         const refreshed =
           result.kind === "ran"
             ? await this.controller.refreshAfterMutation(
@@ -1807,6 +1841,7 @@ export class HistoryMutationFlowController
                 this.snapshot.directRecovery || prepared.request.kind === "describe-editor"
                   ? "problems-only"
                   : "all",
+                this.pendingMarkReplacement,
               )
             : true;
         if (refreshed) this.acceptResultFocus();
@@ -1995,6 +2030,7 @@ export class HistoryMutationFlowController
     const logicalId = this.snapshot.sources[0]?.logicalId;
     if (
       retry &&
+      !summary.exactRetry &&
       !followedCurrent &&
       result.kind === "stale" &&
       result.current &&
@@ -2007,14 +2043,14 @@ export class HistoryMutationFlowController
       result.kind === "read" &&
       (!logicalId ||
         result.observation.revision.logicalId !== logicalId ||
-        result.observation.revision.isDivergent)
+        result.observation.revision.revisionId !== source.revisionId)
     ) {
       await this.disposeSummaryObservation(result.observation.observationId);
       if (this.isCurrent(visit, attempt))
         this.show({
           phase: "destination",
           summary: { ...this.snapshot.summary!, reading: false, stale: true },
-          reason: "No unique current version of this revision is available. Summary kept.",
+          reason: "Revision changed.",
         });
       return;
     }
@@ -2034,6 +2070,9 @@ export class HistoryMutationFlowController
                 }
               : createSummaryDraft(result.observation.revision.description),
           observation: result.observation,
+          ...(summary.exactRetry || result.observation.revision.isDivergent
+            ? { exactRetry: true }
+            : {}),
           reading: false,
           stale: false,
         },
@@ -2303,13 +2342,16 @@ export class HistoryMutationFlowController
       const loaded = this.controller
         .getSnapshot()
         .rows.filter((row) => row.commit.logicalId === captured?.logicalId);
-      if (!captured?.logicalId || new Set(loaded.map((row) => row.commit.revisionId)).size > 1) {
+      if (
+        !captured?.logicalId ||
+        (!summary.exactRetry && new Set(loaded.map((row) => row.commit.revisionId)).size > 1)
+      ) {
         this.publish({
-          reason: "No unique current version of this revision is available. Summary kept.",
+          reason: "Revision changed.",
         });
         return;
       }
-      const source = summary.observation?.revision ?? captured;
+      const source = summary.exactRetry ? captured : (summary.observation?.revision ?? captured);
       const handle = s.prepared?.handleId,
         previousQueue = this.summaryQueue,
         previousWork = this.work;
@@ -2742,6 +2784,7 @@ export class HistoryMutationFlowController
         this.pendingRemovedIds,
         undefined,
         this.snapshot.directRecovery ? "problems-only" : "all",
+        this.pendingMarkReplacement,
       );
       if (refreshed) this.acceptResultFocus();
       this.refreshDiagnostic = refreshed
@@ -2771,6 +2814,7 @@ export class HistoryMutationFlowController
   /** Apply the reported exact focus after accepted refresh; filtered Abandon keeps its row fallback. */
   private acceptResultFocus() {
     this.pendingRemovedIds = [];
+    this.pendingMarkReplacement = undefined;
     if (
       this.pendingSelectAfter &&
       (this.snapshot.operation !== "describe" ||

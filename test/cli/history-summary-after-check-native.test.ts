@@ -162,15 +162,8 @@ for (const divergent of [false, true])
           },
         });
         const original = await host.descriptions!.read({ revisionId, logicalId });
-        if (original.kind !== "read") {
-          expect(divergent).toBe(true);
-          expect(dispatches).toBe(0);
-          expect(original.kind).toBe("unsupported");
-          expect(original.completion?.settlement.kind).toBe("settled");
-          expect(host.hasUnsettledReads()).toBe(false);
-          expect(heads()).toEqual(initialHeads);
-          return;
-        }
+        expect(original.kind).toBe("read");
+        if (original.kind !== "read") throw new Error(JSON.stringify(original));
         expect(original.observation.revision.description).toBe(originalRaw);
         const prepared = await host.prepare({
           kind: "describe",
@@ -178,12 +171,8 @@ for (const divergent of [false, true])
           originalObservationId: original.observation.observationId,
           description: submitted,
         });
-        if (prepared.kind !== "ready") {
-          expect(divergent).toBe(true);
-          expect(prepared.kind).toBe("refused");
-          expect(dispatches).toBe(0);
-          return;
-        }
+        expect(prepared.kind).toBe("ready");
+        if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
         expect(heads()).toEqual(initialHeads);
         const actual = await host.apply(prepared.prepared.handleId, new AbortController().signal);
         const after = observe(logicalId);

@@ -66,6 +66,10 @@ function createTestJudgment() {
         comparison: "exact" as const,
       },
       content: "matches" as const,
+      branches: {
+        expected: new Map([[after.revisionId, before.revisionId]]),
+        actual: new Map([[after.revisionId, before.revisionId]]),
+      },
       consistent: true,
     },
   };

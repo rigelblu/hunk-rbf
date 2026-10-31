@@ -12,6 +12,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-10-31 - feat (ux) | edit the exact selected divergent JJ summary or full description while preserving its other versions (#hk-43.3)
+
 - 2026-10-30 - feat (ux) | recognize native divergent JJ revisions and distinguish their versions in history (#hk-43.2)
 
 ## 🟠⋯ Improved for End Users
@@ -26,8 +28,16 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
-- 2026-10-31 - fix (ux) | show native divergent revision labels in red while keeping them readable on selected rows (#hk-43.2)
+- 2026-11-01 - fix (ux) | edit the highlighted JJ revision with e or E while preserving other selected revisions (#hk-43.3)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-11-01 - fix (ux) | keep Selected labels and summary columns stable while inline or full-description editing starts (#hk-43.3)
+
+- 2026-10-31 - fix (ux) | keep inline summary focus and selection markers on the revision being edited (#hk-43.3)
+
+- 2026-10-31 - fix (ux) | keep nearby revisions stable while typing and edit the same selected version again after saving (#hk-43.3)
+
+- 2026-10-31 - fix (ux) | show native divergent revision labels in red while keeping them readable on selected rows (#hk-43.2)
 
 ## 🟠⋯ Added for Technical Users
 

@@ -7,6 +7,7 @@ import {
   revisionMarkLogicalFallbackEligible,
   revisionMarkSeenUnder,
   revisionMarkTraversalKey,
+  type RevisionMark,
   type RevisionMarkResolution,
   type RevisionMarkStatus,
 } from "../../core/history/revisionMarks";
@@ -100,6 +101,12 @@ export interface LogSnapshot {
   stagingGraph?: boolean;
   /** A graph, refresh or query replacement is preparing a new accepted source. */
   sourceTransitionPending?: boolean;
+}
+
+/** Carry one unchanged explicit mark to the exact endpoint attested by a completed mutation. */
+interface HistoryMutationMarkReplacement {
+  captured: { readonly mark: RevisionMark; readonly generation: number };
+  revisionId: string;
 }
 
 /** Find a row by immutable revision id, then by one unambiguous provider logical id. */
@@ -552,6 +559,14 @@ export class LogController {
       selectionAnchor: hasSelectedRow ? this.snapshot.selected : null,
       visualSelectionActive: true,
     });
+  }
+
+  /** Capture existing explicit intent before dispatch; later mark edits invalidate this token. */
+  captureRevisionMark(revisionId: string) {
+    const entry = this.snapshot.marks.find(
+      (value) => value.kind === "resolved" && value.revisionId === revisionId,
+    );
+    return entry ? Object.freeze({ mark: entry.mark, generation: this.markGeneration }) : null;
   }
 
   /** Toggle exactly one displayed revision without changing focus or review range. */
@@ -1220,10 +1235,16 @@ export class LogController {
     shouldApply: () => boolean = () => true,
     removedRevisionIds: readonly string[] = [],
     noticePolicy: "all" | "problems-only" = "all",
+    markReplacement?: HistoryMutationMarkReplacement,
   ) {
     if (!this.admissionOpen) return false;
     if (this.refreshPromise) return this.refreshPromise;
-    const refreshing = this.performRefresh(shouldApply, new Set(removedRevisionIds), noticePolicy);
+    const refreshing = this.performRefresh(
+      shouldApply,
+      new Set(removedRevisionIds),
+      noticePolicy,
+      markReplacement,
+    );
     this.refreshPromise = refreshing;
     try {
       return await refreshing;
@@ -1244,10 +1265,16 @@ export class LogController {
     removedRevisionIds: readonly string[] = [],
     signal?: AbortSignal,
     noticePolicy: "all" | "problems-only" = "all",
+    markReplacement?: HistoryMutationMarkReplacement,
   ) {
-    if (this.refreshPromise) await this.refreshPromise.catch(() => undefined);
-    if (signal?.aborted) return false;
-    return this.refresh(shouldApply, removedRevisionIds, noticePolicy);
+    // Another waiter may start a read as the previous one settles. Wait through it so
+    // this call cannot join a refresh that lacks its completed mutation's mark evidence.
+    while (this.refreshPromise) {
+      if (signal?.aborted || !shouldApply()) return false;
+      await this.refreshPromise.catch(() => undefined);
+    }
+    if (signal?.aborted || !shouldApply()) return false;
+    return this.refresh(shouldApply, removedRevisionIds, noticePolicy, markReplacement);
   }
 
   /** Close an unaccepted candidate once, including when quit races its read. */
@@ -1266,6 +1293,7 @@ export class LogController {
     shouldApply: () => boolean,
     removedRevisionIds: ReadonlySet<string>,
     noticePolicy: "all" | "problems-only",
+    markReplacement?: HistoryMutationMarkReplacement,
   ): Promise<boolean> {
     if (this.closed) return false;
     if (!shouldApply()) {
@@ -1336,6 +1364,31 @@ export class LogController {
           !historyDone &&
           identities.some((identity) => !isHistoryIdentitySettled(rows, identity, historyDone));
         if (needsPage) continue;
+        // A completed mutation may attest one exact successor even among divergent peers.
+        // Apply it in the accepted publication, never through logical fallback or new intent.
+        const markUpdate = markReplacement;
+        const endpoint = markUpdate
+          ? rows.find((row) => row.commit.revisionId === markUpdate.revisionId)?.commit
+          : undefined;
+        const markedIndex = markUpdate
+          ? markIntents.findIndex((mark) => mark.revisionId === markUpdate.captured.mark.revisionId)
+          : -1;
+        const seenUnder = revisionMarkSeenUnder(traversalKey, replacement.scope);
+        if (
+          markUpdate &&
+          endpoint &&
+          markedIndex >= 0 &&
+          markUpdate.captured.generation === markGeneration &&
+          markUpdate.captured.mark.seenUnder === seenUnder &&
+          markIntents[markedIndex]!.seenUnder === seenUnder &&
+          endpoint.logicalId === markUpdate.captured.mark.logicalId &&
+          !rows.some((row) => row.commit.revisionId === markUpdate.captured.mark.revisionId) &&
+          !markIntents.some(
+            (mark, index) => index !== markedIndex && mark.revisionId === endpoint.revisionId,
+          )
+        ) {
+          markIntents[markedIndex] = revisionMark(endpoint, seenUnder);
+        }
         // Each mark compares these rows with where its own revision was last seen, so a mark
         // left behind by a moved bound or a changed traversal stays unchecked on later refreshes.
         const reconciled = reconcileRevisionMarks(markIntents, rows, {
