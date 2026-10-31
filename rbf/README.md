@@ -133,14 +133,18 @@ stays, in plain text.
 IDs such as `kkkkkkkk/0` and `kkkkkkkk/1` tell the versions apart. The number after the slash can
 change after a repository operation. Copy still copies the exact commit ID.
 
+**e** and **E** edit the version you highlighted and keep the others as they are. The revision stays
+divergent. If that version is your working copy or sits above it, and you changed files JJ hasn't
+recorded yet, both keys refuse: JJ would describe the old commit and leave one more version. Run
+`jj status` to record the files, then try again.
+
 # 🔵⋯ Edit a JJ summary in history
 
 Highlight a mutable revision and press **e**, or choose **Commit > Edit summary…**. Type directly
-in its first-line field. The highlighted revision is always the one you edit; selected revisions stay
-selected. Leave an active review range first. The existing separator
+in its first-line field. The highlighted revision is always the one you edit. Selected revisions stay
+selected, and keep their **Selected** label while you type. Leave an active review range first. The existing separator
 and every remaining character of the description are retained. A failed description read never
-opens a blank writable field. Editing requires macOS and JJ 0.47.1, and a revision with one
-visible version: divergent revisions can't be edited yet.
+opens a blank writable field. Editing requires macOS and JJ 0.47.1.
 
 **Enter Save** becomes available only after the exact draft and its effects have been checked.
 Typing stays quiet, with fixed shortcut positions. Native effects and raw readback are checked
@@ -154,10 +158,13 @@ rejected as a whole. While the field is focused, letters such as **e**, **E** an
 editing** and **Discard**. Keep returns to the exact draft; Discard performs the requested
 navigation or quit without saving it.
 
-A changed revision keeps the draft and disables Save. **F3 Retry** reads the unique current
-version of the same captured change, keeping your typed summary, caret, selection, Clear buffer
-and local Undo/Redo. It then checks a new Save against the current description body. Retry never
-saves automatically. Missing, ambiguous or changing versions stay refused inline. Successful Save
+A changed revision keeps the draft and disables Save. **F3 Retry** keeps your typed summary,
+caret, selection, Clear buffer and local Undo/Redo, then checks a new Save against the current
+description body. For an edit that began on a divergent revision, Retry rereads that exact
+physical commit while it remains visible. If it has been rewritten or hidden, Retry refuses and
+keeps the draft; it never follows another version of the logical change. Ordinary nondivergent
+edits retain their unique-current-version Retry. Retry never saves automatically. Missing,
+ambiguous or changing versions stay refused inline. Successful Save
 refreshes history and shows a compact notice; actual refusals or exceptional outcomes stay inline
 with their available recovery and Close actions. Refresh never replays a started Save.
 **Esc Hide** during Save leaves settlement running; **Ctrl+C Interrupt** requests interruption.

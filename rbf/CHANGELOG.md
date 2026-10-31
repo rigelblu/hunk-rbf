@@ -12,6 +12,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-10-31 - feat (ux) | edit one version of a divergent JJ revision with e or E and keep its other versions as they are; needs macOS and jj 0.47.1 (#hk-43.3)
+
 - 2026-10-31 - feat (ux) | see which JJ revisions are divergent, with a readable red `(divergent)` before the summary, and tell their versions apart by ids like `kkkkkkkk/0` (#hk-43.2)
 
 - 2026-10-31 - feat (ux) | insert a revision between two others with Alt+N or New between: the revisions I start from stay fixed, and Space picks the ones to put it before, in the graph (#hk-40)

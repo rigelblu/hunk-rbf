@@ -173,7 +173,7 @@ export function discardableRevisions(scope: JjDescribeContentScope): ReadonlySet
   return new Set(
     scope.witnesses
       .filter((witness) => witness.isEmpty && witness.description === "")
-      .map((witness) => witness.logicalId),
+      .map((witness) => witness.revisionId),
   );
 }
 
@@ -186,21 +186,23 @@ export async function editorMetadataMatches(
   policy: EditorMetadataPolicy,
   start: number,
   end: number,
+  correspondence: ReadonlyMap<string, string>,
   discardable: ReadonlySet<string>,
 ): Promise<boolean> {
   if (end < start || before.length !== actual.length) return false;
-  const originals = new Map(before.map((item) => [item.logicalId, item]));
+  const originals = new Map(before.map((item) => [item.revisionId, item]));
   if (
     originals.size !== before.length ||
-    new Set(actual.map((item) => item.logicalId)).size !== actual.length
+    new Set(actual.map((item) => item.revisionId)).size !== actual.length
   )
     return false;
   for (const member of actual) {
-    const original = originals.get(member.logicalId);
-    if (!original) return false;
+    const origin = correspondence.get(member.revisionId);
+    const original = origin ? originals.get(origin) : undefined;
+    if (!original || member.logicalId !== original.logicalId) return false;
     // JJ does this for the described revision and for each one it rebases, when its owner is the author.
     const resetsAuthorTime =
-      discardable.has(member.logicalId) &&
+      discardable.has(original.revisionId) &&
       original.author.name === policy.name &&
       original.author.email === policy.email &&
       member.author.name === original.author.name &&

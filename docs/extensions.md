@@ -833,8 +833,8 @@ The bundled Describe profile currently requires JJ 0.47.1 on macOS with Unix pro
 ownership. Other platforms are refused until their native profiles are qualified. It attests complete resolved file/symlink inventories, executable bits,
 native object identities, affected descendants and ordered parent content at the
 original, nonintegrating preview and actual operation pins. Unknown/incomplete
-inventories, conflicts, divergent targets and unsupported native normalization
-refuse confirmation. Limits are 1,000 affected revisions and 100,000 files per tree;
+inventories, conflicts and unsupported native normalization refuse confirmation. A divergent
+target is edited by its exact commit ID, and its other versions must read back unchanged. Limits are 1,000 affected revisions and 100,000 files per tree;
 these produce refusal, never partial equality. Actual target text and content come
 from the same pinned result and jointly determine the verdict. Native success or
 matching text alone cannot prove completion. Actual dispatch preserves the user's
