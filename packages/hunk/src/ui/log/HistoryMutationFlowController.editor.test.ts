@@ -35,6 +35,7 @@ async function waitTestEditor(predicate: () => boolean) {
 async function createTestEditorFlow() {
   const commits = ["A", "B"].map((id) => ({
     revisionId: `exact-${id}`,
+    isImmutable: false,
     logicalId: `change-${id}`,
     displayId: id,
     subject: id,
@@ -43,6 +44,7 @@ async function createTestEditorFlow() {
     authoredAt: "2026-10-29T00:00:00Z",
     decorations: [],
   }));
+  const initialCommits = [...commits];
   let failRefresh = false;
   const controller = await createTestRevisionSourcePanelController(() => {
     if (failRefresh) throw new Error("injected refresh failure");
@@ -171,6 +173,16 @@ async function createTestEditorFlow() {
     applied,
     disposed,
     frame,
+    restoreTestRevision: (id: string) => {
+      commits.push(initialCommits.find((commit) => commit.revisionId === id)!);
+    },
+    makeTestImmutable: (id: string) => {
+      commits.find((commit) => commit.revisionId === id)!.isImmutable = true;
+    },
+    removeTestRevision: (id: string) => {
+      const index = commits.findIndex((commit) => commit.revisionId === id);
+      if (index >= 0) commits.splice(index, 1);
+    },
     failRefresh: (value: boolean) => {
       failRefresh = value;
     },
@@ -180,23 +192,26 @@ async function createTestEditorFlow() {
   };
 }
 
-test("full edit captures one explicit A over highlighted B, dispatches once with no confirmation and disposes raw observation", async () => {
+test("full edit captures highlighted B while preserving marked A, dispatches once with no confirmation and disposes raw observation", async () => {
   const f = await createTestEditorFlow();
   await f.controller.queueRevisionSelection({ revisionId: "exact-A" });
   await f.controller.select(1, 12);
+  const marks = f.controller.getSnapshot().marks;
   const phases: string[] = [];
   const stop = f.flow.subscribe(() => phases.push(f.flow.getSnapshot().phase));
   expect(await f.flow.beginSources("describe-editor")).toBe(true);
   await waitTestEditor(() => f.flow.getSnapshot().phase === "idle");
   stop();
-  expect(f.reads).toEqual(["exact-A"]);
+  expect(f.reads).toEqual(["exact-B"]);
   expect(f.requests).toEqual([
     {
       kind: "describe-editor",
-      source: { revisionId: "exact-A", logicalId: "change-A" },
+      source: { revisionId: "exact-B", logicalId: "change-B" },
       originalObservationId: "original-1",
     },
   ]);
+  expect(f.controller.getSnapshot().marks).toEqual(marks);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-B");
   expect(f.applied).toHaveLength(1);
   expect(phases).not.toContain("confirmation");
   expect(f.disposed).toContain("original-1");
@@ -205,28 +220,143 @@ test("full edit captures one explicit A over highlighted B, dispatches once with
   expect(f.flow.getSnapshot().modal).toBeNull();
 });
 
-for (const operation of ["describe", "describe-editor"] as const)
-  for (const kind of ["plural", "range"] as const)
-    test(`${operation} refuses ${kind} intent without reading, clearing or falling back`, async () => {
+for (const operation of ["describe", "describe-editor"] as const) {
+  for (const marks of ["none", "one", "plural", "unresolved"] as const)
+    test(`${operation} edits the highlight independently of ${marks} marks`, async () => {
       const f = await createTestEditorFlow();
-      if (kind === "plural") {
-        await f.controller.queueRevisionSelection({ revisionId: "exact-A" });
-        await f.controller.queueRevisionSelection({ revisionId: "exact-B" });
-      } else {
-        await f.controller.select(1, 12, { extend: true });
+      if (marks !== "none") await f.controller.queueRevisionSelection({ revisionId: "exact-A" });
+      if (marks === "plural") await f.controller.queueRevisionSelection({ revisionId: "exact-B" });
+      await f.controller.select(1, 12);
+      if (marks === "unresolved") {
+        f.removeTestRevision("exact-A");
+        await f.controller.refresh();
+        expect(f.controller.getSnapshot().marks[0]?.kind).toBe("unresolved");
       }
+      const before = f.controller.getSnapshot().marks;
+      expect(await f.flow.beginSources(operation)).toBe(true);
+      if (operation === "describe-editor")
+        await waitTestEditor(() => f.flow.getSnapshot().phase === "idle");
+      else await waitTestEditor(() => f.requests.length > 0);
+      expect(f.reads).toEqual(["exact-B"]);
+      expect(f.requests[0]).toMatchObject({ kind: operation, source: { revisionId: "exact-B" } });
+      expect(f.controller.getSnapshot().marks).toEqual(before);
+      expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-B");
+    });
+
+  for (const marked of [false, true])
+    test(`${operation} refuses a review range with marked=${marked} without reading or clearing`, async () => {
+      const f = await createTestEditorFlow();
+      if (marked) await f.controller.queueRevisionSelection({ revisionId: "exact-A" });
+      await f.controller.select(1, 12, { extend: true });
       const marks = f.controller.getSnapshot().marks;
       const range = f.controller.getSelection();
       expect(await f.flow.beginSources(operation)).toBe(false);
-      expect(f.flow.getSnapshot().reason).toBe(
-        kind === "plural"
-          ? "Select one revision to edit its description."
-          : "Leave the review range to edit a description.",
-      );
+      expect(f.flow.getSnapshot().reason).toBe("Leave the review range to edit a description.");
       expect(f.reads).toEqual([]);
       expect(f.requests).toEqual([]);
       expect(f.controller.getSnapshot().marks).toEqual(marks);
       expect(f.controller.getSelection()).toEqual(range);
+    });
+
+  test(`${operation} refuses an immutable highlight instead of editing a mutable marked peer`, async () => {
+    const f = await createTestEditorFlow();
+    await f.controller.queueRevisionSelection({ revisionId: "exact-A" });
+    f.makeTestImmutable("exact-B");
+    await f.controller.select(1, 12);
+    const marks = f.controller.getSnapshot().marks;
+    expect(await f.flow.beginSources(operation)).toBe(false);
+    expect(f.flow.getSnapshot().reason).toBe("This revision is immutable.");
+    expect(f.reads).toEqual([]);
+    expect(f.requests).toEqual([]);
+    expect(f.controller.getSnapshot().marks).toEqual(marks);
+  });
+
+  test(`${operation} binds a same-burst navigation target before settling`, async () => {
+    const f = await createTestEditorFlow();
+    await f.controller.queueRevisionSelection({ revisionId: "exact-A" });
+    const moving = f.controller.select(1, 12);
+    const opening = f.flow.beginSources(operation);
+    await moving;
+    expect(await opening).toBe(true);
+    expect(f.reads).toEqual(["exact-B"]);
+  });
+
+  test(`${operation} never replaces a disappeared captured highlight with a marked peer`, async () => {
+    const f = await createTestEditorFlow();
+    await f.controller.queueRevisionSelection({ revisionId: "exact-A" });
+    await f.controller.select(1, 12);
+    const settle = f.controller.settleRevisionSelection.bind(f.controller);
+    let release!: () => void;
+    let waiting = false;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    f.controller.settleRevisionSelection = async () => {
+      waiting = true;
+      await pending;
+      await settle();
+    };
+    const opening = f.flow.beginSources(operation);
+    await waitTestEditor(() => waiting);
+    try {
+      f.removeTestRevision("exact-B");
+      await f.controller.refresh();
+    } finally {
+      release();
+    }
+    expect(await opening).toBe(false);
+    expect(f.flow.getSnapshot().reason).toBe("The highlighted revision is unavailable.");
+    expect(f.reads).toEqual([]);
+    expect(f.requests).toEqual([]);
+    expect(f.controller.getSnapshot().marks).toHaveLength(1);
+  });
+}
+
+for (const operation of ["describe", "describe-editor"] as const)
+  for (const state of ["range", "empty"] as const)
+    test(`${operation} preserves gesture-time ${state} refusal across refresh`, async () => {
+      const f = await createTestEditorFlow();
+      if (state === "range") {
+        await f.controller.queueRevisionSelection({ revisionId: "exact-A" });
+        await f.controller.select(1, 12, { extend: true });
+      } else {
+        await f.controller.queueRevisionSelection({ revisionId: "exact-A" });
+        f.removeTestRevision("exact-A");
+        f.removeTestRevision("exact-B");
+        await f.controller.refresh();
+        expect(f.controller.getSnapshot().rows).toHaveLength(0);
+        expect(f.controller.getSnapshot().marks[0]?.kind).toBe("unresolved");
+      }
+      const settle = f.controller.settleRevisionSelection.bind(f.controller);
+      let release!: () => void;
+      let waiting = false;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      f.controller.settleRevisionSelection = async () => {
+        waiting = true;
+        await pending;
+        await settle();
+      };
+      const opening = f.flow.beginSources(operation);
+      await waitTestEditor(() => waiting);
+      try {
+        if (state === "range") f.removeTestRevision("exact-A");
+        else f.restoreTestRevision("exact-B");
+        await f.controller.refresh();
+        expect(f.controller.getSnapshot().selectionAnchor).toBeNull();
+      } finally {
+        release();
+      }
+      expect(await opening).toBe(false);
+      expect(f.flow.getSnapshot().reason).toBe(
+        state === "range"
+          ? "Leave the review range to edit a description."
+          : "No revision is highlighted.",
+      );
+      expect(f.reads).toEqual([]);
+      expect(f.requests).toEqual([]);
+      expect(f.applied).toEqual([]);
     });
 
 test("full edit keeps preflight quiet until400ms and cancellation never dispatches a late preparation", async () => {

@@ -3714,3 +3714,191 @@ test("captured loaded target refuses its disappearance instead of borrowing anot
     await controller.close();
   }
 });
+
+test.each(["all", "problems-only"] as const)(
+  "completed mutation follows its exact divergent mark with %s notices",
+  async (noticePolicy) => {
+    const { runtime, setHistory } = createTestRuntime([
+      { revisionId: "A", logicalId: "same" },
+      { revisionId: "B", logicalId: "same" },
+    ]);
+    const controller = new LogController(runtime);
+    const returned: string[] = [];
+    try {
+      await controller.loadMore();
+      controller.toggleMark(0);
+      await controller.select(1, 10);
+      const captured = controller.captureRevisionMark("A");
+      expect(captured).not.toBeNull();
+      controller.subscribe(() => {
+        const state = controller.getSnapshot();
+        if (state.markStatus === "ready") returned.push(state.marks.map((m) => m.kind).join(","));
+      });
+      setHistory([
+        { revisionId: "A2", logicalId: "same" },
+        { revisionId: "B", logicalId: "same" },
+      ]);
+      expect(
+        await controller.refreshAfterMutation(() => true, [], undefined, noticePolicy, {
+          captured: captured!,
+          revisionId: "A2",
+        }),
+      ).toBe(true);
+      expect(controller.getOperationTargets()).toMatchObject({
+        kind: "ready",
+        source: "marks",
+        revisionIds: ["A2"],
+      });
+      expect(controller.getSelectedRow()?.commit.revisionId).toBe("B");
+      expect(returned.length).toBeGreaterThan(0);
+      expect(returned.every((kind) => kind === "resolved")).toBe(true);
+    } finally {
+      await controller.close();
+    }
+  },
+);
+
+for (const changed of [
+  "clear",
+  "reselect-same",
+  "select-peer",
+  "scope",
+  "missing-endpoint",
+  "old-present",
+  "wrong-logical",
+  "duplicate",
+] as const)
+  test(`completed exact mark mapping does not override ${changed}`, async () => {
+    const entries = [
+      { revisionId: "A", logicalId: "same" },
+      { revisionId: "B", logicalId: "same" },
+      ...(changed === "duplicate" ? [{ revisionId: "A2", logicalId: "same" }] : []),
+    ];
+    const { runtime, setHistory } = createTestRuntime(entries);
+    const controller = new LogController(runtime);
+    try {
+      while (!controller.getSnapshot().historyDone) await controller.loadMore();
+      controller.toggleMark(0);
+      if (changed === "duplicate") controller.toggleMark(2);
+      const captured = controller.captureRevisionMark("A");
+      expect(captured).not.toBeNull();
+      if (["clear", "reselect-same", "select-peer"].includes(changed))
+        controller.clearRevisionMarks();
+      if (changed === "reselect-same") controller.toggleMark(0);
+      if (changed === "select-peer") controller.toggleMark(1);
+      if (changed === "scope") {
+        const reopen = runtime.reopenSource;
+        runtime.reopenSource = async (...args) => ({
+          ...(await reopen(...args)),
+          scope: { kind: "bounded", boundaryRevisionId: "different-bound" },
+        });
+      }
+      setHistory([
+        ...(changed === "old-present" ? [{ revisionId: "A", logicalId: "same" }] : []),
+        ...(changed !== "missing-endpoint"
+          ? [{ revisionId: "A2", logicalId: changed === "wrong-logical" ? "other" : "same" }]
+          : [{ revisionId: "A3", logicalId: "same" }]),
+        { revisionId: "B", logicalId: "same" },
+      ]);
+      expect(
+        await controller.refreshAfterMutation(() => true, [], undefined, "all", {
+          captured: captured!,
+          revisionId: "A2",
+        }),
+      ).toBe(true);
+      const state = controller.getSnapshot();
+      if (changed === "clear") expect(state.marks).toEqual([]);
+      else if (changed === "select-peer")
+        expect(controller.getOperationTargets()).toMatchObject({
+          kind: "ready",
+          revisionIds: ["B"],
+        });
+      else if (changed === "old-present")
+        expect(controller.getOperationTargets()).toMatchObject({
+          kind: "ready",
+          revisionIds: ["A"],
+        });
+      else if (changed === "duplicate") {
+        expect(state.marks.map((entry) => entry.kind)).toEqual(["unresolved", "resolved"]);
+        expect(state.marks[0]!.mark.revisionId).toBe("A");
+      } else if (changed === "wrong-logical")
+        expect(state.marks.every((entry) => entry.mark.revisionId !== "A2")).toBe(true);
+      else
+        expect(controller.getOperationTargets()).toMatchObject({
+          kind: "blocked",
+          reason: "unresolved",
+        });
+    } finally {
+      await controller.close();
+    }
+  });
+
+for (const cancellation of ["none", "signal", "guard"] as const)
+  test(`concurrent fresh-refresh waiters retain owned mark evidence with ${cancellation} cancellation`, async () => {
+    const { runtime, setHistory } = createTestRuntime([
+      { revisionId: "A", logicalId: "same" },
+      { revisionId: "B", logicalId: "same" },
+    ]);
+    const controller = new LogController(runtime);
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let opens = 0;
+    const reopen = runtime.reopenSource.bind(runtime);
+    const abort = new AbortController();
+    let allowed = true;
+    runtime.reopenSource = async (...args) => {
+      const source = await reopen(...args);
+      opens++;
+      if (opens === 1) {
+        started();
+        await gate;
+      }
+      if (opens === 2 && cancellation === "signal") abort.abort();
+      if (opens === 2 && cancellation === "guard") allowed = false;
+      return source;
+    };
+    try {
+      await controller.loadMore();
+      controller.toggleMark(0);
+      await controller.select(1, 10);
+      const captured = controller.captureRevisionMark("A");
+      expect(captured).not.toBeNull();
+      const old = controller.refresh();
+      await entered;
+      setHistory([
+        { revisionId: "A2", logicalId: "same" },
+        { revisionId: "B", logicalId: "same" },
+      ]);
+      const unmapped = controller.refreshAfterMutation();
+      const mapped = controller.refreshAfterMutation(() => allowed, [], abort.signal, "all", {
+        captured: captured!,
+        revisionId: "A2",
+      });
+      release();
+      const results = await Promise.all([old, unmapped, mapped]);
+      expect(results).toEqual([true, true, cancellation === "none"]);
+      expect(opens).toBe(cancellation === "none" ? 3 : 2);
+      if (cancellation === "none") {
+        expect(controller.getOperationTargets()).toMatchObject({
+          kind: "ready",
+          source: "marks",
+          revisionIds: ["A2"],
+        });
+      } else {
+        expect(controller.getOperationTargets()).toMatchObject({
+          kind: "blocked",
+          reason: "unresolved",
+        });
+      }
+      expect(controller.getSelectedRow()?.commit.revisionId).toBe("B");
+    } finally {
+      release();
+      await controller.close();
+    }
+  });

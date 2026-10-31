@@ -20,6 +20,11 @@ import { createTestExtensionSession } from "../../../test/helpers/extension-sess
 import { createHistoryNativeAdmission } from "../../hunk/src/app/historyNativeAdmission";
 import { createJjMutationCapability } from "./mutationRunner";
 import {
+  createTestDivergentDescriptionVersions,
+  createTestDivergentDescriptionGraph,
+  configureTestDescriptionSigning,
+} from "../../../test/helpers/jj-divergent-description";
+import {
   createHistoryMutationCoordinator,
   runCapturedMutationCommand,
 } from "../../hunk/src/app/mutationCoordinator";
@@ -476,6 +481,20 @@ if (active && mode === "scope" && code === 0 && args.includes("log") && args.som
   const lines = new TextDecoder().decode(output).trimEnd().split("\\n");
   output = Buffer.from(lines.filter((_line, index) => index !== 1).join("\\n") + "\\n");
 }
+if (active && mode === "metadata" && code === 0 && args.includes("log") && template.includes("json(self)") && template.includes("signature")) output = Buffer.from("{}");
+if (active && mode === "singleton" && code === 0 && args.includes("log") && template.includes("description.escape_json()") && (args[args.indexOf("-r")+1]??"").startsWith("commit_id(")) {
+  output = Buffer.from(new TextDecoder().decode(output).trimEnd().split("\\n").map(line=>{const row=JSON.parse(line);row.d="contradictory singleton text";return JSON.stringify(row);}).join("\\n")+"\\n");
+}
+
+if (active && mode.startsWith("lineage-") && code === 0 && args.includes("evolog")) {
+  const text = new TextDecoder().decode(output);
+  const lines = text.trimEnd().split("\\n");
+  if(mode === "lineage-missing") output = Buffer.from("");
+  if(mode === "lineage-truncated") output = Buffer.from(text.slice(0,-1));
+  if(mode === "lineage-foreign") output = Buffer.from(lines.map(line => {const fields=line.split("\\t");fields[1]=JSON.stringify("f".repeat(128));return fields.join("\\t");}).join("\\n")+"\\n");
+  if(mode === "lineage-sentinel") output = Buffer.from(Array.from({length:4097},()=>lines[0]).join("\\n")+"\\n");
+}
+
 if (active && mode === "privacy-status" && args.includes("status")) { error = Buffer.from("private-description-payload"); code = 1; }
 if (active && code === 0 && args.includes("file") && args.includes("list") && template.includes("file_type")) {
   const text = new TextDecoder().decode(output); const lines = text.trimEnd().split("\\n");
@@ -495,7 +514,15 @@ await Promise.all([Bun.write(Bun.stdout, output), Bun.write(Bun.stderr, error)])
   });
 }
 
-for (const mode of ["bytes", "surrogate", "truncated", "missing", "duplicate", "scope"]) {
+for (const mode of [
+  "bytes",
+  "surrogate",
+  "truncated",
+  "missing",
+  "duplicate",
+  "scope",
+  "singleton",
+]) {
   nativeTest(
     `strict native description read refuses ${mode} evidence without writable repair`,
     async () => {
@@ -741,6 +768,431 @@ nativeTest(
     expect(repo.operation()).toBe(head);
     if (read.kind === "read") await repo.host.descriptions!.dispose(read.observation.observationId);
     await repo.host.close();
+  },
+  60_000,
+);
+
+nativeTest(
+  "divergent exact captured Describe preserves its equal-text and equal-tree sibling",
+  async () => {
+    const repo = createTestDescribeRepo();
+    try {
+      const versions = createTestDivergentDescriptionVersions(repo);
+      const peerBefore = versions.metadata(versions.peer);
+      const targetTree = versions.tree(versions.chosen);
+      const operation = repo.operation();
+      const read = await repo.host.descriptions!.read(versions.chosen);
+      expect(read.kind).toBe("read");
+      if (read.kind !== "read") throw new Error(`exact divergent read ${read.kind}`);
+      expect(read.observation.revision).toMatchObject({ ...versions.chosen, isDivergent: true });
+      expect(read.observation.revision.description).toBe(versions.raw);
+      expect(repo.operation()).toBe(operation);
+      const description = "Edited selected" + versions.raw.slice(versions.raw.indexOf("\n"));
+      const prepared = await repo.host.prepare({
+        kind: "describe",
+        source: versions.chosen,
+        originalObservationId: read.observation.observationId,
+        description,
+      });
+      expect(prepared.kind).toBe("ready");
+      if (prepared.kind !== "ready") throw new Error(`exact divergent prepare ${prepared.kind}`);
+      expect(repo.operation()).toBe(operation);
+      const result = await repo.host.apply(
+        prepared.prepared.handleId,
+        new AbortController().signal,
+      );
+      expect(result.kind).toBe("ran");
+      if (result.kind !== "ran") throw new Error(`exact divergent apply ${result.kind}`);
+      expect(result.verdict.outcome).toBe("completed");
+      expect(result.description).toMatchObject({ kind: "read", comparison: "exact" });
+      if (result.description?.kind !== "read") throw new Error("Missing exact stored description");
+      expect(result.description.revision.description).toBe(description);
+      expect(result.description.revision.logicalId).toBe(versions.chosen.logicalId);
+      expect(result.description.revision.revisionId).not.toBe(versions.peer.revisionId);
+      expect(versions.tree(result.description.revision)).toBe(targetTree);
+      expect(versions.metadata(versions.peer)).toBe(peerBefore);
+      expect(repo.ref("@")).toEqual(versions.peer);
+      const ids = repo
+        .jj(
+          "--ignore-working-copy",
+          "log",
+          "--no-graph",
+          "-r",
+          `change_id(${versions.chosen.logicalId})`,
+          "-T",
+          'commit_id ++ "\\n"',
+        )
+        .trim()
+        .split("\n");
+      expect(ids.sort()).toEqual(
+        [versions.peer.revisionId, result.description.revision.revisionId].sort(),
+      );
+    } finally {
+      await repo.host.close();
+    }
+  },
+  60_000,
+);
+
+for (const dirty of [false, true])
+  nativeTest(
+    `divergent captured working-copy target pending=${dirty}`,
+    async () => {
+      const repo = createTestDescribeRepo();
+      try {
+        const versions = createTestDivergentDescriptionVersions(repo);
+        repo.jj("edit", "-r", `commit_id(${versions.chosen.revisionId})`);
+        const original = versions.metadata(versions.chosen),
+          peer = versions.metadata(versions.peer);
+        const operation = repo.operation();
+        if (dirty) writeFileSync(join(repo.cwd, "three"), "pending selected bytes\n");
+        const read = await repo.host.descriptions!.read(versions.chosen);
+        if (read.kind !== "read") throw new Error(`selected divergent read ${read.kind}`);
+        expect(repo.operation()).toBe(operation);
+        const prepared = await repo.host.prepare({
+          kind: "describe",
+          source: versions.chosen,
+          originalObservationId: read.observation.observationId,
+          description: "Selected corrected\n\nshared body\n",
+        });
+        expect(repo.operation()).toBe(operation);
+        if (dirty) {
+          expect(prepared.kind).toBe("refused");
+          if (prepared.kind !== "refused") throw new Error("Dirty divergent target admitted");
+          expect(prepared.reason).toContain("divergent and has unrecorded file changes");
+          expect(versions.metadata(versions.chosen)).toBe(original);
+          expect(versions.metadata(versions.peer)).toBe(peer);
+          expect(repo.ref("@")).toEqual(versions.chosen);
+          expect(readFileSync(join(repo.cwd, "three"), "utf8")).toBe("pending selected bytes\n");
+        } else {
+          if (prepared.kind !== "ready")
+            throw new Error(`selected divergent prepare ${prepared.kind}`);
+          const result = await repo.host.apply(
+            prepared.prepared.handleId,
+            new AbortController().signal,
+          );
+          if (result.kind !== "ran") throw new Error(`selected divergent apply ${result.kind}`);
+          expect(result.verdict.outcome).toBe("completed");
+          if (result.description?.kind !== "read") throw new Error("Selected readback missing");
+          expect(repo.ref("@").revisionId).toBe(result.description.revision.revisionId);
+          expect(versions.metadata(versions.peer)).toBe(peer);
+        }
+      } finally {
+        await repo.host.close();
+      }
+    },
+    60_000,
+  );
+
+nativeTest(
+  "divergent captured edit correlates a dirty sibling snapshot without changing its text",
+  async () => {
+    const repo = createTestDescribeRepo();
+    try {
+      const versions = createTestDivergentDescriptionVersions(repo);
+      const peerBefore = JSON.parse(versions.metadata(versions.peer));
+      const chosenTree = versions.tree(versions.chosen);
+      const read = await repo.host.descriptions!.read(versions.chosen);
+      if (read.kind !== "read") throw new Error(`dirty sibling read ${read.kind}`);
+      writeFileSync(join(repo.cwd, "three"), "pending sibling bytes\n");
+      const operation = repo.operation();
+      const prepared = await repo.host.prepare({
+        kind: "describe",
+        source: versions.chosen,
+        originalObservationId: read.observation.observationId,
+        description: "Selected corrected\n\nshared body\n",
+      });
+      expect(repo.operation()).toBe(operation);
+      if (prepared.kind !== "ready") throw new Error(`dirty sibling prepare ${prepared.kind}`);
+      const result = await repo.host.apply(
+        prepared.prepared.handleId,
+        new AbortController().signal,
+      );
+      if (result.kind !== "ran") throw new Error(`dirty sibling apply ${result.kind}`);
+      expect(result.verdict.outcome).toBe("completed");
+      if (result.description?.kind !== "read") throw new Error("Selected readback missing");
+      expect(versions.tree(result.description.revision)).toBe(chosenTree);
+      const peerAfter = repo.ref("@");
+      expect(peerAfter.revisionId).not.toBe(versions.peer.revisionId);
+      expect(peerAfter.revisionId).not.toBe(result.description.revision.revisionId);
+      const peerMetadata = JSON.parse(versions.metadata(peerAfter));
+      expect(peerMetadata.description).toBe(versions.raw);
+      expect(peerMetadata.author).toEqual(peerBefore.author);
+      expect(
+        repo.jj(
+          "--ignore-working-copy",
+          "file",
+          "show",
+          "-r",
+          `commit_id(${peerAfter.revisionId})`,
+          "three",
+        ),
+      ).toBe("pending sibling bytes\n");
+      expect(
+        result.change.kind === "read" &&
+          result.change.value.operations.some((op) => op.isSnapshot && op.isOwn),
+      ).toBe(true);
+    } finally {
+      await repo.host.close();
+    }
+  },
+  60_000,
+);
+
+nativeTest(
+  "proved actual raw text survives unread metadata without admitting the effects",
+  async () => {
+    const repo = createTestDescribeRepo();
+    const versions = createTestDivergentDescriptionVersions(repo);
+    const active = join(repo.root, "metadata-unread-now");
+    const host = createTestDescribeWire(repo, "metadata", active);
+    try {
+      const read = await host.descriptions!.read(versions.chosen);
+      if (read.kind !== "read") throw new Error(`metadata fixture read ${read.kind}`);
+      const prepared = await host.prepare({
+        kind: "describe",
+        source: versions.chosen,
+        originalObservationId: read.observation.observationId,
+        description: "updated\n\nshared body\n",
+      });
+      if (prepared.kind !== "ready") throw new Error(`metadata fixture prepare ${prepared.kind}`);
+      const wrapper = join(repo.root, "wire-metadata");
+      const text = readFileSync(wrapper, "utf8").replace(
+        "await Promise.all([Bun.write(Bun.stdout, output)",
+        `if (args.includes("describe") && !args.includes("--no-integrate-operation")) await Bun.write(${JSON.stringify(active)}, "active");\nawait Promise.all([Bun.write(Bun.stdout, output)`,
+      );
+      writeFileSync(wrapper, text);
+      chmodSync(wrapper, 0o755);
+      const result = await host.apply(prepared.prepared.handleId, new AbortController().signal);
+      expect(result).toMatchObject({
+        kind: "ran",
+        verdict: { outcome: "unexpected" },
+        description: {
+          kind: "read",
+          comparison: "exact",
+          revision: { description: "updated\n\nshared body\n" },
+        },
+      });
+    } finally {
+      await host.close();
+    }
+  },
+  60_000,
+);
+
+nativeTest(
+  "divergent captured Describe preserves merged descendants, ordered physical parents and multi-target bookmarks",
+  async () => {
+    const description = "Edited selected\n\nshared body\n";
+    const repo = createTestDescribeRepo();
+    try {
+      const graph = createTestDivergentDescriptionGraph(repo);
+      const read = await repo.host.descriptions!.read(graph.chosen);
+      if (read.kind !== "read") throw new Error(JSON.stringify(read));
+      const prepared = await repo.host.prepare({
+        kind: "describe",
+        source: graph.chosen,
+        originalObservationId: read.observation.observationId,
+        description,
+      });
+      if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+      const result = await repo.host.apply(
+        prepared.prepared.handleId,
+        new AbortController().signal,
+      );
+      expect(result).toMatchObject({
+        kind: "ran",
+        verdict: { outcome: "completed" },
+        description: { kind: "read" },
+      });
+      if (result.kind !== "ran" || result.description?.kind !== "read")
+        throw new Error(JSON.stringify(result));
+      graph.assertAfter(result.description.revision.revisionId, description);
+    } finally {
+      await repo.host.close();
+    }
+  },
+  60_000,
+);
+
+for (const dirty of [false, true])
+  nativeTest(
+    `divergent captured Describe verifies SSH signatures with sibling pending=${dirty}`,
+    async () => {
+      const description = "Signed selected\n\nshared body\n";
+      const repo = createTestDescribeRepo();
+      try {
+        const versions = createTestDivergentDescriptionVersions(repo);
+        const peerBefore = versions.metadata(versions.peer);
+        configureTestDescriptionSigning(repo);
+        const read = await repo.host.descriptions!.read(versions.chosen);
+        if (read.kind !== "read") throw new Error(JSON.stringify(read));
+        if (dirty) writeFileSync(join(repo.cwd, "pending.txt"), "pending sibling bytes\n");
+        const prepared = await repo.host.prepare({
+          kind: "describe",
+          source: versions.chosen,
+          originalObservationId: read.observation.observationId,
+          description,
+        });
+        if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+        const result = await repo.host.apply(
+          prepared.prepared.handleId,
+          new AbortController().signal,
+        );
+        expect(result).toMatchObject({
+          kind: "ran",
+          verdict: { outcome: "completed" },
+          description: { kind: "read" },
+        });
+        if (result.kind !== "ran" || result.description?.kind !== "read")
+          throw new Error(JSON.stringify(result));
+        expect(result.description.revision.description).toBe(description);
+        const selected = result.description.revision.revisionId;
+        expect(
+          repo.jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            `commit_id(${selected})`,
+            "-T",
+            "signature.status()",
+          ),
+        ).toBe("good");
+        const peer = repo.ref("@");
+        expect(peer.logicalId).toBe(versions.peer.logicalId);
+        const peerValue = JSON.parse(versions.metadata(peer));
+        expect(peerValue.description).toBe(versions.raw);
+        expect(peerValue.author).toEqual(JSON.parse(peerBefore).author);
+        if (dirty) {
+          expect(peer.revisionId).not.toBe(versions.peer.revisionId);
+          expect(
+            repo.jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `commit_id(${peer.revisionId})`,
+              "-T",
+              "signature.status()",
+            ),
+          ).toBe("good");
+          expect(
+            repo.jj(
+              "--ignore-working-copy",
+              "file",
+              "show",
+              "-r",
+              `commit_id(${peer.revisionId})`,
+              "pending.txt",
+            ),
+          ).toBe("pending sibling bytes\n");
+        } else expect(versions.metadata(peer)).toBe(peerBefore);
+        expect(
+          repo
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `change_id(${versions.chosen.logicalId})`,
+              "-T",
+              'commit_id ++ "\\n"',
+            )
+            .trim()
+            .split("\n")
+            .sort(),
+        ).toEqual([selected, peer.revisionId].sort());
+      } finally {
+        await repo.host.close();
+      }
+    },
+    60_000,
+  );
+
+for (const mode of ["lineage-missing", "lineage-truncated", "lineage-foreign", "lineage-sentinel"])
+  nativeTest(
+    `divergent captured preparation refuses native ${mode} proof without changing either version`,
+    async () => {
+      const repo = createTestDescribeRepo();
+      const versions = createTestDivergentDescriptionVersions(repo);
+      const head = repo.operation();
+      const before = [versions.metadata(versions.chosen), versions.metadata(versions.peer)];
+      const host = createTestDescribeWire(repo, mode);
+      try {
+        const read = await host.descriptions!.read(versions.chosen);
+        if (read.kind !== "read") throw new Error(JSON.stringify(read));
+        const prepared = await host.prepare({
+          kind: "describe",
+          source: versions.chosen,
+          originalObservationId: read.observation.observationId,
+          description: "Changed\n\nshared body\n",
+        });
+        expect(prepared).toMatchObject({
+          kind: "refused",
+          code: "description-profile-unsupported",
+        });
+        expect(repo.operation()).toBe(head);
+        expect(versions.metadata(versions.chosen)).toBe(before[0]!);
+        expect(versions.metadata(versions.peer)).toBe(before[1]!);
+      } finally {
+        await host.close();
+        await repo.host.close();
+      }
+    },
+    60_000,
+  );
+
+nativeTest(
+  "divergent initial observation refuses contradictory singleton text without a write",
+  async () => {
+    const repo = createTestDescribeRepo();
+    const versions = createTestDivergentDescriptionVersions(repo);
+    const head = repo.operation();
+    const host = createTestDescribeWire(repo, "singleton");
+    try {
+      expect(await host.descriptions!.read(versions.chosen)).toMatchObject({ kind: "unsupported" });
+      expect(repo.operation()).toBe(head);
+      expect(JSON.parse(versions.metadata(versions.chosen)).description).toBe(versions.raw);
+      expect(JSON.parse(versions.metadata(versions.peer)).description).toBe(versions.raw);
+    } finally {
+      await host.close();
+      await repo.host.close();
+    }
+  },
+  60_000,
+);
+
+/** Proves the native test inventory observes contents, not just the number of stored paths. */
+nativeTest(
+  "divergent test inventories distinguish changed content with unchanged path membership",
+  async () => {
+    const repo = createTestDescribeRepo();
+    try {
+      const versions = createTestDivergentDescriptionVersions(repo);
+      const original = versions.tree(versions.chosen);
+      writeFileSync(join(repo.cwd, "one"), "different content at the same existing path\n");
+      repo.jj("status");
+      const changedPeer = repo.ref("@");
+      expect(changedPeer.logicalId).toBe(versions.peer.logicalId);
+      expect(changedPeer.revisionId).not.toBe(versions.peer.revisionId);
+      const changed = versions.tree(changedPeer);
+      expect(changed).not.toBe(original);
+      /** Decodes the real manifest so equal path membership cannot stand in for equal content. */
+      const parseTestInventory = (value: string): unknown[][] =>
+        value
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+      const beforeRows = parseTestInventory(original);
+      const afterRows = parseTestInventory(changed);
+      expect(afterRows).toHaveLength(beforeRows.length);
+      expect(afterRows.map((row) => row[0])).toEqual(beforeRows.map((row) => row[0]));
+      expect(beforeRows.every((row) => row.length === 4)).toBe(true);
+      expect(afterRows.every((row) => row.length === 4)).toBe(true);
+    } finally {
+      await repo.host.close();
+    }
   },
   60_000,
 );

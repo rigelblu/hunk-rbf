@@ -143,14 +143,20 @@ only one version is visible. The marker keeps contrast on highlighted rows; colo
 as `kkkkkkkk/0` and `kkkkkkkk/1` distinguish JJ’s versions; their offsets can change after repository
 operations. Copy still copies the exact physical commit ID.
 
-This source adds visibility only. Editing divergent revisions with `e` or `E` remains a separate
-planned slice; no divergent version is resolved or removed by displaying it.
+The unreleased HK-43.3 candidate also supports **e** and **E** on the exact highlighted divergent
+version. Editing keeps the other versions; it does not resolve divergence. A changing `/0` or `/1`
+offset never changes the captured edit target. Nearby revision rows stay unchanged while typing.
+After a verified Save, an existing mark on the edited version follows its exact rewritten successor.
+Marks on other revisions stay unchanged. Both edit actions use the highlighted revision.
+This candidate is unreleased and uninstalled; integration and installation require separate approval.
 
-# 🔵⋯ Edit a JJ summary in history (local release)
+# 🔵⋯ Edit a JJ summary in history (unreleased source)
 
-Choose one mutable revision and press **e**, or choose **Commit > Edit summary…**. One explicit
-selection takes precedence over the highlight. Multiple selections refuse the action; without an
-explicit selection, leave any review range before editing. Type directly in its first-line field. The existing separator
+Highlight one mutable revision and press **e**, or choose **Commit > Edit summary…**. Both **e** and
+**E** edit the highlighted revision, keeping ordinary selection marks on other revisions. Multiple
+or unresolved marks do not change the edit target. Leave any active review range before editing.
+During inline editing, the edited row carries
+the active highlight and keeps any explicit **Selected** marker. The marker also stays in place while `e` or `E` starts, so the summary does not shift sideways. Type directly in its first-line field. The existing separator
 and every remaining character of the description are retained. A failed description read never
 opens a blank writable field. This source candidate requires macOS and JJ 0.46.0.
 
@@ -166,14 +172,24 @@ rejected as a whole. While the field is focused, letters such as **e**, **E** an
 editing** and **Discard**. Keep returns to the exact draft; Discard performs the requested
 navigation or quit without saving it.
 
-A changed revision keeps the draft and disables Save. **F3 Retry** reads the unique current
-version of the same captured change, keeping your typed summary, caret, selection, Clear buffer
-and local Undo/Redo. It then checks a new Save against the current description body. Retry never
-saves automatically. Missing, ambiguous or changing versions stay refused inline. Successful Save
+A changed revision keeps the draft and disables Save. **F3 Retry** keeps your typed summary,
+caret, selection, Clear buffer and local Undo/Redo, then checks a new Save against the current
+description body. For an edit that began on a divergent revision, Retry rereads that exact
+physical commit while it remains visible. If it has been rewritten or hidden, Retry refuses and
+keeps the draft; it never follows another version of the logical change. Ordinary nondivergent
+edits retain their unique-current-version Retry. Retry never saves automatically. Missing,
+ambiguous or changing versions stay refused inline. Successful Save
 refreshes history and shows a compact notice; actual refusals or exceptional outcomes stay inline
 with their available recovery and Close actions. Refresh never replays a started Save.
 **Esc Hide** during Save leaves settlement running; **Ctrl+C Interrupt** requests interruption.
 The shared Commit-menu Undo/Redo handles completed native operations.
+
+If the selected divergent version is also the working copy with unrecorded file changes, both
+edit actions refuse before writing or opening the editor. Native JJ would snapshot its files and
+describe the old commit into another version. Editing a different version can still let JJ
+record the working copy's pending files; Hunk checks those snapshot effects and keeps that
+version's description. Unsupported or unprovable content, ancestry, bookmark or signing effects
+remain refused.
 
 ## 🟠⋯ Edit the full description in your configured editor (local release)
 

@@ -6,13 +6,18 @@ import type {
   ExtensionVcsMutationRevision,
 } from "hunkdiff/extension";
 import type { JjMutationKind } from "./mutationKind";
+import { describeBranchIdentity } from "./mutationDescribeIdentity";
 
 /** Compares confirmed operation, revision and bookmark consequences without ephemeral result IDs. */
-function consequenceShape(change: ExtensionVcsMutationChange | null): string {
+function consequenceShape(
+  change: ExtensionVcsMutationChange | null,
+  correspondence: ReadonlyMap<string, string>,
+): string {
   const id = (revision: ExtensionVcsMutationRevisionRef) =>
-    revision.logicalId ?? revision.revisionId;
+    describeBranchIdentity(correspondence, revision.revisionId);
   const after = (revision: ExtensionVcsMutationRevision) => ({
-    logicalId: id(revision),
+    revisionId: id(revision),
+    logicalId: revision.logicalId,
     parents: revision.parents.map(id),
     description: revision.description,
     isEmpty: revision.isEmpty,
@@ -64,16 +69,10 @@ export const describeKind: JjMutationKind<"describe"> = {
       stdin: { encoding: "utf-8", text: request.description },
     };
   },
-  project({ request, facts, dryRun }) {
+  project({ request, facts, dryRun, descriptionRevision }) {
     if (dryRun?.kind === "failed")
       return { refused: "JJ could not preview the description change." };
-    const after =
-      dryRun?.kind === "change"
-        ? (dryRun.change.revisions
-            .flatMap((entry) => entry.after)
-            .find((revision) => revision.logicalId === facts.revisions[0]?.logicalId) ??
-          facts.revisions[0])
-        : facts.revisions[0];
+    const after = descriptionRevision;
     const normalized =
       request.description !== "" &&
       !request.description.endsWith("\n") &&
@@ -108,6 +107,7 @@ export const describeKind: JjMutationKind<"describe"> = {
     if (
       !change ||
       !evidence?.consistent ||
+      !evidence.branches ||
       evidence.description.kind !== "read" ||
       evidence.content === "unknown"
     ) {
@@ -118,7 +118,8 @@ export const describeKind: JjMutationKind<"describe"> = {
       (evidence.description.comparison !== "exact" &&
         evidence.description.comparison !== "native-normalized") ||
       change.operations.some((operation) => !operation.isOwn) ||
-      consequenceShape(change) !== consequenceShape(preview)
+      consequenceShape(change, evidence.branches.actual) !==
+        consequenceShape(preview, evidence.branches.expected)
     )
       return result("unexpected", "The description changed differently than confirmed.");
     const input = process.stdin;
