@@ -40,22 +40,30 @@ async function createSummaryTestFlow(
   raw = "before\r\n\r\nbody\u0000data\n",
   autoOpen = true,
   withNeighbor = false,
+  divergent = false,
 ) {
   const commit = {
     revisionId: "exact-A",
     logicalId: "change-A",
     displayId: "A",
     subject: "before",
+    isDivergent: divergent,
     parentRevisionIds: [],
     authorName: "Test",
     authoredAt: "2026-10-29T00:00:00Z",
     decorations: [],
   };
   let refreshFailure = false;
-  const neighbor = { ...commit, revisionId: "exact-B", logicalId: "change-B", subject: "neighbor" };
+  const neighbor = {
+    ...commit,
+    revisionId: "exact-B",
+    logicalId: divergent ? commit.logicalId : "change-B",
+    subject: "neighbor",
+  };
+  let currentCommit = commit;
   const controller = await createTestRevisionSourcePanelController(() => {
     if (refreshFailure) throw new Error("Injected history refresh failure");
-    return withNeighbor ? [commit, neighbor] : [commit];
+    return withNeighbor ? [currentCommit, neighbor] : [currentCommit];
   });
   let readCount = 0,
     counter = 0,
@@ -68,14 +76,14 @@ async function createSummaryTestFlow(
   const releases: (() => void)[] = [];
   const prepared = new Map<string, ExtensionVcsMutationPrepared>();
   const revision = (description: string) => ({
-    revisionId: commit.revisionId,
-    logicalId: commit.logicalId,
+    revisionId: currentCommit.revisionId,
+    logicalId: currentCommit.logicalId,
     description,
     parents: [],
     bookmarks: [],
     isEmpty: false,
     hasConflict: false,
-    isDivergent: false,
+    isDivergent: divergent,
     isImmutable: false,
     isWorkingCopy: true,
     isRoot: false,
@@ -214,8 +222,14 @@ async function createSummaryTestFlow(
     stale(value: boolean) {
       stale = value;
     },
+    divergent(value: boolean) {
+      divergent = value;
+    },
     raw(value: string) {
       raw = value;
+    },
+    rewrite(revisionId: string) {
+      currentCommit = { ...currentCommit, revisionId };
     },
     refreshFailure(value: boolean) {
       refreshFailure = value;
@@ -710,36 +724,22 @@ test("unsupported summary provider explains refusal without claiming an active r
   expect(f.applied).toHaveLength(0);
 });
 
-test("summary capture honors one explicit selection over highlight and preserves a separate review range", async () => {
+test("summary capture edits highlighted A while preserving a different marked B", async () => {
   const f = await createSummaryTestFlow("before\nbody", false, true);
   await f.controller.queueRevisionSelection({ revisionId: "exact-B" });
-  await f.controller.select(1, 12);
-  await f.controller.select(0, 12, { extend: true });
-  expect(f.controller.getSelection()?.count).toBe(2);
+  const marks = f.controller.getSnapshot().marks;
   const read = f.runtime.descriptions!.read,
     observed: string[] = [];
   f.runtime.descriptions!.read = async (source, ...rest) => {
     observed.push(source.revisionId);
-    const result = await read(source, ...rest);
-    return result.kind === "read"
-      ? {
-          ...result,
-          observation: {
-            ...result.observation,
-            revision: { ...result.observation.revision, ...source },
-          },
-        }
-      : result;
+    return read(source, ...rest);
   };
   await f.flow.beginSources("describe");
   await waitTestState(() => f.flow.summaryReady());
-  expect(observed).toEqual(["exact-B"]);
-  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["exact-B"]);
-  expect(
-    f.controller
-      .getSnapshot()
-      .marks.map((mark) => (mark.kind === "resolved" ? mark.revisionId : null)),
-  ).toEqual(["exact-B"]);
+  expect(observed).toEqual(["exact-A"]);
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["exact-A"]);
+  expect(f.controller.getSnapshot().marks).toEqual(marks);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-A");
   expect(f.applied).toHaveLength(0);
 });
 
@@ -785,3 +785,178 @@ test("review: hidden Save refresh recovery after Close preserves subsequent B fo
   expect(f.applied).toHaveLength(1);
   expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-B");
 });
+
+test("divergent exact summary opens the captured physical version without a confirmation", async () => {
+  const f = await createSummaryTestFlow("Shared summary\n\nbody A\n", false, false, true);
+  expect(await f.flow.beginSources("describe")).toBe(true);
+  await waitTestState(() => f.flow.summaryReady());
+  expect(f.flow.getSnapshot().summary?.draft?.suffix).toBe("\n\nbody A\n");
+  f.key("x");
+  await waitTestState(() => f.flow.summaryReady());
+  expect(f.requests.at(-1)).toMatchObject({
+    kind: "describe",
+    source: { revisionId: "exact-A" },
+    description: "Shared summaryx\n\nbody A\n",
+  });
+  expect(historySummaryLayout(f.flow, f.frame).lines).toEqual([]);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("divergent Retry keeps its physical origin after a later nondivergent observation", async () => {
+  const f = await createSummaryTestFlow("Shared summary\n\nbody A\n", true, true, true);
+  expect(f.flow.getSnapshot().summary?.exactRetry).toBe(true);
+  f.stale(true);
+  f.key("x");
+  await waitTestState(() => !!f.flow.getSnapshot().summary?.stale);
+  f.divergent(false);
+  f.raw("Current A\n\nfresh A body\n");
+  f.stale(false);
+  f.action("retry-current");
+  await waitTestState(() => f.flow.summaryReady());
+  expect(f.flow.getSnapshot().summary?.observation?.revision.isDivergent).toBe(false);
+  expect(f.flow.getSnapshot().summary?.exactRetry).toBe(true);
+  expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Shared summaryx");
+  expect(f.flow.getSnapshot().summary?.draft?.suffix).toBe("\n\nfresh A body\n");
+  f.stale(true);
+  f.key("y");
+  await waitTestState(() => !!f.flow.getSnapshot().summary?.stale);
+  f.stale(false);
+  const draft = structuredClone(f.flow.getSnapshot().summary!.draft!);
+  const reads: string[] = [];
+  const originalRead = f.runtime.descriptions!.read;
+  f.runtime.descriptions!.read = async (source, signal) => {
+    reads.push(source.revisionId);
+    const result = await originalRead(source, signal);
+    if (result.kind !== "read") throw new Error("Fixture original read failed");
+    if (source.revisionId === "exact-A")
+      return {
+        kind: "stale",
+        reason: "Revision changed.",
+        current: { revisionId: "exact-B", logicalId: "change-A" },
+        completion: result.completion,
+      };
+    return {
+      ...result,
+      observation: {
+        ...result.observation,
+        revision: {
+          ...result.observation.revision,
+          revisionId: "exact-B",
+          description: "Sibling\n\nsibling body\n",
+        },
+      },
+    };
+  };
+  f.action("retry-current");
+  await waitTestState(() => reads.length > 0 && !f.flow.getSnapshot().summary?.reading);
+  expect(reads).toEqual(["exact-A"]);
+  expect(f.flow.getSnapshot().summary?.draft).toEqual(draft);
+  expect(f.flow.getSnapshot().summary?.stale).toBe(true);
+  expect(f.flow.getSnapshot().reason).toBe("Revision changed.");
+  expect(
+    f.requests.every(
+      (request) => request.kind !== "describe" || request.source.revisionId === "exact-A",
+    ),
+  ).toBe(true);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("a divergent raw observation establishes exact Retry even when history omitted the fact", async () => {
+  const f = await createSummaryTestFlow("Shared\n\nbody\n", false);
+  f.divergent(true);
+  expect(await f.flow.beginSources("describe")).toBe(true);
+  await waitTestState(() => f.flow.summaryReady());
+  expect(f.flow.getSnapshot().summary?.exactRetry).toBe(true);
+  expect(f.flow.getSnapshot().summary?.observation?.revision.revisionId).toBe("exact-A");
+});
+
+test("summary checking never labels the highlighted peer as a destination", async () => {
+  const f = await createSummaryTestFlow("before\nbody", true, true, true);
+  const peer = f.controller.getSnapshot().rows[1]!.commit;
+  f.hold();
+  f.key("x");
+  const state = f.flow.getSnapshot();
+  expect(state.phase).toBe("destination");
+  expect(state.modal!.rowMark!(peer, { ...f.frame, highlighted: peer })).toBeNull();
+});
+
+for (const mode of [
+  "visible",
+  "hidden",
+  "retry-refresh",
+  "clear-reselect",
+  "unknown",
+  "different-readback",
+  "highlight-only",
+] as const)
+  test(`Describe exact mark transfer respects ${mode} settlement`, async () => {
+    const f = await createSummaryTestFlow("before\nbody", false, true, true);
+    if (mode !== "highlight-only") {
+      f.controller.toggleMark(0);
+    }
+    await f.flow.beginSources("describe");
+    await waitTestState(() => f.flow.summaryReady());
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const apply = f.runtime.apply;
+    f.runtime.apply = async (...args) => {
+      await wait;
+      f.rewrite("exact-A2");
+      const result = await apply(...args);
+      if (result.kind !== "ran") throw new Error("Expected a native result");
+      return {
+        ...result,
+        ...(mode === "different-readback" && result.description?.kind === "read"
+          ? {
+              description: {
+                ...result.description,
+                revision: { ...result.description.revision, revisionId: "unattested" },
+              },
+            }
+          : {}),
+        verdict: {
+          ...result.verdict,
+          outcome: mode === "unknown" ? ("unexpected" as const) : ("completed" as const),
+          selectAfter: { revisionId: "exact-A2", logicalId: "change-A" },
+        },
+      };
+    };
+    f.key("x");
+    await waitTestState(() => f.flow.summaryReady());
+    f.key("enter");
+    await waitTestState(() => f.flow.getSnapshot().phase === "applying");
+    if (mode === "hidden") {
+      f.action("hide");
+      await f.controller.select(1, 12);
+    }
+    if (mode === "clear-reselect") {
+      f.controller.clearRevisionMarks();
+      f.controller.toggleMark(0);
+    }
+    if (mode === "retry-refresh") f.refreshFailure(true);
+    release();
+    await waitTestState(() => ["idle", "result"].includes(f.flow.getSnapshot().phase));
+    if (mode === "retry-refresh") {
+      expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+      f.refreshFailure(false);
+      await f.flow.retryRefresh();
+    }
+    if (mode === "highlight-only") expect(f.controller.getSnapshot().marks).toEqual([]);
+    else if (["clear-reselect", "unknown", "different-readback"].includes(mode)) {
+      expect(f.controller.getOperationTargets()).toMatchObject({
+        kind: "blocked",
+        reason: "unresolved",
+      });
+      expect(f.controller.getSnapshot().marks[0]!.mark.revisionId).toBe("exact-A");
+    } else {
+      expect(f.controller.getOperationTargets()).toMatchObject({
+        kind: "ready",
+        source: "marks",
+        revisionIds: ["exact-A2"],
+      });
+    }
+    if (mode === "hidden") expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-B");
+    expect(f.applied).toHaveLength(1);
+  });

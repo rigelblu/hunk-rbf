@@ -178,21 +178,23 @@ export async function editorMetadataMatches(
   policy: EditorMetadataPolicy,
   start: number,
   end: number,
-  initialAuthorLogicalId?: string,
+  correspondence: ReadonlyMap<string, string>,
+  initialAuthorRevisionId?: string,
 ): Promise<boolean> {
   if (end < start || before.length !== actual.length) return false;
-  const originals = new Map(before.map((item) => [item.logicalId, item]));
+  const originals = new Map(before.map((item) => [item.revisionId, item]));
   if (
     originals.size !== before.length ||
-    new Set(actual.map((item) => item.logicalId)).size !== actual.length
+    new Set(actual.map((item) => item.revisionId)).size !== actual.length
   )
     return false;
   for (const member of actual) {
-    const original = originals.get(member.logicalId);
-    if (!original) return false;
+    const origin = correspondence.get(member.revisionId);
+    const original = origin ? originals.get(origin) : undefined;
+    if (!original || member.logicalId !== original.logicalId) return false;
     // JJ initializes the author time when its owner first describes a discardable revision.
     const initializesAuthor =
-      member.logicalId === initialAuthorLogicalId &&
+      original.revisionId === initialAuthorRevisionId &&
       original.author.name === policy.name &&
       original.author.email === policy.email &&
       member.author.name === original.author.name &&

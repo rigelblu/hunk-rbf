@@ -34,7 +34,7 @@ for (const variant of [
     if (variant === "outside-window")
       actual.author.timestamp = actual.committer.timestamp = "2026-10-31T12:00:00Z";
     const allowed =
-      variant === "ordinary" ? undefined : variant === "other-target" ? "other" : "selected";
+      variant === "ordinary" ? undefined : variant === "other-target" ? "other" : "before";
     expect(
       await editorMetadataMatches(
         async () => {
@@ -46,8 +46,39 @@ for (const variant of [
         policy,
         start,
         start + 2000,
+        new Map([["after", "before"]]),
         allowed,
       ),
     ).toBe(variant === "initial");
   });
 }
+
+test("initial author permission follows only the exact physical origin among divergent peers", async () => {
+  const peer = { ...structuredClone(before), revisionId: "peer" };
+  const selectedAfter = structuredClone(before);
+  selectedAfter.revisionId = "after";
+  selectedAfter.author.timestamp = selectedAfter.committer.timestamp = "2026-10-31T11:00:01Z";
+  const peerAfter = structuredClone(peer);
+  peerAfter.revisionId = "peer-after";
+  peerAfter.author.timestamp = peerAfter.committer.timestamp = "2026-10-31T11:00:01Z";
+  const verify = () =>
+    editorMetadataMatches(
+      async () => {
+        throw new Error("Unsigned metadata needs no verifier");
+      },
+      "operation",
+      [before, peer],
+      [selectedAfter, peerAfter],
+      policy,
+      start,
+      start + 2000,
+      new Map([
+        ["after", "before"],
+        ["peer-after", "peer"],
+      ]),
+      "before",
+    );
+  expect(await verify()).toBe(false);
+  peerAfter.author = structuredClone(peer.author);
+  expect(await verify()).toBe(true);
+});

@@ -49,43 +49,61 @@ async function createTestOperationHistory(
     boundedScope?: boolean;
     sourceRef?: string;
     sourceSubject?: string;
+    sourceIndex?: number;
     sourceRevisionId?: string;
     divergentSource?: boolean;
     summaryMarkers?: boolean;
+    sourceGraph?: string;
     keybindings?: InteractiveHistoryRuntime["keybindings"];
     theme?: "nord" | "github-light-default";
     autoRefresh?: boolean;
     watch?: Pick<InteractiveHistoryRuntime, "historyWatchPlan" | "historyWatchSignature">;
   } = {},
 ) {
+  const sourceIndex = options.sourceIndex ?? 0;
   let refreshFailure = false;
   let historyReadCount = 0;
   let commits = Array.from({ length: count }, (_, index) => ({
     revisionId:
-      index === 0 && options.sourceRevisionId
+      index === sourceIndex && options.sourceRevisionId
         ? options.sourceRevisionId
         : `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
     displayId: options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8),
     logicalId: `change-${options.divergentSource && index === 1 ? 0 : index}`,
     isImmutable: immutableDestination && index === 1,
-    ...(options.summaryMarkers && index === 0
-      ? { isEmpty: true, isDivergent: false, displayId: "11111111" }
+    ...(options.summaryMarkers && index === sourceIndex
+      ? { isEmpty: true, isDivergent: false, displayId: String(sourceIndex + 1).repeat(8) }
+      : {}),
+    ...(index === sourceIndex && options.sourceGraph
+      ? {
+          nativeGraph: {
+            body: [options.sourceGraph, options.sourceGraph, options.sourceGraph] as [
+              string,
+              string,
+              string,
+            ],
+            after: [],
+          },
+        }
       : {}),
     parentRevisionIds: [],
     subject:
-      (index === 0 || (options.divergentSource && index === 1)) &&
+      (index === sourceIndex || (options.divergentSource && index === 1)) &&
       options.sourceSubject !== undefined
         ? options.sourceSubject
         : `History subject ${index}${" long description".repeat(subjectLength)}`,
     authorName: "Test",
     authoredAt: "2026-10-14T00:00:00Z",
     decorations:
-      index === 0 && options.sourceRef ? [{ kind: "ref" as const, label: options.sourceRef }] : [],
+      index === sourceIndex && options.sourceRef
+        ? [{ kind: "ref" as const, label: options.sourceRef }]
+        : [],
   }));
   const originalIds = commits.map((commit) => commit.revisionId);
   const makeSource = () => {
     const entries = [...commits];
     return {
+      ...(options.sourceGraph ? { graphStyle: "native" as const } : {}),
       ...(options.editableQuery ? { expression: "all()" } : {}),
       ...(options.boundedScope
         ? { scope: { kind: "bounded" as const, boundaryRevisionId: "boundary" } }
@@ -97,7 +115,9 @@ async function createTestOperationHistory(
       close: async () => {},
     };
   };
-  const preferences = persistedViewPreferencesFromOptions({});
+  const preferences = persistedViewPreferencesFromOptions({
+    historyGraph: options.sourceGraph ? true : undefined,
+  });
   const outcomes: LogAppOutcome[] = [];
   const applied: string[] = [];
   const prepared = (request: ExtensionVcsMutationRequest): ExtensionVcsMutationPrepared => ({
@@ -135,6 +155,7 @@ async function createTestOperationHistory(
       extensionPaths: [],
     },
     source: makeSource(),
+    initialGraphView: Boolean(options.sourceGraph),
     providerId: "test",
     providerName: "Test",
     repoRoot: "test-repo",
@@ -274,7 +295,9 @@ async function createTestOperationHistory(
     },
     markSourceDivergent: () => {
       commits = commits.map((commit, index) =>
-        index === 0 ? { ...commit, isDivergent: true, displayId: "11111111/0" } : commit,
+        index === sourceIndex
+          ? { ...commit, isDivergent: true, displayId: `${String(sourceIndex + 1).repeat(8)}/0` }
+          : commit,
       );
     },
     failRefresh: () => {
@@ -2615,6 +2638,65 @@ test("New between help explains Before and keeps Space out of history paging", a
   }
 });
 
+/** Supply only a raw-description read; these actual UI tests never grant a native writer. */
+function configureTestReadOnlySummary(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+  raw: string,
+) {
+  f.runtime.mutations!.availability = async () => ({
+    kind: "supported",
+    providerVersion: "test",
+    kinds: ["describe", "undo"],
+  });
+  f.runtime.mutations!.descriptions = {
+    read: async (source) => ({
+      kind: "read",
+      observation: {
+        observationId: "field-observation",
+        profileId: "test-display-only",
+        providerVersion: "test",
+        operationId: "observed",
+        revision: {
+          revisionId: source.revisionId,
+          logicalId: source.logicalId!,
+          description: raw,
+          parents: [],
+          bookmarks: [],
+          isEmpty: true,
+          isDivergent: false,
+          hasConflict: false,
+          isImmutable: false,
+          isWorkingCopy: false,
+          isRoot: false,
+        },
+      },
+      completion: {
+        readId: "field-read",
+        commandStarted: true,
+        wasInterrupted: false,
+        settlement: {
+          kind: "settled",
+          readId: "field-read",
+          proof: {
+            kind: "closed",
+            children: "closed",
+            streams: "collected",
+            tasks: "joined",
+            callbacks: "revoked",
+          },
+        },
+      },
+    }),
+    settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
+    dispose: async () => {},
+  };
+  // This provider supplies a read-only observation; the test never grants native JJ divergence writes.
+  f.runtime.mutations!.prepare = async () => ({
+    kind: "refused",
+    reason: "Read-only field fixture.",
+  });
+}
+
 for (const width of [60, 80, 120])
   test(`HK-43.2 combined markers stay outside the actual summary field at ${width}`, async () => {
     const f = await createTestOperationHistory(width, 16, 2, false, 0, {
@@ -2622,58 +2704,7 @@ for (const width of [60, 80, 120])
       sourceSubject: "Summary",
     });
     const raw = "Summary\r\n\r\nbody retained";
-    f.runtime.mutations!.availability = async () => ({
-      kind: "supported",
-      providerVersion: "test",
-      kinds: ["describe", "undo"],
-    });
-    f.runtime.mutations!.descriptions = {
-      read: async (source) => ({
-        kind: "read",
-        observation: {
-          observationId: "field-observation",
-          profileId: "test-display-only",
-          providerVersion: "test",
-          operationId: "observed",
-          revision: {
-            revisionId: source.revisionId,
-            logicalId: source.logicalId!,
-            description: raw,
-            parents: [],
-            bookmarks: [],
-            isEmpty: true,
-            isDivergent: false,
-            hasConflict: false,
-            isImmutable: false,
-            isWorkingCopy: false,
-            isRoot: false,
-          },
-        },
-        completion: {
-          readId: "field-read",
-          commandStarted: true,
-          wasInterrupted: false,
-          settlement: {
-            kind: "settled",
-            readId: "field-read",
-            proof: {
-              kind: "closed",
-              children: "closed",
-              streams: "collected",
-              tasks: "joined",
-              callbacks: "revoked",
-            },
-          },
-        },
-      }),
-      settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
-      dispose: async () => {},
-    };
-    // This provider supplies a read-only observation; the test never grants native JJ divergence writes.
-    f.runtime.mutations!.prepare = async () => ({
-      kind: "refused",
-      reason: "Read-only field fixture.",
-    });
+    configureTestReadOnlySummary(f, raw);
     try {
       await f.key("e");
       for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
@@ -2693,6 +2724,284 @@ for (const width of [60, 80, 120])
       expect(f.applied).toEqual([]);
       expect(f.outcomes).toEqual([]);
     } finally {
+      await f.close();
+    }
+  });
+
+for (const width of [60, 80, 120])
+  for (const [theme, color] of [
+    ["nord", true],
+    ["github-light-default", true],
+    ["nord", false],
+  ] as const)
+    test(`summary field carries edit focus at ${width}, ${theme}, color ${color}`, async () => {
+      const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+        theme,
+        color,
+        summaryMarkers: true,
+        sourceSubject: "Summary",
+        sourceIndex: 1,
+        sourceGraph: width === 60 ? "│ ".repeat(40) : undefined,
+      });
+      const raw = "Summary\r\n\r\nbody retained";
+      configureTestReadOnlySummary(f, raw);
+      /** Read the actual ID span background, independently of title text and editable cells. */
+      const background = (id: string) => {
+        const line = f.setup
+          .captureSpans()
+          .lines.find((row) => row.spans.some((span) => span.text.includes(id)))!;
+        return capturedTestColorToHex(line.spans.find((span) => span.text.includes(id))!.bg);
+      };
+      try {
+        if (width === 60) {
+          expect(f.controller.getSnapshot().presentation.graph).toBe(true);
+          expect(f.controller.getSnapshot().graphStyle).toBe("native");
+          expect(f.controller.getSnapshot().rows[1]?.commit.nativeGraph?.body[0]).toBe(
+            "│ ".repeat(40),
+          );
+        }
+        await f.key("m");
+        await f.key("down");
+        const focused = background("22222222");
+        const ordinary = background("33333333");
+        const marked = background("11111111");
+        const marks = f.controller.getSnapshot().marks;
+        await f.key("e");
+        for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
+        expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summary");
+        f.markSourceDivergent();
+        await act(async () => {
+          await f.controller.refresh();
+        });
+        const frame = await f.frame();
+        expect(frame.split("\n").find((line) => line.includes("11111111"))).toContain("Selected");
+        const editing = frame.split("\n").find((line) => line.includes("22222222/0"))!;
+        expect(editing).toContain("(empty) (divergent) Summary");
+        expect(editing).not.toContain("Selected");
+        expect(background("11111111")).toBe(marked);
+        expect(background("22222222/0")).toBe(focused);
+        expect(f.controller.getSnapshot().selected).toBe(1);
+        expect(f.controller.getSnapshot().marks).toEqual(marks);
+        expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe(f.originalIds[1]);
+        await act(async () => {
+          f.setup.mockInput.typeText("x");
+        });
+        expect((await f.frame()).split("\n").find((line) => line.includes("22222222/0"))).toContain(
+          "(empty) (divergent) Summaryx",
+        );
+        expect(background("11111111")).toBe(marked);
+        expect(background("22222222/0")).toBe(focused);
+        expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summaryx");
+        expect(f.flow.getSnapshot().summary?.draft?.suffix).toBe("\r\n\r\nbody retained");
+        await f.key("escape");
+        await f.key("d");
+        expect(f.flow.getSnapshot().visit).toBeNull();
+        // Existing cancellation returns to the captured invocation, then browsing owns focus again.
+        expect(f.controller.getSnapshot().selected).toBe(1);
+        await f.frame();
+        expect(background("11111111")).toBe(marked);
+        expect(background("22222222/0")).toBe(focused);
+        await f.key("up");
+        expect(background("11111111")).toBe(focused);
+        expect(background("22222222/0")).toBe(ordinary);
+        await f.key("down");
+        expect(background("22222222/0")).toBe(focused);
+        expect(background("11111111")).toBe(marked);
+        expect(f.controller.getSnapshot().selected).toBe(1);
+        expect(f.controller.getSnapshot().marks).toEqual(marks);
+        expect(f.applied).toEqual([]);
+        expect(f.outcomes).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    });
+
+test("highlight-only summary focus does not invent a Selected mark", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  configureTestReadOnlySummary(f, "Summary\n\nbody");
+  try {
+    await f.key("e");
+    for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
+    expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summary");
+    expect((await f.frame()).split("\n").find((line) => line.includes("11111111"))).not.toContain(
+      "Selected",
+    );
+    expect(f.controller.getSnapshot().marks).toEqual([]);
+    await f.key("escape");
+    expect(f.controller.getSnapshot().marks).toEqual([]);
+    expect(f.controller.getSnapshot().selected).toBe(0);
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("summary range refusal preserves the highlighted row, marks and review range", async () => {
+  const f = await createTestOperationHistory(80, 24, 4, false, 0, {
+    color: true,
+    sourceSubject: "Summary",
+  });
+  configureTestReadOnlySummary(f, "Summary\n\nbody");
+  const background = (id: string) => {
+    const row = f.setup
+      .captureSpans()
+      .lines.find((line) => line.spans.some((span) => span.text.includes(id)))!;
+    return capturedTestColorToHex(row.spans.find((span) => span.text.includes(id))!.bg);
+  };
+  try {
+    await f.key("m");
+    await f.key("down");
+    await f.key("shift+down");
+    expect(f.controller.getSnapshot().selectionAnchor).toBe(1);
+    const marked = background("11111111");
+    const marks = f.controller.getSnapshot().marks;
+    const range = background("22222222");
+    const focused = background("33333333");
+    const ordinary = background("44444444");
+    expect(range).not.toBe(ordinary);
+    expect(range).not.toBe(focused);
+    await f.key("e");
+    expect(await f.frame()).toContain("Leave the review range to edit a description.");
+    expect(f.flow.getSnapshot().summary?.draft).toBeNull();
+    expect(f.flow.getSnapshot().sources).toEqual([]);
+    expect(f.controller.getSnapshot().marks).toEqual(marks);
+    expect(background("11111111")).toBe(marked);
+    expect(background("22222222")).toBe(range);
+    expect(background("33333333")).toBe(focused);
+    expect(f.controller.getSnapshot().selected).toBe(2);
+    expect(f.controller.getSnapshot().selectionAnchor).toBe(1);
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("hiding a running summary releases edit focus to unchanged browsing", async () => {
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+    color: true,
+    sourceSubject: "Summary",
+  });
+  const prepare = f.runtime.mutations!.prepare;
+  configureTestReadOnlySummary(f, "Summary\n\nbody");
+  // This controlled UI provider owns no native process; hold only its Apply result until Hide is painted.
+  f.runtime.mutations!.prepare = async (request) => {
+    const outcome = await prepare(request);
+    return outcome.kind === "ready" && request.kind === "describe"
+      ? { ...outcome, prepared: { ...outcome.prepared, description: request.description } }
+      : outcome;
+  };
+  let release = () => {};
+  const pending = new Promise<ExtensionVcsMutationResult>((resolve) => {
+    release = () =>
+      resolve({ kind: "not-run", reason: "start-failed", text: "Test process did not start" });
+  });
+  let calls = 0;
+  f.runtime.mutations!.apply = async () => {
+    calls++;
+    return pending;
+  };
+  const background = (id: string) => {
+    const row = f.setup
+      .captureSpans()
+      .lines.find((line) => line.spans.some((span) => span.text.includes(id)))!;
+    return capturedTestColorToHex(row.spans.find((span) => span.text.includes(id))!.bg);
+  };
+  try {
+    await f.key("m");
+    await f.key("down");
+    const focused = background("22222222");
+    const marked = background("11111111");
+    await f.key("e");
+    for (let i = 0; i < 30 && !f.flow.summaryReady(); i++) await f.frame();
+    expect(f.flow.summaryReady()).toBe(true);
+    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+      kind: "describe",
+      description: "Summary\n\nbody",
+      source: { revisionId: f.originalIds[1] },
+    });
+    await f.key("enter");
+    for (let i = 0; i < 30 && f.flow.getSnapshot().phase !== "applying"; i++) await f.frame();
+    expect(f.flow.getSnapshot().phase).toBe("applying");
+    expect(background("22222222")).toBe(focused);
+    await f.key("escape");
+    expect(f.flow.getSnapshot().summary?.hidden).toBe(true);
+    await f.frame();
+    expect(background("22222222")).toBe(focused);
+    expect(background("11111111")).toBe(marked);
+    expect(f.controller.getSnapshot().selected).toBe(1);
+    expect(calls).toBe(1);
+  } finally {
+    release();
+    await f.close();
+  }
+});
+
+for (const width of [60, 80, 120])
+  for (const kind of ["describe", "describe-editor"] as const)
+    test(`Selected stays at its column during ${kind} admission at ${width}`, async () => {
+      const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+        sourceSubject: "Summary",
+      });
+      let release!: () => void;
+      const admission = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      f.runtime.mutations!.availability = async () => {
+        await admission;
+        return { kind: "unsupported", reason: "Test admission ended." };
+      };
+      try {
+        await f.key("m");
+        await f.key("down");
+        const before = (await f.frame()).split("\n").find((line) => line.includes("11111111"))!;
+        expect(before).toContain("Selected");
+        const marks = f.controller.getSnapshot().marks;
+        await f.key(kind === "describe" ? "e" : "E");
+        expect(f.flow.getSnapshot().operation).toBe(kind);
+        expect(f.flow.getSnapshot().phase).toBe("preparing");
+        expect(f.flow.getSnapshot().summary?.draft ?? null).toBeNull();
+        const during = (await f.frame()).split("\n").find((line) => line.includes("11111111"))!;
+        expect(during).toContain("Selected");
+        expect(during.indexOf("Summary")).toBe(before.indexOf("Summary"));
+        expect(f.controller.getSnapshot().marks).toEqual(marks);
+        expect(f.controller.getSnapshot().selected).toBe(1);
+        expect(f.applied).toEqual([]);
+      } finally {
+        release();
+        await f.close();
+      }
+    });
+
+for (const [kind, marked] of [
+  ["describe", false],
+  ["describe-editor", false],
+  ["abandon", true],
+] as const)
+  test(`description label retention does not invent marks or change ${kind} roles, marked ${marked}`, async () => {
+    const f = await createTestOperationHistory(80, 24, 3);
+    let release!: () => void;
+    const admission = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    f.runtime.mutations!.availability = async () => {
+      await admission;
+      return { kind: "unsupported", reason: "Test admission ended." };
+    };
+    let entry!: Promise<boolean>;
+    try {
+      if (marked) await f.key("m");
+      await act(async () => {
+        entry = f.flow.beginSources(kind);
+        await Bun.sleep(0);
+      });
+      expect(f.flow.getSnapshot().operation).toBe(kind);
+      expect(f.flow.getSnapshot().phase).toBe("preparing");
+      expect(await f.frame()).not.toContain("Selected");
+      expect(f.controller.getSnapshot().marks).toHaveLength(marked ? 1 : 0);
+      expect(f.applied).toEqual([]);
+    } finally {
+      release();
+      await entry;
       await f.close();
     }
   });
