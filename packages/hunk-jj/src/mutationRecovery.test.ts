@@ -76,8 +76,7 @@ for (const kind of ["undo", "redo"] as const)
         const p = await cap.prepare({ kind }, { cwd: repo.dir });
         expect(p.kind).toBe("refused");
         if (p.kind === "refused") {
-          expect(p.reason).toContain("unrecorded changes");
-          if (kind === "redo") expect(p.reason).toContain("may make Redo unavailable");
+          expect(p.reason).toBe(`Error: Nothing to ${kind}`);
         }
         expect(repo.operation()).toBe(head);
         expect(repo.calls).toHaveLength(0);
