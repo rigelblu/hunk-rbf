@@ -12,12 +12,28 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-10-31 - fix (ux) | return quietly after editing the first description of a newly created JJ revision (#hk-84)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+# 🔵⋯ v0.20.0 (2026-11-01)
+
+Local release preparation for HK-84.1–HK-84.2: discover nested or linked JJ/Git checkouts and switch repositories without restarting Hunk. Includes the accepted HK-40 creation and HK-44 native-editor composition, preserving direct Undo/Redo and extension API 36. Combined machine qualification and H8 human acceptance are recorded against their original source and artifact pins. Installation, remote integration and publication remain separate. Earlier HK-84 entries under 0.17.0 and 0.18.0 record inclusion in those builds; this release cuts the completed feature.
+
+## 🟠⋯ Added for End Users
+
+- 2026-11-01 - feat (ux) | start log, diff or show from a parent folder and choose a nested or linked JJ/Git checkout (#hk-84.1)
+- 2026-11-01 - feat (ux) | switch repositories with Ctrl+O or File → Switch repository… and choose another search folder without restarting Hunk (#hk-84.2)
+
+## 🟠⋯ Improved for End Users
+
+- 2026-11-01 - refactor (ux) | keep repository switching visible but disabled during editing and history actions, without an explanatory menu message (#hk-84.2)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-10-31 - fix (ux) | return quietly after editing the first description of a newly created JJ revision (#hk-84)
 
 # 🔵⋯ v0.19.0 (2026-10-31)
 
