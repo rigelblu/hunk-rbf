@@ -12,6 +12,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-10-31 - fix (ux) | return quietly after editing the first description of a newly created JJ revision (#hk-84)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
 ## 🟠⋯ Fixed for Technical Users
@@ -48,6 +49,10 @@ Local release of HK-44.1: open the configured JJ editor with E and return direct
 - 2026-10-29 - feat (ux) | edit one highlighted JJ summary in history with e, keeping its description body and protecting an unsaved draft (#hk-43.1)
 
 - 2026-10-27 - feat (ux) | preview and confirm native JJ Undo/Redo from history's File menu, refusing unrecorded or unreadable file state to protect work (#hk-35)
+
+## 🟠⋯ Changed for End Users
+
+- 2026-10-28 - refactor (ux) | switch repositories with a rebindable Ctrl+O, disable switching during editing without an inline menu message, and remove the repository-switch discard dialog (#hk-84)
 
 ## 🟠⋯ Fixed for End Users
 
@@ -88,6 +93,9 @@ Local release of HK-50.1–HK-50.4: abandon one revision in history and use the 
 - 2026-10-26 - feat (ux) | enter Abandon with a and preview removal by striking only the captured revision's content (#hk-50)
 
 - 2026-10-25 - feat (ux) | abandon one JJ revision in history with Enter or Esc and read the actual outcome and errors inline (#hk-50.1)
+- 2026-10-25 - feat (ux) | switch JJ/Git checkouts without quitting Hunk, change the search folder, and confirm before discarding review notes (#hk-84)
+
+- 2026-10-24 - feat (ux) | start log, diff or show from a parent folder and choose a nested or linked JJ/Git checkout (#hk-84)
 
 - 2026-10-20 - feat (ux) | select separate history revisions with keyboard or mouse, clear them independently of a review range, and capture them directly for Squash (#hk-27)
 
@@ -103,6 +111,10 @@ Local release of HK-50.1–HK-50.4: abandon one revision in history and use the 
 
 - 2026-10-23 - fix (ux) | stay in Hunk with the actual outcome after an interrupted command settles (#hk-50)
 - 2026-10-23 - fix (ux) | wait for a mutation's owned helpers to exit, retain available diagnostics, and retry failed history refresh without repeating the command (#hk-50)
+- 2026-10-25 - fix (ux) | open commits and ranges from the chosen checkout after startup selection or repository switching (#hk-84)
+
+- 2026-10-25 - fix (ux) | submit the complete extension-dialog value when typing and Enter arrive together (#hk-84)
+- 2026-10-25 - fix (ux) | keep the note button on the newly hovered line after hunk navigation (#hk-84)
 
 - 2026-10-21 - fix (ux) | keep large unwrapped diffs responsive during their initial render (#hk-27.2)
 

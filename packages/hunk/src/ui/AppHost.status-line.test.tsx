@@ -12,7 +12,10 @@ import { getBundledVcsCatalog } from "../app/vcsCatalog";
 import type { CliInput } from "../core/run/commandInputs";
 import type { HunkSessionBrokerClient } from "../session/broker/brokerClient";
 import { loadStartupExtensions } from "../extensions/startup";
+import { createEmptyExtensionLoadResult } from "../extensions/types";
 import { TestAppHost as AppHost } from "../../../../test/helpers/app-host";
+import { createTestVcsAppBootstrap } from "../../../../test/helpers/app-bootstrap";
+import { createTestDiffFile } from "../../../../test/helpers/diff-helpers";
 
 /**
  * `ctx.statusLine` and `ctx.prompts`, driven through the real app: a fixture
@@ -734,5 +737,25 @@ describe("extension prompts", () => {
         "the residual filter item to return",
       );
     });
+  });
+});
+
+test("same-chunk Tab and typing belong to the newly opened filter, never review shortcuts", async () => {
+  const bootstrap = {
+    ...createTestVcsAppBootstrap({
+      files: [createTestDiffFile({ id: "beta.ts", path: "beta.ts" })],
+    }),
+    extensions: createEmptyExtensionLoadResult(process.cwd()),
+  };
+  await withAppHost(bootstrap, async (setup) => {
+    await act(async () => {
+      setup.mockInput.pressTab();
+      setup.mockInput.typeText("t");
+    });
+    await flush(setup);
+    expect(statusRow(setup.captureCharFrame()).trim()).toBe("filter: t");
+    await act(async () => setup.mockInput.typeText("ext"));
+    await flush(setup);
+    expect(statusRow(setup.captureCharFrame()).trim()).toBe("filter: text");
   });
 });

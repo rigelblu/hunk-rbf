@@ -33,6 +33,9 @@ export interface HunkSessionRenderContext {
 }
 
 export interface HunkSessionRunnerOptions {
+  /** Fence asynchronous renderer setup until its normal signal listeners own the terminal. */
+  startupSignal?: AbortSignal;
+  onReady?: () => void;
   stdin: NodeJS.ReadStream & TerminalInputEvents;
   stdout: NodeJS.WriteStream;
   useMouse: boolean;
@@ -128,6 +131,10 @@ export async function runHunkSession(
       },
     ]),
   );
+  let acknowledgeRendererDestroy!: () => void;
+  const rendererDestroyed = new Promise<void>((resolve) => {
+    acknowledgeRendererDestroy = resolve;
+  });
   let rendererDestroyNotified = false;
   const notifyRendererDestroy = () => {
     if (rendererDestroyNotified) return;
@@ -151,6 +158,7 @@ export async function runHunkSession(
   };
 
   try {
+    options.startupSignal?.throwIfAborted();
     renderer = await createRenderer({
       stdin: options.stdin,
       stdout: options.stdout,
@@ -160,8 +168,12 @@ export async function runHunkSession(
       // OpenTUI's destroy-only handlers can strand sessions with active broker handles.
       exitSignals: [],
       openConsoleOnError: true,
-      onDestroy: notifyRendererDestroy,
+      onDestroy: () => {
+        acknowledgeRendererDestroy();
+        notifyRendererDestroy();
+      },
     });
+    options.startupSignal?.throwIfAborted();
     root = createReactRoot(renderer);
     // Focus-in sequences let appearance-following surfaces re-read macOS when the terminal returns.
     // A disconnected terminal has no mode left to restore, and writing to it would fail the exit.
@@ -180,6 +192,7 @@ export async function runHunkSession(
       requestQuit();
     });
     for (const [signal, handler] of signalHandlers) onSignal(signal, handler);
+    options.onReady?.();
     root.render(
       options.render({
         externalQuitSignal: quitController.signal,
@@ -212,8 +225,17 @@ export async function runHunkSession(
     const mountedRoot = root;
     const activeRenderer = renderer;
     if (mountedRoot) attempt(() => mountedRoot.unmount());
-    if (activeRenderer) attempt(() => activeRenderer.destroy());
-    attempt(notifyRendererDestroy);
+    if (activeRenderer) {
+      try {
+        activeRenderer.destroy();
+        // OpenTUI defers native teardown when destroy runs during a render. Transfer the terminal
+        // only after its callback acknowledges parser, native feed, and stream ownership cleanup.
+        await rendererDestroyed;
+      } catch (error) {
+        recordFailure(error);
+        attempt(notifyRendererDestroy);
+      }
+    }
   }
 
   if (failed) throw failure;

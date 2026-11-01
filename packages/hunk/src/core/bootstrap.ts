@@ -38,6 +38,8 @@ export interface ReloadContext {
  */
 export interface AppBootstrap<ExtensionState = unknown> {
   input: CliInput;
+  /** Exact launch-supplied notes resource; never a general filesystem-read grant. */
+  initialAgentContextResource?: { path: string; canonicalPath: string };
   reloadContext: ReloadContext;
   changeset: Changeset;
   initialMode: LayoutMode;

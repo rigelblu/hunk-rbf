@@ -157,6 +157,7 @@ async function createTestShutdown(mode: "description" | "history") {
 
 /** Supplies only terminal mechanics while running the real session teardown owner. */
 function createTestSessionDeps(events: string[]): HunkSessionRunnerDeps {
+  let acknowledgeRendererDestroy: (() => void) | undefined;
   const renderer = {
     isDestroyed: false,
     keyInput: { on() {}, off() {} },
@@ -164,6 +165,7 @@ function createTestSessionDeps(events: string[]): HunkSessionRunnerDeps {
     resume() {},
     destroy() {
       events.push("renderer:destroy");
+      acknowledgeRendererDestroy?.();
     },
   } as unknown as CliRenderer;
   const root = {
@@ -174,7 +176,10 @@ function createTestSessionDeps(events: string[]): HunkSessionRunnerDeps {
   } as unknown as ReturnType<typeof createRoot>;
   const support = () => ({ dispose() {} });
   return {
-    createRenderer: (async () => renderer) as never,
+    createRenderer: (async (options: { onDestroy?: () => void }) => {
+      acknowledgeRendererDestroy = options.onDestroy;
+      return renderer;
+    }) as never,
     createReactRoot: (() => root) as never,
     installInterrupt: support as never,
     installSuspend: support as never,

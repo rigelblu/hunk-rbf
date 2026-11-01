@@ -11,6 +11,8 @@ import type { AgentAnnotation, AgentFileContext } from "../../extension-api/type
 import type { SidecarContext } from "./model";
 
 interface SidecarLoadOptions {
+  /** Invocation-owned stdin replay used only during selected-startup recovery. */
+  readStdinText?: () => Promise<string>;
   cwd?: string;
 }
 
@@ -118,7 +120,7 @@ function normalizeAnnotationFile(file: unknown): AgentFileContext {
 /** Load the optional agent-context sidecar from a file path or stdin. */
 export async function loadSidecarContext(
   pathOrDash?: string,
-  { cwd = process.cwd() }: SidecarLoadOptions = {},
+  { cwd = process.cwd(), readStdinText }: SidecarLoadOptions = {},
 ): Promise<SidecarContext | null> {
   if (!pathOrDash) {
     return null;
@@ -126,7 +128,7 @@ export async function loadSidecarContext(
 
   const raw =
     pathOrDash === "-"
-      ? await new Response(Bun.stdin.stream()).text()
+      ? await (readStdinText ? readStdinText() : new Response(Bun.stdin.stream()).text())
       : await Bun.file(resolvePath(cwd, pathOrDash)).text();
 
   const parsed = JSON.parse(raw) as Record<string, unknown>;

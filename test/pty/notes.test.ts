@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   createPtyHarness,
   dragMouse,
+  findTestTerminalRow,
   lineIndexOf,
   moveMouse,
   pressKeyRepeat,
@@ -936,7 +937,9 @@ describe("PTY notes", () => {
       await session.press("down");
       const beforeDraft = await session.text({ immediate: true });
       const clickedRowBefore = lineIndexOf(beforeDraft, "keep = true");
-      await revealAddNoteOnRow(session, clickedRowBefore);
+      const clickedScreenRow = findTestTerminalRow(session, "keep = true");
+      expect(clickedScreenRow).toBeGreaterThanOrEqual(0);
+      await revealAddNoteOnRow(session, clickedScreenRow);
       await harness.clickAndWaitForText(session, /\[\+\]/, /Draft note/, { timeout: 5_000 });
       await sleep(100);
       const withDraft = await session.text({ immediate: true });
@@ -949,6 +952,7 @@ describe("PTY notes", () => {
       });
 
       expect(saved).toContain("Save this context draft.");
+      expect(saved).toContain("before.ts -> after.ts R1");
     } finally {
       session.close();
     }
@@ -1050,31 +1054,36 @@ describe("PTY notes", () => {
     });
 
     try {
-      const initial = await session.waitForText(/keep = true/, {
-        timeout: 15_000,
-      });
-      const contextRow = lineIndexOf(initial, "keep = true");
-      expect(contextRow).toBeGreaterThan(0);
+      await session.waitForText(/keep = true/, { timeout: 15_000 });
+      const contextRow = findTestTerminalRow(session, "keep = true");
+      expect(contextRow).toBeGreaterThanOrEqual(0);
 
       await revealAddNoteOnRow(session, contextRow);
       await harness.clickAndWaitForText(session, /\[\+\]/, /Draft note/, { timeout: 5_000 });
       await session.type("First note on the context row.");
       await session.press(["ctrl", "s"]);
-      const firstSaved = await session.waitForText(/First note on the context row\./, {
-        timeout: 5_000,
-      });
-      const deletionRow = lineIndexOf(firstSaved, "removeMe");
-      expect(deletionRow).toBeGreaterThan(0);
+      const firstSaved = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("First note on the context row.") && !text.includes("Draft note"),
+        5_000,
+      );
+      expect(firstSaved).toContain("before.ts -> after.ts R1");
+      const deletionRow = findTestTerminalRow(session, "removeMe");
+      expect(deletionRow).toBeGreaterThanOrEqual(0);
 
-      await revealAddNoteNear(session, deletionRow);
+      await revealAddNoteOnRow(session, deletionRow);
       await harness.clickAndWaitForText(session, /\[\+\]/, /Draft note/, { timeout: 5_000 });
       await session.type("Second note on the deletion row.");
       await session.press(["ctrl", "s"]);
-      const secondSaved = await session.waitForText(/Second note on the deletion row\./, {
-        timeout: 5_000,
-      });
+      const secondSaved = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Second note on the deletion row.") && !text.includes("Draft note"),
+        5_000,
+      );
 
       expect(secondSaved).toContain("First note on the context row.");
+      expect(secondSaved).toContain("before.ts -> after.ts R1");
+      expect(secondSaved).toContain("before.ts -> after.ts L2");
     } finally {
       session.close();
     }

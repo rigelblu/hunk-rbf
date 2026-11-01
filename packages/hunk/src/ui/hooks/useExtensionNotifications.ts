@@ -1,3 +1,4 @@
+import { useSessionActivity } from "../session/useSessionActivity";
 import { useEffect, useRef, useState } from "react";
 import type {
   ExtensionNotification,
@@ -21,18 +22,20 @@ export function useExtensionNotifications(
   notifications: ExtensionNotificationHub | undefined,
   { durationMs = EXTENSION_TOAST_DURATION_MS }: { durationMs?: number } = {},
 ) {
+  const { activity, phase } = useSessionActivity();
   const [queue, setQueue] = useState<ExtensionNotification[]>([]);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!notifications) {
+    if (!notifications || !activity.active) {
       return;
     }
 
     return notifications.subscribe((notification) => {
+      if (!activity.active) return;
       setQueue((current) => enqueueExtensionNotification(current, notification));
     });
-  }, [notifications]);
+  }, [activity, phase, notifications]);
 
   const active = queue[0] ?? null;
 

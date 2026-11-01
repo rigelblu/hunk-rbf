@@ -1,5 +1,15 @@
+import { prepareRepositoryBootstrap } from "../../app/repositorySwitch/prepareTarget";
+import {
+  RepositoryDiscoveryController,
+  createDiscoveryDependencies,
+  revalidateRepository,
+} from "../../app/repositoryDiscovery/controller";
+import type { NativeProvider } from "../../core/run/repositorySelection";
+import { resolveTheme, type AppTheme } from "../themes";
+import { useSessionActivity } from "./useSessionActivity";
+import type { ReviewStore } from "../../core/review/store";
 import { useRenderer } from "@opentui/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   prepareEmbeddedHistoryReview,
   type EmbeddedHistoryReview,
@@ -32,7 +42,7 @@ import {
   HistoryMutationFlowController,
   type HistoryInspectionToken,
 } from "../log/HistoryMutationFlowController";
-import type { LogController } from "../log/controller";
+import { LogController } from "../log/controller";
 import { resolveHistoryAuthorLabel } from "../log/formatting";
 import { ThemeController } from "../theme/controller";
 import { trackLiveAppearance } from "../theme/liveAppearance";
@@ -40,6 +50,84 @@ import { watchTerminalColors } from "../theme/terminalColorWatcher";
 import { PreviousInputs } from "./previousInputs";
 import type { HunkSessionRenderContext } from "./runHunkSession";
 import { applySessionViewPreferences } from "./viewPreferences";
+
+/** Bind private native discovery behind the existing app/session composition adapter. */
+export function createRepositoryDiscoveryServices(entrypoint: string | URL) {
+  const dependencies = createDiscoveryDependencies(entrypoint);
+  return {
+    createDiscovery: (root: string, provider?: NativeProvider) =>
+      new RepositoryDiscoveryController(root, dependencies, provider, undefined, undefined, {
+        autoOpenSingleResult: false,
+      }),
+    validate: (
+      target: Parameters<typeof revalidateRepository>[0],
+      signal: AbortSignal,
+      provider?: NativeProvider,
+    ) => revalidateRepository(target, dependencies, signal, provider),
+  };
+}
+
+/** Prime a selected bootstrap for a quiet checkout host without adding another renderer. */
+export async function prepareRepositoryTarget(
+  request: Parameters<typeof prepareRepositoryBootstrap>[0],
+): Promise<PreparedRepositoryTarget> {
+  const prepared = await prepareRepositoryBootstrap(request);
+  if (prepared.kind === "history") {
+    const controller = new LogController(prepared.bootstrap);
+    let disposal: Promise<void> | undefined;
+    const dispose = () =>
+      (disposal ??= (async () => {
+        try {
+          await controller.close();
+        } finally {
+          await prepared.dispose();
+        }
+      })());
+    try {
+      request.signal.throwIfAborted();
+      await controller.loadMore({ throwOnError: true });
+      request.signal.throwIfAborted();
+      await controller.quiesce();
+      return {
+        route: { kind: "history", controller, runtime: prepared.bootstrap },
+        initialization: prepared.initialization,
+        dispose,
+      };
+    } catch (error) {
+      await dispose();
+      throw error;
+    }
+  }
+  let runtime: ReviewSessionRuntime | undefined;
+  let disposal: Promise<void> | undefined;
+  const dispose = () =>
+    (disposal ??= (async () => {
+      try {
+        runtime?.stop();
+      } finally {
+        await prepared.dispose();
+      }
+    })());
+  try {
+    request.signal.throwIfAborted();
+    const bootstrap = applySessionViewPreferences(prepared.bootstrap, request.preferences);
+    runtime = createReviewSessionRuntime(bootstrap, request.cwd, { active: false });
+    return {
+      route: {
+        kind: "review",
+        instanceId: 1,
+        bootstrap,
+        runtime,
+        extensionSession: prepared.extensionSession,
+      },
+      initialization: prepared.initialization,
+      dispose,
+    };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+}
 
 export interface HistorySurfaceRoute {
   kind: "history";
@@ -57,6 +145,13 @@ export interface StandaloneReviewSurfaceRoute {
 
 export type HunkSurfaceRoute = HistorySurfaceRoute | StandaloneReviewSurfaceRoute;
 
+/** Carry the selected checkout surface with its existing resource owners. */
+export interface PreparedRepositoryTarget {
+  route: HunkSurfaceRoute;
+  initialization: InteractiveSessionInitialization;
+  dispose(): Promise<void>;
+}
+
 interface ActiveReviewSurfaceRoute extends StandaloneReviewSurfaceRoute {
   extensionOwnership: "owned" | "borrowed";
   quitBehavior: "return-to-history" | "quit-session";
@@ -66,6 +161,21 @@ interface ActiveReviewSurfaceRoute extends StandaloneReviewSurfaceRoute {
 }
 
 type ActiveSurfaceRoute = HistorySurfaceRoute | ActiveReviewSurfaceRoute;
+
+/** Read the retained checkout without exporting or duplicating its review state. */
+export interface RepositoryHostControls {
+  kind(): "history" | "review";
+  repoRoot(): string | undefined;
+  providerName(): string;
+  switchRefusal(): string | null;
+  viewPreferences(): PersistedViewPreferences;
+  historyAutoRefreshOverride(): boolean | undefined;
+  themeMode(): "dark" | "light";
+  theme(): AppTheme;
+  reviewStore(): Pick<ReviewStore, "getSnapshot"> | null;
+  resume(): void;
+  dispose(): Promise<void>;
+}
 
 export interface HunkSessionHostDeps {
   prepareReview?: typeof prepareEmbeddedHistoryReview;
@@ -149,6 +259,9 @@ export function HunkSessionHost({
   externalQuitSignal,
   claimInterrupt,
   onQuit,
+  onFirstFrameReady,
+  onRepositoryControls,
+  onSwitchRepository,
   startupNoticeResolver,
   systemAppearanceResolver,
   systemAppearanceSubscriber,
@@ -160,6 +273,9 @@ export function HunkSessionHost({
   /** Lets the history surface keep raw-mode Ctrl-C for an open overlay instead of quitting. */
   claimInterrupt?: HunkSessionRenderContext["claimInterrupt"];
   onQuit: (exitCode?: number) => void;
+  onFirstFrameReady?: () => void;
+  onRepositoryControls?: (controls: RepositoryHostControls | null) => void;
+  onSwitchRepository?: () => void;
   startupNoticeResolver?: () => Promise<StartupNotice | null>;
   /** Read macOS appearance; production passes the macOS resolver and tests leave it unset. */
   systemAppearanceResolver?: typeof resolveSystemAppearanceMode;
@@ -167,6 +283,7 @@ export function HunkSessionHost({
   systemAppearanceSubscriber?: typeof subscribeToSystemAppearanceMode;
   deps?: HunkSessionHostDeps;
 }) {
+  const { activity, phase } = useSessionActivity();
   const renderer = useRenderer();
   const [mutationFlow] = useState(() =>
     initialRoute.kind === "history"
@@ -184,6 +301,7 @@ export function HunkSessionHost({
                 }),
               ),
           },
+          () => activity.active,
         )
       : null,
   );
@@ -209,22 +327,33 @@ export function HunkSessionHost({
   // it owns, so a mounted review never installs a second watcher.
   useEffect(
     () =>
-      trackLiveAppearance(renderer, themeController, {
-        resolveSystemAppearance: systemAppearanceResolver,
-        subscribeSystemAppearance: systemAppearanceSubscriber,
-      }),
-    [renderer, systemAppearanceResolver, systemAppearanceSubscriber, themeController],
+      activity.active
+        ? trackLiveAppearance(renderer, themeController, {
+            resolveSystemAppearance: systemAppearanceResolver,
+            subscribeSystemAppearance: systemAppearanceSubscriber,
+          })
+        : undefined,
+    [
+      activity,
+      phase,
+      renderer,
+      systemAppearanceResolver,
+      systemAppearanceSubscriber,
+      themeController,
+    ],
   );
   // Follow terminal theme switches (Omarchy, herdr, tmux, or a terminal's own light/dark toggle)
   // for the whole session, so history and review surfaces repaint together.
   useEffect(
     () =>
-      watchTerminalColors({
-        renderer,
-        current: () => themeController.getSnapshot().terminalColors,
-        onChange: (colors) => themeController.updateTerminalColors(colors),
-      }),
-    [renderer, themeController],
+      activity.active
+        ? watchTerminalColors({
+            renderer,
+            current: () => themeController.getSnapshot().terminalColors,
+            onChange: (colors) => themeController.updateTerminalColors(colors),
+          })
+        : undefined,
+    [activity, phase, renderer, themeController],
   );
   const [route, setRoute] = useState<ActiveSurfaceRoute>(() =>
     initialRoute.kind === "history"
@@ -239,6 +368,15 @@ export function HunkSessionHost({
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(
     initialization.historyAutoRefreshEnabled ?? false,
   );
+  const historyAutoRefreshOverrideRef = useRef<boolean | undefined>(undefined);
+  const changeAutoRefresh = useCallback(
+    (enabled: boolean) => {
+      if (!activity.active) return;
+      historyAutoRefreshOverrideRef.current = enabled;
+      setAutoRefreshEnabled(enabled);
+    },
+    [activity],
+  );
   const [historyReturnGeneration, setHistoryReturnGeneration] = useState(0);
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -252,6 +390,10 @@ export function HunkSessionHost({
   const shutdownPendingRef = useRef(false);
   const pendingExitCodeRef = useRef<number | undefined>(undefined);
   const failedReviewStopsRef = useRef(new Set<ReviewSessionRuntime>());
+  const reviewStoreRef = useRef<Pick<ReviewStore, "getSnapshot"> | null>(null);
+  const observeReviewStore = useCallback((store: Pick<ReviewStore, "getSnapshot"> | null) => {
+    reviewStoreRef.current = store;
+  }, []);
   const sessionViewPreferencesRef = useRef(initialization.viewPreferences);
   const retainSessionViewPreferences = useCallback((preferences: PersistedViewPreferences) => {
     sessionViewPreferencesRef.current = preferences;
@@ -266,6 +408,87 @@ export function HunkSessionHost({
       failedReviewStopsRef.current.add(runtime);
     }
   }, []);
+
+  useLayoutEffect(
+    () =>
+      activity.registerDrain(async () => {
+        preparationGenerationRef.current += 1;
+        preparationControllerRef.current?.abort(
+          new Error("Repository switch cancelled review preparation."),
+        );
+        await preparationSettlementRef.current;
+        if (initialRoute.kind === "history") await initialRoute.controller.quiesce();
+      }),
+    [activity, initialRoute],
+  );
+
+  useLayoutEffect(() => {
+    if (activity.active && route.kind === "review") route.runtime.activate();
+    if (activity.active && route.kind === "history") {
+      route.controller.resume();
+      route.runtime.extensionSession.startCurrent();
+    }
+  }, [activity, phase, route]);
+
+  useLayoutEffect(() => {
+    const controls: RepositoryHostControls = {
+      kind: () => routeRef.current.kind,
+      repoRoot: () => {
+        const current = routeRef.current;
+        return current.kind === "history"
+          ? current.runtime.repoRoot
+          : current.bootstrap.reloadContext.repoRoot;
+      },
+      providerName: () => {
+        const current = routeRef.current;
+        if (current.kind === "history") return current.runtime.providerName;
+        const provider = current.bootstrap.input.options.vcs;
+        return provider === "jj"
+          ? "JJ"
+          : provider === "git"
+            ? "Git"
+            : (current.bootstrap.review?.provider ?? provider ?? "Repository");
+      },
+      switchRefusal: () =>
+        shutdownPendingRef.current
+          ? "The repository session is shutting down."
+          : reviewStoreRef.current?.getSnapshot().draftNote
+            ? "Finish or cancel editing first."
+            : (mutationFlow?.repositorySwitchRefusal() ?? null),
+      viewPreferences: () => ({
+        ...sessionViewPreferencesRef.current,
+        theme: themeController.getSnapshot().themeId,
+      }),
+      historyAutoRefreshOverride: () => historyAutoRefreshOverrideRef.current,
+      themeMode: () => themeController.themeMode ?? "dark",
+      theme: () => {
+        const theme = themeController.getSnapshot();
+        return resolveTheme(theme.themeId, theme.themeMode ?? null, theme.customThemes);
+      },
+      reviewStore: () => reviewStoreRef.current,
+      resume: () => {
+        if (initialRoute.kind === "history") initialRoute.controller.resume();
+      },
+      dispose: async () => {
+        const current = routeRef.current;
+        if (current.kind === "review") stopReviewRuntime(current.runtime);
+        const retirement = (
+          initialRoute.kind === "history"
+            ? initialRoute.runtime.extensionSession
+            : initialRoute.extensionSession
+        ).shutdown();
+        try {
+          await preparationSettlementRef.current;
+          await mutationFlow?.shutdown();
+          if (initialRoute.kind === "history") await initialRoute.controller.close();
+        } finally {
+          await retirement;
+        }
+      },
+    };
+    onRepositoryControls?.(controls);
+    return () => onRepositoryControls?.(null);
+  }, [initialRoute, mutationFlow, onRepositoryControls, stopReviewRuntime, themeController]);
 
   const completeQuit = useCallback(() => {
     if (quitRequestedRef.current) return;
@@ -323,6 +546,7 @@ export function HunkSessionHost({
       return;
     }
     if (
+      !activity.active ||
       !mountedRef.current ||
       shutdownPendingRef.current ||
       externalQuitSignal.aborted ||
@@ -385,6 +609,7 @@ export function HunkSessionHost({
       }
       signal.throwIfAborted();
       if (
+        !activity.active ||
         !mountedRef.current ||
         generation !== preparationGenerationRef.current ||
         routeRef.current !== historyRoute
@@ -404,7 +629,9 @@ export function HunkSessionHost({
         ...sessionViewPreferencesRef.current,
         theme: themeController.getSnapshot().themeId,
       });
-      const reviewRuntime = createReviewRuntime(reviewBootstrap, startupCwd);
+      const reviewRuntime = createReviewRuntime(reviewBootstrap, startupCwd, {
+        active: activity.active,
+      });
       themeController.replaceCustomThemes(plan.initialization.theme.customThemes);
       const reviewRoute: ActiveReviewSurfaceRoute = {
         kind: "review",
@@ -500,10 +727,12 @@ export function HunkSessionHost({
         externalQuitSignal={externalQuitSignal}
         hostClient={route.runtime.hostClient}
         onQuit={retireReview}
-        {...(route.quitBehavior === "return-to-history"
-          ? { onViewPreferencesChange: retainSessionViewPreferences }
-          : {})}
-        {...(route.mountMode === "dynamic" ? { onFirstFrameReady: () => undefined } : {})}
+        onViewPreferencesChange={retainSessionViewPreferences}
+        onReviewStoreChange={observeReviewStore}
+        onSwitchRepository={onSwitchRepository}
+        onFirstFrameReady={
+          onFirstFrameReady ?? (route.mountMode === "dynamic" ? () => undefined : undefined)
+        }
         returnToHistory={route.quitBehavior === "return-to-history"}
         historyMutationFlow={mutationFlow ?? undefined}
         extensionSession={route.extensionSession}
@@ -532,6 +761,9 @@ export function HunkSessionHost({
       onViewPreferencesChange={retainSessionViewPreferences}
       autoRefreshEnabled={autoRefreshEnabled}
       onAutoRefreshEnabledChange={setAutoRefreshEnabled}
+      onAutoRefreshOverride={changeAutoRefresh}
+      onSwitchRepository={onSwitchRepository}
+      onFirstFrameReady={onFirstFrameReady}
       refreshOnMountGeneration={historyReturnGeneration}
       themeController={themeController}
       previousInputs={previousInputs}

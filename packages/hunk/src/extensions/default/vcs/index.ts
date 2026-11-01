@@ -40,6 +40,8 @@ import {
  * A bundled extension that registered a theme or a changeset transform would
  * also have to be threaded through `applyExtensionRegistrations`, which today
  * only sees the user-extension load result.
+ * Private JJ/Git startup discovery is the explicit native-only exception: its helpers
+ * do not extend the public registration API or third-party provider discovery.
  */
 
 interface BundledExtensionDefinition {
