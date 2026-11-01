@@ -4,16 +4,16 @@ title: hunk-rbf
 
 Fork-specific product guidance for Hunk. The upstream project README remains at the repository root.
 
-# 🔵⋯ Switch checkouts without quitting Hunk — unreleased candidate
+# 🔵⋯ Switch checkouts without quitting Hunk — local release 0.20.0
 
 Choose a nested or linked JJ/Git checkout from the folder you are already in. **File → Switch repository…** lets you change checkouts while Hunk stays open.
 
-Run the candidate's absolute path from a parent folder, replacing `/path/to/candidate` with its location:
+Run the prepared executable from a parent folder. Installation requires separate approval; until then, replace `/path/to/release` with the artifact directory:
 
 ```sh
-/path/to/candidate/hunk log
-/path/to/candidate/hunk diff -- src
-/path/to/candidate/hunk show HEAD
+/path/to/release/hunk log
+/path/to/release/hunk diff -- src
+/path/to/release/hunk show HEAD
 ```
 
 ## 🟠⋯ Choose a checkout at startup
@@ -48,16 +48,20 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 # 🔵⋯ Versions
 
-`hunk --version`, `hunk -v`, and `hunk version` all print the same single line, naming both identities:
+The prepared 0.20.0 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.19.0)
+hunk 0.23.0 (Hunk RBF 0.20.0)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
 
 If one source is malformed, only that value reads `0.0.0-unknown`. The other still shows its real version, and neither ever substitutes for the other.
+
+## 🟠⋯ HK-84 local release
+
+Hunk RBF `0.20.0` prepares repository discovery and switching for local use. It retains the accepted creation, native full-description editing and direct Undo/Redo behavior. No configuration migration is needed. A live switch starts a fresh destination view; finish or cancel editing first. The installed executable remains unchanged until installation is approved.
 
 ## 🟠⋯ HK-35 local release
 
