@@ -1,3 +1,4 @@
+import { REPOSITORY_MARKER } from "./discoveryMarker";
 import fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -39,6 +40,8 @@ import {
  * owned by this package and explicit `@hunk/vcs` infrastructure leaves. If
  * something here cannot be said in those types, the contract is missing
  * something.
+ * Private JJ/Git startup discovery is the explicit native-only exception: its helpers
+ * do not extend the public registration API or third-party provider discovery.
  */
 
 /** Return the last path segment for review titles. */
@@ -50,7 +53,7 @@ function basename(path: string) {
 function detectJjRepo(cwd: string) {
   let current = resolve(cwd);
   for (;;) {
-    if (fs.existsSync(join(current, ".jj"))) {
+    if (fs.existsSync(join(current, REPOSITORY_MARKER))) {
       return { id: "jj" as const, repoRoot: current };
     }
     const parent = dirname(current);

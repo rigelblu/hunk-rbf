@@ -32,6 +32,9 @@ export interface SessionBootstrapOptions {
   initialThemeMode?: AppBootstrap["initialThemeMode"];
   /** Reloads can reopen another directory; initial launch relies on the loader's default cwd. */
   loadAtCwd?: boolean;
+  /** Retain only the explicitly supplied notes resource across selected-root refresh. */
+  preserveInitialAgentContext?: boolean;
+  readAgentContextStdin?: () => Promise<string>;
   loadAppBootstrapImpl?: typeof loadAppBootstrap;
   /** Base product adapters composed before user extensions are applied. */
   baseVcsCatalog?: VcsCatalog;
@@ -63,6 +66,8 @@ export async function loadConfiguredSessionBootstrap({
   extensions,
   initialThemeMode,
   loadAtCwd = false,
+  preserveInitialAgentContext = false,
+  readAgentContextStdin,
   loadAppBootstrapImpl = loadAppBootstrap,
   baseVcsCatalog = getBundledVcsCatalog(),
   signal,
@@ -95,6 +100,8 @@ export async function loadConfiguredSessionBootstrap({
       customThemes: sessionThemes.themes,
       vcsCatalog: applied.vcsCatalog,
       signal,
+      preserveInitialAgentContext,
+      readAgentContextStdin,
     })) as AppBootstrap;
     bootstrap.configuredThemePreference = configured.input.options.theme;
     signal?.throwIfAborted();

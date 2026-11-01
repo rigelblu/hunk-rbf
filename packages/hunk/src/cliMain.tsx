@@ -1,0 +1,340 @@
+import { captureRepositoryLaunch } from "./app/repositorySwitch/input";
+import { parseCli } from "./app/cli";
+import { openControllingTerminal } from "./core/process/terminal";
+import { createAgentContextStdinReader } from "./app/repositoryDiscovery/input";
+import {
+  anchorRepositorySelectionInput,
+  type RepositorySelectionPlan,
+} from "./app/repositoryDiscovery/startup";
+import {
+  RepositoryDiscoveryController,
+  createDiscoveryDependencies,
+  revalidateRepository,
+} from "./app/repositoryDiscovery/controller";
+import { formatCliError } from "./core/run/errors";
+import { pagePlainText } from "./core/process/pager";
+import { writeStdout } from "./core/process/stdout";
+import { prepareStartupPlan } from "./app/startup";
+import { sanitizeTerminalLine, sanitizeTerminalText } from "./lib/terminalText";
+import { serveSessionBrokerDaemon } from "./session/broker/brokerServer";
+import { runSessionCommand } from "./session/agent/commands";
+import { DaemonBuildMismatchError } from "./session/agent/errors";
+import { stringifyJson } from "./session/agent/cliClient";
+
+/**
+ * Build a yes/no prompt for commands that must confirm destructive work. A confirmation needs a
+ * real terminal on both sides; piped runs pass `--yes` instead and get no prompt function.
+ */
+async function createTerminalConfirm() {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return undefined;
+  const readline = await import("node:readline/promises");
+  return async (question: string) => {
+    const prompt = readline.createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const answer = await prompt.question(question);
+      return ["y", "yes"].includes(answer.trim().toLowerCase());
+    } finally {
+      prompt.close();
+    }
+  };
+}
+
+async function main(entrypoint: string | URL) {
+  const startup = new AbortController();
+  const readAgentContextStdin = createAgentContextStdinReader(
+    () => Bun.stdin.stream(),
+    startup.signal,
+  );
+  const abort = () => startup.abort(new Error("Startup interrupted."));
+  const signals: NodeJS.Signals[] =
+    process.platform === "win32"
+      ? ["SIGINT", "SIGTERM", "SIGBREAK"]
+      : ["SIGINT", "SIGTERM", "SIGHUP"];
+  const originalInput = await parseCli(process.argv);
+  const repositoryLaunch = captureRepositoryLaunch(originalInput, process.cwd(), entrypoint);
+  const nativeReview =
+    (originalInput.kind === "vcs" || originalInput.kind === "show") &&
+    (!originalInput.options.vcs || ["git", "jj"].includes(originalInput.options.vcs));
+  const terminal =
+    nativeReview && process.stdout.isTTY && !process.stdin.isTTY ? openControllingTerminal() : null;
+  const ownsStartupSignals =
+    originalInput.kind === "history"
+      ? !originalInput.static && Boolean(process.stdin.isTTY && process.stdout.isTTY)
+      : nativeReview && Boolean(process.stdout.isTTY && (process.stdin.isTTY || terminal));
+  // One invocation owns the controlling stream; each renderer still retires all listeners/raw mode.
+  // Reopening Bun tty streams between failed attempts can leave the next reader without input.
+  const borrowedTerminal = terminal ? { stdin: terminal.stdin, close: () => undefined } : null;
+  if (ownsStartupSignals) for (const signal of signals) process.on(signal, abort);
+  const releaseSignals = () => {
+    for (const signal of signals) process.off(signal, abort);
+  };
+  let mounted = false;
+  const ready = () => {
+    mounted = true;
+    releaseSignals();
+  };
+  let recovery: RepositorySelectionPlan | undefined;
+  try {
+    let startupPlan = await prepareStartupPlan(process.argv, {
+      parseCliImpl: (argv) =>
+        argv === process.argv ? Promise.resolve(originalInput) : parseCli(argv),
+      allowRepositoryDiscovery: true,
+      signal: ownsStartupSignals ? startup.signal : undefined,
+      readAgentContextStdin: ownsStartupSignals ? readAgentContextStdin : undefined,
+      openControllingTerminalImpl: borrowedTerminal ? () => borrowedTerminal : undefined,
+    });
+    for (;;) {
+      try {
+        if (startupPlan.kind === "repository-selection") {
+          const plan = startupPlan;
+          // Only a chosen checkout can recover here; a broken chooser must report its own error.
+          recovery = undefined;
+          const { runRepositorySelector } = await import("./ui/repository/runRepositorySelector");
+          const discovery = new RepositoryDiscoveryController(
+            plan.cwd,
+            createDiscoveryDependencies(entrypoint),
+            plan.provider,
+            undefined,
+            plan.recovery,
+          );
+          const selection = await runRepositorySelector(
+            plan,
+            discovery,
+            startup.signal,
+            terminal?.stdin,
+          );
+          if (!selection.target || startup.signal.aborted) {
+            return {
+              startupExitCode: startup.signal.aborted ? 130 : (selection.code ?? 0),
+              forceExit: Boolean(terminal),
+            };
+          }
+          recovery = {
+            ...plan,
+            recovery: {
+              results: selection.results,
+              reason: "Repository changed or is no longer available. Retry the search.",
+            },
+          };
+          if (
+            !(await revalidateRepository(
+              selection.target,
+              createDiscoveryDependencies(entrypoint),
+              startup.signal,
+              plan.provider,
+            ))
+          )
+            throw new Error("Repository changed or is no longer available. Retry the search.");
+          const input = anchorRepositorySelectionInput(plan.input, plan.cwd);
+          startupPlan = await prepareStartupPlan(process.argv, {
+            parseCliImpl: async () => input,
+            cwd: selection.target.canonicalPath,
+            repositorySelectionResolved: true,
+            readAgentContextStdin,
+            openControllingTerminalImpl: borrowedTerminal ? () => borrowedTerminal : undefined,
+            signal: startup.signal,
+          });
+          continue;
+        }
+
+        if (startupPlan.kind === "help") {
+          writeStdout(startupPlan.text);
+          process.exit(0);
+        }
+
+        if (startupPlan.kind === "extension-cli-exit") {
+          process.exitCode = startupPlan.exitCode;
+          return;
+        }
+
+        if (startupPlan.kind === "daemon-serve") {
+          const server = await serveSessionBrokerDaemon();
+          await server.stopped;
+          return;
+        }
+
+        if (startupPlan.kind === "daemon-control") {
+          const { runDaemonControlCommand } = await import("./session/agent/daemonCommands");
+          process.exit(
+            await runDaemonControlCommand(startupPlan.input, {
+              stdout: (text) => writeStdout(text),
+              stderr: (text) => process.stderr.write(text),
+              confirm: await createTerminalConfirm(),
+            }),
+          );
+        }
+
+        if (startupPlan.kind === "session-command") {
+          try {
+            writeStdout(await runSessionCommand(startupPlan.input));
+          } catch (error) {
+            // Agents parse `--json` output; a build mismatch is a decision point for them, so it is
+            // returned in-band as a structured error rather than only as text on stderr.
+            if (startupPlan.input.output === "json" && error instanceof DaemonBuildMismatchError) {
+              writeStdout(stringifyJson({ error }));
+              process.exit(1);
+            }
+            throw error;
+          }
+          process.exit(0);
+        }
+
+        if (startupPlan.kind === "extension-manage") {
+          const { runExtensionManageCommand } = await import("./extensions/manage/cli");
+          process.exit(
+            await runExtensionManageCommand(startupPlan.input, {
+              stdout: (text) => writeStdout(text),
+              stderr: (text) => process.stderr.write(text),
+              confirm: await createTerminalConfirm(),
+            }),
+          );
+        }
+
+        if (startupPlan.kind === "self-update") {
+          const { runSelfUpdateCommand } = await import("./core/install/selfUpdate");
+          process.exit(
+            await runSelfUpdateCommand(startupPlan.input, {
+              stdout: (text) => writeStdout(text),
+              stderr: (text) => process.stderr.write(text),
+            }),
+          );
+        }
+
+        if (startupPlan.kind === "markup-guide") {
+          const { runMarkupGuideCommand } = await import("./ui/lib/stml/cli");
+          process.exit(runMarkupGuideCommand({ stdout: (text) => writeStdout(text) }));
+        }
+
+        if (startupPlan.kind === "markup-render") {
+          const { runMarkupRenderCommand } = await import("./ui/lib/stml/cli");
+          process.exit(
+            await runMarkupRenderCommand(startupPlan.input, {
+              stdout: (text) => writeStdout(text),
+              stderr: (text) => process.stderr.write(text),
+              stdoutIsTTY: Boolean(process.stdout.isTTY),
+              readStdinText: () => new Response(Bun.stdin.stream()).text(),
+            }),
+          );
+        }
+
+        if (startupPlan.kind === "history-static") {
+          const { runStaticHistory } = await import("./ui/history/runStaticHistory");
+          await runStaticHistory(startupPlan.bootstrap);
+          return;
+        }
+
+        if (startupPlan.kind === "history-interactive") {
+          const { runInteractiveHistory } = await import("./ui/history/runInteractiveHistory");
+          await runInteractiveHistory(startupPlan.bootstrap, {
+            startupSignal: startup.signal,
+            onReady: ready,
+            throwInitialErrors: Boolean(recovery),
+            repositoryLaunch: repositoryLaunch
+              ? { ...repositoryLaunch, searchFolder: recovery?.cwd }
+              : undefined,
+          });
+          return;
+        }
+
+        if (startupPlan.kind === "plain-text-pager") {
+          await pagePlainText(startupPlan.text);
+          process.exit(0);
+        }
+
+        if (startupPlan.kind === "passthrough") {
+          writeStdout(
+            sanitizeTerminalText(startupPlan.text, {
+              preserveAnsiStyle: startupPlan.preserveColor,
+            }),
+          );
+          process.exit(0);
+        }
+
+        if (startupPlan.kind === "static-diff-pager") {
+          const { renderStaticDiffPager } = await import("./ui/staticDiffPager");
+          writeStdout(
+            await renderStaticDiffPager(startupPlan.text, startupPlan.options, {
+              customThemes: startupPlan.customThemes,
+              stderr: process.stderr,
+            }),
+          );
+          process.exit(0);
+        }
+
+        if (startupPlan.kind === "static-diff") {
+          const [{ renderStaticDiff }, { retireExtensionLoadResult }] = await Promise.all([
+            import("./ui/staticDiffPager"),
+            import("./extensions/events"),
+          ]);
+          try {
+            for (const notice of startupPlan.bootstrap.startupNotices ?? []) {
+              process.stderr.write(`hunk: warning: ${sanitizeTerminalLine(notice.message)}\n`);
+            }
+            writeStdout(
+              await renderStaticDiff(
+                startupPlan.bootstrap.changeset,
+                startupPlan.bootstrap.input.options,
+                {
+                  customThemes: startupPlan.bootstrap.customThemes,
+                  color: false,
+                  preserveFullLines: true,
+                },
+              ),
+            );
+          } finally {
+            await retireExtensionLoadResult(startupPlan.bootstrap.extensions);
+          }
+          process.exit(0);
+        }
+
+        if (startupPlan.kind !== "app") {
+          throw new Error("Unreachable startup plan.");
+        }
+
+        // OpenTUI stays behind the interactive plan so headless commands never materialize its embedded
+        // native library. The shared interactive runner owns the highlighting worker and terminal until
+        // the mounted surface acknowledges graceful shutdown.
+        const { runInteractiveApp } = await import("./ui/runInteractiveApp");
+        await runInteractiveApp(startupPlan, {
+          startupSignal: startup.signal,
+          onReady: ready,
+          repositoryLaunch: repositoryLaunch
+            ? { ...repositoryLaunch, searchFolder: recovery?.cwd }
+            : undefined,
+        });
+        return;
+      } catch (error) {
+        if (startup.signal.aborted) throw error;
+        if (!recovery || mounted) throw error;
+        startupPlan = {
+          ...recovery,
+          recovery: {
+            results: recovery.recovery?.results ?? [],
+            reason: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    }
+  } catch (error) {
+    if (startup.signal.aborted && !mounted)
+      return { startupExitCode: 130, forceExit: Boolean(terminal) };
+    throw error;
+  } finally {
+    releaseSignals();
+    terminal?.close();
+  }
+}
+
+/** Dispatch a CLI invocation from the source or self-contained compiled worker-aware entrypoint. */
+export async function runCli(entrypoint: string | URL) {
+  const outcome = await main(entrypoint).catch((error) => {
+    process.stderr.write(formatCliError(error));
+    process.exitCode = 1;
+  });
+  // Bun can retain a blocking custom-tty read after stream.destroy(). Cancellation has already
+  // joined application cleanup and restored the terminal in main; terminate that native read now.
+  if (outcome) {
+    process.exitCode = outcome.startupExitCode;
+    if (outcome.forceExit) process.exit(outcome.startupExitCode);
+  }
+}

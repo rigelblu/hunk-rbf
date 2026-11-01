@@ -80,7 +80,7 @@ describe("buildExtensionAppCommands", () => {
   test("binds one command to every chord it declares", () => {
     const ran: string[] = [];
     const { commands, conflicts } = buildExtensionAppCommands({
-      registered: [registeredCommand("meta", "toggle", ["Y", "ctrl+o"])],
+      registered: [registeredCommand("meta", "toggle", ["Y", "ctrl+y"])],
       builtins: builtinCommandMatchProbes(),
       runCommand: (registered) => ran.push(`${registered.extensionId}.${registered.command.id}`),
     });
@@ -88,10 +88,29 @@ describe("buildExtensionAppCommands", () => {
     expect(conflicts).toEqual([]);
     // One command, one dispatch entry, matching either chord.
     expect(commands).toHaveLength(1);
-    expect(commands[0]?.keyLabels).toEqual(["Y", "Ctrl+O"]);
+    expect(commands[0]?.keyLabels).toEqual(["Y", "Ctrl+Y"]);
     expect(dispatchAppCommand(commands, chordEvent("Y"))?.id).toBe("meta.toggle");
-    expect(dispatchAppCommand(commands, chordEvent("ctrl+o"))?.id).toBe("meta.toggle");
+    expect(dispatchAppCommand(commands, chordEvent("ctrl+y"))?.id).toBe("meta.toggle");
     expect(ran).toEqual(["meta.toggle", "meta.toggle"]);
+  });
+
+  test("keeps repository switching's default chord reserved from extensions", () => {
+    const { commands, conflicts } = buildExtensionAppCommands({
+      registered: [registeredCommand("meta", "toggle", "ctrl+o")],
+      builtins: builtinCommandMatchProbes(),
+      runCommand: () => {},
+    });
+
+    expect(conflicts).toEqual([
+      {
+        extensionId: "meta",
+        fullId: "meta.toggle",
+        key: "ctrl+o",
+        conflictingId: "hunk.app.switchRepository",
+      },
+    ]);
+    expect(commands[0]?.keyLabels).toEqual([]);
+    expect(dispatchAppCommand(commands, chordEvent("ctrl+o"))).toBeUndefined();
   });
 
   test("drops only the conflicting chord of a multi-key command", () => {

@@ -139,6 +139,7 @@ export class HistoryMutationFlowController
   constructor(
     private readonly controller: LogController,
     private readonly runtime?: HistoryMutationRuntime,
+    private readonly canInteract: () => boolean = () => true,
   ) {
     this.sources = new RevisionSourceSelection(controller, (commit) =>
       commit.isImmutable
@@ -264,6 +265,17 @@ export class HistoryMutationFlowController
       modal: null,
     });
     this.stopController = controller.subscribe(() => this.scheduleSquashPreview());
+  }
+
+  /** Reuse operation ownership, queued input and cleanup quarantine when switching checkouts. */
+  repositorySwitchRefusal() {
+    if (this.closed || this.ending) return "The history session is shutting down.";
+    if (this.undisposed.size || this.cleanupReason)
+      return this.cleanupReason || "A history action is still cleaning up.";
+    if (this.work || this.pendingInput || this.deliveringInput || this.snapshot.visit)
+      return "Finish or cancel the current history action before switching repositories.";
+    if (this.snapshot.refreshFailed) return "Refresh history before switching repositories.";
+    return null;
   }
 
   readonly getSnapshot = () => this.snapshot;
@@ -414,6 +426,7 @@ export class HistoryMutationFlowController
         if (
           !this.closed &&
           !this.ending &&
+          this.canInteract() &&
           this.snapshot.visit === visit &&
           !this.snapshot.suspended
         ) {
@@ -542,6 +555,7 @@ export class HistoryMutationFlowController
     operation: HistoryOperationKind,
     creationEntry: "direct" | "insert" = "insert",
   ): Promise<boolean> {
+    if (!this.canInteract()) return false;
     if (
       this.requestSummaryClose(() => {
         void this.beginSources(operation);
@@ -610,7 +624,7 @@ export class HistoryMutationFlowController
       try {
         await this.controller.settleNavigation();
         if (!isHistoryRecoveryOperation(operation)) await this.controller.settleRevisionSelection();
-        if (!this.isCurrent(visit, attempt)) return;
+        if (!this.canInteract() || !this.isCurrent(visit, attempt)) return;
         this.invocation = this.controller.getSelectedRow()?.commit ?? null;
         if (operation === "abandon" && this.controller.getSnapshot().marks.length) {
           const state = this.controller.getSnapshot();

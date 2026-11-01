@@ -5,12 +5,16 @@ import { runHunkSession, type HunkSessionRunnerDeps } from "./runHunkSession";
 
 /** Build injected renderer/root dependencies without starting a terminal. */
 function createTestDeps(events: string[]) {
+  let acknowledgeRendererDestroy: (() => void) | undefined;
   const renderer = {
     isDestroyed: false,
     keyInput: { on: mock(() => undefined), off: mock(() => undefined) },
     suspend: mock(() => undefined),
     resume: mock(() => undefined),
-    destroy: mock(() => events.push("destroy")),
+    destroy: mock(() => {
+      events.push("destroy");
+      acknowledgeRendererDestroy?.();
+    }),
   } as unknown as CliRenderer;
   const root = {
     render: mock(() => events.push("render")),
@@ -18,7 +22,10 @@ function createTestDeps(events: string[]) {
   } as unknown as ReturnType<typeof createRoot>;
   const support = (name: string) => ({ dispose: () => events.push(name) });
   const deps: HunkSessionRunnerDeps = {
-    createRenderer: (async () => renderer) as never,
+    createRenderer: (async (options: { onDestroy?: () => void }) => {
+      acknowledgeRendererDestroy = options.onDestroy;
+      return renderer;
+    }) as never,
     createReactRoot: (() => root) as never,
     installInterrupt: (() => support("interrupt")) as never,
     installSuspend: (() => support("suspend")) as never,
@@ -27,7 +34,7 @@ function createTestDeps(events: string[]) {
     onSignal: () => undefined,
     offSignal: () => undefined,
   };
-  return { deps, renderer, root };
+  return { deps, renderer, root, acknowledgeRendererDestroy: () => acknowledgeRendererDestroy?.() };
 }
 
 const stdin = { isTTY: true } as unknown as NodeJS.ReadStream & {
@@ -396,4 +403,38 @@ test("native SIGINT survives repeated editor claims and requests awaited quit af
     await running;
   }
   expect(process.listenerCount("SIGINT")).toBe(listenersBefore);
+});
+
+test("waits for deferred native renderer teardown before transferring the terminal", async () => {
+  const events: string[] = [];
+  const { deps, renderer, acknowledgeRendererDestroy } = createTestDeps(events);
+  renderer.destroy = mock(() => {
+    events.push("destroy-requested");
+  });
+  let finish!: () => void;
+  let completed = false;
+  const running = runHunkSession(
+    {
+      stdin,
+      stdout,
+      useMouse: false,
+      signals: [],
+      render(context) {
+        finish = context.finish;
+        return null;
+      },
+      onRendererDestroy: () => events.push("destroy-complete"),
+    },
+    deps,
+  ).then(() => {
+    completed = true;
+  });
+  await Promise.resolve();
+  finish();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(events).toContain("destroy-requested");
+  expect(completed).toBe(false);
+  acknowledgeRendererDestroy();
+  await running;
+  expect(events.at(-1)).toBe("destroy-complete");
 });

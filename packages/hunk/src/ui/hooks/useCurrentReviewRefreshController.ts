@@ -10,6 +10,7 @@
  * bootstrap updates. Requests from this controller use `resetApp: false` so refreshing content
  * preserves mounted UI state such as selection, filters, and pane geometry.
  */
+import { useSessionActivity } from "../session/useSessionActivity";
 
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { ReloadContext } from "../../core/bootstrap";
@@ -53,6 +54,7 @@ export function useCurrentReviewRefreshController({
   view: CurrentReviewViewOptions;
   watchRuntime?: WatchedInputRuntime;
 }): CurrentReviewRefreshController {
+  const { activity } = useSessionActivity();
   const request = useMemo(
     () =>
       deriveWorkspaceRefreshRequest({
@@ -105,7 +107,7 @@ export function useCurrentReviewRefreshController({
   );
 
   useWatchedInput({
-    enabled: Boolean(input.options.watch && request),
+    enabled: Boolean(activity.active && input.options.watch && request),
     input,
     onReloadPending: onWatchReloadPending,
     refresh: refreshWatchedInput,

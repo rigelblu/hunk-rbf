@@ -1,3 +1,6 @@
+import { SessionActivity } from "./sessionActivity";
+import { SessionActivityProvider } from "./useSessionActivity";
+import type { RepositoryHostControls } from "./HunkSessionHost";
 import { expect, mock, test } from "bun:test";
 import type { KeyEvent } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
@@ -170,7 +173,7 @@ test("routes repeated history reviews through fresh runtimes and returns instead
     createReviewRuntime: (() => {
       const stop = mock(() => undefined);
       stops.push(stop);
-      return { hostClient: undefined, reviewProducer: undefined, stop };
+      return { activate: () => undefined, hostClient: undefined, reviewProducer: undefined, stop };
     }) as never,
   };
   const abort = new AbortController();
@@ -333,6 +336,7 @@ for (const didRun of [true, false])
         deps={{
           prepareReview: prepareReview as never,
           createReviewRuntime: (() => ({
+            activate: () => undefined,
             hostClient: undefined,
             reviewProducer: undefined,
             stop,
@@ -413,6 +417,7 @@ test("keeps one previous-input list across history reviews for the whole session
       };
     }) as never,
     createReviewRuntime: (() => ({
+      activate: () => undefined,
       hostClient: undefined,
       reviewProducer: undefined,
       stop: mock(() => undefined),
@@ -475,6 +480,7 @@ test("retains review view preferences across repeated history reviews", async ()
       };
     }) as never,
     createReviewRuntime: (() => ({
+      activate: () => undefined,
       hostClient: undefined,
       reviewProducer: undefined,
       stop: mock(() => undefined),
@@ -544,6 +550,7 @@ test("shares committed themes across history and repeated review surfaces", asyn
       };
     }) as never,
     createReviewRuntime: (() => ({
+      activate: () => undefined,
       hostClient: undefined,
       reviewProducer: undefined,
       stop: mock(() => undefined),
@@ -677,6 +684,7 @@ test("opens an extended history selection as one inclusive comparison", async ()
       };
     }) as never,
     createReviewRuntime: (() => ({
+      activate: () => undefined,
       hostClient: undefined,
       reviewProducer: undefined,
       stop: mock(() => undefined),
@@ -730,6 +738,7 @@ test("quits the session from a standalone review route", async () => {
         instanceId: 1,
         bootstrap: bootstrap as never,
         runtime: {
+          activate: () => undefined,
           hostClient: undefined,
           reviewProducer: undefined,
           stop,
@@ -778,6 +787,7 @@ test("finishes review navigation even when broker shutdown throws", async () => 
         instanceId: 1,
         bootstrap: bootstrap as never,
         runtime: {
+          activate: () => undefined,
           hostClient: undefined,
           reviewProducer: undefined,
           stop,
@@ -1309,6 +1319,7 @@ test("operation inspection borrows singleton review and returns to the same mark
           };
         }) as never,
         createReviewRuntime: (() => ({
+          activate: () => undefined,
           hostClient: undefined,
           reviewProducer: undefined,
           stop,
@@ -1439,5 +1450,99 @@ test("raw interrupt during inspection planning yields to host cancellation and a
   } finally {
     await act(async () => setup.renderer.destroy());
     await history.controller.close();
+  }
+});
+
+test("repository pause joins non-cooperative embedded-review planning and resumes the same history", async () => {
+  const history = await createHistoryRoute();
+  const activity = new SessionActivity();
+  let entered = false,
+    release!: () => void;
+  const planning = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const originalPlan = history.runtime.planReview;
+  history.runtime.planReview = async (...args) => {
+    entered = true;
+    await planning;
+    return originalPlan(...args);
+  };
+  let controls: RepositoryHostControls | null = null;
+  const prepareReview = mock(async () => {
+    const bootstrap = {
+      ...createTestVcsAppBootstrap({
+        files: [createTestDiffFile({ id: "joined-review.ts", path: "joined-review.ts" })],
+      }),
+      extensions: history.runtime.extensionSession.current,
+    };
+    return { bootstrap, initialization: history.runtime.initialization, borrowsExtensions: true };
+  });
+  const setup = await testRender(
+    <SessionActivityProvider activity={activity}>
+      <HunkSessionHost
+        initialRoute={history}
+        initialization={history.runtime.initialization}
+        externalQuitSignal={new AbortController().signal}
+        onQuit={() => undefined}
+        onRepositoryControls={(next) => {
+          controls = next;
+        }}
+        deps={{
+          prepareReview,
+          createReviewRuntime: (() => ({
+            activate: () => undefined,
+            stop: () => undefined,
+            hostClient: undefined,
+            reviewProducer: undefined,
+          })) as never,
+        }}
+      />
+    </SessionActivityProvider>,
+    { width: 100, height: 24 },
+  );
+  try {
+    await settle(setup);
+    await act(async () => {
+      setup.mockInput.pressEnter();
+    });
+    await settle(setup);
+    expect(entered).toBe(true);
+    let drained = false;
+    let pause!: Promise<void>;
+    await act(async () => {
+      pause = activity.quiesce().then(() => {
+        drained = true;
+      });
+    });
+    await settle(setup);
+    expect(drained).toBe(false);
+    expect(prepareReview).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      release();
+    });
+    await settle(setup);
+    await pause;
+    expect(drained).toBe(true);
+    expect(controls!.kind()).toBe("history");
+    expect(prepareReview).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      controls!.resume();
+      activity.activate();
+    });
+    await settle(setup);
+    expect(setup.captureCharFrame()).toContain("History row");
+    await act(async () => {
+      setup.mockInput.pressEnter();
+    });
+    await settle(setup);
+    expect(setup.captureCharFrame()).toContain("joined-review.ts");
+  } finally {
+    release();
+    await act(async () => {
+      await controls?.dispose();
+      setup.renderer.destroy();
+    });
+    await history.controller.close();
+    await history.runtime.extensionSession.shutdown();
   }
 });

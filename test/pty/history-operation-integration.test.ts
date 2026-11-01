@@ -175,7 +175,7 @@ async function waitForCreatedRevisionTest(
 /** Use the actual enabled Commit menu alongside Abandon's default keyboard entry. */
 async function beginAbandonPtyTest(session: Session) {
   await session.press("f10");
-  await session.click("Commit");
+  await session.click(/\bCommit\b/);
   for (let step = 0; step < 20; step++) {
     const lines = session
       .getTerminalData()
@@ -364,54 +364,67 @@ for (const cols of [80, 120])
     },
   );
 
+// Give the geometry cases time for fixture I/O and two bounded native preparations.
 for (const cols of [80, 32])
-  jjTest(`real Abandon identifies its offscreen captured source at ${cols} columns`, async () => {
-    const f = createOperationPtyTestRepo(24);
-    const session = await launchOperationPtyTest(f, cols, cols === 32 ? 12 : 24);
-    const currentOperation = () =>
-      f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
-    try {
-      await session.press("end");
-      await session.waitForText(/A source/);
-      await session.click("A source");
-      await session.press("m");
-      await session.press("home");
-      await session.waitForText(/Recovery 23/);
-      expect(await session.text({ immediate: true })).not.toContain("A source");
-      const before = currentOperation();
-      const heading = `Abandon · ${f.source[1].slice(0, 8)} / ${f.source[0].slice(0, 8)}`;
-      await beginAbandonPtyTest(session);
-      let text = await session.waitForText(/Enter Abandon/);
-      expect(text).toContain(heading);
-      expect(text).toContain("1 revision will be abandoned.");
-      await session.press("end");
-      await session.waitForText(/Abandon A so/);
-      expect(await session.text({ immediate: true })).toContain(heading);
-      await session.press("home");
-      text = await session.waitForText(/Recovery 23/);
-      expect(text).toContain(heading);
-      expect(currentOperation()).toBe(before);
-      if (process.env.HK50_CAPTURE_DIR)
-        writeFileSync(
-          join(process.env.HK50_CAPTURE_DIR, `native-abandon-offscreen-${cols}.txt`),
-          text,
-        );
-      await session.press("escape");
-      expect(currentOperation()).toBe(before);
-      await beginAbandonPtyTest(session);
-      await session.waitForText(/Enter Abandon/);
-      await session.press("enter");
-      await session.waitForText(/1 revision was abandoned\./);
-      const visible = f
-        .jj("--ignore-working-copy", "log", "--no-graph", "-r", "all()", "-T", 'commit_id ++ "\\n"')
-        .trim()
-        .split("\n");
-      expect(visible).not.toContain(f.source[0]);
-      expect(visible).toContain(f.recovery.at(-1)!);
-    } finally {
-      session.close();
-    }
-  });
+  jjTest(
+    `real Abandon identifies its offscreen captured source at ${cols} columns`,
+    async () => {
+      const f = createOperationPtyTestRepo(24);
+      const session = await launchOperationPtyTest(f, cols, cols === 32 ? 12 : 24);
+      const currentOperation = () =>
+        f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+      try {
+        await session.press("end");
+        await session.waitForText(/A source/);
+        await session.click("A source");
+        await session.press("m");
+        await session.press("home");
+        await session.waitForText(/Recovery 23/);
+        expect(await session.text({ immediate: true })).not.toContain("A source");
+        const before = currentOperation();
+        const heading = `Abandon · ${f.source[1].slice(0, 8)} / ${f.source[0].slice(0, 8)}`;
+        await beginAbandonPtyTest(session);
+        let text = await session.waitForText(/Enter Abandon/, { timeout: 35_000 });
+        expect(text).toContain(heading);
+        expect(text).toContain("1 revision will be abandoned.");
+        await session.press("end");
+        await session.waitForText(/Abandon A so/);
+        expect(await session.text({ immediate: true })).toContain(heading);
+        await session.press("home");
+        text = await session.waitForText(/Recovery 23/);
+        expect(text).toContain(heading);
+        expect(currentOperation()).toBe(before);
+        if (process.env.HK50_CAPTURE_DIR)
+          writeFileSync(
+            join(process.env.HK50_CAPTURE_DIR, `native-abandon-offscreen-${cols}.txt`),
+            text,
+          );
+        await session.press("escape");
+        expect(currentOperation()).toBe(before);
+        await beginAbandonPtyTest(session);
+        await session.waitForText(/Enter Abandon/, { timeout: 35_000 });
+        await session.press("enter");
+        await session.waitForText(/1 revision was abandoned\./);
+        const visible = f
+          .jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            "all()",
+            "-T",
+            'commit_id ++ "\\n"',
+          )
+          .trim()
+          .split("\n");
+        expect(visible).not.toContain(f.source[0]);
+        expect(visible).toContain(f.recovery.at(-1)!);
+      } finally {
+        session.close();
+      }
+    },
+    120_000,
+  );
 
 jjTest(
   "real captured Abandon interruption settles, shows the actual failure and keeps Hunk usable",

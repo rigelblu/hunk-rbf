@@ -158,6 +158,9 @@ export class LogController {
   private navigationWaiters = new Set<() => void>();
   private selectionGeneration = 0;
   private closed = false;
+  private admissionOpen = true;
+  private pausePromise: Promise<void> | null = null;
+  private pendingTransitions = new Set<Promise<unknown>>();
   private closePromise: Promise<void> | null = null;
   private pendingCleanup = new Set<Promise<void>>();
   private markGeneration = 0;
@@ -227,6 +230,63 @@ export class LogController {
     };
   }
 
+  /** Pause new history work, join candidates and keep the accepted cursor available to resume. */
+  quiesce() {
+    if (this.pausePromise) return this.pausePromise;
+    this.admissionOpen = false;
+    this.selectionGeneration += 1;
+    this.navigationTarget = null;
+    this.queryToken += 1;
+    this.queryCandidate?.abort.abort();
+    this.refreshCandidate?.abort.abort();
+    this.cancelStagingGraph();
+    const settling = (async () => {
+      for (;;) {
+        const marks = this.markEditQueue;
+        const work = [
+          this.loadingPromise,
+          this.refreshPromise,
+          this.navigationPromise,
+          marks,
+          ...this.pendingTransitions,
+          ...this.pendingCleanup,
+        ].filter((item): item is Promise<unknown> => item !== null);
+        await Promise.allSettled(work);
+        if (
+          !this.loadingPromise &&
+          !this.refreshPromise &&
+          !this.navigationPromise &&
+          !this.pendingTransitions.size &&
+          !this.pendingCleanup.size &&
+          marks === this.markEditQueue
+        )
+          return;
+      }
+    })();
+    this.pausePromise = settling;
+    void settling.finally(() => {
+      if (this.pausePromise === settling) this.pausePromise = null;
+    });
+    return settling;
+  }
+
+  /** Reopen the same accepted history after the switch chooser cancels or fails. */
+  resume() {
+    if (this.closed) throw new Error("The history session is closed.");
+    if (this.pausePromise) throw new Error("History is still finishing current work.");
+    this.admissionOpen = true;
+  }
+
+  /** Retain async source transitions until even their late-opened cursors have closed. */
+  private trackTransition<T>(work: Promise<T>) {
+    this.pendingTransitions.add(work);
+    const settled = () => {
+      this.pendingTransitions.delete(work);
+    };
+    void work.then(settled, settled);
+    return work;
+  }
+
   /** Return the immutable render snapshot. */
   getSnapshot = () => this.snapshot;
 
@@ -264,6 +324,7 @@ export class LogController {
 
   /** Load a bounded page; startup can reject the raw error, while later pages retain their notice. */
   async loadMore({ throwOnError = false }: { throwOnError?: boolean } = {}) {
+    if (!this.admissionOpen) return false;
     if (this.loadingPromise) return this.loadingPromise;
     if (this.closed) return false;
     if (this.snapshot.historyDone) return true;
@@ -390,6 +451,7 @@ export class LogController {
 
   /** Select a target, optionally extending a contiguous range from the current focus. */
   select(index: number, viewportBodyHeight: number, { extend = false }: { extend?: boolean } = {}) {
+    if (!this.admissionOpen) return Promise.resolve();
     this.clearNotice();
     this.viewportAnchorOffset = null;
     if (extend && historyInputCanHideIntermediateCommits(this.acceptedInput)) {
@@ -413,11 +475,13 @@ export class LogController {
         target >= this.snapshot.rows.length &&
         !this.snapshot.historyDone &&
         !this.closed &&
+        this.admissionOpen &&
         requestGeneration === this.selectionGeneration
       ) {
         await this.loadMore();
       }
-      if (this.closed || requestGeneration !== this.selectionGeneration) return;
+      if (this.closed || !this.admissionOpen || requestGeneration !== this.selectionGeneration)
+        return;
       const selected = Math.max(0, Math.min(this.snapshot.rows.length - 1, target));
       this.publish({
         selected,
@@ -442,6 +506,7 @@ export class LogController {
 
   /** Highlight an exact loaded operation endpoint using current geometry and retained range state. */
   highlightLoadedRevision(revisionId: string) {
+    if (!this.admissionOpen) return false;
     if (this.closed) return false;
     const index = this.snapshot.rows.findIndex((row) => row.commit.revisionId === revisionId);
     if (index < 0) return false;
@@ -470,6 +535,7 @@ export class LogController {
 
   /** Start a persistent contiguous selection at the focused commit. */
   beginVisualSelection() {
+    if (!this.admissionOpen) return;
     this.clearNotice();
     if (historyInputCanHideIntermediateCommits(this.acceptedInput)) {
       this.setNotice(
@@ -532,6 +598,7 @@ export class LogController {
 
   /** Queue ordinary selection against the accepted identity, with Clear invalidating late edits. */
   queueRevisionSelection(expected?: { revisionId: string | null }) {
+    if (!this.admissionOpen) return Promise.resolve("cancelled" as const);
     const epoch = this.markEditGeneration;
     const resolveTarget = this.captureRevisionTarget(expected);
     this.publish({ pendingMarkEdits: (this.snapshot.pendingMarkEdits ?? 0) + 1 });
@@ -708,6 +775,7 @@ export class LogController {
 
   /** Scroll an oversized entry through existing wheel/page controls without selecting its stubs. */
   scrollEntry(delta: number, viewportBodyHeight: number) {
+    if (!this.admissionOpen) return false;
     const row = this.snapshot.rows[this.snapshot.selected];
     // Native connectors remain scrollable when the viewport clips the three detail rows.
     if (!row || (viewportBodyHeight < LOG_ENTRY_HEIGHT && !row.commit.nativeGraph)) return false;
@@ -757,6 +825,7 @@ export class LogController {
 
   /** Resolve the last row only while this remains the latest navigation request. */
   last(viewportBodyHeight: number) {
+    if (!this.admissionOpen) return Promise.resolve();
     const requestGeneration = ++this.selectionGeneration;
     this.viewportBodyHeight = Math.max(1, viewportBodyHeight);
     this.navigationTarget = this.snapshot.selected;
@@ -776,6 +845,7 @@ export class LogController {
 
   /** Replace the repeatable query without filtering topology; the host prompt owns editing. */
   setSearch(search: string) {
+    if (!this.admissionOpen) return;
     this.clearNotice();
     this.publish({ search });
   }
@@ -788,6 +858,7 @@ export class LogController {
 
   /** Resolve the submitted match only while its navigation request remains current. */
   findMatch(direction: 1 | -1, viewportHeight = this.viewportBodyHeight) {
+    if (!this.admissionOpen) return Promise.resolve();
     this.viewportAnchorOffset = null;
     const needle = this.snapshot.search.toLocaleLowerCase();
     const requestGeneration = ++this.selectionGeneration;
@@ -874,6 +945,7 @@ export class LogController {
 
   /** Toggle detail fields immediately, or select Hunk graph and toggle it off when already visible. */
   togglePresentation(key: keyof LogPresentation) {
+    if (!this.admissionOpen) return;
     if (key !== "graph") {
       this.viewportAnchorOffset = this.planViewport().selectedRowOffset;
       this.publish({
@@ -888,6 +960,7 @@ export class LogController {
 
   /** Select JJ graph from grouped or Hunk history, and return to Hunk when JJ is already visible. */
   toggleNativeGraph() {
+    if (!this.admissionOpen) return;
     if (!this.snapshot.supportsNativeGraph) {
       this.setNotice("Graph view (jj style) is available only for JJ history.");
       return;
@@ -913,14 +986,23 @@ export class LogController {
    * Stage graph rows privately while navigation and marks continue on the accepted view.
    * Query/refresh replacement owns new context; this transaction only changes presentation.
    */
-  async stageGraph(
+  stageGraph(
     targetStyle: ExtensionVcsHistoryGraphStyle,
     request = {
       graph: this.snapshot.presentation.graph || targetStyle === "native",
       preference: targetStyle,
     },
   ): Promise<boolean> {
-    if (this.closed) return false;
+    if (!this.admissionOpen) return Promise.resolve(false);
+    return this.trackTransition(this.performGraphSwitch(targetStyle, request));
+  }
+
+  /** Prepare one graph candidate under the controller's existing cancellation generations. */
+  private async performGraphSwitch(
+    targetStyle: ExtensionVcsHistoryGraphStyle,
+    request: { graph: boolean; preference: ExtensionVcsHistoryGraphStyle },
+  ): Promise<boolean> {
+    if (this.closed || !this.admissionOpen) return false;
     this.cancelStagingGraph();
     if (targetStyle === this.snapshot.graphStyle) {
       this.viewportAnchorOffset = this.planViewport().selectedRowOffset;
@@ -1139,6 +1221,7 @@ export class LogController {
     removedRevisionIds: readonly string[] = [],
     noticePolicy: "all" | "problems-only" = "all",
   ) {
+    if (!this.admissionOpen) return false;
     if (this.refreshPromise) return this.refreshPromise;
     const refreshing = this.performRefresh(shouldApply, new Set(removedRevisionIds), noticePolicy);
     this.refreshPromise = refreshing;
@@ -1450,7 +1533,16 @@ export class LogController {
    * candidate closes its own cursor and reports `obsolete`. Focus survives only on the exact
    * revision that held it; marks go through the same reconciliation as refresh.
    */
-  async replaceQuery(request: LogQueryRequest, signal?: AbortSignal): Promise<LogQueryResult> {
+  replaceQuery(request: LogQueryRequest, signal?: AbortSignal): Promise<LogQueryResult> {
+    if (!this.admissionOpen) return Promise.resolve({ status: "obsolete" });
+    return this.trackTransition(this.performQueryReplacement(request, signal));
+  }
+
+  /** Join the whole query transaction, including late source creation and disposal. */
+  private async performQueryReplacement(
+    request: LogQueryRequest,
+    signal?: AbortSignal,
+  ): Promise<LogQueryResult> {
     const replacement = this.runtime.queryReplacement;
     if (this.closed) return { status: "obsolete" };
     if (!replacement)

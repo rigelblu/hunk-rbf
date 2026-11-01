@@ -58,6 +58,8 @@ export async function prepareEmbeddedHistoryReview(
   ];
   const plan = await prepareStartupPlanImpl(["hunk", "hunk", ...args], {
     cwd: request.startupCwd,
+    // History already selected this checkout; the loader must not fall back to process.cwd().
+    repositorySelectionResolved: true,
     env,
     signal,
     borrowedExtensionLoad: request.extensionSession,

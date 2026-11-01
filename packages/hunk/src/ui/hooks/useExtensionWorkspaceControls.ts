@@ -151,9 +151,11 @@ export function useExtensionWorkspaceControls({
           // Authority remains revocable until the host atomically starts the filesystem write.
           if (!lease.isLive()) return expiredWorkspaceWrite();
           try {
-            const started = await runWorkspaceWrite(() =>
-              workspaceFileWriter(target.absolutePath, text),
-            );
+            const started = await runWorkspaceWrite(async () => {
+              await workspaceFileWriter(target.absolutePath, text);
+              // Keep the reconciliation inside the host's admitted write lifetime.
+              onWorkspaceWriteCompleted();
+            });
             if (!started) return expiredWorkspaceWrite();
           } catch (error) {
             return {
@@ -166,7 +168,6 @@ export function useExtensionWorkspaceControls({
           }
 
           // Once started, the real write result wins across reload and reconciles exactly once.
-          onWorkspaceWriteCompleted();
           return { ok: true };
         },
       };

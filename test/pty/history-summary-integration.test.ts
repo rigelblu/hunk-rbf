@@ -365,6 +365,13 @@ nativeTest(
     expect(await session.text()).not.toContain("Discard summary?");
     await session.press("f10");
     await session.waitForText("Auto-refresh history:");
+    await session.press(["ctrl", "o"]);
+    const refusedWithMenu = await session.text();
+    expect(refusedWithMenu).toContain("retained");
+    expect(refusedWithMenu).not.toContain("Discard summary?");
+    expect(refusedWithMenu).not.toContain("Search in:");
+    await session.press("f10");
+    await session.waitForText("Auto-refresh history:");
     await session.press("right");
     await session.waitForText("Choose theme");
     await session.press("escape");

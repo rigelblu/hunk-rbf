@@ -1,3 +1,5 @@
+import type { RepositoryLaunchContext } from "../../core/run/repositorySelection";
+import { RepositorySessionHost } from "../repository/RepositorySessionHost";
 import { HunkUserError } from "../../core/run/errors";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 import {
@@ -25,7 +27,18 @@ export async function runInteractiveLog(
   {
     stdin = process.stdin,
     stdout = process.stdout,
-  }: { stdin?: NodeJS.ReadStream; stdout?: NodeJS.WriteStream } = {},
+    startupSignal,
+    onReady,
+    throwInitialErrors = false,
+    repositoryLaunch,
+  }: {
+    stdin?: NodeJS.ReadStream;
+    stdout?: NodeJS.WriteStream;
+    startupSignal?: AbortSignal;
+    onReady?: () => void;
+    throwInitialErrors?: boolean;
+    repositoryLaunch?: RepositoryLaunchContext;
+  } = {},
 ) {
   if (!stdin.isTTY || !stdout.isTTY || typeof stdin.setRawMode !== "function") {
     try {
@@ -41,6 +54,10 @@ export async function runInteractiveLog(
   const controller = new LogController(runtime);
   const initialRoute: HistorySurfaceRoute = { kind: "history", controller, runtime };
 
+  let repositoryShutdown: (() => Promise<void>) | undefined;
+  const registerRepositoryShutdown = (shutdown: () => Promise<void>) => {
+    repositoryShutdown = shutdown;
+  };
   let runnerOwnsCleanup = false;
   try {
     const startupSetting = runtime.initialHistoryInput
@@ -48,8 +65,17 @@ export async function runInteractiveLog(
       : runtime.initialHistoryView === "jj"
         ? "history_view"
         : undefined;
+    // Initial paging precedes the renderer, so startup still owns its cancellation.
+    const cancelInitialRead = () => {
+      void controller.close().catch(() => undefined);
+    };
+    startupSignal?.addEventListener("abort", cancelInitialRead, { once: true });
+    if (startupSignal?.aborted) cancelInitialRead();
     try {
-      const loaded = await controller.loadMore({ throwOnError: startupSetting !== undefined });
+      startupSignal?.throwIfAborted();
+      const loaded = await controller.loadMore({
+        throwOnError: throwInitialErrors || startupSetting !== undefined,
+      });
       if (!loaded && startupSetting) throw new Error(controller.getSnapshot().notice);
     } catch (error) {
       if (!startupSetting) throw error;
@@ -61,9 +87,14 @@ export async function runInteractiveLog(
             : "Correct history_view in your Hunk config, or remove it to use the default view.",
         ],
       );
+    } finally {
+      startupSignal?.removeEventListener("abort", cancelInitialRead);
     }
+    startupSignal?.throwIfAborted();
     runnerOwnsCleanup = true;
     const exitCode = await runHunkSession({
+      startupSignal,
+      onReady,
       stdin,
       stdout,
       useMouse: true,
@@ -72,22 +103,35 @@ export async function runInteractiveLog(
       interruptExitCode: 130,
       beforeTeardown: async () => {
         try {
-          await controller.close();
+          await repositoryShutdown?.();
         } finally {
-          await runtime.extensionSession.shutdown();
+          try {
+            await controller.close();
+          } finally {
+            await runtime.extensionSession.shutdown();
+          }
         }
       },
-      render: ({ externalQuitSignal, finish, claimInterrupt }) => (
-        <HunkSessionHost
-          initialRoute={initialRoute}
-          initialization={runtime.initialization}
-          externalQuitSignal={externalQuitSignal}
-          claimInterrupt={claimInterrupt}
-          onQuit={finish}
-          systemAppearanceResolver={resolveSystemAppearanceMode}
-          systemAppearanceSubscriber={subscribeToSystemAppearanceMode}
-        />
-      ),
+      render: ({ externalQuitSignal, finish, claimInterrupt }) => {
+        const props = {
+          initialRoute,
+          initialization: runtime.initialization,
+          externalQuitSignal,
+          claimInterrupt,
+          onQuit: finish,
+          systemAppearanceResolver: resolveSystemAppearanceMode,
+          systemAppearanceSubscriber: subscribeToSystemAppearanceMode,
+        };
+        return repositoryLaunch ? (
+          <RepositorySessionHost
+            {...props}
+            launch={repositoryLaunch}
+            onRegisterShutdown={registerRepositoryShutdown}
+          />
+        ) : (
+          <HunkSessionHost {...props} />
+        );
+      },
     });
     if (exitCode !== undefined) process.exitCode = exitCode;
   } catch (error) {

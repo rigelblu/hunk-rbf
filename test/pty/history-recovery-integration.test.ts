@@ -214,7 +214,12 @@ for (const cols of [40, 80, 120])
       expect(repo.description()).toBe("second");
       expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("pending work\n");
       await session.press("escape");
-      expect(await session.text()).not.toContain("Error: Nothing to redo");
+      expect(
+        await session.text({
+          timeout: 1_000,
+          waitFor: (text) => !text.includes("Error: Nothing to redo"),
+        }),
+      ).not.toContain("Error: Nothing to redo");
       await session.press("q");
     },
   );

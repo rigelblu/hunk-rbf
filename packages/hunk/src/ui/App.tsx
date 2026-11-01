@@ -1,9 +1,10 @@
+import { useSessionActivity } from "./session/useSessionActivity";
 import type {
   BoxRenderable,
   MouseEvent as TuiMouseEvent,
   ScrollBoxRenderable,
 } from "@opentui/core";
-import { useRenderer, useTerminalDimensions } from "@opentui/react";
+import { flushSync, useRenderer, useTerminalDimensions } from "@opentui/react";
 import {
   Suspense,
   lazy,
@@ -15,6 +16,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { ReviewStore } from "../core/review/store";
 import type { PersistedViewPreferences } from "../core/run/config";
 import { HISTORY_COMMAND_NAMES } from "../core/run/historyCommandCatalog";
 import type { ExtensionReviewReloadResult } from "../extension-api/types";
@@ -171,6 +173,8 @@ export function App({
   onQuit = () => process.exit(0),
   onFirstFrameReady,
   onViewPreferencesChange,
+  onReviewStoreChange,
+  onSwitchRepository,
   onRegisterWorkspaceRefreshRequest,
   onReloadSession,
   onRequestExtensionReviewReload,
@@ -193,6 +197,10 @@ export function App({
   onFirstFrameReady?: () => void;
   /** Publish the complete live preference snapshot to a routed session owner. */
   onViewPreferencesChange?: (preferences: PersistedViewPreferences) => void;
+  /** Expose the mounted store for the private repository-switch editor admission check. */
+  onReviewStoreChange?: (store: Pick<ReviewStore, "getSnapshot"> | null) => void;
+  /** Open the private session-owned repository chooser when this launch supports it. */
+  onSwitchRepository?: () => void;
   /** Register the mounted review descriptor AppHost should reconcile after a completed write. */
   onRegisterWorkspaceRefreshRequest: (request: WorkspaceRefreshRequest) => () => void;
   onReloadSession: (
@@ -249,6 +257,10 @@ export function App({
     sourceLabel: bootstrap.changeset.sourceLabel,
     stmlEnabled,
   });
+  useLayoutEffect(() => {
+    onReviewStoreChange?.(review.store);
+    return () => onReviewStoreChange?.(null);
+  }, [onReviewStoreChange, review.store]);
   // The producer plans brokered actions against the store this controller owns, so a
   // remote action and a key press reach the same state through the same intent path.
   // AppHost detaches the previous store while committing a reload; this child layout
@@ -259,6 +271,7 @@ export function App({
   // Note-layer visibility is shared review state, so it lives in the review store
   // alongside the notes it governs rather than in local app state.
   const showAgentNotes = review.showAgentNotes;
+  const { activity } = useSessionActivity();
   const renderer = useRenderer();
   const terminal = useTerminalDimensions();
   const diffScrollRef = useRef<ScrollBoxRenderable | null>(null);
@@ -877,7 +890,7 @@ export function App({
     addLiveCommentBatch: review.addLiveCommentBatch,
     clearAgentLineHighlights: review.clearAgentLineHighlights,
     clearLiveComments: review.clearLiveComments,
-    hostClient,
+    hostClient: activity.active ? hostClient : undefined,
     liveCommentCount: review.liveCommentCount,
     liveCommentSummaries: review.liveCommentSummaries,
     navigateToLocation: review.navigateToLocation,
@@ -1191,20 +1204,23 @@ export function App({
    * content reloads. Submitting or escaping returns keyboard ownership to the review.
    */
   const focusFilter = useCallback(() => {
-    if (filterPromptIdRef.current !== null) return;
-    const { id, answer } = statusLineStore.openPrompt(
-      {
-        prefix: "filter:",
-        placeholder: "text; !text excludes",
-        initial: review.filter,
-        onChange: review.setFilter,
-      },
-      { surviveReload: true },
-    );
-    if (id === null) return;
-    filterPromptIdRef.current = id;
-    void answer.then(() => {
-      if (filterPromptIdRef.current === id) filterPromptIdRef.current = null;
+    // Commit the new input and its owner before later keys in the same terminal chunk arrive.
+    flushSync(() => {
+      if (filterPromptIdRef.current !== null) return;
+      const { id, answer } = statusLineStore.openPrompt(
+        {
+          prefix: "filter:",
+          placeholder: "text; !text excludes",
+          initial: review.filter,
+          onChange: review.setFilter,
+        },
+        { surviveReload: true },
+      );
+      if (id === null) return;
+      filterPromptIdRef.current = id;
+      void answer.then(() => {
+        if (filterPromptIdRef.current === id) filterPromptIdRef.current = null;
+      });
     });
   }, [review.filter, review.setFilter, statusLineStore]);
 
@@ -1285,6 +1301,21 @@ export function App({
   // One dispatch table for every app-level shortcut: the built-in commands
   // over App's live callbacks, then extension commands, so built-ins always
   // win a key and extension order follows load order.
+  /** Keep editor input and active history actions in their current repository. */
+  const repositorySwitchRefusal = () =>
+    review.store.getSnapshot().draftNote || isFileViewModeActive() || isKeyboardModeActive()
+      ? "Finish or cancel editing first."
+      : (historyMutationFlow?.repositorySwitchRefusal() ?? null);
+  const requestRepositorySwitch = () => {
+    if (!activity.active) return;
+    const reason = repositorySwitchRefusal();
+    if (reason) {
+      showTransientNotice(reason);
+      return;
+    }
+    closeMenu();
+    onSwitchRepository?.();
+  };
   const appCommands = observeAppCommandDispatch(
     [
       ...buildAppCommands({
@@ -1316,6 +1347,7 @@ export function App({
         openAgentSkill,
         openThemeSelector,
         requestQuit,
+        switchRepository: onSwitchRepository ? requestRepositorySwitch : undefined,
         resolvedKeys: resolvedCommandKeys,
         scrollCodeHorizontally,
         scrollDiff,
@@ -1402,6 +1434,19 @@ export function App({
     wrapLines,
   });
 
+  if (onSwitchRepository) {
+    const command = findAppCommandById(appCommands, "hunk.app.switchRepository")!;
+    const reason = repositorySwitchRefusal();
+    menus.file?.unshift({
+      kind: "item",
+      commandId: command.id,
+      label: command.title,
+      hint: command.keyLabels.join(" / "),
+      disabled: reason !== null,
+      action: requestRepositorySwitch,
+    });
+  }
+
   const {
     activeMenuEntries,
     activeMenuId,
@@ -1411,6 +1456,7 @@ export function App({
     menuFocusRequest,
     activateCurrentMenuItem,
     closeMenu,
+    getActiveMenuId,
     menuSpecs,
     moveMenuItem,
     openMenu,
@@ -1445,7 +1491,8 @@ export function App({
       current.modal.handleKey(key, operationResultFrame());
       return true;
     },
-    activeMenuId,
+    allowMenuWhileDraft: Boolean(onSwitchRepository),
+    getActiveMenuId,
     activateCurrentMenuItem,
     closeAgentSkill,
     closeHelp,
@@ -1693,7 +1740,7 @@ export function App({
             noteActionKeyLabels={noteActionKeyLabels}
             scrollToNote={review.scrollToNote}
             draftNote={review.draftNote}
-            draftNoteFocused={focusArea === "note"}
+            draftNoteFocused={focusArea === "note" && activity.active}
             separatorWidth={diffSeparatorWidth}
             showAgentNotes={showAgentNotes}
             showLineNumbers={showLineNumbers}

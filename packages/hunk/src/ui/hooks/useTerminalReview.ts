@@ -30,6 +30,7 @@ import {
   type AppCommandId,
   type AppCommandLoweringContext,
 } from "../../core/run/commandCatalog";
+import { useSessionActivity } from "../session/useSessionActivity";
 import { SourceTextTooLargeError } from "../../core/changeset/fileSource";
 import {
   applyReviewIntent,
@@ -353,7 +354,19 @@ export function useTerminalReview({
   const [store] = useState(() =>
     createReviewStore(document, { showAgentNotes: initialShowAgentNotes }),
   );
+  const { activity, phase } = useSessionActivity();
+  const sourceLoadSettlementsRef = useRef(new Set<Promise<void>>());
   const sourceLoadRequestsRef = useRef(new Map<string, SourceLoadRequest>());
+
+  useLayoutEffect(
+    () =>
+      activity.registerDrain(async () => {
+        while (sourceLoadSettlementsRef.current.size) {
+          await Promise.allSettled(sourceLoadSettlementsRef.current);
+        }
+      }),
+    [activity],
+  );
   const nextSourceLoadRequestIdRef = useRef(1);
   const lineCursorBeforeExpandRef = useRef(new Map<string, LineCursor>());
 
@@ -586,6 +599,7 @@ export function useTerminalReview({
   /** Update the selection and its reveal request together so diff scrolling stays explicit. */
   const selectHunk = useCallback(
     (fileId: string, hunkIndex: number, options?: ReviewSelectionOptions) => {
+      if (!activity.active) return;
       const fileKey = keyByFileId.get(fileId);
       if (!fileKey) {
         return;
@@ -598,7 +612,7 @@ export function useTerminalReview({
         reveal: revealRequestFor(options),
       });
     },
-    [keyByFileId, runIntent],
+    [activity, keyByFileId, runIntent],
   );
 
   /**
@@ -610,6 +624,7 @@ export function useTerminalReview({
    */
   const anchorSelection = useCallback(
     (fileId: string, hunkIndex: number) => {
+      if (!activity.active) return;
       const fileKey = keyByFileId.get(fileId);
       if (!fileKey) {
         return;
@@ -617,12 +632,13 @@ export function useTerminalReview({
 
       runIntent({ type: "selection/anchor", fileKey, hunkIndex });
     },
-    [keyByFileId, runIntent],
+    [activity, keyByFileId, runIntent],
   );
 
   /** Jump to one file through the shared file-jump rule. */
   const selectFile = useCallback(
     (fileId: string, options?: ReviewSelectionOptions) => {
+      if (!activity.active) return;
       const fileKey = keyByFileId.get(fileId);
       if (!fileKey) {
         return;
@@ -630,7 +646,7 @@ export function useTerminalReview({
 
       runIntent({ type: "selection/select-file", fileKey, reveal: revealRequestFor(options) });
     },
-    [keyByFileId, runIntent],
+    [activity, keyByFileId, runIntent],
   );
 
   /** Reconcile only a stale document selection; filtering preserves the reviewer's place. */
@@ -660,6 +676,7 @@ export function useTerminalReview({
   /** Move the current line to a row the reviewer just asked to see, and scroll to it. */
   const revealLineCursor = useCallback(
     (cursor: LineCursor, placement: LineRevealPlacement = "nearest") => {
+      if (!activity.active) return;
       const fileKey = keyByFileId.get(cursor.fileId);
       if (!fileKey) return;
       applyLineCursor(cursor);
@@ -673,7 +690,7 @@ export function useTerminalReview({
         reveal: REVIEW_VIEWPORT_ANCHOR_REVEAL,
       });
     },
-    [applyLineCursor, keyByFileId, runIntent],
+    [activity, applyLineCursor, keyByFileId, runIntent],
   );
 
   const reconcileLineCursor = useCallback(() => {
@@ -743,6 +760,7 @@ export function useTerminalReview({
   /** Adopt a current line the viewport already settled on, without scrolling back to it. */
   const anchorLineCursor = useCallback(
     (cursor: LineCursor) => {
+      if (!activity.active) return;
       const fileKey = keyByFileId.get(cursor.fileId);
       if (!fileKey) return;
       applyLineCursor(cursor);
@@ -753,7 +771,7 @@ export function useTerminalReview({
         reveal: REVIEW_VIEWPORT_ANCHOR_REVEAL,
       });
     },
-    [applyLineCursor, keyByFileId, runIntent],
+    [activity, applyLineCursor, keyByFileId, runIntent],
   );
 
   /** Read the exact rendered stop that currently owns keyboard focus. */
@@ -771,6 +789,7 @@ export function useTerminalReview({
   /** Focus one measured note stop through its current semantic owner. */
   const focusReviewNoteStop = useCallback(
     (next: Extract<ReviewVerticalStop, { kind: "note" }>) => {
+      if (!activity.active) return;
       const snapshot = store.getSnapshot();
       const target = selectNavigableStoredReviewNotes(snapshot).find(
         (item) => item.entry.note.id === next.noteId,
@@ -791,12 +810,13 @@ export function useTerminalReview({
         target: { fileId: next.fileId, stableKey: next.stableKey },
       }));
     },
-    [applyLineCursor, keyByFileId, runIntent, store],
+    [activity, applyLineCursor, keyByFileId, runIntent, store],
   );
 
   /** Select one visible semantic note as the keyboard action target without scrolling. */
   const activateNote = useCallback(
     (noteId: string) => {
+      if (!activity.active) return;
       const target = selectNavigableStoredReviewNotes(store.getSnapshot()).find(
         (item) => item.entry.note.id === noteId,
       );
@@ -811,12 +831,13 @@ export function useTerminalReview({
         reveal: REVIEW_VIEWPORT_ANCHOR_REVEAL,
       });
     },
-    [applyLineCursor, runIntent, store],
+    [activity, applyLineCursor, runIntent, store],
   );
 
   /** Move through source lines and semantic note cards in exact rendered order. */
   const moveLineCursor = useCallback(
     (delta: number) => {
+      if (!activity.active) return;
       const next = findNextReviewVerticalStop(
         reviewVerticalStops,
         currentReviewVerticalStop(),
@@ -826,16 +847,23 @@ export function useTerminalReview({
       if (next.kind === "line") revealLineCursor(next.cursor);
       else focusReviewNoteStop(next);
     },
-    [currentReviewVerticalStop, focusReviewNoteStop, reviewVerticalStops, revealLineCursor],
+    [
+      activity,
+      currentReviewVerticalStop,
+      focusReviewNoteStop,
+      reviewVerticalStops,
+      revealLineCursor,
+    ],
   );
 
   /** Move only through note cards, using the active presentation's visual order. */
   const moveNoteCursor = useCallback(
     (delta: number) => {
+      if (!activity.active) return;
       const next = findNextReviewNoteStop(reviewVerticalStops, currentReviewVerticalStop(), delta);
       if (next) focusReviewNoteStop(next);
     },
-    [currentReviewVerticalStop, focusReviewNoteStop, reviewVerticalStops],
+    [activity, currentReviewVerticalStop, focusReviewNoteStop, reviewVerticalStops],
   );
 
   // `revealLine` is handed to surfaces that hold it across commits — a memoized
@@ -858,9 +886,11 @@ export function useTerminalReview({
    * the session's comment navigation, and later a browser client all move identically.
    */
   const moveSelection = useCallback(
-    (scope: ReviewSelectionScope, delta: number) =>
-      runIntent({ type: "selection/move", scope, delta }, { annotations }),
-    [annotations, runIntent],
+    (scope: ReviewSelectionScope, delta: number) => {
+      if (!activity.active) return;
+      return runIntent({ type: "selection/move", scope, delta }, { annotations });
+    },
+    [activity, annotations, runIntent],
   );
 
   /**
@@ -873,6 +903,7 @@ export function useTerminalReview({
    */
   const revealLine = useCallback(
     (fileId: string, side: "old" | "new", line: number): RevealedLineResult => {
+      if (!activity.active) return "none";
       const cursor = findLineCursorAt(lineCursorsForRevealRef.current, fileId, side, line);
       if (cursor) {
         revealLineCursor(cursor, "reveal");
@@ -888,15 +919,16 @@ export function useTerminalReview({
       selectHunk(fileId, hunkIndex);
       return "hunk";
     },
-    [revealLineCursor, selectHunk],
+    [activity, revealLineCursor, selectHunk],
   );
 
   /** Set the shared file filter. */
   const setFilter = useCallback(
     (value: string) => {
+      if (!activity.active) return;
       runIntent({ type: "filter/set", filter: value });
     },
-    [runIntent],
+    [activity, runIntent],
   );
 
   /** Clear the active file filter without touching the current selection. */
@@ -907,23 +939,25 @@ export function useTerminalReview({
   /** Show or hide the shared agent note layer. */
   const setShowAgentNotes = useCallback(
     (visible: boolean) => {
+      if (!activity.active) return;
       runIntent({ type: "notes/set-visibility", visible });
     },
-    [runIntent],
+    [activity, runIntent],
   );
 
   /** Flip the shared agent note layer, as the catalogued command declares that flip. */
   const toggleAgentNotes = useCallback(() => {
+    if (!activity.active) return;
     const intent = lowerCommand("hunk.view.toggleAgentNotes");
     if (intent) {
       runIntent(intent);
     }
-  }, [lowerCommand, runIntent]);
+  }, [activity, lowerCommand, runIntent]);
 
   /** Start one full-source load and mirror its progress into review state as a status. */
   const startSourceLoad = useCallback(
     (file: DiffFile, fileKey: string, side: SourceLoadRequest["side"]) => {
-      if (!file.sourceFetcher) {
+      if (!activity.active || !file.sourceFetcher) {
         return;
       }
       // The fetcher caches its own resolved text; we mirror it into review state as a
@@ -966,8 +1000,8 @@ export function useTerminalReview({
         store.dispatch({ type: "expansion/set-source-status", fileKey, status });
       };
 
-      void file.sourceFetcher
-        .getFullText(side)
+      const settlement = Promise.resolve()
+        .then(() => request.fetcher.getFullText(side))
         .then((text) => {
           setSettledStatus(text === null ? { kind: "error" } : { kind: "loaded", text });
         })
@@ -989,8 +1023,10 @@ export function useTerminalReview({
           }
           setSettledStatus({ kind: "error", reason });
         });
+      sourceLoadSettlementsRef.current.add(settlement);
+      void settlement.finally(() => sourceLoadSettlementsRef.current.delete(settlement));
     },
-    [store],
+    [activity, store],
   );
 
   // A reload drops unattested source text while its gap stays open (the reducer's
@@ -1008,11 +1044,12 @@ export function useTerminalReview({
         startSourceLoad(file, gap.fileKey, reviewExpansionSide(file.metadata.type));
       }
     }
-  }, [fileByKey, startSourceLoad, store, state.document]);
+  }, [fileByKey, startSourceLoad, store, state.document, phase]);
 
   /** Run one expansion toggle plus the line-cursor bookkeeping that belongs to the terminal. */
   const applyGapToggle = useCallback(
     (file: DiffFile, intent: Extract<ReviewIntent, { type: "expansion/toggle" }>) => {
+      if (!activity.active) return;
       const restorePointKey = `${file.id}:${intent.gapId}`;
       const restorePoint = lineCursorBeforeExpandRef.current.get(restorePointKey) ?? null;
       const cursorBeforeToggle = lineCursorRef.current;
@@ -1034,12 +1071,13 @@ export function useTerminalReview({
 
       startSourceLoad(file, intent.fileKey, toggled.side);
     },
-    [runIntent, startSourceLoad],
+    [activity, runIntent, startSourceLoad],
   );
 
   /** Toggle expansion of one collapsed gap the renderer addressed by file id. */
   const toggleGap = useCallback(
     (fileId: string, gapKey: string) => {
+      if (!activity.active) return;
       const file = allFiles.find((entry) => entry.id === fileId);
       const fileKey = keyByFileId.get(fileId);
       if (!file?.sourceFetcher || !fileKey) {
@@ -1048,11 +1086,12 @@ export function useTerminalReview({
 
       applyGapToggle(file, { type: "expansion/toggle", fileKey, gapId: gapKey });
     },
-    [allFiles, applyGapToggle, keyByFileId],
+    [activity, allFiles, applyGapToggle, keyByFileId],
   );
 
   /** Toggle the collapsed gap the catalogued "toggle unchanged context" command reaches. */
   const toggleSelectedHunkGap = useCallback(() => {
+    if (!activity.active) return;
     const intent = lowerCommand("hunk.review.toggleHunkGap");
     if (intent?.type !== "expansion/toggle") {
       return;
@@ -1062,7 +1101,7 @@ export function useTerminalReview({
     if (file?.sourceFetcher) {
       applyGapToggle(file, intent);
     }
-  }, [applyGapToggle, fileByKey, lowerCommand]);
+  }, [activity, applyGapToggle, fileByKey, lowerCommand]);
 
   /**
    * Resolve one session-daemon navigation request against the current review and select it.
@@ -1073,6 +1112,8 @@ export function useTerminalReview({
    */
   const navigateToLocation = useCallback(
     (input: NavigateToHunkToolInput): NavigatedSelectionResult => {
+      if (!activity.active)
+        throw new Error("The repository session is switching and cannot accept review actions.");
       if (input.commentDirection) {
         const moved = moveSelection("annotated-hunk", input.commentDirection === "next" ? 1 : -1);
         if (!moved) {
@@ -1121,7 +1162,7 @@ export function useTerminalReview({
         selectedHunk: buildSelectedHunkSummary(target.file, target.hunkIndex),
       };
     },
-    [allFiles, fileByKey, moveSelection, revealLine, selectHunk],
+    [activity, allFiles, fileByKey, moveSelection, revealLine, selectHunk],
   );
 
   /**
@@ -1130,6 +1171,8 @@ export function useTerminalReview({
    */
   const addAgentLineHighlight = useCallback(
     (input: HighlightToolInput): AppliedHighlightResult => {
+      if (!activity.active)
+        throw new Error("The repository session is switching and cannot accept review actions.");
       const file = findDiffFileByPath(allFiles, input.filePath);
       if (!file) {
         throw new Error(noDiffFileMatchesMessage(input.filePath));
@@ -1197,12 +1240,14 @@ export function useTerminalReview({
         ...(revealed ? { revealed } : {}),
       };
     },
-    [allFiles, commitAgentLineHighlights, revealLine, selectHunk],
+    [activity, allFiles, commitAgentLineHighlights, revealLine, selectHunk],
   );
 
   /** Clear agent attention marks, globally or for one file. */
   const clearAgentLineHighlights = useCallback(
     (filePath?: string): ClearedHighlightsResult => {
+      if (!activity.active)
+        throw new Error("The repository session is switching and cannot accept review actions.");
       const current = agentLineHighlightsRef.current;
       const total = [...current.values()].reduce((sum, marks) => sum + marks.length, 0);
 
@@ -1227,7 +1272,7 @@ export function useTerminalReview({
 
       return { removedCount: removed, remainingCount: total - removed, filePath };
     },
-    [allFiles, commitAgentLineHighlights],
+    [activity, allFiles, commitAgentLineHighlights],
   );
 
   /**
@@ -1325,6 +1370,8 @@ export function useTerminalReview({
       commentId: string,
       options?: { reveal?: boolean },
     ): AppliedCommentResult => {
+      if (!activity.active)
+        throw new Error("The repository session is switching and cannot accept review actions.");
       const { file, fileKey, target, replyParent, feedback } = resolveCommentRequest(input);
       const liveComment = buildLiveComment(
         { ...input, filePath: file.path, side: target.side, line: target.line },
@@ -1351,7 +1398,7 @@ export function useTerminalReview({
         ...feedback,
       };
     },
-    [resolveCommentRequest, selectHunk, store],
+    [activity, resolveCommentRequest, selectHunk, store],
   );
 
   /** Apply several live comments together after validating every target first. */
@@ -1361,6 +1408,8 @@ export function useTerminalReview({
       requestId: string,
       options?: { revealMode?: "none" | "first" },
     ): AppliedCommentBatchResult => {
+      if (!activity.active)
+        throw new Error("The repository session is switching and cannot accept review actions.");
       const createdAt = new Date().toISOString();
       const prepared = inputs.map((input, index) => {
         const resolved = resolveCommentRequest(input);
@@ -1411,12 +1460,14 @@ export function useTerminalReview({
         })),
       };
     },
-    [resolveCommentRequest, selectHunk, store],
+    [activity, resolveCommentRequest, selectHunk, store],
   );
 
   /** Remove one daemon-addressable comment, including human notes by stable `user:*` id. */
   const removeLiveComment = useCallback(
     (commentId: string): RemovedCommentResult => {
+      if (!activity.active)
+        throw new Error("The repository session is switching and cannot accept review actions.");
       const isUserNote = commentId.startsWith("user:");
       withMissingNoteMessage(
         () =>
@@ -1438,12 +1489,14 @@ export function useTerminalReview({
         source: isUserNote ? "user" : "agent",
       };
     },
-    [runIntent, store],
+    [activity, runIntent, store],
   );
 
   /** Clear live comments, optionally including human notes, globally or for one file. */
   const clearLiveComments = useCallback(
     (filePath?: string, options: { includeUser?: boolean } = {}): ClearedCommentsResult => {
+      if (!activity.active)
+        throw new Error("The repository session is switching and cannot accept review actions.");
       const file = filePath ? findDiffFileByPath(allFiles, filePath) : undefined;
       const fileKey = file ? keyByFileId.get(file.id) : undefined;
       if (filePath && !fileKey) {
@@ -1467,7 +1520,7 @@ export function useTerminalReview({
         remainingUserNoteCount: cleared.remainingUserCount,
       };
     },
-    [allFiles, keyByFileId, runIntent],
+    [activity, allFiles, keyByFileId, runIntent],
   );
 
   /** Start a human-authored draft note at the selected or requested hunk. */
@@ -1478,6 +1531,7 @@ export function useTerminalReview({
       requestedTarget?: ReviewNoteTargetV1,
       options?: { preserveViewport?: boolean },
     ): DraftReviewNote | null => {
+      if (!activity.active) return null;
       const file = allFiles.find((candidate) => candidate.id === fileId);
       const hunk = file?.metadata.hunks[hunkIndex];
       const fileKey = file ? keyByFileId.get(file.id) : undefined;
@@ -1512,6 +1566,7 @@ export function useTerminalReview({
       return storedDraftToDraftNote(draft, file);
     },
     [
+      activity,
       allFiles,
       applyLineCursor,
       keyByFileId,
@@ -1526,6 +1581,7 @@ export function useTerminalReview({
   /** Open one saved reviewer note in the shared composer. */
   const startUserNoteEdit = useCallback(
     (noteId: string, options?: { preserveViewport?: boolean }): DraftReviewNote | null => {
+      if (!activity.active) return null;
       const { draft } = runIntent(
         {
           type: "notes/start-edit",
@@ -1550,12 +1606,13 @@ export function useTerminalReview({
       }
       return storedDraftToDraftNote(draft, file);
     },
-    [applyLineCursor, fileByKey, runIntent],
+    [activity, applyLineCursor, fileByKey, runIntent],
   );
 
   /** Open a reply composer under one semantically stored note. */
   const startUserNoteReply = useCallback(
     (noteId: string, options?: { preserveViewport?: boolean }): DraftReviewNote | null => {
+      if (!activity.active) return null;
       const { draft } = runIntent(
         {
           type: "notes/start-reply",
@@ -1580,25 +1637,27 @@ export function useTerminalReview({
       }
       return storedDraftToDraftNote(draft, file);
     },
-    [applyLineCursor, fileByKey, runIntent],
+    [activity, applyLineCursor, fileByKey, runIntent],
   );
 
   /** Update the expected active draft through the shared intent path. */
   const updateDraftNote = useCallback(
     (body: string, expectedDraftId?: string) => {
+      if (!activity.active) return false;
       if (expectedDraftId !== undefined && store.getSnapshot().draftNote?.id !== expectedDraftId) {
         return false;
       }
       runIntent({ type: "notes/update-draft", body });
       return true;
     },
-    [runIntent, store],
+    [activity, runIntent, store],
   );
 
   /** Discard the active human note draft through the shared intent path. */
   const cancelDraftNote = useCallback(() => {
+    if (!activity.active) return;
     runIntent({ type: "notes/cancel-draft" });
-  }, [runIntent]);
+  }, [activity, runIntent]);
 
   /**
    * Persist the active draft into the review's user notes exactly once.
@@ -1607,6 +1666,7 @@ export function useTerminalReview({
    * draft left to consume rather than needing its own guard.
    */
   const saveDraftNote = useCallback((): UserReviewNote | null => {
+    if (!activity.active) return null;
     const draft = store.getSnapshot().draftNote;
     const file = draft ? fileByKey.get(draft.fileKey) : undefined;
     if (!draft || !file) {
@@ -1633,17 +1693,18 @@ export function useTerminalReview({
       applyLineCursor(null);
     }
     return saved ? storedNoteToUserNote(saved.note.note, file.path) : null;
-  }, [applyLineCursor, fileByKey, runIntent, store]);
+  }, [activity, applyLineCursor, fileByKey, runIntent, store]);
 
   /** Remove one in-memory user note by id. */
   const removeUserNote = useCallback(
     (noteId: string) => {
+      if (!activity.active) return;
       withMissingNoteMessage(
         () => runIntent({ type: "notes/remove-user", noteId }),
         `No user note matches id ${noteId}.`,
       );
     },
-    [runIntent],
+    [activity, runIntent],
   );
 
   /** Format current inline notes for daemon snapshots without exposing UI-only objects. */
