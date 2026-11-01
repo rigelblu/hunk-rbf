@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import { CliRenderEvents, ScrollBoxRenderable } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
@@ -4844,13 +4844,26 @@ describe("App interactions", () => {
       const { hostClient, publishConnectionNotice } = createMockHostClient();
       const bootstrap = createBootstrap();
       bootstrap.keybindings = { "hunk.app.quti": "ctrl+x" };
-      const setup = await testRender(<AppHost bootstrap={bootstrap} hostClient={hostClient} />, {
-        width,
-        height: 20,
-      });
-      const notice = HUNK_DAEMON_CLIENT_NEWER_MESSAGE;
-
+      const nativeSetTimeout = globalThis.setTimeout;
+      const expirations: { callback: () => void; handle: ReturnType<typeof setTimeout> }[] = [];
+      const timerSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+        callback: () => void,
+        delay?: number,
+        ...args: unknown[]
+      ) => {
+        if (delay !== 4_000) return nativeSetTimeout(callback, delay, ...args);
+        const handle = nativeSetTimeout(() => {}, delay);
+        expirations.push({ callback, handle });
+        return handle;
+      }) as typeof setTimeout);
+      let mounted: Awaited<ReturnType<typeof testRender>> | undefined;
       try {
+        const setup = await testRender(<AppHost bootstrap={bootstrap} hostClient={hostClient} />, {
+          width,
+          height: 20,
+        });
+        mounted = setup;
+        const notice = HUNK_DAEMON_CLIENT_NEWER_MESSAGE;
         await flush(setup);
         expect(setup.captureCharFrame()).not.toContain(notice);
         expect(setup.captureCharFrame()).toContain(
@@ -4865,8 +4878,10 @@ describe("App interactions", () => {
         else expect(statusRow).not.toContain("Keybinding for unknown command");
 
         // Expiring the ordinary notice must not clear the daemon's persistent condition.
+        expect(expirations).toHaveLength(1);
         await act(async () => {
-          await Bun.sleep(4_100);
+          clearTimeout(expirations[0]!.handle);
+          expirations[0]!.callback();
         });
         await flush(setup);
         expect(setup.captureCharFrame()).not.toContain("Keybinding for unknown command");
@@ -4876,9 +4891,15 @@ describe("App interactions", () => {
         await flush(setup);
         expect(setup.captureCharFrame()).not.toContain(notice);
       } finally {
-        await act(async () => {
-          setup.renderer.destroy();
-        });
+        try {
+          if (mounted)
+            await act(async () => {
+              mounted!.renderer.destroy();
+            });
+        } finally {
+          for (const expiration of expirations) clearTimeout(expiration.handle);
+          timerSpy.mockRestore();
+        }
       }
     },
   );

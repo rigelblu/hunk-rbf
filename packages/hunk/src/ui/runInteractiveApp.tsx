@@ -1,3 +1,5 @@
+import type { RepositoryLaunchContext } from "../core/run/repositorySelection";
+import { RepositorySessionHost } from "./repository/RepositorySessionHost";
 import { shouldUseMouseForApp, type ControllingTerminal } from "../core/process/terminal";
 import type { AppBootstrap } from "../core/bootstrap";
 import { resolveStartupUpdateNotice } from "../core/process/updateNotice";
@@ -20,6 +22,9 @@ export interface InteractiveAppInput {
 }
 
 export interface InteractiveAppDeps {
+  repositoryLaunch?: RepositoryLaunchContext;
+  startupSignal?: AbortSignal;
+  onReady?: () => void;
   createReviewRuntime?: typeof createReviewSessionRuntime;
   runSession?: typeof runHunkSession;
 }
@@ -52,6 +57,10 @@ export async function runInteractiveApp(
     bootstrap.extensions,
     createSessionReloadBounds(bootstrap, { cwd: bootstrap.reloadContext.cwd }).defaultCwd,
   );
+  let repositoryShutdown: (() => Promise<void>) | undefined;
+  const registerRepositoryShutdown = (shutdown: () => Promise<void>) => {
+    repositoryShutdown = shutdown;
+  };
   let reviewRuntime: ReturnType<typeof createReviewSessionRuntime> | undefined;
   let runnerOwnsFailureCleanup = false;
   let runtimeCleanupAttempted = false;
@@ -67,6 +76,8 @@ export async function runInteractiveApp(
     };
     runnerOwnsFailureCleanup = true;
     await runSession({
+      startupSignal: deps.startupSignal,
+      onReady: deps.onReady,
       stdin: rendererStdin,
       stdout: process.stdout,
       useMouse: shouldUseMouseForApp({
@@ -76,30 +87,48 @@ export async function runInteractiveApp(
       onRendererDestroy: closeTerminal,
       onFailure: async () => {
         try {
-          reviewRuntime?.stop();
-          runtimeCleanupAttempted = true;
+          await repositoryShutdown?.();
         } finally {
-          await extensionSession.shutdown();
+          try {
+            reviewRuntime?.stop();
+            runtimeCleanupAttempted = true;
+          } finally {
+            await extensionSession.shutdown();
+          }
         }
       },
       beforeTeardown: async () => {
-        await extensionSession.shutdown();
-        if (runtimeCleanupAttempted) return;
-        reviewRuntime?.stop();
-        runtimeCleanupAttempted = true;
+        try {
+          await repositoryShutdown?.();
+        } finally {
+          await extensionSession.shutdown();
+          if (!runtimeCleanupAttempted) {
+            reviewRuntime?.stop();
+            runtimeCleanupAttempted = true;
+          }
+        }
       },
-      render: ({ externalQuitSignal, finish, claimInterrupt }) => (
-        <HunkSessionHost
-          initialRoute={initialRoute}
-          initialization={initialization}
-          externalQuitSignal={externalQuitSignal}
-          claimInterrupt={claimInterrupt}
-          onQuit={finish}
-          startupNoticeResolver={resolveStartupUpdateNotice}
-          systemAppearanceResolver={resolveSystemAppearanceMode}
-          systemAppearanceSubscriber={subscribeToSystemAppearanceMode}
-        />
-      ),
+      render: ({ externalQuitSignal, finish, claimInterrupt }) => {
+        const props = {
+          initialRoute,
+          initialization,
+          externalQuitSignal,
+          claimInterrupt,
+          onQuit: finish,
+          startupNoticeResolver: resolveStartupUpdateNotice,
+          systemAppearanceResolver: resolveSystemAppearanceMode,
+          systemAppearanceSubscriber: subscribeToSystemAppearanceMode,
+        };
+        return deps.repositoryLaunch ? (
+          <RepositorySessionHost
+            {...props}
+            launch={deps.repositoryLaunch}
+            onRegisterShutdown={registerRepositoryShutdown}
+          />
+        ) : (
+          <HunkSessionHost {...props} />
+        );
+      },
     });
   } catch (error) {
     if (!runnerOwnsFailureCleanup) await extensionSession.shutdown();

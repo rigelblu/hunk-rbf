@@ -101,6 +101,48 @@ describe("useExtensionDialogController", () => {
     }
   });
 
+  test("keeps rapid answers scoped to promoted and cancelled requests", async () => {
+    const harness = await renderController();
+    const dialogs = harness.controller().createDialogs("probe");
+    let first!: Promise<string | null>;
+    let second!: Promise<string | null>;
+    let fresh!: Promise<string | null>;
+    try {
+      await act(async () => {
+        first = dialogs.input({ title: "First", initial: "first initial" });
+        second = dialogs.input({ title: "Second", initial: "second initial" });
+      });
+      await flush(harness.setup);
+      const retired = harness.controller();
+      await act(async () => {
+        retired.updateInput("first complete");
+        retired.accept();
+      });
+      expect(await first).toBe("first complete");
+      await flush(harness.setup);
+      expect(harness.controller().inputValue).toBe("second initial");
+      await act(async () => {
+        retired.updateInput("late first edit");
+        retired.accept();
+      });
+      expect(harness.controller().inputValue).toBe("second initial");
+      await act(async () => harness.controller().cancel());
+      expect(await second).toBeNull();
+      await act(async () => {
+        fresh = dialogs.input({ title: "Fresh", initial: "fresh initial" });
+      });
+      await flush(harness.setup);
+      expect(harness.controller().inputValue).toBe("fresh initial");
+      await act(async () => {
+        harness.controller().updateInput("fresh complete");
+        harness.controller().accept();
+      });
+      expect(await fresh).toBe("fresh complete");
+    } finally {
+      await act(async () => harness.setup.renderer.destroy());
+    }
+  });
+
   test("shuts down the queue on unmount", async () => {
     const harness = await renderController();
     const dialogs = harness.controller().createDialogs("probe");

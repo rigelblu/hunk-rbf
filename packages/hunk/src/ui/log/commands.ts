@@ -25,6 +25,7 @@ export interface BuildHistoryCommandsOptions {
   handlers: HistoryCommandHandlers;
   resolvedKeys?: ResolvedCommandKeys;
   getOperation?: () => Pick<HistoryOperationSnapshot, "visit" | "phase">;
+  canSwitchRepository?: boolean;
 }
 
 /** Return the history command defaults consumed by shared keymap resolution. */
@@ -145,6 +146,7 @@ export function buildHistoryCommands({
   handlers,
   resolvedKeys,
   getOperation,
+  canSwitchRepository = false,
 }: BuildHistoryCommandsOptions): AppCommand[] {
   return HISTORY_COMMAND_CATALOG.map((entry) => {
     const keys = resolvedKeys?.get(entry.id) ?? entry.defaultKeys;
@@ -173,6 +175,7 @@ export function buildHistoryCommands({
       keyLabels: keys.map(formatKeyChord),
       defaultKeys: entry.defaultKeys,
       isEnabled: () =>
+        (entry.id !== "hunk.app.switchRepository" || canSwitchRepository) &&
         isHistoryCommandEnabled(entry.id as HistoryCommandId, getSnapshot()) &&
         historyOperationCommandAllowed(entry.id as HistoryCommandId, getOperation?.()),
       publicToExtensions: entry.publicToExtensions,
@@ -214,6 +217,7 @@ export function buildHistoryHelpSections(
       .filter(
         ({ entry, command }) =>
           command !== undefined &&
+          (entry.id !== "hunk.app.switchRepository" || command.isEnabled?.() !== false) &&
           command.keyLabels.length > 0 &&
           ((!source && !destination && !creation) ||
             historyOperationCommandAllowed(entry.id as HistoryCommandId, context)),

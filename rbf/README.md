@@ -4,6 +4,48 @@ title: hunk-rbf
 
 Fork-specific product guidance for Hunk. The upstream project README remains at the repository root.
 
+# 🔵⋯ Switch checkouts without quitting Hunk — unreleased candidate
+
+Choose a nested or linked JJ/Git checkout from the folder you are already in. **File → Switch repository…** lets you change checkouts while Hunk stays open.
+
+Run the candidate's absolute path from a parent folder, replacing `/path/to/candidate` with its location:
+
+```sh
+/path/to/candidate/hunk log
+/path/to/candidate/hunk diff -- src
+/path/to/candidate/hunk show HEAD
+```
+
+## 🟠⋯ Choose a checkout at startup
+
+A complete search with exactly one validated result opens it automatically and continues your original `log`, `diff` or `show` command. For multiple results, type to filter, use Up/Down to select, then press Enter. Click a row to select it; double-click it or click **Enter Open** to open it. **Detected** identifies JJ or Git, and **Target** shows the selected checkout's resolved path. Filtering to one result still requires Open.
+
+## 🟠⋯ Switch during a review
+
+In native JJ/Git history or a repository review, press **Ctrl+O** or open **File → Switch repository…** with the mouse or F10. Select a different checkout, then use Enter/Open or double-click it. Every in-session switch requires Open, including a sole result. **Current** identifies the active checkout; its row says **Already open** and does not reload it.
+
+Switching from history opens fresh history. Switching from a review opens the target's fresh working-copy diff. The old revision, path filter and history query do not carry over. Returning to the previous checkout also starts fresh.
+
+While editing or running a history action, **Switch repository…** remains visible but disabled. Finish or cancel editing first; the shortcut follows the same restriction. Once editing ends, selecting a target opens it directly. Saved Hunk notes close with the old review after the target is ready. Cancelling or failing to open the target keeps the current review and notes. JJ revisions, commit descriptions and supplied context files remain unchanged. Rebind or disable `hunk.app.switchRepository` through `[keybindings]`; File and Help show the effective shortcut.
+
+## 🟠⋯ Change where Hunk searches
+
+The live chooser's **Search in** folder stays the same as you move between checkouts, including external links. A session started directly inside a checkout begins with that checkout's parent as its search folder.
+
+Press **F2 Change folder…** to enter another directory. Home paths expand, and relative paths start from the displayed **Search in** folder. A valid submission clears the old filter and searches there; the current review changes only after you explicitly Open a result. Invalid input keeps the entered text and previous search scope. Esc returns to the previous list and filter. A valid chosen folder remains for the next chooser in this session.
+
+## 🟠⋯ Search limits and recovery
+
+Search follows directory symlinks, including links outside the starting folder, and lists each resolved checkout once. Distinct nested repositories, Git worktrees and JJ workspaces remain separate results. It skips `.git`, `.jj` and `node_modules` directories. At 20,000 directories, 1,000 results or ten seconds, Hunk stops admitting search work and waits for cleanup. An incomplete search explains why and requires an explicit choice, even with one result.
+
+Use Ctrl+R to retry when offered. At startup, Esc/Cancel returns to the shell; in-session, Esc/Back retains the current review. If a target fails, go Back or retry the search and choose again. You can always launch directly inside the desired checkout. Finish or cancel an active history action before switching.
+
+## 🟠⋯ Paths and supported commands
+
+Startup repository pathspecs such as `src` use the selected checkout. Explicit `--agent-context` files and CLI `--extension` files keep their original launch-folder meaning. Refresh can read the exact original notes file; it does not gain access to other files outside the checkout. Piped notes (`--agent-context -`) stay unread during selection and survive a failed startup followed by Retry. A later live switch retains explicit CLI tools at their original paths, while old review content and notes-file access do not carry to the new checkout.
+
+Startup discovery applies to interactive repository-backed `log`, `diff` and `show` when no supported repository contains the launch folder. Existing repository launches, custom/Sapling provider startup, static output, patch/pager, file comparisons and administrative commands keep their existing startup behavior. Discovery and selected-root validation use bundled JJ/Git helpers. Explicit non-native `--vcs` invocations keep their ordinary startup path; normal provider configuration remains authoritative for direct launches and selected roots.
+
 # 🔵⋯ Versions
 
 `hunk --version`, `hunk -v`, and `hunk version` all print the same single line, naming both identities:

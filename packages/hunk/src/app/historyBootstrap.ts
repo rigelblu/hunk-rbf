@@ -1,4 +1,5 @@
 import type {
+  CommonOptions,
   HistoryCommandInput,
   HistoryExpressionInput,
   HistoryView,
@@ -102,23 +103,25 @@ export interface HistoryBootstrap {
   close(): Promise<void>;
 }
 
-/** Resolve configured/user VCS adapters and open the selected history capability. */
-export async function loadHistoryBootstrap({
+/** Prepare original-cwd history authority without opening a cursor or applying review config. */
+export async function prepareHistoryExtensions({
   input,
-  interactive = false,
-  cwd = process.cwd(),
-  env = process.env,
+  cwd,
+  env,
   baseVcsCatalog,
   previousLoad,
+  signal,
+  launchOptions,
 }: {
   input: HistoryCommandInput;
-  /** The startup route has already resolved both terminal streams and --static. */
-  interactive?: boolean;
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
+  cwd: string;
+  env: NodeJS.ProcessEnv;
   baseVcsCatalog: VcsCatalog;
   previousLoad?: ExtensionLoadResult;
-}): Promise<HistoryBootstrap> {
+  signal?: AbortSignal;
+  /** Raw launch authority supplied by an in-session repository replacement. */
+  launchOptions?: CommonOptions;
+}) {
   // Reuse the established extension/config discovery with a non-executed review-shaped input.
   // History-specific flags remain separate and never inherit review view preferences.
   const runtimeInput = {
@@ -129,9 +132,10 @@ export async function loadHistoryBootstrap({
       extensions: input.extensionsEnabled,
       ...(input.extensionPaths.length ? { extensionPaths: [...input.extensionPaths] } : {}),
       extensionSelectionOverrides: [...(input.extensionSelectionOverrides ?? [])],
+      ...launchOptions,
     },
   };
-  const resolved = await resolveConfiguredExtensions({
+  return await resolveConfiguredExtensions({
     runtimeInput,
     // The synthetic show input must not apply show-only configuration to history.
     includeCommandConfig: false,
@@ -139,7 +143,48 @@ export async function loadHistoryBootstrap({
     env,
     baseVcsCatalog,
     previousLoad,
+    assertActive: () => signal?.throwIfAborted(),
   });
+}
+
+/** Resolve configured/user VCS adapters and open the selected history capability. */
+export async function loadHistoryBootstrap({
+  input,
+  interactive = false,
+  cwd = process.cwd(),
+  env = process.env,
+  baseVcsCatalog,
+  previousLoad,
+  prepared,
+  signal,
+  launchOptions,
+  deferStartup = false,
+}: {
+  input: HistoryCommandInput;
+  /** The startup route has already resolved both terminal streams and --static. */
+  interactive?: boolean;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  baseVcsCatalog: VcsCatalog;
+  previousLoad?: ExtensionLoadResult;
+  prepared?: import("./extensionBootstrap").ResolvedConfiguredExtensions;
+  signal?: AbortSignal;
+  launchOptions?: CommonOptions;
+  /** Keep provisional history extensions silent until the session host commits activation. */
+  deferStartup?: boolean;
+}): Promise<HistoryBootstrap> {
+  const resolved =
+    prepared ??
+    (await prepareHistoryExtensions({
+      input,
+      cwd,
+      env,
+      baseVcsCatalog,
+      previousLoad,
+      signal,
+      launchOptions,
+    }));
+  signal?.throwIfAborted();
   const extensionSession = createExtensionSession(resolved.extensions, cwd);
   const extensionAdapters = resolveExtensionVcsAdapters(
     resolved.extensions.registry,
@@ -250,14 +295,15 @@ export async function loadHistoryBootstrap({
   let openedSource: VcsHistorySource | undefined;
   let openingConfiguredGraph = false;
   try {
-    source = await openSource();
+    source = await openSource(signal);
     openedSource = source;
+    signal?.throwIfAborted();
     if (initialHistoryView === "jj" || initialHistoryView === "graph") {
       const previous = source;
       const targetStyle = initialHistoryView === "jj" ? "native" : "default";
       if ((previous.graphStyle ?? "default") !== targetStyle && previous.openGraph) {
         openingConfiguredGraph = true;
-        source = await previous.openGraph(targetStyle);
+        source = await previous.openGraph(targetStyle, { signal });
         openedSource = source;
         openingConfiguredGraph = false;
         await previous.close().catch(() => {});
@@ -268,7 +314,8 @@ export async function loadHistoryBootstrap({
         configuredViewNotice = `Configured history_view "${requested}" is unavailable for ${sanitizeTerminalLine(adapter.name)}; using ${fallback}.`;
       }
     }
-    extensionSession.startCurrent(cwd);
+    signal?.throwIfAborted();
+    if (!deferStartup) extensionSession.startCurrent(cwd);
   } catch (error) {
     try {
       try {

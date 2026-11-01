@@ -15,6 +15,8 @@ import { buildLineCursors, type LineCursor } from "../lib/lineCursors";
 import type { ReviewVerticalStop } from "../lib/reviewVerticalStops";
 import { resolveTheme } from "../themes";
 import { createTestStoredNote } from "../../../../../test/helpers/review-store-helpers";
+import { SessionActivity } from "../session/sessionActivity";
+import { SessionActivityProvider } from "../session/useSessionActivity";
 import { useTerminalReview, type TerminalReview } from "./useTerminalReview";
 
 /** Build a DiffFile with real parsed hunks using the controller's preferred defaults. */
@@ -243,6 +245,7 @@ async function renderTerminalReview(
   initialFiles: DiffFile[],
   {
     strictMode = false,
+    activity,
     noteGeometry,
     publishLineCursors,
     reviewVerticalStops,
@@ -250,6 +253,7 @@ async function renderTerminalReview(
     onFirstController,
   }: {
     strictMode?: boolean;
+    activity?: SessionActivity;
     noteGeometry?: Parameters<typeof useTerminalReview>[0]["noteGeometry"];
     publishLineCursors?: boolean;
     reviewVerticalStops?: ReviewVerticalStop[];
@@ -275,7 +279,12 @@ async function renderTerminalReview(
       }}
     />
   );
-  const setup = await testRender(strictMode ? <StrictMode>{harness}</StrictMode> : harness, {
+  const surface = activity ? (
+    <SessionActivityProvider activity={activity}>{harness}</SessionActivityProvider>
+  ) : (
+    harness
+  );
+  const setup = await testRender(strictMode ? <StrictMode>{surface}</StrictMode> : surface, {
     width: 80,
     height: 4,
   });
@@ -1753,6 +1762,57 @@ describe("useTerminalReview", () => {
       await act(async () => {
         setup.renderer.destroy();
       });
+    }
+  });
+
+  test("repository pause joins stale source reads and resumes source admission on the same store", async () => {
+    const activity = new SessionActivity();
+    const oldRead = createTestDeferred<string | null>();
+    const oldFetcher = createTestSourceFetcher(() => oldRead.promise);
+    const newFetcher = createTestSourceFetcher(() => "target source\n");
+    const { controllerRef, setFilesRef, setup } = await renderTerminalReview(
+      [createAlphaFile(oldFetcher)],
+      { activity },
+    );
+    try {
+      await flush(setup);
+      const store = expectValue(controllerRef.current).store;
+      await act(async () => expectValue(controllerRef.current).toggleGap("alpha", "before:0"));
+      await flush(setup);
+      expect(oldFetcher.calls).toEqual(["new"]);
+      await act(async () =>
+        expectValue(setFilesRef.current)([createReloadedAlphaFile(newFetcher)]),
+      );
+      await flush(setup);
+      let settled = false;
+      let drain!: Promise<void>;
+      await act(async () => {
+        drain = activity.quiesce().then(() => {
+          settled = true;
+        });
+      });
+      await flush(setup);
+      expect(settled).toBe(false);
+      await act(async () => expectValue(controllerRef.current).toggleGap("alpha", "before:0"));
+      await flush(setup);
+      expect(newFetcher.calls).toEqual([]);
+      await act(async () => {
+        oldRead.resolve("stale source\n");
+        await drain;
+      });
+      expect(settled).toBe(true);
+      expect(store.getSnapshot().sourceStatusByFileKey).toEqual({});
+      await act(async () => activity.activate());
+      await flush(setup);
+      expect(newFetcher.calls).toEqual([]);
+      await act(async () => expectValue(controllerRef.current).toggleGap("alpha", "before:0"));
+      await flush(setup);
+      expect(newFetcher.calls).toEqual(["new"]);
+      expect(expectValue(controllerRef.current).store).toBe(store);
+      expect(expectValue(controllerRef.current).sourceStatusByFileId.alpha?.kind).toBe("loaded");
+    } finally {
+      oldRead.resolve(null);
+      await act(async () => setup.renderer.destroy());
     }
   });
 

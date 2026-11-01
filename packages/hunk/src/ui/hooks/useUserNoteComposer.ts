@@ -1,3 +1,4 @@
+import { useSessionActivity } from "../session/useSessionActivity";
 /**
  * Coordinates terminal user-note targeting, draft focus, and public note events.
  * Semantic draft and saved-note transitions remain owned by the terminal review controller.
@@ -94,6 +95,7 @@ export function useUserNoteComposer({
   focus,
   publishEvent,
 }: UseUserNoteComposerOptions) {
+  const { activity } = useSessionActivity();
   const [activeAddNoteTarget, setActiveAddNoteTarget] = useState<ActiveAddNoteTarget | null>(null);
   const { draft: focusDraft, review: focusReview, blurDraft: blurDraftFocus } = focus;
 
@@ -155,8 +157,8 @@ export function useUserNoteComposer({
 
   /** Return keyboard ownership according to the host's draft-blur policy. */
   const blurDraftNote = useCallback(() => {
-    blurDraftFocus();
-  }, [blurDraftFocus]);
+    if (activity.active) blurDraftFocus();
+  }, [activity, blurDraftFocus]);
 
   /** Save the current draft, publish it once, and return to review navigation. */
   const saveDraftNote = useCallback(

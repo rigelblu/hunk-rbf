@@ -1,3 +1,4 @@
+import { useSessionActivity } from "./session/useSessionActivity";
 import { useRenderer } from "@opentui/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { resolveConfiguredExtensions } from "../app/extensionBootstrap";
@@ -46,6 +47,7 @@ import { assertReliableWatchRuntime } from "../core/watch/runtime";
 import type { WatchedInputRuntime } from "./hooks/useWatchedInput";
 import { ThemeController } from "./theme/controller";
 import { trackLiveAppearance } from "./theme/liveAppearance";
+import type { ReviewStore } from "../core/review/store";
 import type { PersistedViewPreferences } from "../core/run/config";
 import type { HistoryMutationFlowController } from "./log/HistoryMutationFlowController";
 
@@ -69,6 +71,8 @@ export function AppHost({
   onActiveBootstrapChange,
   onFirstFrameReady,
   onViewPreferencesChange,
+  onReviewStoreChange,
+  onSwitchRepository,
   returnToHistory = false,
   historyMutationFlow,
   extensionSession,
@@ -94,6 +98,10 @@ export function AppHost({
   onFirstFrameReady?: () => void;
   /** Publish live preferences to the owner of a routed review surface. */
   onViewPreferencesChange?: (preferences: PersistedViewPreferences) => void;
+  /** Expose the mounted store for the private repository-switch editor admission check. */
+  onReviewStoreChange?: (store: Pick<ReviewStore, "getSnapshot"> | null) => void;
+  /** Open the private session-owned repository chooser when this launch supports it. */
+  onSwitchRepository?: () => void;
   /** Present quit as returning to an owning history surface. */
   returnToHistory?: boolean;
   /** Retained session history result, available only to reviews opened from history. */
@@ -122,6 +130,7 @@ export function AppHost({
   /** Runtime identity injection for reload compatibility tests. */
   bunVersion?: string;
 }) {
+  const { activity, phase } = useSessionActivity();
   const renderer = useRenderer();
   const initialBootstrap = bootstrap.reloadContext.vcsCatalog
     ? bootstrap
@@ -207,19 +216,20 @@ export function AppHost({
     resolveMounted: () => void;
   } | null>(null);
   const startupNoticeText = useStartupNotices({
-    enabled: !activeBootstrap.input.options.pager,
+    enabled: activity.active && !activeBootstrap.input.options.pager,
     notices: activeBootstrap.startupNotices,
     resolver: startupNoticeResolver,
   });
 
   useEffect(() => {
     // A session-owned controller is tracked by its owner for every routed surface.
-    if (themeController) return;
+    if (themeController || !activity.active) return;
     return trackLiveAppearance(renderer, ownedThemeController, {
       resolveSystemAppearance: systemAppearanceResolver,
       subscribeSystemAppearance: systemAppearanceSubscriber,
     });
   }, [
+    phase,
     ownedThemeController,
     renderer,
     systemAppearanceResolver,
@@ -232,6 +242,7 @@ export function AppHost({
   }, [activeBootstrap, onActiveBootstrapChange]);
 
   useLayoutEffect(() => {
+    if (phase === "inactive" || phase === "retired") return;
     // Child layout effects run before the parent's, so controls and generation
     // leases are live here; passive UI events still wait until this order lands.
     if (initialExtensionStartupPendingRef.current) {
@@ -266,6 +277,7 @@ export function AppHost({
     });
     pending.resolveMounted();
   }, [
+    phase,
     activeBootstrap,
     extensionLifecycleEnabled,
     extensionOwnership,
@@ -274,17 +286,20 @@ export function AppHost({
   ]);
 
   /** Start one irreversible write atomically with host tracking, unless quit already won. */
-  const runWorkspaceWrite = useCallback<WorkspaceWriteRunner>(async (write) => {
-    if (quitRequestedRef.current) return false;
-    const pending = write();
-    pendingWorkspaceWritesRef.current.add(pending);
-    try {
-      await pending;
-      return true;
-    } finally {
-      pendingWorkspaceWritesRef.current.delete(pending);
-    }
-  }, []);
+  const runWorkspaceWrite = useCallback<WorkspaceWriteRunner>(
+    async (write) => {
+      if (quitRequestedRef.current || !activity.active) return false;
+      const pending = write();
+      pendingWorkspaceWritesRef.current.add(pending);
+      try {
+        await pending;
+        return true;
+      } finally {
+        pendingWorkspaceWritesRef.current.delete(pending);
+      }
+    },
+    [activity],
+  );
 
   const performReloadSession = useCallback(
     async (nextInput: CliInput, options?: ReloadSessionOptions) => {
@@ -537,14 +552,20 @@ export function AppHost({
   );
 
   /** Append one operation to the session's reload coordinator. */
-  const enqueueReload = useCallback(<Result,>(run: () => Promise<Result>): Promise<Result> => {
-    const pending = reloadTailRef.current.then(run);
-    reloadTailRef.current = pending.then(
-      () => undefined,
-      () => undefined,
-    );
-    return pending;
-  }, []);
+  const enqueueReload = useCallback(
+    <Result,>(run: () => Promise<Result>, admittedContinuation = false): Promise<Result> => {
+      if (!activity.active && !(admittedContinuation && activity.getSnapshot() === "draining")) {
+        return Promise.reject(new Error("The repository session is switching and cannot reload."));
+      }
+      const pending = reloadTailRef.current.then(run);
+      reloadTailRef.current = pending.then(
+        () => undefined,
+        () => undefined,
+      );
+      return pending;
+    },
+    [activity],
+  );
 
   /** Serialize broker, watch, workspace, and manual reloads around extension replacement. */
   const reloadSession = useCallback(
@@ -568,6 +589,7 @@ export function AppHost({
 
   /** Reconcile a completed write against whichever review owns the queue when it reaches the front. */
   const reloadAfterWorkspaceWrite = useCallback(() => {
+    if (quitRequestedRef.current) return;
     void enqueueReload(async () => {
       if (quitRequestedRef.current) return;
       const request = workspaceRefreshRequestRef.current;
@@ -577,7 +599,7 @@ export function AppHost({
         resetApp: false,
         sourcePath: request.sourcePath,
       });
-    }).catch((error) => {
+    }, true).catch((error) => {
       console.error("Failed to reload after an extension workspace write.", error);
     });
   }, [enqueueReload, performReloadSession]);
@@ -657,6 +679,27 @@ export function AppHost({
     return () => externalQuitSignal.removeEventListener("abort", requestQuit);
   }, [externalQuitSignal, quitAfterShutdownEvent]);
 
+  // Draining permits the layout-effect acknowledgments above while refusing new reloads.
+  useLayoutEffect(
+    () =>
+      activity.registerDrain(async () => {
+        for (;;) {
+          await Promise.allSettled(pendingWorkspaceWritesRef.current);
+          const tail = reloadTailRef.current;
+          await tail;
+          await Promise.resolve();
+          if (
+            tail === reloadTailRef.current &&
+            pendingWorkspaceWritesRef.current.size === 0 &&
+            pendingReloadLifecycleRef.current === null
+          ) {
+            return;
+          }
+        }
+      }),
+    [activity],
+  );
+
   return (
     <App
       key={appVersion}
@@ -667,6 +710,8 @@ export function AppHost({
       onQuit={quitAfterShutdownEvent}
       onFirstFrameReady={onFirstFrameReady}
       onViewPreferencesChange={onViewPreferencesChange}
+      onReviewStoreChange={onReviewStoreChange}
+      onSwitchRepository={onSwitchRepository}
       returnToHistory={returnToHistory}
       historyMutationFlow={historyMutationFlow}
       onRegisterWorkspaceRefreshRequest={registerWorkspaceRefreshRequest}

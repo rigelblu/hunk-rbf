@@ -1,3 +1,4 @@
+import { REPOSITORY_MARKER } from "./discoveryMarker";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -54,6 +55,8 @@ import {
  * the adapter registry. If something Git needs cannot be said in these types,
  * the published contract is missing it, and that is the point of shipping it
  * this way.
+ * Private JJ/Git startup discovery is the explicit native-only exception: its helpers
+ * do not extend the public registration API or third-party provider discovery.
  */
 
 /** Return the last path segment for review titles. */
@@ -93,7 +96,7 @@ export function describeGitDiffTitleRange(input: {
 function detectGitRepo(cwd: string) {
   let current = resolve(cwd);
   for (;;) {
-    if (fs.existsSync(join(current, ".git"))) {
+    if (fs.existsSync(join(current, REPOSITORY_MARKER))) {
       return { id: "git" as const, repoRoot: current };
     }
     const parent = dirname(current);

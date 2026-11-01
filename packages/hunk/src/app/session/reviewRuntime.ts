@@ -8,6 +8,7 @@ import { createInitialSessionSnapshot, createSessionRegistration } from "./regis
 export interface ReviewSessionRuntime {
   hostClient: SessionBrokerClient;
   reviewProducer: ReviewProducer;
+  activate(): void;
   stop(): void;
 }
 
@@ -15,6 +16,7 @@ export interface ReviewSessionRuntime {
 export function createReviewSessionRuntime(
   bootstrap: AppBootstrap,
   cwd = process.cwd(),
+  { active = true }: { active?: boolean } = {},
 ): ReviewSessionRuntime {
   const reviewProducer = new ReviewProducer({
     files: bootstrap.changeset.files,
@@ -27,11 +29,19 @@ export function createReviewSessionRuntime(
     createInitialSessionSnapshot(bootstrap, publication),
     { lifecycleClock, onDefect: reportHunkSessionBrokerLifecycleDefect },
   );
-  hostClient.start();
   let stopped = false;
+  let activated = false;
+  /** Start publication only after the owning repository session adopts this runtime. */
+  const activate = () => {
+    if (stopped || activated) return;
+    activated = true;
+    hostClient.start();
+  };
+  if (active) activate();
   return {
     hostClient,
     reviewProducer,
+    activate,
     stop() {
       if (stopped) return;
       hostClient.stop();

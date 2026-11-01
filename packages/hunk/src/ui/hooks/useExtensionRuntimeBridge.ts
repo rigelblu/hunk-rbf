@@ -1,3 +1,4 @@
+import { useSessionActivity } from "../session/useSessionActivity";
 /**
  * Keeps extension capabilities aligned with the App and review generation that committed them.
  *
@@ -97,6 +98,7 @@ export function useExtensionRuntimeBridge({
   reviewGeneration: AppBootstrap;
   reviewProducer?: ReviewSnapshotProducer;
 }): ExtensionRuntimeBridge {
+  const { activity } = useSessionActivity();
   const appAliveRef = useRef(false);
   const activeRegistryRef = useRef(extensions?.registry);
   const activeReviewGenerationRef = useRef(reviewGeneration);
@@ -147,13 +149,13 @@ export function useExtensionRuntimeBridge({
     const lease = createExtensionCapabilityLease({
       owningRegistry: extensions?.registry,
       getActiveRegistry: () => activeRegistryRef.current,
-      isAppAlive: () => appAliveRef.current,
+      isAppAlive: () => appAliveRef.current && activity.active,
     });
     return createExtensionCommandControls({
       getCommands: () => commandsRef.current,
       isLive: lease.isLive,
     });
-  }, [extensions?.registry]);
+  }, [activity, extensions?.registry]);
 
   // Review controls also expire when the mounted review generation changes.
   const createReviewCapabilityLease = useCallback(
@@ -161,10 +163,10 @@ export function useExtensionRuntimeBridge({
       createExtensionCapabilityLease({
         owningRegistry: extensions?.registry,
         getActiveRegistry: () => activeRegistryRef.current,
-        isAppAlive: () => appAliveRef.current,
+        isAppAlive: () => appAliveRef.current && activity.active,
         isReviewCurrent: () => activeReviewGenerationRef.current === reviewGeneration,
       }),
-    [extensions?.registry, reviewGeneration],
+    [activity, extensions?.registry, reviewGeneration],
   );
 
   // Freeze public selection from the latest committed review when a command starts.

@@ -3403,6 +3403,55 @@ describe("native graph accepted transactions", () => {
 });
 
 describe("graph cleanup survives transaction completion", () => {
+  test("repository pause joins a late graph open and close without replacing the accepted source", async () => {
+    const { runtime, makeSource } = createTestGraphRuntime(["c1", "c2"]);
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    const rows = controller.getSnapshot().rows;
+    const candidate = makeSource("native");
+    let releaseOpen!: () => void, releaseClose!: () => void;
+    const opening = new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    const closing = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    candidate.close = async () => {
+      candidate.closes++;
+      await closing;
+    };
+    runtime.source.openGraph = async () => {
+      await opening;
+      return candidate;
+    };
+    const stage = controller.stageGraph("native");
+    let settled = false;
+    const pause = controller.quiesce().then(() => {
+      settled = true;
+    });
+    try {
+      await Bun.sleep(0);
+      expect(settled).toBe(false);
+      releaseOpen();
+      await Bun.sleep(0);
+      expect(candidate.closes).toBe(1);
+      expect(settled).toBe(false);
+      releaseClose();
+      await pause;
+      expect(await stage).toBe(false);
+      expect(controller.getSnapshot().rows).toBe(rows);
+      expect(controller.getSnapshot().graphStyle).toBe("default");
+      expect(await controller.stageGraph("native")).toBe(false);
+      controller.resume();
+      await controller.select(1, 8);
+      expect(controller.getSnapshot().selected).toBe(1);
+    } finally {
+      releaseOpen();
+      releaseClose();
+      await controller.close();
+    }
+  });
+
   test("quit joins a cancelled candidate close and repeated quit joins the same promise", async () => {
     const { runtime, makeSource } = createTestGraphRuntime(["c1"]);
     const controller = new LogController(runtime);
