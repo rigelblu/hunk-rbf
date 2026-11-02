@@ -41,6 +41,10 @@ export interface HistoryMutationStartOptions {
 export interface HistoryMutationModalFrame {
   /** Reserve the mounted query/task rows before budgeting lower messages and focused history. */
   historyHeaderRows?: number;
+  /** Measure the complete focused entry using the current row projection, including annotations. */
+  historyEntryRows?: number;
+  /** Reserve actual chrome before dividing the remaining rows between history and the dock. */
+  historyBodyRows?: number;
   theme: AppTheme;
   terminalWidth: number;
   terminalHeight: number;
@@ -50,6 +54,8 @@ export interface HistoryMutationModalFrame {
   inspectHighlighted?: () => void;
   /** Open the existing unresolved-mark recovery overlay. */
   reviewMarks?: () => void;
+  /** Copy the exact displayed off-view identity through the existing terminal clipboard. */
+  copyRevision?: (revisionId: string) => void;
 }
 
 /** What a docked mode draws on one history row while it is open. */

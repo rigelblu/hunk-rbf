@@ -1,4 +1,5 @@
 /** Draw the retained source/destination docks and shared mutation confirmation/result slot. */
+import { RebaseInlineView } from "./RebaseInlineView";
 import { resolveHistoryErrorColor } from "./colorPolicy";
 import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
@@ -715,83 +716,6 @@ export function planHistoryOperationOverlay(
   };
 }
 
-/** Keep an owned Rebase's actual outcome compact while retaining complete native Details and recovery. */
-export function rebaseResultDockLayout(
-  flow: HistoryOperationViewFlow,
-  frame: HistoryMutationModalFrame,
-) {
-  const s = flow.getSnapshot();
-  const width = Math.max(1, frame.terminalWidth - 2);
-  const compact = frame.terminalWidth < 32 || frame.terminalHeight < 12;
-  const choices = [
-    { id: "close", label: "Close", run: () => flow.closeResult(s.attempt) },
-    ...(frame.terminalWidth >= 32 && frame.terminalHeight >= 12
-      ? [
-          {
-            id: "details",
-            label: "Details",
-            run: () => flow.updateView({ details: true, scroll: 0 }, s),
-          },
-        ]
-      : []),
-    ...(s.refreshFailed && frame.terminalWidth >= 32
-      ? [{ id: "retry", label: "Retry refresh", run: () => void flow.retryRefresh(s.attempt) }]
-      : []),
-  ];
-  const focus = Math.max(0, Math.min(s.focus, choices.length - 1));
-  const actions: ConfirmDialogAction[] = choices.map((choice, index) => ({
-    ...choice,
-    keyLabel: compact ? (choice.id === "close" ? "Esc" : "r") : "",
-    label: focus === index ? `[${choice.label}]` : choice.label,
-    focused: focus === index,
-  }));
-  const actionRows = layoutDialogActionRows(actions, width, 0);
-  const hintLines = compact
-    ? []
-    : wrapText("Tab/Shift-Tab Actions · Enter Activate · Esc Close", width);
-  const footerRows = actionRows.length + hintLines.length;
-  const all = mutationOutcomeLines(s.result, [
-    s.reason,
-    s.providerText,
-    ...(s.refreshFailed
-      ? ["History could not be refreshed. Retry refresh before another action."]
-      : []),
-  ]).flatMap((line) => wrapText(line, width));
-  const budget = Math.max(
-    1,
-    frame.terminalHeight - 8 - (frame.historyHeaderRows ?? 0) - footerRows,
-  );
-  const overflow = all.length > budget;
-  const bodyRows = overflow ? Math.max(1, budget - 1) : all.length;
-  const maxScroll = Math.max(0, all.length - bodyRows);
-  const top = Math.min(Math.max(0, s.scroll), maxScroll);
-  const lines = all.slice(top, top + bodyRows);
-  if (overflow)
-    lines.push(
-      fitText(
-        `PgUp/PgDn Messages · ${top + 1}–${Math.min(all.length, top + bodyRows)}/${all.length}`,
-        width,
-        "…",
-      ),
-    );
-  return {
-    actions,
-    actionRows,
-    lines,
-    bodyRows,
-    maxScroll,
-    top,
-    overflow,
-    focus,
-    hintLines,
-    footerRows,
-    rows: Math.max(
-      frame.terminalWidth < 32 || frame.terminalHeight < 12 ? 2 : 4,
-      lines.length + footerRows,
-    ),
-  };
-}
-
 /** Render one complete operation phase without inventing provider facts or results. */
 export function HistoryOperationView({
   flow,
@@ -803,53 +727,12 @@ export function HistoryOperationView({
   const s = flow.getSnapshot();
   const theme = frame.theme;
   const width = Math.max(1, frame.terminalWidth - 2);
-  if (s.rebaseResultInline && s.phase === "result" && !s.details) {
-    const layout = rebaseResultDockLayout(flow, frame);
-    return (
-      <box
-        style={{
-          height: layout.rows,
-          width: frame.terminalWidth,
-          paddingLeft: 1,
-          paddingRight: 1,
-          flexDirection: "column",
-          backgroundColor: theme.panel,
-        }}
-        onMouseScroll={(event) => {
-          event.stopPropagation();
-          if (layout.overflow)
-            flow.updateView(
-              {
-                scroll: Math.max(
-                  0,
-                  Math.min(
-                    layout.maxScroll,
-                    layout.top + (event.scroll?.direction === "up" ? -1 : 1),
-                  ),
-                ),
-              },
-              s,
-            );
-        }}
-      >
-        <box style={{ height: layout.rows - layout.footerRows, flexDirection: "column" }}>
-          {layout.lines.map((line, index) => (
-            <text key={index} fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
-              {line}
-            </text>
-          ))}
-        </box>
-        {layout.actionRows.map((actions, index) => (
-          <DialogActionRow key={index} actions={actions} theme={theme} primaryMouseOnly compact />
-        ))}
-        {layout.hintLines.map((line, index) => (
-          <text key={`hint-${index}`} fg={theme.muted} style={{ height: 1, flexShrink: 0 }}>
-            {line}
-          </text>
-        ))}
-      </box>
-    );
-  }
+  if (
+    !s.rebaseScopeOpen &&
+    flow.hasBuiltInRebasePresentation?.() &&
+    ["destination", "preparing", "applying", "result"].includes(s.phase)
+  )
+    return <RebaseInlineView flow={flow} frame={frame} />;
   if (s.rebaseScopeOpen) {
     const back = () => flow.closeRebaseScope?.(s.visit!);
     const modalWidth = Math.min(64, Math.max(1, frame.terminalWidth - 4));
@@ -877,41 +760,6 @@ export function HistoryOperationView({
           {fitText("Descendants — unavailable in this build", Math.max(1, modalWidth - 4), "…")}
         </text>
       </ConfirmDialog>
-    );
-  }
-  if (s.phase === "preparing" && flow.hasBuiltInRebasePresentation?.()) {
-    const rows = destinationLayout(flow, frame).rows;
-    const actions: ConfirmDialogAction[] = [
-      {
-        id: "cancel",
-        keyLabel: "Esc",
-        label: "Cancel",
-        run: () => void flow.cancelVisit(s.visit!, s.attempt),
-      },
-    ];
-    const actionRows = layoutDialogActionRows(actions, width);
-    const messages = wrapText(s.reason || (s.checkingVisible ? "Checking rebase…" : " "), width);
-    return (
-      <box
-        style={{
-          height: rows,
-          width: frame.terminalWidth,
-          paddingLeft: 1,
-          paddingRight: 1,
-          flexDirection: "column",
-        }}
-      >
-        <box style={{ height: Math.max(1, rows - actionRows.length), flexDirection: "column" }}>
-          {messages.slice(0, Math.max(1, rows - actionRows.length)).map((line, index) => (
-            <text key={index} fg={theme.muted} style={{ height: 1 }}>
-              {line}
-            </text>
-          ))}
-        </box>
-        {actionRows.map((row, index) => (
-          <DialogActionRow key={index} actions={row} theme={theme} primaryMouseOnly compact />
-        ))}
-      </box>
     );
   }
   if (s.phase === "sources")
