@@ -22,6 +22,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
+- 2026-11-02 - fix (ux) | retain native Squash failure details when repository readback also fails (#hk-47)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
 ## 🟠⋯ Fixed for Technical Users

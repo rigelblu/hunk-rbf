@@ -456,6 +456,7 @@ export function squashOutcomePresentation(
     result.verdict.outcome === "unexpected" &&
     result.change.kind === "unread" &&
     result.process.started &&
+    result.process.exitCode === 0 &&
     !result.process.signal &&
     result.process.terminalRestored &&
     !result.process.wasInterrupted &&
