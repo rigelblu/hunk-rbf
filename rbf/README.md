@@ -4,16 +4,30 @@ title: hunk-rbf
 
 Fork-specific product guidance for Hunk. The upstream project README remains at the repository root.
 
-# 🔵⋯ Switch checkouts without quitting Hunk — local release 0.20.0
+# 🔵⋯ Squash selected JJ revisions — local release 0.21.0
+
+In `hunk log`, highlight a revision or mark the revisions to squash, then press `S` or choose **Commit → Squash revision…**. Choose **Into**, check the effective sources, then confirm. If the destination is selected, it stays out of the sources. JJ’s configured editor opens the combined description. Save and exit to finish; Esc cancels before execution.
+
+Completion reports only the number squashed. **Retry refresh** rereads history without running Squash again. Conflicts and other problems remain inline. Existing Undo/Redo is available through `u`/`r` after returning to history.
+
+Includes the shared HK-46 and HK-28.2 Rebase changes; their feature acceptance remains separately owned. No configuration migration is required. The previous installed binary and skill assets are preserved in the local release receipt’s rollback directory.
+
+# 🔵⋯ Edit the highlighted JJ version — included from 0.20.1
+
+Press `e` to edit the highlighted revision’s first line while retaining its description body. Press `E` to edit its complete description in JJ’s configured editor. Other Selected marks stay intact; leave an active review range before editing.
+
+Divergent revisions show a readable red `(divergent)` label and a qualified version ID. Editing captures the highlighted physical version; another selected version does not redirect it. Selected labels and summary columns stay stable during entry. Full-editor saves and no-ops return directly to history.
+
+# 🔵⋯ Switch checkouts without quitting Hunk — included from 0.20.0
 
 Choose a nested or linked JJ/Git checkout from the folder you are already in. **File → Switch repository…** lets you change checkouts while Hunk stays open.
 
-Run the prepared executable from a parent folder. Installation requires separate approval; until then, replace `/path/to/release` with the artifact directory:
+After installing this local release, run Hunk from a parent folder:
 
 ```sh
-/path/to/release/hunk log
-/path/to/release/hunk diff -- src
-/path/to/release/hunk show HEAD
+hunk log
+hunk diff -- src
+hunk show HEAD
 ```
 
 ## 🟠⋯ Choose a checkout at startup
@@ -48,11 +62,11 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 # 🔵⋯ Versions
 
-The prepared 0.20.0 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
+The prepared 0.21.0 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.20.0)
+hunk 0.23.0 (Hunk RBF 0.21.0)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
@@ -61,7 +75,7 @@ If one source is malformed, only that value reads `0.0.0-unknown`. The other sti
 
 ## 🟠⋯ HK-84 local release
 
-Hunk RBF `0.20.0` prepares repository discovery and switching for local use. It retains the accepted creation, native full-description editing and direct Undo/Redo behavior. No configuration migration is needed. A live switch starts a fresh destination view; finish or cancel editing first. The installed executable remains unchanged until installation is approved.
+Hunk RBF `0.20.0` prepares repository discovery and switching for local use. It retains the accepted creation, native full-description editing and direct Undo/Redo behavior. No configuration migration is needed. A live switch starts a fresh destination view; finish or cancel editing first. Repository switching is retained in 0.20.1.
 
 ## 🟠⋯ HK-35 local release
 
@@ -136,21 +150,21 @@ Use `hunk log --vcs jj --all` for full visible ancestry, or pass a revision/revs
 to inspect its ancestry. Those explicit requests keep their previous behavior. Git and
 Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 release; installation and remote publication remain pending.
 
-# 🔵⋯ Recognize divergent JJ versions (unreleased source)
+# 🔵⋯ Recognize divergent JJ versions (local release 0.20.1)
 
 History marks native divergent revisions with a red **(divergent)** before their summary, including when
 only one version is visible. The marker keeps contrast on highlighted rows; color-disabled output stays plain. A revision that is also empty shows **(empty) (divergent)**. IDs such
 as `kkkkkkkk/0` and `kkkkkkkk/1` distinguish JJ’s versions; their offsets can change after repository
 operations. Copy still copies the exact physical commit ID.
 
-The unreleased HK-43.3 candidate also supports **e** and **E** on the exact highlighted divergent
+Local release 0.20.1 also supports **e** and **E** on the exact highlighted divergent
 version. Editing keeps the other versions; it does not resolve divergence. A changing `/0` or `/1`
 offset never changes the captured edit target. Nearby revision rows stay unchanged while typing.
 After a verified Save, an existing mark on the edited version follows its exact rewritten successor.
 Marks on other revisions stay unchanged. Both edit actions use the highlighted revision.
-This candidate is unreleased and uninstalled; integration and installation require separate approval.
+This behavior is included in local release 0.20.1. Public integration and publication remain separate.
 
-# 🔵⋯ Edit a JJ summary in history (unreleased source)
+# 🔵⋯ Edit a JJ summary in history (local release 0.20.1)
 
 Highlight one mutable revision and press **e**, or choose **Commit > Edit summary…**. Both **e** and
 **E** edit the highlighted revision, keeping ordinary selection marks on other revisions. Multiple
@@ -158,7 +172,7 @@ or unresolved marks do not change the edit target. Leave any active review range
 During inline editing, the edited row carries
 the active highlight and keeps any explicit **Selected** marker. The marker also stays in place while `e` or `E` starts, so the summary does not shift sideways. Type directly in its first-line field. The existing separator
 and every remaining character of the description are retained. A failed description read never
-opens a blank writable field. This source candidate requires macOS and JJ 0.46.0.
+opens a blank writable field. This qualified description-editing profile requires macOS and JJ 0.46.0.
 
 **Enter Save** becomes available only after the exact draft and its effects have been checked.
 Typing stays quiet, with fixed shortcut positions. Native effects and raw readback are checked
@@ -544,19 +558,19 @@ Selection status appears above the graph. During destination choice, **Squash** 
 
 Choose **Commit → Squash revision…** (`S`). Hunk captures your resolved explicit selection once. With no explicit selection or review range, it captures the settled highlight. Explicit selection wins over a separate range; an active range alone refuses. Checking, failed or unresolved selection never falls back to another revision. Review unresolved intent with **r**, or clear it with **M**.
 
-Choose Into directly, with fixed **From** sources. Squash has no source picker, Continue or Inspect step. A selected Into is excluded from the effective From set: selecting A/B then choosing B transfers A into B. The Unreleased source candidate supports several effective JJ sources in one operation: selecting A/B/C and choosing B transfers A/C, in provider history order, without including unselected gaps. It refuses the complete request if any member or exact effect cannot be verified; it never runs a selected subset. Installed 0.17.0 retains its one-source behavior until this candidate is separately delivered. Esc Cancel preserves live explicit selection; primary capture creates no persistent selection.
+Choose Into directly, with fixed **From** sources. Squash has no source picker, Continue or Inspect step. A selected Into is excluded from the effective From set: selecting A/B then choosing B transfers A into B. RBF0.21.0 supports several effective JJ sources in one operation: selecting A/B/C and choosing B transfers A/C, in provider history order, without including unselected gaps. It refuses the complete request if any member or exact effect cannot be verified; it never runs a selected subset. Esc Cancel preserves live explicit selection; primary capture creates no persistent selection.
 
 Hunk checks the destination immediately and shows “Checking squash…” only after the same check has remained pending for400ms. The ready footer says **1 revision will be squashed.** or **N revisions will be squashed.**, counting the effective From sources and excluding Into and rewritten descendants. It offers **Enter Squash** and **Esc Cancel**. Enter runs the provider-owned JJ command once, without forcing a final message or editor. JJ opens its configured editor when its native description rules need one, and may otherwise finish directly. Changed confirmed targets or effects require reviewing the updated preview and pressing Enter again. Execution requires at least28×14; visible From/Into rows reserve abbreviated IDs before description text.
 
-After a verified clean Squash, the notice says **1 revision was squashed.** or **N revisions were squashed.** Generic history-refresh feedback and bookmark consequences retain their existing behavior. Browse, select or open review immediately; the notice persists until you dismiss it with **Esc Dismiss** or start another operation. Dismissing it preserves selection and the review range. The count excludes Into and rewritten descendants; it does not mean every source disappeared.
+After a verified clean Squash, the notice says **1 revision was squashed.** or **N revisions were squashed.** Routine preview and completion omit bookmark-movement narration; conflicts and other actionable warnings remain visible. Browse, select or open review immediately; the notice persists until you dismiss it with **Esc Dismiss** or start another operation. Dismissing it preserves selection and the review range. The count excludes Into and rewritten descendants; it does not mean every source disappeared.
 
 Warnings, failures, unread outcomes and refresh trouble show the actual outcome and available error text directly beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while **Esc Close** and necessary **r Retry refresh** stay visible. Retry refresh repeats reads/cleanup only and remains reachable through Ctrl+R / File > Refresh history after Close. Close clears result and preparation data even during unresolved recovery, preserving only the facts needed to finish that recovery. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
 
-Rebase retains its separate source workflow: choose **Commit → Rebase revision…** (`R`), edit sources with Space/checkmarks, inspect with I/i, then Continue with one source. Choose Onto/After/Before, review the preview and explicitly Apply. Cancelling confirmation returns to the same destination/source visit. Its existing eligibility, confirmation and cleanup policies remain. In this unreleased source, Rebase places identity and copy before the description, shows `<< move >>` beside each captured source, and puts the complete placement sentence above Onto/After targets or below Before targets. Your graph or day-grouped view and metadata preferences stay in effect. **Scope: Revisions** opens the scope chooser; Branch and Descendants remain unavailable in this build. Checks begin immediately and show **Checking rebase…** after400ms, with Cancel reachable throughout. The actual result stays inline with **Close**, full **Details**, and refresh-only recovery; keyboard action hints remain visible.
+Rebase retains its separate source workflow: choose **Commit → Rebase revision…** (`R`), edit sources with Space/checkmarks, inspect with I/i, then Continue with one source. Choose Onto/After/Before, review the preview and explicitly Apply. Cancelling confirmation returns to the same destination/source visit. Its existing eligibility, confirmation and cleanup policies remain. In this build, Rebase places identity and copy before the description, shows `<< move >>` beside each captured source, and puts the complete placement sentence above Onto/After targets or below Before targets. Your graph or day-grouped view and metadata preferences stay in effect. **Scope: Revisions** opens the scope chooser; Branch and Descendants remain unavailable in this build. Checks begin immediately and show **Checking rebase…** after400ms, with Cancel reachable throughout. The actual result stays inline with **Close**, full **Details**, and refresh-only recovery; keyboard action hints remain visible.
 
 In the Rebase destination dock, **F Find** searches bookmark/tag names or a revision ID without changing the history query, source or placement. Type the text and press **Enter Search**; arrows move through the matches and **Enter Choose** or a primary click selects one. Choosing never previews or applies. A loaded match receives focus; an off-view match says **not in view** and remains the destination until ordinary history focus changes. **Esc Back** cancels the search and keeps the previous candidate. Enter in destination mode then previews the chosen move.
 
-Find shows at most 20 deduplicated matches and asks for narrower text when results are limited. Names and IDs are read separately, so an ambiguous ID prefix does not discard valid name matches. ID-only matches say **by id**. The field accepts ordinary quoted text and Unicode, rejects control characters, and does not interpret input as a revset. The destination hints distinguish **o Onto** (child of the destination), **A After** (between destination and its children) and **B Before** (between destination and its parents). The abandon-if-empty toggle starts off on each new preview. Preview warnings and current Details expose actual pending files, conflicts, empty revisions and bookmark consequences; full commit IDs stay in Details. When an actual resulting endpoint is outside the query, Hunk retains refreshed focus and reports that it is outside the view. There is no saved-result viewer or executable Undo.
+Find shows at most 20 deduplicated matches and asks for narrower text when results are limited. Names and IDs are read separately, so an ambiguous ID prefix does not discard valid name matches. ID-only matches say **by id**. The field accepts ordinary quoted text and Unicode, rejects control characters, and does not interpret input as a revset. The destination hints distinguish **o Onto** (child of the destination), **A After** (between destination and its children) and **B Before** (between destination and its parents). The abandon-if-empty toggle starts off on each new preview. Preview warnings and current Details expose actual pending files, conflicts, empty revisions and bookmark consequences; full commit IDs stay in Details. When an actual resulting endpoint is outside the query, Hunk retains refreshed focus and reports that it is outside the view. There is no saved-result viewer; existing Undo/Redo remains available after returning to history.
 
 Refresh preserves exact selection IDs first. A unique logical change can follow a rewrite only under complete, unlimited, unfiltered history with unchanged traversal scope. Missing or ambiguous intent remains unresolved. Selections are process-local. Automatic refresh waits during an operation. The shared provider runtime owns freshness, editor terminal handoff and actual readback. Unix supports interactive execution; Windows refuses it before execution. Providers without mutation capability report Squash/Rebase unavailable. No extension API or session protocol changes are introduced by these controls.
 
@@ -580,6 +594,6 @@ Custom revsets preserve direct graph connections between displayed revisions. A 
 
 View → Graph view selects Hunk's graph. View → Graph view (jj style), or Ctrl+G, selects JJ's native graph. Only the active graph style is checked; grouped history checks neither. A grouped date dot connects to its revision rail. Display style changes do not expand range-review or mutation eligibility.
 
-## Rebase graph cues (Unreleased)
+## Rebase graph cues (included in0.21.0)
 
 Rebase keeps editable source selection and Preview before explicit Apply. Its graph shows `<< move >>` only on captured sources and a full Onto/After/Before sentence beside the destination. Scope lists unavailable Branch/Descendants honestly. Find preserves the current history view; full native effects remain in Details.

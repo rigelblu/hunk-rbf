@@ -10,20 +10,6 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (SECURITY ux) | show a failed history_revset's error as plain text, so control sequences in the revset can't reach my terminal or clipboard (#hk-94)
 
-- 2026-11-01 - fix (ux) | omit redundant bookmark-movement narration from Squash previews while retaining actionable warnings (#hk-47)
-
-## 🟠⋯ Added for End Users
-
-- 2026-10-27 - feat (ux) | squash several exact selected JJ revisions into one destination in a single operation, preserving surviving selections (#hk-47.3)
-
-- 2026-10-29 - feat (ux) | explain a Rebase move beside its graph with metadata-first rows, compact destination and Find, and quiet progress (#hk-28.2)
-
-- 2026-10-27 - feat (ux) | find a Rebase destination by bookmark, tag or revision ID without changing the current history view (#hk-46)
-
-- 2026-10-31 - feat (ux) | edit the exact selected divergent JJ summary or full description while preserving its other versions (#hk-43.3)
-
-- 2026-10-30 - feat (ux) | recognize native divergent JJ revisions and distinguish their versions in history (#hk-43.2)
-
 ## 🟠⋯ Improved for End Users
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
@@ -36,12 +22,31 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
-- 2026-11-01 - fix (ux) | report unverified Squash concisely while retaining actionable error details (#hk-47)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
-- 2026-11-01 - fix (ux) | identify Squash errors with a red Error: prefix while keeping the message readable (#hk-47)
+## 🟠⋯ Fixed for Technical Users
 
-- 2026-11-01 - fix (ux) | edit the highlighted JJ revision with e or E while preserving other selected revisions (#hk-43.3)
+- 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+# 🔵⋯ v0.21.0 (2026-11-01)
+
+Local release of HK-47.1–HK-47.3: squash one or several exact selected JJ revisions into a chosen destination, edit the combined description in JJ’s configured editor, and recover history reads without repeating the mutation. Routine results show only the squashed count; errors remain concise. Preserves all code and release records from installed0.20.1. Includes HK-46 and HK-28.2 Rebase changes already present in the shared candidate; this release does not establish their human acceptance. Qualification retains failed full batches alongside passing case rechecks. Remote integration and publication remain separate.
+
+- 2026-11-01 - fix (ux) | omit redundant bookmark-movement narration from Squash previews while retaining actionable warnings (#hk-47)
+
+## 🟠⋯ Added for End Users
+
+- 2026-10-27 - feat (ux) | squash several exact selected JJ revisions into one destination in a single operation, preserving surviving selections (#hk-47.3)
+
+- 2026-10-29 - feat (ux) | explain a Rebase move beside its graph with metadata-first rows, compact destination and Find, and quiet progress (#hk-28.2)
+
+- 2026-10-27 - feat (ux) | find a Rebase destination by bookmark, tag or revision ID without changing the current history view (#hk-46)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-11-01 - fix (ux) | report unverified Squash concisely while retaining actionable error details (#hk-47)
+
+- 2026-11-01 - fix (ux) | identify Squash errors with a red Error: prefix while keeping the message readable (#hk-47)
 
 - 2026-11-01 - fix (ux) | report successful Squash with the revision count and no routine bookmark explanation (#hk-47)
 
@@ -50,6 +55,24 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-23 - fix (ux) | keep unrelated working-copy snapshot conflicts and empty revisions out of Rebase effect wording (#hk-46)
 
 - 2026-10-23 - fix (ux) | see the complete rewritten-revision count before and after rebasing a revision after its descendant (#hk-46)
+
+## 🟠⋯ Added for Builders
+
+- 2026-10-27 - feat (technical) | reuse a private history destination host with placements, actions, found candidates and measured dock rows (#hk-47.2)
+
+# 🔵⋯ v0.20.1 (2026-11-01)
+
+Local release of HK-43.2–HK-43.3: recognize divergent JJ versions with readable red labels and qualified IDs, edit the highlighted version’s summary with e or complete description with E, and preserve other selected revisions. Inline editing keeps the description body; the full editor returns quietly to history. Both edit flows and Selected-label entry stability have human acceptance at their recorded candidate pins. Retains the 0.20.0 repository-switching and native recovery composition. Remote integration and publication remain separate.
+
+## 🟠⋯ Added for End Users
+
+- 2026-10-31 - feat (ux) | edit the exact highlighted divergent JJ summary or full description while preserving its other versions (#hk-43.3)
+
+- 2026-10-30 - feat (ux) | recognize native divergent JJ revisions and distinguish their versions in history (#hk-43.2)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-11-01 - fix (ux) | edit the highlighted JJ revision with e or E while preserving other selected revisions (#hk-43.3)
 
 - 2026-11-01 - fix (ux) | keep Selected labels and summary columns stable while inline or full-description editing starts (#hk-43.3)
 
@@ -62,14 +85,6 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 ## 🟠⋯ Added for Technical Users
 
 - 2026-10-30 - feat (technical) | supply optional native divergence metadata through extension API 37 without changing exact revision identity (#hk-43.2)
-
-## 🟠⋯ Fixed for Technical Users
-
-- 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
-
-## 🟠⋯ Added for Builders
-
-- 2026-10-27 - feat (technical) | reuse a private history destination host with placements, actions, found candidates and measured dock rows (#hk-47.2)
 
 # 🔵⋯ v0.20.0 (2026-11-01)
 
