@@ -655,6 +655,15 @@ test("ordinary unverified Squash uses the approved concise message without mutat
   expect(result).toEqual(before);
 });
 
+test("unverified Squash retains native failure output when the command exits unsuccessfully", () => {
+  const result = createTestUnverifiedSquashResult();
+  result.process.exitCode = 1;
+  result.process.text = "Error: JJ could not load repository metadata (permission denied).";
+  const view = squashOutcomePresentation(result);
+  expect(view.lines).toContain(result.process.text);
+  expect(view.lines).not.toEqual(["Error: Couldn’t verify squash."]);
+});
+
 for (const fact of [
   "warning",
   "note",
