@@ -2661,7 +2661,12 @@ describe("HK-19.1 revset editor", () => {
         session.sendKey("tab");
         await session.waitForText(/Enter insert/, { timeout: 5_000 });
         session.sendKey("enter");
-        const inserted = await session.waitForText(/Revset: @-/, { timeout: 5_000 });
+        // The native field updates before React paints the draft's mode label.
+        const inserted = await session.text({
+          timeout: 5_000,
+          waitFor: (frame) =>
+            frame.includes("Revset: @-") && frame.includes("Custom revset · Limit: 100"),
+        });
         expect(inserted).toContain("Edit revset");
         expect(inserted).toContain("Custom revset · Limit: 100");
         session.sendKey("f2");

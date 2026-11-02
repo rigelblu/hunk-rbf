@@ -12,8 +12,12 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-11-02 - fix (ux) | retain native Squash failure details when repository readback also fails (#hk-47)
+- 2026-11-03 - fix (ux) | honor the selected graph style in Rebase, with metadata-first source labels in JJ style and ordinary rows in Hunk style (#hk-46)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-11-02 - fix (ux) | keep the chosen history layout through Rebase and execute the ready move inline without confirmation or result dialogs (#hk-46)
+
+- 2026-11-02 - fix (ux) | retain native Squash failure details when repository readback also fails (#hk-47)
 
 ## 🟠⋯ Fixed for Technical Users
 

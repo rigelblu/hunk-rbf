@@ -10,15 +10,18 @@ export interface LogRebasePresentation {
   annotationPrefix?: string;
 }
 
-/** Describe measured metadata-first rows and their graph-local explanation. */
+/** Add source membership and graph-local explanation to ordinary history rows. */
 export interface RebaseLogRow {
   role: string;
-  roleText: string;
-  identityWidth: number;
-  copyStart: number;
-  metadata: string;
-  inlineDecorations: string;
-  decorations: string;
+  /** Fit the JJ-style header while reserving current identity and copy before optional text. */
+  nativeHeader?: {
+    roleText: string;
+    identityWidth: number;
+    copyStart: number;
+    metadata: string;
+    inlineDecorations: string;
+    decorations: string;
+  };
   annotationBefore: readonly string[];
   annotationAfter: readonly string[];
   annotationPrefix: string;

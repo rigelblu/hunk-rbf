@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { testRender } from "@opentui/react/test-utils";
@@ -123,6 +123,8 @@ describe("watched input lifecycle", () => {
 
   test("a sidecar event refreshes notes through the canonical reload pipeline", async () => {
     const dir = mkdtempSync(join(process.cwd(), ".hunk-watch-sidecar-ui-"));
+    // Give the sidecar its own project scope instead of relying on the runner's ancestors.
+    mkdirSync(join(dir, ".hunk"));
     const left = join(dir, "before.ts");
     const right = join(dir, "after.ts");
     const sidecar = join(dir, "agent.json");
@@ -130,17 +132,20 @@ describe("watched input lifecycle", () => {
     writeFileSync(right, "export const answer = 42;\n");
     writeFileSync(sidecar, JSON.stringify({ version: 1, files: [] }));
 
-    const bootstrap = await loadAppBootstrap({
-      kind: "diff",
-      left,
-      right,
-      options: {
-        agentContext: sidecar,
-        agentNotes: true,
-        mode: "unified",
-        watch: true,
+    const bootstrap = await loadAppBootstrap(
+      {
+        kind: "diff",
+        left,
+        right,
+        options: {
+          agentContext: sidecar,
+          agentNotes: true,
+          mode: "unified",
+          watch: true,
+        },
       },
-    });
+      { cwd: dir },
+    );
     const watch = createWatchTestRuntime();
     const setup = await testRender(<AppHost bootstrap={bootstrap} watchRuntime={watch.runtime} />, {
       width: 140,

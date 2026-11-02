@@ -512,17 +512,13 @@ describe("real operation selection PTY", () => {
           await session.waitForText(/o \[?Onto\]? · A/);
           await session.click("B destination");
           if (placement === "before") session.writeRaw("B");
+          let text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+          expect(text).not.toContain("Confirm rebase");
+          expect(text).not.toContain("Details");
           await session.press("enter");
-          await session.waitForText(/Confirm rebase/, { timeout: 20_000 });
-          await session.click("Apply");
-          const text = await session.waitForText(/Moved /, { timeout: 25_000 });
-          expect(text).toContain("Rebase · Result");
-          expect(text).toContain("Close");
-          expect(text).not.toContain("Action result");
-          await session.click("Details");
-          await session.waitForText(/Action details/);
-          await session.press("escape");
-          await session.waitForText(/Rebase · Result/);
+          text = await session.waitForText(/Rebased\./, { timeout: 25_000 });
+          expect(text).not.toContain("Confirm rebase");
+          expect(text).not.toContain("Details");
           const child = placement === "onto" ? f.source[1] : f.destination[1];
           const parent = placement === "onto" ? f.destination[1] : f.source[1];
           expect(
@@ -553,9 +549,11 @@ describe("real operation selection PTY", () => {
               .split("\n")
               .filter((line) => line.startsWith("rebase ")),
           ).toHaveLength(1);
-          session.resize({ cols: 24, rows: 8 });
-          await session.waitForText(/Close/);
-          await session.click("Close");
+          await session.press("escape");
+          await harness.waitForSnapshot(
+            session,
+            (frame) => frame.includes("A source") && !frame.includes("Rebased."),
+          );
           expect(session.isDead).toBe(false);
         } finally {
           session.close();
@@ -564,7 +562,7 @@ describe("real operation selection PTY", () => {
     );
   for (const cols of [80, 120])
     jjTest(
-      `real Find keeps a narrowed query and previews an off-view exact destination at ${cols} columns`,
+      `real Find keeps a narrowed query and prepares an off-view exact destination at ${cols} columns`,
       async () => {
         const f = createOperationPtyTestRepo();
         f.jj("bookmark", "create", "FeatureTarget", "-r", f.destination[0]);
@@ -614,27 +612,13 @@ describe("real operation selection PTY", () => {
           await session.press("enter");
           await session.waitForText(/FeatureTarget/, { timeout: 20_000 });
           await session.press("enter");
-          let text = await session.waitForText(/not in view/);
-          expect(text).toContain("Enter Preview");
+          const text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+          expect(text).toContain("not in view");
           expect(text).toContain("[After]");
           expect(text).toContain(`change_id(${f.source[1]})`);
           expect(text).toContain("Launch policy");
           expect(text).not.toContain("Confirm rebase");
-          expect(
-            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
-          ).toBe(before);
-          await session.press("enter");
-          await session.waitForText(/Confirm rebase/, { timeout: 20_000 });
-          await session.click("Details");
-          text = await session.waitForText(/Action details/);
-          await session.press("end");
-          text = await session.waitForText(/Provider preview/);
-          expect(text).toContain("Provider preview");
-          await session.press("escape");
-          await session.press("escape");
-          text = await session.waitForText(/o \[?Onto\]? · A/);
-          expect(text).toContain("not in view");
-          expect(text).toContain("[After]");
+          expect(text).not.toContain("Details");
           await session.press("escape");
           expect(session.isDead).toBe(false);
           expect(
@@ -653,9 +637,7 @@ describe("real operation selection PTY", () => {
         const session = await launchOperationPtyTest(f, cols);
         try {
           await beginOperationPtyTest(session, "rebase");
-          expectGroupedTimelineTestColumn(await session.text(), ["A source", "C base"], 7, {
-            metadataFirst: true,
-          });
+          expectGroupedTimelineTestColumn(await session.text(), ["A source", "C base"], 3);
           await session.press("space");
           let text = await session.waitForText(/0 selected/);
           expect(text).not.toContain("Enter Continue");
@@ -666,18 +648,16 @@ describe("real operation selection PTY", () => {
           await session.click("C base");
           await session.press("space");
           await session.waitForText(/2 selected/);
-          await clickOperationTestCell(session, "B destination", 3, 2);
+          await clickOperationTestCell(session, "B destination", 1, 2);
           expect(await session.text()).toContain("2 selected");
-          await clickOperationTestCell(session, "B destination", 3);
+          await clickOperationTestCell(session, "B destination", 1);
           await session.waitForText(/3 selected/);
-          await clickOperationTestCell(session, "B destination", 3);
+          await clickOperationTestCell(session, "B destination", 1);
           await session.waitForText(/2 selected/);
           text = await session.text();
           const lines = text.split("\n");
-          const baseMetadata = lines[lines.findIndex((line) => line.includes("C base")) - 1]!;
-          expect(baseMetadata).toContain("✓");
-          const baseLabel = baseMetadata.match(/Selected (\w+)/)![1]!;
-          expect(await session.text({ only: { underline: true } })).toContain(baseLabel);
+          const baseRow = lines[lines.findIndex((line) => line.includes("C base"))]!;
+          expect(baseRow).toContain("✓");
           await session.click("B destination");
           session.writeRaw("I");
           await session.waitForText(/export const destination = true/, { timeout: 15_000 });
@@ -685,7 +665,7 @@ describe("real operation selection PTY", () => {
           await session.press("q");
           text = await session.waitForText(/Choose rebase sources/, { timeout: 15_000 });
           expect(text).toContain("2 selected");
-          expect(await session.text({ only: { underline: true } })).toContain(
+          expect(text.split("\n").find((line) => line.includes("B destination"))).toContain(
             f.destination[1].slice(0, 8),
           );
           await session.press("escape");
@@ -933,7 +913,7 @@ describe("real operation selection PTY", () => {
     },
   );
   jjTest(
-    "real Rebase After, Details and empty toggle share one preparation/Apply/readback flow",
+    "real Rebase After and empty toggle share inline preparation/dispatch/readback",
     async () => {
       const f = createOperationPtyTestRepo();
       const session = await launchOperationPtyTest(f, 80);
@@ -943,35 +923,17 @@ describe("real operation selection PTY", () => {
         await session.waitForText(/o \[?Onto\]? · A/);
         await session.click("B destination");
         session.writeRaw("A");
-        await session.waitForText(/\[After\]/);
-        await session.press("enter");
-        await session.waitForText(/Confirm rebase/, { timeout: 15_000 });
-        await session.waitForText(/abandon if empty: off/);
-        expect(await session.text()).toContain("Scroll");
-        await session.press("end");
-        expect(await session.text()).toContain("Other tools can still");
-        await session.press("home");
+        await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        expect(await session.text()).toContain("abandon if empty: off");
         session.writeRaw("s");
-        await session.waitForText(/abandon if empty: on/, { timeout: 15_000 });
-        await session.click("Details");
-        await session.waitForText(/Action details/);
-        await session.press("end");
-        await session.waitIdle();
-        expect(await session.text()).toContain("Provider preview");
+        await session.waitForText(/abandon if empty: on/);
+        const ready = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        expect(ready).not.toContain("Confirm rebase");
+        expect(ready).not.toContain("Details");
         await session.press("enter");
-        await session.waitForText(/Confirm rebase/);
-        await session.click("Apply");
-        const result = await harness.waitForSnapshot(
-          session,
-          (text) =>
-            text.includes("Rebase · Result") &&
-            text.includes("Moved ") &&
-            text.includes("Details") &&
-            !text.includes("Running action"),
-          20_000,
-        );
-        expect(result).toContain("Rebase · Result");
+        const result = await session.waitForText(/Rebased\./, { timeout: 25_000 });
         expect(result).not.toContain("✓");
+        expect(result).not.toContain("Confirm rebase");
         expect(
           f.jj(
             "--ignore-working-copy",
@@ -989,7 +951,7 @@ describe("real operation selection PTY", () => {
     },
   );
   jjTest(
-    "narrow/short resize keeps destination Cancel and blocks hidden confirmation Apply",
+    "narrow/short resize keeps destination Cancel and blocks hidden inline Rebase",
     async () => {
       const f = createOperationPtyTestRepo();
       const session = await launchOperationPtyTest(f);
@@ -997,12 +959,11 @@ describe("real operation selection PTY", () => {
         await beginOperationPtyTest(session, "rebase");
         await session.press("enter");
         session.resize({ cols: 28, rows: 12 });
-        let text = await session.waitForText(/Esc Cancel/);
-        expect(text).toContain("Enlarge terminal");
+        let text = await session.waitForText(/Resize to continue\./);
+        expect(text).toContain("Esc Cancel");
         session.resize({ cols: 80, rows: 24 });
         await session.click("B destination");
-        await session.press("enter");
-        await session.waitForText(/Confirm rebase/, { timeout: 15_000 });
+        await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
         const operation = f.jj(
           "--ignore-working-copy",
           "op",
@@ -1014,7 +975,7 @@ describe("real operation selection PTY", () => {
           "id",
         );
         session.resize({ cols: 28, rows: 10 });
-        await session.waitForText(/Terminal is too/);
+        await session.waitForText(/Resize to continue/);
         expect(await session.text()).toContain("Resize");
         await session.press("tab");
         await session.press("enter");
@@ -1981,7 +1942,7 @@ for (const { cols, rows, native } of [
           );
         }
         await beginOperationPtyTest(session, "rebase");
-        let text = await session.waitForText(/Selected /);
+        let text = await session.waitForText(/✓/);
         expect(text).toContain("Scope: Revisions");
         await session.click("Scope: Revisions");
         text = await session.waitForText(/Rebase scope/);
@@ -1994,21 +1955,31 @@ for (const { cols, rows, native } of [
           session,
           (text) => text.includes("Choose rebase sources") && !text.includes("Rebase scope"),
         );
-        expect(text).toContain("Selected ");
+        expect(text).toContain("✓");
         await session.press("enter");
         await session.waitForText(/o \[Onto\]/);
         await session.click("B destination");
-        text = await session.waitForText(/Enter Preview/);
-        const sourceLine = text.split("\n").find((line) => line.includes("<< move >>"))!;
+        text = await session.waitForText(/Enter Rebase/);
+        const sourceRows = text.split("\n");
+        const sourceTitle = sourceRows.findIndex((line) => line.includes("A source"));
+        expect(sourceTitle, text).toBeGreaterThanOrEqual(native ? 1 : 0);
+        const sourceLine = sourceRows[sourceTitle - (native ? 1 : 0)]!;
         expect(sourceLine).toContain(f.source[1].slice(0, 8));
-        expect(text.match(/<< move >>/g)).toHaveLength(1);
+        if (native) expect(sourceLine).toContain("<< move >>");
+        expect(
+          sourceRows.filter((line) => line.includes(f.source[1].slice(0, 8)) && line.includes("✓")),
+        ).toHaveLength(1);
         let lines = text.split("\n");
         expect(lines.findIndex((line) => line.includes("<< onto >>"))).toBeLessThan(
-          lines.findIndex((line) => line.includes("B destination")) - 1,
+          lines.findIndex((line) => line.includes("B destination")),
         );
         const historyBeforeFind = lines
-          .slice(0, lines.findIndex((line) => line.includes("o [Onto]")) - 2)
-          .join("\n");
+          .slice(
+            0,
+            lines.findIndex((line) => line.includes("o [Onto]")),
+          )
+          .join("\n")
+          .trimEnd();
         session.writeRaw("F");
         text = await session.waitForText(/Find rebase destination/);
         expect(text).toContain("Bookmark, tag or revision ID:");
@@ -2018,7 +1989,8 @@ for (const { cols, rows, native } of [
         await session.press("escape");
         await session.waitForText(/o \[Onto\]/);
         session.writeRaw("B");
-        text = await session.waitForText(/<< before >>/);
+        text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        expect(text).toContain("<< before >>");
         lines = text.split("\n");
         expect(lines.findIndex((line) => line.includes("<< before >>"))).toBeGreaterThan(
           lines.findIndex((line) => line.includes("B destination")),
@@ -2034,19 +2006,15 @@ for (const { cols, rows, native } of [
             !text.includes("Rebase scope"),
         );
         expect(text).toContain("B [Before]");
-        await session.press("enter");
-        text = await session.waitForText(/\[Cancel\]/, { timeout: 20000 });
-        expect(text).toContain("Confirm rebase");
-        expect(text).toContain("[Cancel]");
-        await session.press("enter");
-        text = await session.waitForText(/B \[Before\]/);
+        text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        expect(text).not.toContain("Confirm rebase");
+        expect(text).not.toContain("Details");
         expect(text).toContain("<< before >>");
-        expect(text).toContain("<< move >>");
         expect(operation()).toBe(before);
         await session.press("escape");
         await harness.waitForSnapshot(
           session,
-          (text) => text.includes("A source") && !text.includes("<< move >>"),
+          (text) => text.includes("A source") && !text.includes("Scope: Revisions"),
         );
       } finally {
         session.close();
@@ -2054,7 +2022,7 @@ for (const { cols, rows, native } of [
     },
   );
 
-jjTest("tiny Rebase keeps visible mouse Cancel and refuses hidden Preview", async () => {
+jjTest("tiny Rebase keeps visible mouse Cancel and refuses hidden Rebase", async () => {
   const f = createOperationPtyTestRepo();
   const session = await launchOperationPtyTest(f);
   const operation = () =>
@@ -2064,18 +2032,18 @@ jjTest("tiny Rebase keeps visible mouse Cancel and refuses hidden Preview", asyn
     await session.press("enter");
     await session.waitForText(/o \[Onto\]/);
     await session.click("B destination");
-    await session.waitForText(/Enter Preview/);
+    await session.waitForText(/Enter Rebase/);
     const before = operation();
     session.resize({ cols: 24, rows: 8 });
     let text = await session.waitForText(/Esc Cancel/);
-    expect(text).toContain("Enlarge terminal");
-    expect(text).not.toContain("Enter Preview");
+    expect(text).toContain("Resize to continue.");
+    expect(text).not.toContain("Enter Rebase");
     await session.press("enter");
     expect(operation()).toBe(before);
     await session.click("Cancel");
     await harness.waitForSnapshot(
       session,
-      (text) => !text.includes("Scope: Revisions") && !text.includes("Enlarge terminal"),
+      (text) => !text.includes("Scope: Revisions") && !text.includes("Resize to continue."),
     );
     expect(operation()).toBe(before);
   } finally {
@@ -2091,9 +2059,9 @@ jjTest("inline Rebase copy uses full immutable ID without opening review", async
     await session.press("enter");
     await session.waitForText(/o \[Onto\]/);
     await session.click("B destination");
-    let text = await session.waitForText(/Enter Preview/);
+    let text = await session.waitForText(/Enter Rebase/);
     const lines = text.replace(/^\n/, "").split("\n");
-    const y = lines.findIndex((line) => line.includes("<< move >>"));
+    const y = lines.findIndex((line) => line.includes("A source"));
     const x = lines[y]!.indexOf("⧉");
     expect(x).toBeGreaterThan(0);
     await session.clickAt(x, y);
@@ -2102,8 +2070,9 @@ jjTest("inline Rebase copy uses full immutable ID without opening review", async
     expect(text).not.toContain("Confirm rebase");
     expect(text).toContain("This is the source");
     expect(session.getRawOutput()).toContain(Buffer.from(f.source[0]).toString("base64"));
-    const focus = await session.text({ only: { underline: true } });
-    expect(focus).toContain(f.source[1].slice(0, 8));
+    expect(text.split("\n").find((line) => line.includes("A source"))).toContain(
+      f.source[1].slice(0, 8),
+    );
     await session.press("escape");
   } finally {
     session.close();
