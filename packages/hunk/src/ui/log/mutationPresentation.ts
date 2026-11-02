@@ -45,6 +45,12 @@ export function abandonStaleRefusalText(text: string): string {
     .join("\n")
     .trim();
 }
+/** Remove the legacy private Details direction only from the built-in Rebase refusal copy. */
+export function inlineRebaseRefusalText(reason: string) {
+  return reason === "JJ refused this rebase. Read its message under Details."
+    ? "JJ refused this rebase."
+    : reason;
+}
 /** Include the revision properties that determine whether the action is acceptable. */
 function revisionLines(label: string, revision: ExtensionVcsMutationRevision, full: boolean) {
   return [
@@ -279,6 +285,74 @@ export function cleanSquashResultNotice(
   return `${sources.length} ${sources.length === 1 ? "revision was" : "revisions were"} squashed.`;
 }
 
+/** Retain material preview consequences without repeating the selected identities or raw reports. */
+export function rebasePreviewLines(prepared: ExtensionVcsMutationPrepared): string[] {
+  const files = prepared.facts.files;
+  return mutationSafeLines([
+    ...prepared.projection.warnings.map((warning) => `Warning: ${warning}`),
+    ...prepared.projection.notes,
+    ...(files.kind === "pending"
+      ? ["Pending changes:", ...files.paths]
+      : files.kind === "unknown"
+        ? [`Pending changes could not be read: ${files.reason}`]
+        : []),
+  ]);
+}
+
+/** Admit a quiet Rebase notice only after the native judge and complete exact effect readback agree. */
+export function cleanRebaseResultNotice(
+  result: ExtensionVcsMutationResult | null,
+  prepared: ExtensionVcsMutationPrepared | null,
+): string | null {
+  if (
+    !prepared ||
+    prepared.request.kind !== "rebase" ||
+    !prepared.preview ||
+    result?.kind !== "ran" ||
+    result.verdict.outcome !== "completed" ||
+    result.change.kind !== "read" ||
+    result.isWorkingCopyStale ||
+    !result.process.started ||
+    result.process.exitCode !== 0 ||
+    result.process.signal ||
+    result.process.wasInterrupted ||
+    !result.process.terminalRestored ||
+    result.verdict.warnings.length ||
+    prepared.projection.warnings.length
+  )
+    return null;
+  const change = result.change.value;
+  const request = prepared.request;
+  const endpoints = new Set([request.sources[0]!.revisionId, request.destination.revisionId]);
+  const entries = change.revisions.filter((entry) =>
+    entry.before.some((r) => endpoints.has(r.revisionId)),
+  );
+  // Before may leave the source byte-for-byte unchanged while inserting it above a rewritten destination.
+  // The native judge proves placement; require an observed endpoint rewrite matching the complete preview.
+  if (
+    !entries.some(
+      (entry) =>
+        entry.before.length === 1 &&
+        entry.after.length === 1 &&
+        entry.after[0]!.revisionId !== entry.before[0]!.revisionId,
+    ) ||
+    prepared.facts.revisions.some((r) => endpoints.has(r.revisionId) && r.isDivergent) ||
+    change.revisions.some(
+      (entry) =>
+        entry.before.length > 1 ||
+        entry.after.length !== 1 ||
+        entry.before.some((r) => r.isDivergent) ||
+        entry.after.some((r) => r.isEmpty || r.hasConflict || r.isDivergent),
+    ) ||
+    change.bookmarks.some((b) => !b.followsRevision || b.isConflicted) ||
+    change.operations.some((op) => !op.isOwn || op.isSnapshot) ||
+    change.operations.filter((op) => op.isOwn && !op.isSnapshot).length !== 1 ||
+    mutationEffectKey(prepared.preview) !== mutationEffectKey(change)
+  )
+    return null;
+  return "Rebased.";
+}
+
 /** Trust the Abandon provider's command-edge verdict after native settlement, including unrelated writers. */
 export function cleanAbandonResultNotice(
   result: ExtensionVcsMutationResult | null,
@@ -425,10 +499,32 @@ export function mutationOutcomeLines(
     lines.push(result.process.text);
   return mutationSafeLines([...new Set([...lines, ...diagnostics].filter(Boolean))]);
 }
-/** Choose the actual Squash error from structured result facts rather than message wording. */
-function squashErrorMessage(
+/** Label the actual Rebase error while keeping known outcomes and distinct native attention readable. */
+export function rebaseOutcomePresentation(
+  result: ExtensionVcsMutationResult | null,
+  diagnostics: readonly string[],
+  recoveryError: string | null,
+) {
+  const error = mutationErrorMessage(result, recoveryError, "Rebase");
+  const lines = mutationOutcomeLines(result, diagnostics);
+  if (!error) return { lines, errorPrefix: false };
+  const safe = mutationSafeLines([error]);
+  // Remove only the error's complete block from the ordinary outcome, preserving repetitions inside it.
+  const start = lines.findIndex((_, index) =>
+    safe.every((line, offset) => lines[index + offset] === line),
+  );
+  if (start >= 0) lines.splice(start, safe.length);
+  return {
+    lines: [`Error: ${safe[0]!.replace(/^Error:\s*/, "")}`, ...safe.slice(1), ...lines],
+    errorPrefix: true,
+  };
+}
+
+/** Choose the actual mutation error from structured result facts rather than message wording. */
+function mutationErrorMessage(
   result: ExtensionVcsMutationResult | null,
   recoveryError: string | null,
+  operation = "Squash",
 ) {
   if (result?.kind === "not-run" && result.reason === "start-failed") return MUTATION_START_FAILURE;
   if (result?.kind === "ran") {
@@ -439,7 +535,7 @@ function squashErrorMessage(
     if (result.process.wasInterrupted) return MUTATION_INTERRUPTED;
     if (result.isWorkingCopyStale) return MUTATION_STALE_NOTICE;
     if (!result.process.started || result.process.exitCode !== 0 || result.process.signal)
-      return result.process.text || "Squash did not complete.";
+      return result.process.text || `${operation} did not complete.`;
   }
   return recoveryError;
 }
@@ -470,7 +566,7 @@ export function squashOutcomePresentation(
     ...diagnostics,
     ...(recoveryError ? [recoveryError] : []),
   ]);
-  const error = squashErrorMessage(result, recoveryError);
+  const error = mutationErrorMessage(result, recoveryError);
   const first = error && mutationSafeLines([error]).find((line) => line.trim().length > 0);
   if (!first) return { lines, errorPrefix: false };
   const index = lines.indexOf(first);

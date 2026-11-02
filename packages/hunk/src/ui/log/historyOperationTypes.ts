@@ -76,6 +76,7 @@ export interface HistoryOperationSnapshot {
   readonly refreshFailed: boolean;
   readonly modal: HistoryMutationModal | null;
   readonly rebaseScopeOpen?: boolean;
+  readonly rebaseSkipEmptied?: boolean;
   /** Retain only owned built-in Rebase outcomes in the shared inline result slot. */
   readonly rebaseResultInline?: boolean;
   readonly find?: HistoryDestinationSearchState | null;
@@ -102,6 +103,9 @@ export interface HistoryOperationViewFlow {
   closeDestinationSearch(visit: symbol, attempt: number): void;
   previewDestination(visit: symbol, attempt?: number): void;
   squashDestinationReady(): boolean;
+  rebaseDestinationReady?(): boolean;
+  rebasePreviewRetryable?(): boolean;
+  toggleRebaseEmpty?(visit: symbol, attempt: number): void;
   choosePlacement(visit: symbol, placement: "onto" | "after" | "before", attempt?: number): void;
   cancelVisit(visit: symbol, attempt?: number): Promise<void>;
   cancelConfirmation(visit: symbol, attempt: number): Promise<void>;

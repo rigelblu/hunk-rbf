@@ -112,7 +112,7 @@ function createMutationTestRepo(extraConfig: readonly string[] = []): MutationTe
         'commit_id ++ " " ++ change_id',
       )
         .trim()
-        .split(" ");
+        .split(/\s+/);
       return { revisionId: revisionId!, logicalId: logicalId! };
     },
     log() {

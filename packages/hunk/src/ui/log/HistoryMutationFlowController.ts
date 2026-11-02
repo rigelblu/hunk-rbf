@@ -39,7 +39,6 @@ import {
 import {
   HistoryOperationView,
   destinationLayout,
-  rebaseResultDockLayout,
   squashDockLayout,
   abandonDockLayout,
   recoveryDockLayout,
@@ -47,6 +46,7 @@ import {
   planHistoryOperationOverlay,
 } from "./HistoryOperationView";
 
+import { rebaseDockLayout } from "./RebaseInlineView";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type {
   HistoryOperationKind,
@@ -62,12 +62,14 @@ export type {
 
 import {
   cleanSquashResultNotice,
+  cleanRebaseResultNotice,
   cleanAbandonResultNotice,
   cleanRecoveryResultNotice,
   isCleanCreationResult,
   mutationEffectKey,
   MUTATION_STALE_NOTICE,
   abandonStaleRefusalText,
+  inlineRebaseRefusalText,
 } from "./mutationPresentation";
 
 import { HistorySummaryView, historySummaryLayout, type SummaryAction } from "./HistorySummaryView";
@@ -143,6 +145,9 @@ export class HistoryMutationFlowController
   private readonly ownedModal: HistoryMutationModal;
   private readonly stopController: () => void;
   private squashCandidate: string | null = null;
+  private rebaseCandidate: string | null = null;
+  private rebaseTarget: string | null = null;
+  private rebaseFrame: HistoryMutationModalFrame | null = null;
   private highlightRevisionId: string | null = null;
   private highlightGeneration = 0;
   private destinationSearch: HistoryDestinationSearch | null = null;
@@ -178,8 +183,14 @@ export class HistoryMutationFlowController
                   actions: this.creationActions(frame),
                 })
               : createElement(HistoryOperationView, { flow: this, frame }),
-      rows: (frame) =>
-        this.snapshot.directRecovery
+      rows: (frame) => {
+        this.rebaseFrame = frame;
+        if (
+          this.hasBuiltInRebasePresentation() &&
+          ["destination", "preparing", "applying", "result"].includes(this.snapshot.phase)
+        )
+          return rebaseDockLayout(this, frame).rows;
+        return this.snapshot.directRecovery
           ? recoveryDockLayout(this, frame).rows
           : this.snapshot.operation === "describe-editor"
             ? historyEditorLayout(this, frame).rows
@@ -187,33 +198,34 @@ export class HistoryMutationFlowController
               ? historySummaryLayout(this, frame).rows
               : this.isInlineCreation()
                 ? creationPickerLayout(this.snapshot, frame, this.creationActions(frame)).rows
-                : this.snapshot.rebaseResultInline && this.snapshot.phase === "result"
-                  ? rebaseResultDockLayout(this, frame).rows
-                  : this.snapshot.operation === "abandon"
-                    ? abandonDockLayout(this, frame).rows
-                    : this.snapshot.operation === "squash" &&
-                        ["destination", "preparing", "result"].includes(this.snapshot.phase)
-                      ? squashDockLayout(this, frame).rows
-                      : this.snapshot.phase === "sources"
-                        ? revisionSourcePanelLayout({
-                            operationLabel:
-                              this.snapshot.operation === "squash" ? "squash" : "rebase",
-                            width: frame.terminalWidth,
-                            state: this.sourceState(),
-                            actions: this.sourceActions(frame),
-                          }).rows
-                        : this.snapshot.phase === "destination" ||
-                            (this.hasBuiltInRebasePresentation() &&
-                              this.snapshot.phase === "preparing")
-                          ? destinationLayout(this, frame).rows
-                          : 1,
+                : this.snapshot.operation === "abandon"
+                  ? abandonDockLayout(this, frame).rows
+                  : this.snapshot.operation === "squash" &&
+                      ["destination", "preparing", "result"].includes(this.snapshot.phase)
+                    ? squashDockLayout(this, frame).rows
+                    : this.snapshot.phase === "sources"
+                      ? revisionSourcePanelLayout({
+                          operationLabel:
+                            this.snapshot.operation === "squash" ? "squash" : "rebase",
+                          width: frame.terminalWidth,
+                          state: this.sourceState(),
+                          actions: this.sourceActions(frame),
+                        }).rows
+                      : this.snapshot.phase === "destination" ||
+                          (this.hasBuiltInRebasePresentation() &&
+                            this.snapshot.phase === "preparing")
+                        ? destinationLayout(this, frame).rows
+                        : 1;
+      },
       statusLine: (frame) =>
-        this.snapshot.find
-          ? historyDestinationSearchStatus(this.snapshot.find)
-          : this.snapshot.phase === "destination"
-            ? (this.destinationRefusal(this.destinationCandidate(frame.highlighted)) ??
-              "Choose the destination, then preview.")
-            : "",
+        this.hasBuiltInRebasePresentation()
+          ? ""
+          : this.snapshot.find
+            ? historyDestinationSearchStatus(this.snapshot.find)
+            : this.snapshot.phase === "destination"
+              ? (this.destinationRefusal(this.destinationCandidate(frame.highlighted)) ??
+                "Choose the destination, then preview.")
+              : "",
       rowMark: (commit, frame) =>
         this.snapshot.operation === "describe" || this.snapshot.operation === "describe-editor"
           ? null
@@ -307,11 +319,12 @@ export class HistoryMutationFlowController
       }
       if (
         this.snapshot.foundDestination &&
-        this.snapshot.phase === "destination" &&
+        ["destination", "preparing"].includes(this.snapshot.phase) &&
         this.controller.getSelectedRow()?.commit.revisionId !== this.destinationAnchor
       )
         this.publish({ foundDestination: null, reason: "" });
       this.scheduleSquashPreview();
+      this.scheduleRebasePreview();
     });
   }
 
@@ -370,7 +383,7 @@ export class HistoryMutationFlowController
       (s.operation === "abandon" ||
         s.operation === "squash" ||
         (s.operation === "rebase" && !this.customVisit && !this.customModal)) &&
-      s.phase === "preparing" &&
+      (s.phase === "preparing" || (s.operation === "rebase" && s.phase === "applying")) &&
       s.visit !== null &&
       (s.operation === "abandon" ||
         s.operation === "rebase" ||
@@ -389,7 +402,8 @@ export class HistoryMutationFlowController
       next.rebaseScopeOpen = false;
     const pending = this.isPendingPreparationFeedback(next);
     const samePreparation =
-      previous.phase === "preparing" &&
+      previous.phase === next.phase &&
+      ["preparing", "applying"].includes(next.phase) &&
       previous.visit === next.visit &&
       previous.attempt === next.attempt &&
       (next.operation === "abandon" || previous.request === next.request);
@@ -461,12 +475,18 @@ export class HistoryMutationFlowController
   private show(update: Partial<HistoryOperationSnapshot>) {
     const phase = update.phase ?? this.snapshot.phase;
     const operation = update.operation ?? this.snapshot.operation;
+    const inlineRebase =
+      operation === "rebase" &&
+      !this.customVisit &&
+      !this.customModal &&
+      (phase !== "result" || (update.rebaseResultInline ?? this.snapshot.rebaseResultInline));
     const overlay =
       operation === "describe-editor"
         ? false
         : operation === "describe"
           ? Boolean((update.summary ?? this.snapshot.summary)?.discard)
-          : !this.snapshot.directRecovery &&
+          : (!inlineRebase || (update.rebaseScopeOpen ?? this.snapshot.rebaseScopeOpen)) &&
+            !this.snapshot.directRecovery &&
             !this.isInlineCreation(operation) &&
             ((update.details ?? this.snapshot.details) ||
               (update.rebaseScopeOpen ?? this.snapshot.rebaseScopeOpen) ||
@@ -1277,12 +1297,16 @@ export class HistoryMutationFlowController
       }
       this.sources.lock(visit);
       this.squashCandidate = null;
+      this.rebaseCandidate = null;
+      this.rebaseTarget = null;
       this.show({
         phase: "destination",
+        rebaseSkipEmptied: false,
         sources: Object.freeze([Object.freeze({ ...commits[0] })]),
         reason: "",
       });
       this.scheduleSquashPreview();
+      this.scheduleRebasePreview();
     });
   }
   /** Serialize inspection with source edits so accepted Space cannot disappear behind suspension. */
@@ -1364,6 +1388,131 @@ export class HistoryMutationFlowController
       });
     });
   }
+  /** Admit only the exact current built-in choice, never a stale preparation or Find callback. */
+  rebaseDestinationReady(): boolean {
+    const s = this.snapshot;
+    const request = s.prepared?.request;
+    const current = this.destinationCandidate(this.controller.getSelectedRow()?.commit ?? null);
+    return (
+      this.hasBuiltInRebasePresentation() &&
+      s.phase === "destination" &&
+      !this.work &&
+      !this.ending &&
+      !this.closed &&
+      !s.find &&
+      !s.rebaseScopeOpen &&
+      !s.refreshFailed &&
+      request?.kind === "rebase" &&
+      request.destination.revisionId === current?.revisionId &&
+      request.sources[0]?.revisionId === s.sources[0]?.revisionId &&
+      request.placement === s.placement &&
+      request.skipEmptied === Boolean(s.rebaseSkipEmptied) &&
+      !this.destinationRefusal(current)
+    );
+  }
+  /** Offer a deliberate read-only retry of a refused preview without queuing any mutation. */
+  rebasePreviewRetryable(): boolean {
+    const s = this.snapshot;
+    const request = s.request;
+    const candidate = this.destinationCandidate(this.controller.getSelectedRow()?.commit ?? null);
+    return (
+      this.hasBuiltInRebasePresentation() &&
+      s.phase === "destination" &&
+      !s.prepared &&
+      !this.work &&
+      !s.find &&
+      !s.rebaseScopeOpen &&
+      !s.refreshFailed &&
+      Boolean(s.reason) &&
+      request?.kind === "rebase" &&
+      request.destination.revisionId === candidate?.revisionId &&
+      request.placement === s.placement &&
+      request.skipEmptied === Boolean(s.rebaseSkipEmptied) &&
+      !this.destinationRefusal(candidate)
+    );
+  }
+  /** Invalidate immediately, then dispose and prepare the current destination through the existing runtime. */
+  private scheduleRebasePreview(force = false) {
+    const s = this.snapshot;
+    if (
+      !s.visit ||
+      !this.hasBuiltInRebasePresentation() ||
+      s.sources.length !== 1 ||
+      this.ending ||
+      this.closed ||
+      s.suspended ||
+      s.find ||
+      s.rebaseScopeOpen ||
+      !["destination", "preparing"].includes(s.phase)
+    )
+      return;
+    const destination = this.destinationCandidate(this.controller.getSelectedRow()?.commit ?? null);
+    const target = JSON.stringify([s.sources[0]!.revisionId, destination?.revisionId, s.placement]);
+    const changed = this.rebaseTarget !== target;
+    const skipEmptied = changed ? false : Boolean(s.rebaseSkipEmptied);
+    const candidate = JSON.stringify([target, skipEmptied]);
+    if (!force && this.rebaseCandidate === candidate) return;
+    this.rebaseTarget = target;
+    this.rebaseCandidate = candidate;
+    const prepared = s.prepared;
+    const previousWork = this.work;
+    this.abort?.abort();
+    const attempt = s.attempt + 1;
+    this.show({
+      phase: "destination",
+      attempt,
+      prepared: null,
+      request: null,
+      rebaseSkipEmptied: skipEmptied,
+      reason: "",
+      providerText: "",
+      scroll: 0,
+    });
+    this.enqueue(s.visit, async () => {
+      await previousWork;
+      if (prepared && !(await this.disposeHandle(prepared.handleId))) {
+        if (this.isCurrent(s.visit!, attempt)) {
+          this.reopen(this.cleanupReason);
+          this.publish({ refreshFailed: true });
+        }
+        return;
+      }
+      if (
+        !this.isCurrent(s.visit!, attempt) ||
+        this.rebaseCandidate !== candidate ||
+        this.snapshot.find ||
+        this.snapshot.rebaseScopeOpen
+      )
+        return;
+      const live = this.destinationCandidate(this.controller.getSelectedRow()?.commit ?? null);
+      const refusal = this.destinationRefusal(live);
+      if (refusal || live?.revisionId !== destination?.revisionId) {
+        this.publish({ reason: refusal ?? "The destination changed." });
+        return;
+      }
+      this.start({
+        kind: "rebase",
+        sources: [toHistoryMutationRevisionRef(this.snapshot.sources[0]!)],
+        destination: toHistoryMutationRevisionRef(live!),
+        placement: this.snapshot.placement,
+        skipEmptied,
+      });
+    });
+  }
+  /** Reprepare this same choice with its explicit source-only empty policy. */
+  toggleRebaseEmpty(visit: symbol, attempt: number) {
+    if (
+      !this.isCurrent(visit, attempt) ||
+      !this.hasBuiltInRebasePresentation() ||
+      (this.rebaseFrame && rebaseDockLayout(this, this.rebaseFrame).tooSmall) ||
+      this.snapshot.find ||
+      this.snapshot.rebaseScopeOpen ||
+      !["destination", "preparing"].includes(this.snapshot.phase)
+    )
+      return;
+    this.publish({ rebaseSkipEmptied: !this.snapshot.rebaseSkipEmptied });
+    this.scheduleRebasePreview(true);
+  }
   /** Queue placement changes with destination progression under the rendered visit. */
   choosePlacement(
     visit: symbol,
@@ -1372,11 +1521,19 @@ export class HistoryMutationFlowController
   ) {
     this.enqueue(visit, () => {
       if (
-        this.snapshot.phase === "destination" &&
+        (this.snapshot.phase === "destination" ||
+          (this.hasBuiltInRebasePresentation() && this.snapshot.phase === "preparing")) &&
         !this.snapshot.rebaseScopeOpen &&
-        this.snapshot.attempt === attempt
-      )
+        !this.snapshot.find &&
+        (!this.hasBuiltInRebasePresentation() ||
+          !this.rebaseFrame ||
+          !rebaseDockLayout(this, this.rebaseFrame).tooSmall) &&
+        this.snapshot.attempt === attempt &&
+        this.snapshot.placement !== placement
+      ) {
         this.publish({ placement, reason: "", focus: 0 });
+        this.scheduleRebasePreview();
+      }
     });
   }
   /** Suspend editing while the session prepares and borrows the highlighted singleton review. */
@@ -1419,9 +1576,12 @@ export class HistoryMutationFlowController
     this.enqueue(visit, () => {
       if (
         !this.destinationLookup ||
+        (this.hasBuiltInRebasePresentation() &&
+          this.rebaseFrame &&
+          rebaseDockLayout(this, this.rebaseFrame).tooSmall) ||
         this.snapshot.rebaseScopeOpen ||
         !this.canFindDestination() ||
-        this.snapshot.phase !== "destination" ||
+        !["destination", "preparing"].includes(this.snapshot.phase) ||
         this.snapshot.attempt !== attempt ||
         this.destinationSearch
       )
@@ -1459,12 +1619,20 @@ export class HistoryMutationFlowController
           find: null,
           reason: this.hasBuiltInRebasePresentation() ? this.snapshot.reason : "",
         });
+        this.scheduleRebasePreview();
       }
     });
   }
   /** Hold an off-view exact commit until ordinary destination focus changes. Never preview here. */
   chooseDestinationSearch(visit: symbol, attempt: number, index?: number) {
-    if (!this.isCurrent(visit, attempt) || !this.destinationSearch) return;
+    if (
+      !this.isCurrent(visit, attempt) ||
+      !this.destinationSearch ||
+      (this.hasBuiltInRebasePresentation() &&
+        this.rebaseFrame &&
+        rebaseDockLayout(this, this.rebaseFrame).tooSmall)
+    )
+      return;
     const search = this.destinationSearch;
     const commit = search.chosen(index);
     if (!commit) return;
@@ -1481,6 +1649,7 @@ export class HistoryMutationFlowController
         reason: "",
         focus: 0,
       });
+      this.scheduleRebasePreview();
     });
   }
   /** Name destination eligibility without changing provider authority over the actual preview. */
@@ -1500,6 +1669,34 @@ export class HistoryMutationFlowController
   }
   /** Preview the live destination after navigation settles; no stale row/index enters argv. */
   previewDestination(visit: symbol, attempt = this.snapshot.attempt) {
+    if (this.hasBuiltInRebasePresentation()) {
+      if (
+        this.isCurrent(visit, attempt) &&
+        this.rebasePreviewRetryable() &&
+        (!this.rebaseFrame || !rebaseDockLayout(this, this.rebaseFrame).tooSmall)
+      ) {
+        this.scheduleRebasePreview(true);
+        return;
+      }
+      // Consume busy input now; queued work must never turn it into a later write.
+      if (
+        !this.isCurrent(visit, attempt) ||
+        !this.rebaseDestinationReady() ||
+        (this.rebaseFrame && rebaseDockLayout(this, this.rebaseFrame).tooSmall)
+      )
+        return;
+      const prepared = this.snapshot.prepared;
+      this.enqueue(visit, () => {
+        if (
+          this.isCurrent(visit, attempt) &&
+          this.snapshot.prepared === prepared &&
+          this.rebaseDestinationReady() &&
+          (!this.rebaseFrame || !rebaseDockLayout(this, this.rebaseFrame).tooSmall)
+        )
+          this.apply(visit, attempt);
+      });
+      return;
+    }
     if (this.snapshot.operation === "squash") {
       this.enqueue(visit, () => {
         if (this.snapshot.attempt !== attempt) return;
@@ -1601,7 +1798,10 @@ export class HistoryMutationFlowController
         return;
       }
       this.show({
-        phase: preparation.prepared.request.kind === "squash" ? "destination" : "confirmation",
+        phase:
+          preparation.prepared.request.kind === "squash" || this.hasBuiltInRebasePresentation()
+            ? "destination"
+            : "confirmation",
         prepared: preparation.prepared,
         request: preparation.prepared.request,
         details: this.snapshot.operation === "describe" ? this.snapshot.details : false,
@@ -1636,10 +1836,14 @@ export class HistoryMutationFlowController
               ? MUTATION_STALE_NOTICE
               : this.snapshot.operation === "describe" && preparation.code === "description-stale"
                 ? "Revision changed."
-                : preparation.reason
+                : this.hasBuiltInRebasePresentation()
+                  ? inlineRebaseRefusalText(preparation.reason)
+                  : preparation.reason
           : this.isInlineCreation()
             ? "Preparation was cancelled. Change the targets to check again."
-            : "Preparation was cancelled. Preview again to continue.",
+            : this.hasBuiltInRebasePresentation()
+              ? "Preparation was cancelled. Retry to check again."
+              : "Preparation was cancelled. Preview again to continue.",
         preparation.kind === "refused" && !standardAbandonStale
           ? preparation.providerText
           : undefined,
@@ -1839,10 +2043,17 @@ export class HistoryMutationFlowController
   /** Apply once, retain actual readback, and refresh only after the provider finishes. */
   apply(visit: symbol, attempt: number) {
     if (
+      this.hasBuiltInRebasePresentation() &&
+      this.rebaseFrame &&
+      rebaseDockLayout(this, this.rebaseFrame).tooSmall
+    )
+      return;
+    if (
       !this.isCurrent(visit, attempt) ||
       !(
         this.snapshot.phase === "confirmation" ||
         this.squashDestinationReady() ||
+        this.rebaseDestinationReady() ||
         (this.snapshot.operation === "describe-editor" && this.snapshot.phase === "preparing")
       ) ||
       !this.snapshot.prepared ||
@@ -1851,6 +2062,7 @@ export class HistoryMutationFlowController
       return;
     const prepared = this.snapshot.prepared!;
     const inlineCreate = this.isInlineCreation();
+    const inlineRebase = this.hasBuiltInRebasePresentation();
     const capturedMark =
       prepared.request.kind === "describe" || prepared.request.kind === "describe-editor"
         ? this.controller.captureRevisionMark(prepared.request.source.revisionId)
@@ -1863,7 +2075,7 @@ export class HistoryMutationFlowController
       try {
         const actual = await this.runtime!.apply(prepared.handleId, abort.signal);
         const result =
-          prepared.request.kind === "squash" &&
+          (prepared.request.kind === "squash" || inlineRebase) &&
           actual.kind === "ran" &&
           actual.change.kind === "read" &&
           prepared.preview &&
@@ -1929,11 +2141,13 @@ export class HistoryMutationFlowController
           if (this.isCurrent(visit, nextAttempt))
             this.publish({
               reason:
-                this.snapshot.operation === "squash"
-                  ? "History or files changed. Review the updated squash, then press Enter again."
-                  : this.snapshot.operation === "describe" && this.snapshot.summary?.stale
-                    ? "Revision changed."
-                    : result.detail,
+                this.snapshot.operation === "rebase" && inlineRebase
+                  ? "History or files changed. Review the updated rebase, then press Enter again."
+                  : this.snapshot.operation === "squash"
+                    ? "History or files changed. Review the updated squash, then press Enter again."
+                    : this.snapshot.operation === "describe" && this.snapshot.summary?.stale
+                      ? "Revision changed."
+                      : result.detail,
             });
           return;
         }
@@ -2045,7 +2259,9 @@ export class HistoryMutationFlowController
                 () => !this.closed,
                 this.pendingRemovedIds,
                 undefined,
-                this.snapshot.directRecovery || prepared.request.kind === "describe-editor"
+                this.snapshot.directRecovery ||
+                  inlineRebase ||
+                  prepared.request.kind === "describe-editor"
                   ? "problems-only"
                   : "all",
                 this.pendingMarkReplacement,
@@ -2092,7 +2308,9 @@ export class HistoryMutationFlowController
                       ? cleanAbandonResultNotice(result, prepared)
                       : isHistoryRecoveryOperation(prepared.request.kind as HistoryOperationKind)
                         ? cleanRecoveryResultNotice(result, prepared)
-                        : cleanSquashResultNotice(result, prepared)
+                        : inlineRebase
+                          ? cleanRebaseResultNotice(result, prepared)
+                          : cleanSquashResultNotice(result, prepared)
               : null;
           const quietCreation =
             inlineCreate && refreshed && cleaned && isCleanCreationResult(result, prepared);
@@ -3167,6 +3385,7 @@ export class HistoryMutationFlowController
       (this.snapshot.directRecovery ||
         this.snapshot.operation === "squash" ||
         this.snapshot.operation === "abandon" ||
+        this.hasBuiltInRebasePresentation() ||
         ["squash", "abandon"].includes(
           this.snapshot.prepared?.request.kind ?? this.snapshot.request?.kind ?? "",
         ))
@@ -3233,6 +3452,11 @@ export class HistoryMutationFlowController
     }
     if (s.phase === "sources")
       return handleRevisionSourcePanelKey(key, this.sourceState(), this.sourceActions(frame));
+    if (this.hasBuiltInRebasePresentation()) this.rebaseFrame = frame;
+    if (s.find && this.hasBuiltInRebasePresentation() && rebaseDockLayout(this, frame).tooSmall) {
+      if (plain && !repeat && key.name === "escape") void this.cancelVisit(s.visit!, s.attempt);
+      return true;
+    }
     if (s.find) {
       if (!plain) return false;
       if (key.name === "escape") {
@@ -3290,41 +3514,61 @@ export class HistoryMutationFlowController
       else actions.selectBefore();
       return true;
     }
-    if (s.rebaseResultInline && s.phase === "result" && !s.details) {
-      if (!plain || repeat) return true;
-      const layout = rebaseResultDockLayout(this, frame);
-      if (key.name === "escape") this.closeResult(s.attempt);
-      else if (key.name === "tab")
-        this.updateView({
-          focus:
-            (layout.focus + (key.shift ? -1 : 1) + layout.actions.length) % layout.actions.length,
-        });
-      else if (["enter", "return"].includes(key.name))
-        layout.actions.find((action) => action.focused)?.run();
-      else if (key.name === "r" && s.refreshFailed) void this.retryRefresh(s.attempt);
-      else if (
-        layout.overflow &&
-        ["up", "down", "pageup", "pagedown", "home", "end"].includes(key.name)
-      ) {
-        const delta = ["up", "pageup"].includes(key.name) ? -1 : 1;
+    if (
+      this.hasBuiltInRebasePresentation() &&
+      ["destination", "preparing", "applying", "result"].includes(s.phase)
+    ) {
+      this.rebaseFrame = frame;
+      const layout = rebaseDockLayout(this, frame);
+      if (!plain) return false;
+      if (
+        repeat &&
+        !["up", "down", "home", "end", "j", "k", "pageup", "pagedown"].includes(key.name)
+      )
+        return true;
+      if (s.find) return true; // The existing Find branch above owns its field and keys.
+      if (layout.overflow && ["pageup", "pagedown"].includes(key.name)) {
         this.updateView(
           {
-            scroll:
-              key.name === "home"
-                ? 0
-                : key.name === "end"
-                  ? layout.maxScroll
-                  : Math.max(
-                      0,
-                      Math.min(
-                        layout.maxScroll,
-                        layout.top + delta * (key.name.startsWith("page") ? layout.bodyRows : 1),
-                      ),
-                    ),
+            scroll: Math.max(
+              0,
+              Math.min(
+                layout.maxScroll,
+                layout.top + (key.name === "pageup" ? -1 : 1) * layout.bodyRows,
+              ),
+            ),
           },
           s,
         );
-      } else return false;
+        return true;
+      }
+      if (key.name === "escape") {
+        if (s.phase === "result") this.closeResult(s.attempt);
+        else if (s.phase !== "applying") void this.cancelVisit(s.visit!, s.attempt);
+        return true;
+      }
+      if (layout.tooSmall || s.phase === "applying") return true;
+      if (s.phase === "result") {
+        if (key.name === "r" && s.refreshFailed) void this.retryRefresh(s.attempt);
+        else if (["up", "down", "home", "end", "j", "k"].includes(key.name)) return false;
+        return true;
+      }
+      if (["enter", "return"].includes(key.name)) this.previewDestination(s.visit!, s.attempt);
+      else if (key.name === "s" && !key.shift) this.toggleRebaseEmpty(s.visit!, s.attempt);
+      else if (key.sequence === "F" || (key.shift && key.name === "f"))
+        this.openDestinationSearch(s.visit!, s.attempt);
+      else if (
+        key.name === "o" ||
+        key.sequence === "A" ||
+        key.sequence === "B" ||
+        (key.shift && ["a", "b"].includes(key.name))
+      )
+        this.choosePlacement(
+          s.visit!,
+          key.name === "o" ? "onto" : key.name === "a" || key.sequence === "A" ? "after" : "before",
+          s.attempt,
+        );
+      else return false;
       return true;
     }
     if (s.directRecovery || s.operation === "abandon") {

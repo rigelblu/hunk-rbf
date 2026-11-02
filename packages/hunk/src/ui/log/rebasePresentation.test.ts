@@ -48,10 +48,7 @@ describe("Rebase graph-local projection", () => {
     const b = projectResponsiveLogRow({ row: child, presentation, width: 80, rebase });
     expect(a.rebase?.role).toBe("<< move >>");
     expect(b.rebase?.role).toBe("");
-    expect(a.rebase?.identityWidth).toBeGreaterThan(measureTextWidth(a.displayId));
-    expect(a.rebase?.copyStart).toBe(
-      measureTextWidth("<< move >>") + measureTextWidth(a.displayId) + 1,
-    );
+    expect(a.displayId).toBe("krrktkyu");
   });
   test("measures complete wrapped target captions above Onto/After and below Before", () => {
     for (const width of [42, 80, 120])
@@ -75,9 +72,9 @@ describe("Rebase graph-local projection", () => {
         expect(p.commitHeight).toBe(p.textRowCount + before.length + after.length);
       }
   });
-  test("collapses only an otherwise blank duplicate continuation, retaining real connectors and cutoffs", () => {
+  test("retains ordinary native continuation rows, real connectors and cutoffs", () => {
     const compact = projectResponsiveLogRow({ row: source, presentation, width: 80, rebase });
-    expect(compact.textRowCount).toBe(2);
+    expect(compact.textRowCount).toBe(3);
     const joined = {
       ...source,
       commit: {
@@ -107,9 +104,8 @@ describe("Rebase graph-local projection", () => {
       for (const graph of [false, true]) {
         const prefs = { ...presentation, graph, author: false, date: false, workspaceNames: false };
         const p = projectResponsiveLogRow({ row: input, presentation: prefs, width, rebase });
-        expect(p.rebase?.metadata).toBe("");
-        expect(p.rebase?.decorations).toBe("");
-        expect(p.rebase!.identityWidth).toBeLessThanOrEqual(p.textWidth);
+        expect(p.metadata).toBe("");
+        expect(p.refLine).toBe("");
         const g = planLogViewportGeometry({
           rows: [target, input, child],
           selected: 1,
@@ -127,3 +123,50 @@ describe("Rebase graph-local projection", () => {
     expect(input.commit.decorations).toHaveLength(1);
   });
 });
+
+for (const width of [80, 120])
+  for (const mode of ["timeline", "default", "native"] as const)
+    for (const selectingSources of [true, false])
+      test(`Rebase honors selected ${mode} row geometry at ${width} columns in ${selectingSources ? "sources" : "destination"}`, () => {
+        const prefs = { ...presentation, graph: mode !== "timeline" };
+        const native = mode === "native";
+        for (const row of [source, target, child]) {
+          const input = native
+            ? row
+            : { ...row, commit: { ...row.commit, nativeGraph: undefined } };
+          const ordinary = projectResponsiveLogRow({ row: input, presentation: prefs, width });
+          const active = projectResponsiveLogRow({
+            row: input,
+            presentation: prefs,
+            width,
+            rebase: { ...rebase, selectingSources },
+          });
+          const { rebase: decoration, commitHeight, ...body } = active;
+          const { commitHeight: ordinaryHeight, ...ordinaryBody } = ordinary;
+          if (native) {
+            const { leftWidth: activeWidth, title: activeTitle, ...activeShared } = body;
+            const {
+              leftWidth: ordinaryWidth,
+              title: ordinaryTitle,
+              ...ordinaryShared
+            } = ordinaryBody;
+            expect(activeShared).toEqual(ordinaryShared);
+            expect(activeWidth).toBe(active.textWidth);
+            expect(activeWidth).toBeGreaterThanOrEqual(ordinaryWidth);
+            expect(measureTextWidth(activeTitle)).toBeLessThanOrEqual(activeWidth);
+            expect(measureTextWidth(ordinaryTitle)).toBeLessThanOrEqual(ordinaryWidth);
+            expect(decoration!.nativeHeader).toBeDefined();
+            expect(decoration!.nativeHeader!.identityWidth).toBeLessThanOrEqual(active.textWidth);
+            expect(decoration!.nativeHeader!.copyStart).toBeLessThan(active.textWidth);
+          } else {
+            expect(body).toEqual(ordinaryBody);
+            expect(decoration!.nativeHeader).toBeUndefined();
+          }
+          expect(commitHeight).toBe(
+            ordinaryHeight +
+              decoration!.annotationBefore.length +
+              decoration!.annotationAfter.length,
+          );
+          if (selectingSources || row !== target) expect(commitHeight).toBe(ordinaryHeight);
+        }
+      });

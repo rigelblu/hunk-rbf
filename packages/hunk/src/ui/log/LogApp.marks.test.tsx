@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { formatKeyChord } from "../lib/keymap";
 import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
 import { expect, test } from "bun:test";
-import { MouseButton, TextAttributes, type KeyEvent } from "@opentui/core";
+import {
+  MouseButton,
+  TextAttributes,
+  type KeyEvent,
+  type Renderable,
+  type MouseEvent as TuiMouseEvent,
+} from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
 import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-helpers";
@@ -305,6 +311,9 @@ async function createTestOperationHistory(
     frame: () => flushTestFrame(setup),
     removeHistory: () => {
       commits = [];
+    },
+    reverseHistory: () => {
+      commits = [...commits].reverse();
     },
     markSourceDivergent: () => {
       commits = commits.map((commit, index) =>
@@ -645,7 +654,16 @@ for (const width of [80, 120])
         query: {
           open: async () => ({
             read: async () => ({
-              commits: ["First", "Second", "Third"].map((name) => ({
+              commits: [
+                "First",
+                "Second",
+                "Third",
+                "Fourth",
+                "Fifth",
+                "Sixth",
+                "Seventh",
+                "Last",
+              ].map((name) => ({
                 revisionId: name,
                 displayId: name,
                 subject: `${name} target`,
@@ -673,12 +691,11 @@ for (const width of [80, 120])
       let frame = await f.frame();
       expect(frame, frame).toContain("First target");
       expect(frame, frame).toContain("Second target");
-      expect(frame).not.toContain("Third target");
-      await f.key("down");
-      await f.key("down");
+      expect(frame).not.toContain("Last target");
+      for (let i = 0; i < 7; i++) await f.key("down");
       frame = await f.frame();
-      expect(frame).toContain("Third target");
-      expect(f.flow.getSnapshot().find?.selected).toBe(2);
+      expect(frame).toContain("Last target");
+      expect(f.flow.getSnapshot().find?.selected).toBe(7);
       expect(f.applied).toHaveLength(0);
       expect(
         frame.split("\n").find((line) => line.includes("Find rebase destination")),
@@ -689,7 +706,7 @@ for (const width of [80, 120])
     }
   });
 
-test("Find labels a bookmarked ID match and clicking it focuses the loaded exact row without preview", async () => {
+test("Find labels a bookmarked ID match and choosing it previews the loaded exact row without applying", async () => {
   const id = "22222222" + "a".repeat(32);
   const f = await createTestOperationHistory(80, 18, 12, false, 0, {
     destinationLookup: {
@@ -736,7 +753,11 @@ test("Find labels a bookmarked ID match and clicking it focuses the loaded exact
     expect(f.flow.getSnapshot().foundDestination).toBeNull();
     expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe(f.originalIds[0]!);
     expect(f.controller.getSnapshot().query).toBe(query);
-    expect(f.flow.getSnapshot().prepared).toBeNull();
+    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+      kind: "rebase",
+      destination: { revisionId: id },
+    });
+    expect(await f.frame()).toContain("Enter Rebase");
     expect(f.applied).toEqual([]);
   } finally {
     await f.close();
@@ -1466,7 +1487,7 @@ for (const width of [33, 40, 80, 120])
       await f.key("enter");
       const destination = await f.frame();
       expect(destination).toContain("not in view");
-      expect(destination).toContain("Enter Preview");
+      expect(destination).toContain("Enter Rebase");
       expect(destination).not.toContain("Confirm rebase");
       expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("off-view");
       expect(f.applied).toEqual([]);
@@ -1564,10 +1585,10 @@ for (const width of [80, 120])
       await f.key("space");
       expect(f.controller.getSnapshot().selected).toBe(2);
       expect(f.controller.getSnapshot().marks).toHaveLength(2);
-      await f.click("History subject 1", 3, MouseButton.RIGHT);
+      await f.click("History subject 1", 1, MouseButton.RIGHT);
       expect(f.controller.getSnapshot().marks).toHaveLength(2);
-      await f.click("History subject 1", 3);
-      await f.click("History subject 1", 3);
+      await f.click("History subject 1", 1);
+      await f.click("History subject 1", 1);
       expect(f.controller.getSnapshot().marks).toHaveLength(2);
       expect(f.controller.getSnapshot().selected).toBe(2);
       expect(f.outcomes).toHaveLength(0);
@@ -1622,22 +1643,30 @@ test("Enter Continue opens destination; locked membership and range resist sourc
     let frame = await f.key("enter");
     expect(frame).toContain("Scope: Revisions");
     expect(frame).toContain("This is the source");
-    expect(frame).not.toContain("Enter Preview");
+    expect(frame).not.toContain("Enter Rebase");
     await f.key("down");
     await f.key("space");
     await f.key("shift+down");
     await f.click(`History subject ${f.controller.getSnapshot().selected}`, 3);
     expect(f.controller.getSnapshot().marks).toHaveLength(1);
     expect(f.controller.getSelection()?.count).toBe(1);
-    frame = await f.key("enter");
-    expect(frame).toContain("Confirm rebase");
-    expect(frame).toContain("[Cancel]");
+    frame = await f.frame();
+    expect(frame).toContain("Enter Rebase");
+    expect(frame).not.toContain("Confirm rebase");
     expect(f.applied).toHaveLength(0);
-    await f.key("enter");
-    expect(f.flow.getSnapshot().phase).toBe("destination");
+    const destination = f.controller.getSelectedRow()!.commit.revisionId;
+    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+      kind: "rebase",
+      sources: [{ revisionId: f.originalIds[0] }],
+      destination: { revisionId: destination },
+    });
     expect(f.flow.indicator(f.originalIds[0]!)).toBe("✓");
-    await f.key("escape");
+    frame = await f.key("enter");
+    expect(f.applied).toHaveLength(1);
+    expect(frame).not.toContain("Confirm rebase");
     expect(f.controller.getSnapshot().marks).toHaveLength(0);
+    await f.key("escape");
+    expect(f.flow.getSnapshot().phase).toBe("idle");
   } finally {
     await f.close();
   }
@@ -1723,7 +1752,7 @@ test("an unavailable highlighted destination keeps its direction badge and visib
   }
 });
 
-test("clipped confirmation facts expose scrolling before Apply and reach the safety text", async () => {
+test("inline Rebase exposes every material consequence through message paging without applying", async () => {
   const f = await createTestOperationHistory();
   const prepare = f.runtime.mutations!.prepare;
   f.runtime.mutations!.prepare = async (request, signal) => {
@@ -1738,31 +1767,35 @@ test("clipped confirmation facts expose scrolling before Apply and reach the saf
   try {
     await f.key("R");
     await f.key("enter");
-    await f.key("down");
-    let frame = await f.key("enter");
-    expect(frame).toContain("Scroll");
-    expect(frame).toContain("[Cancel]");
-    expect(frame).toContain("Apply");
-    expect(frame).not.toContain("Other tools can still");
-    frame = await f.key("end");
-    expect(frame).toContain("Other tools can still");
-    expect(frame).not.toContain("Hunk cannot undo this yet");
+    let frame = await f.key("down");
+    expect(frame).toContain("PgUp/PgDn Messages");
+    expect(frame).toContain("Esc Cancel");
+    expect(frame).toContain("Enter Rebase");
+    expect(frame).not.toContain("Observed consequence 29");
+    expect(frame).not.toContain("Confirm rebase");
+    const selected = f.controller.getSelectedRow()!.commit.revisionId;
+    const observed: string[] = [];
+    for (let i = 0; i < 35; i++) {
+      observed.push(frame);
+      if (frame.includes("Observed consequence 29")) break;
+      frame = await f.key("pagedown");
+      expect(frame).toContain("Enter Rebase");
+      expect(frame).toContain("Esc Cancel");
+    }
+    const text = observed.join("\n");
+    for (let i = 0; i < 30; i++) expect(text).toContain(`Observed consequence ${i}`);
+    expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(selected);
     expect(f.applied).toHaveLength(0);
-    expect(f.flow.getSnapshot().focus).toBe(0);
-    const bottom = f.flow.getSnapshot().scroll;
-    expect(bottom).toBeLessThan(100);
-    await f.key("up");
-    expect(f.flow.getSnapshot().scroll).toBe(bottom - 1);
-    frame = await f.key("home");
-    expect(frame).toContain("Test provider preview");
-    expect(frame).toContain("Scroll");
+    for (let i = 0; i < 35 && f.flow.getSnapshot().scroll; i++) frame = await f.key("pageup");
+    expect(frame).toContain("Observed consequence 0");
+    expect(f.flow.getSnapshot().scroll).toBe(0);
   } finally {
     await f.close();
   }
 });
 
-test("minimum Rebase confirmation height keeps scrolling and every action inside its frame", async () => {
-  const f = await createTestOperationHistory(33, 13);
+test("short inline Rebase retains resize and Cancel without hidden execution or clipped material facts", async () => {
+  const f = await createTestOperationHistory(33, 18);
   const prepare = f.runtime.mutations!.prepare;
   f.runtime.mutations!.prepare = async (request, signal) => {
     const result = await prepare(request, signal);
@@ -1776,15 +1809,19 @@ test("minimum Rebase confirmation height keeps scrolling and every action inside
   try {
     await f.key("R");
     await f.key("enter");
-    await f.key("down");
-    const frame = await f.key("enter");
-    expect(frame).toContain("Confirm rebase");
-    expect(frame).toContain("↑↓ Scroll");
-    expect(frame).toContain("Cancel");
-    expect(frame).toContain("Apply");
-    expect(frame).toContain("Details");
-    expect(frame.split("\n").some((line) => line.includes("└"))).toBe(true);
+    let frame = await f.key("down");
+    expect(frame).toContain("Enter Rebase");
+    await act(async () => f.setup.resize(33, 7));
+    frame = await f.frame();
+    expect(frame).toContain("Resize to continue.");
+    expect(frame).toContain("Esc Cancel");
+    for (const hidden of ["Enter Rebase", "Apply", "Details", "Observed consequence"])
+      expect(frame).not.toContain(hidden);
+    frame = await f.key("enter");
     expect(f.applied).toHaveLength(0);
+    expect(frame).toContain("Resize to continue.");
+    await f.key("escape");
+    expect(f.flow.getSnapshot().phase).toBe("idle");
   } finally {
     await f.close();
   }
@@ -3852,3 +3889,278 @@ for (const [kind, marked] of [
       await f.close();
     }
   });
+
+for (const width of [80, 120])
+  for (const mode of ["timeline", "default", "native"] as const)
+    test(`Rebase honors ${mode} row style through source, destination and Find at ${width}`, async () => {
+      const f = await createTestOperationHistory(width, 30, 3, false, 0, {
+        graph: mode !== "timeline",
+        ...(mode === "native" ? { sourceGraph: "│ ○  " } : {}),
+        destinationLookup: {
+          expressions: () => ({ names: "names" }),
+          query: {
+            open: async () => ({
+              read: async () => ({ commits: [], done: true }),
+              close: async () => {},
+            }),
+            accept: async () => {
+              throw new Error("Find must not replace history");
+            },
+          },
+        },
+      });
+      try {
+        const ordinary = await f.frame();
+        const body = (frame: string) => {
+          const lines = frame.split("\n");
+          const title = lines.findIndex((line) => line.includes("History subject 0"));
+          expect(title, frame).toBeGreaterThanOrEqual(0);
+          return lines
+            .slice(title, title + (mode === "native" ? 3 : 2))
+            .map((line) => line.slice(2));
+        };
+        const ordinaryBody = body(ordinary);
+        expect(ordinaryBody[0]).toContain("11111111");
+        expect(ordinaryBody[1]).toContain("Test");
+        const assertActiveBody = (frame: string) => {
+          if (mode !== "native") {
+            expect(body(frame)).toEqual(ordinaryBody);
+            return;
+          }
+          const lines = frame.split("\n");
+          const header = lines.findIndex((line) => line.includes("11111111"));
+          expect(lines[header]).toContain("<< move >>");
+          expect(lines[header]).not.toContain("History subject 0");
+          expect(lines[header + 1]).toContain("History subject 0");
+          expect(lines.slice(header, header + 3).map((line) => line.slice(2, 8))).toEqual(
+            ordinary
+              .split("\n")
+              .filter(
+                (_, i) => i >= ordinary.split("\n").findIndex((line) => line.includes("11111111")),
+              )
+              .slice(0, 3)
+              .map((line) => line.slice(2, 8)),
+          );
+        };
+        await f.key("R");
+        assertActiveBody(await f.frame());
+        const sourceLine = (await f.frame()).split("\n").find((line) => line.includes("11111111"))!;
+        await f.click("11111111", sourceLine.indexOf("11111111") + 9);
+        expect(f.copied).toEqual([f.originalIds[0]!]);
+        await f.click("11111111", sourceLine.indexOf("✓"));
+        expect(f.flow.sourceState().targets.kind).toBe("empty");
+        await f.click("11111111", sourceLine.indexOf("✓"));
+        expect(f.flow.sourceState().targets.kind).toBe("ready");
+        await f.key("enter");
+        await f.key("down");
+        assertActiveBody(await f.frame());
+        const selected = f.controller.getSnapshot().selected;
+        await f.key("F");
+        assertActiveBody(await f.frame());
+        expect(f.controller.getSnapshot().selected).toBe(selected);
+        expect(f.applied).toHaveLength(0);
+      } finally {
+        await f.close();
+      }
+    });
+
+/** Retain the actual mounted row callback so a later paint cannot replace the captured gesture. */
+function retainedTestHistoryRowClick(root: Renderable, subject: string) {
+  const pending = [root];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (
+      "plainText" in node &&
+      typeof node.plainText === "string" &&
+      node.plainText.includes(subject)
+    ) {
+      for (let parent: Renderable | null = node; parent; parent = parent.parent) {
+        const handler = (
+          parent as unknown as { _mouseListeners: { up?: (event: TuiMouseEvent) => void } }
+        )._mouseListeners.up;
+        if (handler) return handler.bind(parent);
+      }
+    }
+    pending.push(...node.getChildren());
+  }
+  throw new Error(`No mounted row for ${subject}`);
+}
+
+for (const shift of [false, true])
+  test(`retained Rebase source row ${shift ? "range" : "ordinary"} click resolves exact revision after refresh reorders rows`, async () => {
+    const f = await createTestOperationHistory(80, 30, 3);
+    try {
+      await f.key("R");
+      const click = retainedTestHistoryRowClick(f.setup.renderer.root, "History subject 0");
+      await act(async () => {
+        f.reverseHistory();
+        await f.controller.refresh();
+      });
+      await act(async () => {
+        click({
+          button: MouseButton.LEFT,
+          modifiers: { shift, ctrl: false },
+          stopPropagation() {},
+        } as unknown as TuiMouseEvent);
+      });
+      await f.frame();
+      expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(f.originalIds[0]);
+      expect(f.outcomes).toHaveLength(0);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("ordinary double click never opens a different revision reusing the former row index", async () => {
+  const f = await createTestOperationHistory(80, 30, 3);
+  try {
+    const first = retainedTestHistoryRowClick(f.setup.renderer.root, "History subject 0");
+    await act(async () => {
+      first({
+        button: MouseButton.LEFT,
+        modifiers: { shift: false, ctrl: false },
+        stopPropagation() {},
+      } as unknown as TuiMouseEvent);
+    });
+    await act(async () => {
+      f.reverseHistory();
+      await f.controller.refresh();
+      await f.controller.first(25);
+    });
+    await f.frame();
+    const next = retainedTestHistoryRowClick(f.setup.renderer.root, "History subject 2");
+    await act(async () => {
+      next({
+        button: MouseButton.LEFT,
+        modifiers: { shift: false, ctrl: false },
+        stopPropagation() {},
+      } as unknown as TuiMouseEvent);
+    });
+    await f.frame();
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(f.originalIds[2]);
+    expect(f.outcomes).toHaveLength(0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("mounted native Rebase at33x18 reserves the complete focused entry before overflowing attention", async () => {
+  const commits: ExtensionVcsHistoryCommit[] = Array.from({ length: 3 }, (_, i) => ({
+    revisionId: `${i + 1}`.repeat(40),
+    displayId: `${i + 1}`.repeat(8),
+    logicalId: `geometry-${i}`,
+    subject: `G${i}`,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-11-02T00:00:00Z",
+    decorations: [],
+    nativeGraph: { body: ["│ ○  ", "│ │  ", "│ ╵  "], after: [] },
+  }));
+  const f = await createTestOperationHistory(33, 18, 3, false, 0, {
+    commits,
+    sourceGraph: "│ ○  ",
+    editableQuery: true,
+    boundedScope: true,
+  });
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready")
+      result.prepared.projection.warnings = Array.from(
+        { length: 30 },
+        (_, i) => `Material native attention ${i}`,
+      );
+    return result;
+  };
+  /** Compare all three ordinary native body rows, excluding only the operation mark gutter. */
+  const focusedBody = (frame: string) => {
+    const lines = frame.split("\n");
+    const title = lines.findIndex((line) => line.includes("G1"));
+    expect(title, frame).toBeGreaterThanOrEqual(0);
+    const row = lines[title - 1]?.includes("22222222") ? title - 1 : title;
+    return { row, cells: lines.slice(row, row + 3).map((line) => line.slice(2, 8)) };
+  };
+  try {
+    const ordinary = focusedBody(await f.key("down"));
+    expect(ordinary.cells).toHaveLength(3);
+    expect(ordinary.cells[2]).toContain("│");
+    expect(ordinary.cells[2]).not.toContain("Test");
+    await f.key("home");
+    await f.key("R");
+    await f.key("enter");
+    let frame = await f.key("down");
+    const current = focusedBody(frame);
+    expect(current.cells).toEqual(ordinary.cells);
+    expect(frame).toContain("PgUp/PgDn Messages");
+    expect(frame).toContain("Enter Rebase");
+    expect(frame).toContain("Esc Cancel");
+    expect(current.row + 2).toBeLessThan(
+      frame.split("\n").findIndex((line) => line.includes("PgUp/PgDn Messages")),
+    );
+    expect(f.applied).toHaveLength(0);
+    await act(async () => f.setup.resize(33, 12));
+    frame = await f.frame();
+    expect(frame).toContain("Resize to continue.");
+    expect(frame).toContain("Esc Cancel");
+    expect(frame).not.toContain("Enter Rebase");
+    expect(frame).not.toContain("Material native attention");
+    await f.key("enter");
+    expect(f.applied).toHaveLength(0);
+    await act(async () => f.setup.resize(33, 18));
+    frame = await f.frame();
+    expect(focusedBody(frame).cells).toEqual(ordinary.cells);
+    expect(frame).toContain("Enter Rebase");
+    expect(f.applied).toHaveLength(0);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const width of [33, 80, 120])
+  for (const native of [false, true])
+    test(`Rebase honors selected graph row style native=${native} at ${width}`, async () => {
+      const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+        sourceSubject: "Style source",
+        graph: true,
+        sourceGraph: native ? "│ ○  " : undefined,
+      });
+      /** Read the complete source entry without treating source membership as row content. */
+      const entry = (frame: string) => {
+        const lines = frame.split("\n");
+        const id = lines.findIndex((line) => line.includes("11111111"));
+        expect(id, frame).toBeGreaterThanOrEqual(0);
+        return { lines, id };
+      };
+      try {
+        const initial = entry(await f.frame());
+        const before = initial.lines
+          .slice(initial.id, initial.id + (native ? 3 : 2))
+          .map((s) => s.slice(3));
+        const assertStyle = (frame: string) => {
+          const current = entry(frame);
+          if (native) {
+            expect(current.lines[current.id], frame).toContain("<< move >>");
+            expect(current.lines[current.id]).not.toContain("Style source");
+            expect(current.lines[current.id + 1]).toContain("Style source");
+            expect(
+              current.lines.slice(current.id, current.id + 3).every((line) => line.includes("│")),
+            ).toBe(true);
+          } else {
+            expect(current.lines.slice(current.id, current.id + 2).map((s) => s.slice(3))).toEqual(
+              before,
+            );
+          }
+        };
+        assertStyle(await f.key("R"));
+        await f.key("enter");
+        assertStyle(await f.key("down"));
+        expect(f.controller.getSnapshot().graphStyle).toBe(native ? "native" : "default");
+        expect(f.applied).toHaveLength(0);
+        const restored = entry(await f.key("escape"));
+        expect(
+          restored.lines.slice(restored.id, restored.id + (native ? 3 : 2)).map((s) => s.slice(3)),
+        ).toEqual(before);
+      } finally {
+        await f.close();
+      }
+    });
