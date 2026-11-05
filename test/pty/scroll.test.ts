@@ -401,10 +401,13 @@ describe("PTY scrolling", () => {
       );
 
       await session.scrollUp(1);
+      // Wait for the whole restored frame: a mid-repaint frame already shows the gap row and
+      // header while the revealed line 366 is still painted below them.
       const restored = await harness.waitForSnapshot(
         session,
         (text) =>
           text.includes("▾ 362 unchanged lines") &&
+          !text.includes("366 - export const line366 = 366;") &&
           harness.countMatches(text, /aaa-collapsed\.ts/g) === initialHeaderCount,
         5_000,
       );
