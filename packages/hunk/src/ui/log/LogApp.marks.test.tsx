@@ -15,6 +15,7 @@ import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
 import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-helpers";
 import { contrastRatio } from "../lib/color";
+import { measureTextWidth } from "../lib/text";
 import { createTestExtensionSession } from "../../../../../test/helpers/extension-session";
 import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import { createInteractiveSessionInitialization } from "../../core/session/initialization";
@@ -32,6 +33,7 @@ import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 import { squashDockLayout } from "./HistoryOperationView";
 import { resolveTheme } from "../themes";
+import { resolveInteractiveLogPalette } from "./colorPolicy";
 import { openRevisionDestinationMode, type RevisionDestinationHost } from "./revisionDestination";
 
 /** Settle controller input, React commits and terminal geometry after a gesture. */
@@ -68,6 +70,8 @@ async function createTestOperationHistory(
     autoRefresh?: boolean;
     commits?: ExtensionVcsHistoryCommit[];
     graph?: boolean;
+    /** Serve the history page by page, so a test can hold one back. */
+    pages?: (call: number) => Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>;
     watch?: Pick<InteractiveHistoryRuntime, "historyWatchPlan" | "historyWatchSignature">;
   } = {},
 ) {
@@ -123,7 +127,7 @@ async function createTestOperationHistory(
         : {}),
       read: async () => {
         historyReadCount++;
-        return { commits: entries, done: true };
+        return options.pages ? options.pages(historyReadCount) : { commits: entries, done: true };
       },
       close: async () => {},
     };
@@ -3629,6 +3633,15 @@ for (const width of [60, 80, 120])
       });
       const raw = "Summary\r\n\r\nbody retained";
       configureTestReadOnlySummary(f, raw);
+      /**
+       * Read the edited row's ID line and the line holding its description: the 60-column native graph
+       * draws the description under the ID, the other widths on the ID's own line.
+       */
+      const editingRow = (frame: string) => {
+        const lines = frame.split("\n");
+        const y = lines.findIndex((line) => line.includes("22222222/0"));
+        return { id: lines[y]!, text: lines[width === 60 ? y + 1 : y]! };
+      };
       /** Read the actual ID span background, independently of title text and editable cells. */
       const background = (id: string) => {
         const line = f.setup
@@ -3659,9 +3672,15 @@ for (const width of [60, 80, 120])
         });
         const frame = await f.frame();
         expect(frame.split("\n").find((line) => line.includes("11111111"))).toContain("Selected");
-        const editing = frame.split("\n").find((line) => line.includes("22222222/0"))!;
-        expect(editing).toContain("(empty) (divergent) Summary");
-        expect(editing).not.toContain("Selected");
+        const editing = editingRow(frame);
+        expect(editing.text).toContain("(empty) (divergent) Summary");
+        expect(editing.text).not.toContain("Selected");
+        if (width === 60) {
+          // The ID line carries no description, so the markers start the second line exactly.
+          expect(editing.id).toContain("22222222/0 ⧉");
+          expect(editing.id).not.toContain("(empty)");
+          expect(editing.id).not.toContain("Summary");
+        }
         expect(background("11111111")).toBe(marked);
         expect(background("22222222/0")).toBe(focused);
         expect(f.controller.getSnapshot().selected).toBe(1);
@@ -3670,9 +3689,7 @@ for (const width of [60, 80, 120])
         await act(async () => {
           f.setup.mockInput.typeText("x");
         });
-        expect((await f.frame()).split("\n").find((line) => line.includes("22222222/0"))).toContain(
-          "(empty) (divergent) Summaryx",
-        );
+        expect(editingRow(await f.frame()).text).toContain("(empty) (divergent) Summaryx");
         expect(background("11111111")).toBe(marked);
         expect(background("22222222/0")).toBe(focused);
         expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summaryx");
@@ -3915,32 +3932,32 @@ for (const width of [80, 120])
           const lines = frame.split("\n");
           const title = lines.findIndex((line) => line.includes("History subject 0"));
           expect(title, frame).toBeGreaterThanOrEqual(0);
+          // The JJ view puts the metadata line above the description.
+          const first = mode === "native" ? title - 1 : title;
           return lines
-            .slice(title, title + (mode === "native" ? 3 : 2))
+            .slice(first, first + (mode === "native" ? 3 : 2))
             .map((line) => line.slice(2));
         };
         const ordinaryBody = body(ordinary);
         expect(ordinaryBody[0]).toContain("11111111");
-        expect(ordinaryBody[1]).toContain("Test");
+        expect(ordinaryBody[mode === "native" ? 0 : 1]).toContain("Test");
         const assertActiveBody = (frame: string) => {
           if (mode !== "native") {
             expect(body(frame)).toEqual(ordinaryBody);
             return;
           }
-          const lines = frame.split("\n");
-          const header = lines.findIndex((line) => line.includes("11111111"));
-          expect(lines[header]).toContain("<< move >>");
-          expect(lines[header]).not.toContain("History subject 0");
-          expect(lines[header + 1]).toContain("History subject 0");
-          expect(lines.slice(header, header + 3).map((line) => line.slice(2, 8))).toEqual(
-            ordinary
-              .split("\n")
-              .filter(
-                (_, i) => i >= ordinary.split("\n").findIndex((line) => line.includes("11111111")),
-              )
-              .slice(0, 3)
-              .map((line) => line.slice(2, 8)),
-          );
+          // Rebase adds only its label: the JJ view draws the same lines as ordinary history.
+          const active = body(frame);
+          expect(active[0]).toContain("<< move >>");
+          expect(active[0]).not.toContain("History subject 0");
+          expect(active[1]).toContain("History subject 0");
+          // Only the label opening line 1 is dropped; one anywhere else stays and fails.
+          const unlabeled = (line: string, index: number) =>
+            (index === 0 ? line.replace(/^([\s│○●├─╯|]*)<< move >> /u, "$1") : line)
+              .replace(/\s+/g, " ")
+              .trim();
+          expect(active.map(unlabeled)).toEqual(ordinaryBody.map(unlabeled));
+          expect(active[0]).toMatch(/^[\s│○●├─╯|]*<< move >> /u);
         };
         await f.key("R");
         assertActiveBody(await f.frame());
@@ -3963,6 +3980,608 @@ for (const width of [80, 120])
         await f.close();
       }
     });
+
+test("JJ view keeps markers in place: (@) and bookmarks on line 1, (empty) and the placeholder on line 2", async () => {
+  const native = (index: number, fields: Partial<ExtensionVcsHistoryCommit>) => ({
+    revisionId: `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+    displayId: String(index + 1).repeat(8),
+    logicalId: `change-${index}`,
+    parentRevisionIds: [],
+    subject: `History subject ${index}`,
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+    nativeGraph: { body: ["○  ", "│  ", "│  "] as [string, string, string], after: [] },
+    ...fields,
+  });
+  const f = await createTestOperationHistory(100, 24, 3, false, 0, {
+    sourceGraph: "○  ",
+    commits: [
+      native(0, {
+        isEmpty: true,
+        subject: "Working copy notes",
+        decorations: [
+          { kind: "head", label: "@" },
+          { kind: "local-branch", label: "feature" },
+        ],
+      }),
+      native(1, { subject: "(no description set)" }),
+      native(2, { decorations: [{ kind: "local-branch", label: "main" }] }),
+    ],
+  });
+  /** The row's three lines with graph glyphs and gutters stripped, so each starts at its own text. */
+  const rowLines = (frame: string, id: string) => {
+    const lines = frame.split("\n");
+    const y = lines.findIndex((line) => line.includes(`${id} ⧉`));
+    expect(y, frame).toBeGreaterThanOrEqual(0);
+    return lines.slice(y, y + 3).map((line) => line.replace(/^[\s│├─╯○◆|]*/u, "").trimEnd());
+  };
+  try {
+    const check = (frame: string, label: string) => {
+      const [first, second] = rowLines(frame, "11111111");
+      expect(first).toStartWith(`${label}11111111 ⧉`);
+      expect(first).toContain("Test");
+      expect(first).toEndWith("(@, feature)");
+      expect(first).not.toContain("(empty)");
+      expect(second).toStartWith("(empty) Working copy notes");
+      const [undescribedFirst, undescribedSecond] = rowLines(frame, "22222222");
+      expect(undescribedFirst).not.toContain("(no description set)");
+      expect(undescribedSecond).toStartWith("(no description set)");
+      const [bookmarkFirst, bookmarkSecond] = rowLines(frame, "33333333");
+      expect(bookmarkFirst).toEndWith("(main)");
+      expect(bookmarkSecond).toStartWith("History subject 2");
+    };
+    check(await f.frame(), "");
+    await f.key("m");
+    check(await f.frame(), "Selected ");
+  } finally {
+    await f.close();
+  }
+});
+
+test("JJ view clicks keep their meaning per element: ID and bookmarks open, subject and author select", async () => {
+  const native = (index: number, decorations: ExtensionVcsHistoryCommit["decorations"]) => ({
+    revisionId: `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+    displayId: String(index + 1).repeat(8),
+    logicalId: `change-${index}`,
+    parentRevisionIds: [],
+    subject: `History subject ${index}`,
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations,
+    nativeGraph: { body: ["○  ", "│  ", "│  "] as [string, string, string], after: [] },
+  });
+  const f = await createTestOperationHistory(100, 24, 4, false, 0, {
+    sourceGraph: "○  ",
+    commits: [
+      native(0, []),
+      native(1, [{ kind: "local-branch", label: "main" }]),
+      native(2, [{ kind: "local-branch", label: "topic" }]),
+      native(3, []),
+    ],
+  });
+  /** Click the first occurrence of `needle` on the first line of the row showing `id`. */
+  const clickOnRow = async (id: string, needle: string) => {
+    const line = (await f.frame()).split("\n").find((entry) => entry.includes(`${id} ⧉`))!;
+    expect(line, id).toContain(needle);
+    await f.click(`${id} ⧉`, line.indexOf(needle));
+  };
+  try {
+    // A single click on the description or on author and time only selects the row.
+    await f.click("History subject 1");
+    expect(f.controller.getSnapshot().selected).toBe(1);
+    await clickOnRow("33333333", "Test");
+    expect(f.controller.getSnapshot().selected).toBe(2);
+    expect(f.outcomes).toHaveLength(0);
+    // A double click on the description opens it.
+    await f.click("History subject 3");
+    await f.click("History subject 3");
+    expect(f.controller.getSnapshot().selected).toBe(3);
+    expect(f.outcomes.map((outcome) => outcome.kind)).toEqual(["open-review"]);
+    // A single click on the change ID opens the clicked row.
+    await clickOnRow("11111111", "11111111");
+    expect(f.controller.getSnapshot().selected).toBe(0);
+    expect(f.outcomes).toHaveLength(2);
+    // A single click on the bookmarks opens the clicked row, and never copies.
+    await clickOnRow("22222222", "(main)");
+    expect(f.controller.getSnapshot().selected).toBe(1);
+    expect(f.outcomes).toHaveLength(3);
+    expect(f.copied).toEqual([]);
+    // `⧉` copies without opening.
+    await clickOnRow("33333333", "⧉");
+    expect(f.controller.getSnapshot().selected).toBe(2);
+    expect(f.copied).toEqual([f.originalIds[2]!]);
+    expect(f.outcomes).toHaveLength(3);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const [width, line] of [
+  [100, "on the ID line"],
+  [56, "in the spilled third line"],
+  [45, "in the spilled third line, cut"],
+] as const)
+  test(`JJ view workspace refs keep the ordinary row click ${line}: select, double click opens, Shift extends`, async () => {
+    const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+      sourceGraph: "○  ",
+      commits: [
+        nativeTestCommit(0),
+        nativeTestCommit(1, {
+          decorations: [
+            { kind: "head", label: "@" },
+            { kind: "ref", label: "@default", workspaceName: "default" },
+            {
+              kind: "ref",
+              label: "@peer-workspace-with-a-long-name",
+              workspaceName: "peer-workspace-with-a-long-name",
+            },
+            { kind: "local-branch", label: "main" },
+          ],
+        }),
+        nativeTestCommit(2),
+      ],
+    });
+    /** Click `needle` wherever it sits in the row's three lines; `offset` moves inside it. */
+    const clickAt = async (needle: string, offset = 0, shift = false, wanted?: number) => {
+      const lines = (await f.frame()).split("\n");
+      const first = lines.findIndex((entry) => entry.includes("22222222 ⧉"));
+      const y = lines.findIndex((entry, index) => index >= first && entry.includes(needle));
+      expect(y, needle).toBeGreaterThanOrEqual(first);
+      expect(y - first, `${needle} is ${line}`).toBe(wanted ?? (width === 100 ? 0 : 2));
+      await act(async () => {
+        await f.setup.mockMouse.click(lines[y]!.indexOf(needle) + offset, y, MouseButton.LEFT, {
+          modifiers: { shift },
+        });
+      });
+      await f.frame();
+    };
+    try {
+      const frame = await f.frame();
+      // Two groups: the summary in parentheses, then the bare workspace names.
+      expect(frame).toContain("(@, main)");
+      expect(frame).toContain("@default, @peer-w");
+      expect(frame).not.toContain("(@, @default");
+      // One click on a ref, on the separator between refs, and on a cut ref's `…` selects only.
+      await clickAt("@default");
+      expect(f.controller.getSnapshot().selected).toBe(1);
+      expect(f.outcomes).toHaveLength(0);
+      await f.click("History subject 2");
+      await clickAt("@default", "@default".length);
+      expect(f.controller.getSnapshot().selected).toBe(1);
+      expect(f.outcomes).toHaveLength(0);
+      if (width === 45) {
+        await f.click("History subject 2");
+        await clickAt("…");
+        expect(f.controller.getSnapshot().selected).toBe(1);
+        expect(f.outcomes).toHaveLength(0);
+      }
+      // A second click inside the double-click window opens the review.
+      await Bun.sleep(450);
+      await clickAt("@default");
+      await clickAt("@default");
+      expect(f.outcomes.map((outcome) => outcome.kind)).toEqual(["open-review"]);
+      // Shift-click on a ref extends the range from the selected row.
+      await f.click("History subject 0");
+      expect(f.controller.getSnapshot().selected).toBe(0);
+      await Bun.sleep(450);
+      await clickAt("@default", 0, true);
+      expect(f.controller.getSnapshot().selected).toBe(1);
+      expect(f.controller.getSnapshot().selectionAnchor).toBe(0);
+      expect(f.outcomes).toHaveLength(1);
+      // The summary beside the refs opens on one click and never copies.
+      await f.key("escape");
+      await f.click("History subject 0");
+      await Bun.sleep(450);
+      await clickAt("(@, main)", 0, false, width === 45 ? 2 : 0);
+      expect(f.controller.getSnapshot().selected).toBe(1);
+      expect(f.outcomes).toHaveLength(2);
+      expect(f.copied).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const graph of [false, true])
+  test(`${graph ? "Hunk graph" : "timeline"} puts Selected at the start of the row's first line`, async () => {
+    const f = await createTestOperationHistory(100, 24, 3, false, 0, { graph });
+    try {
+      await f.key("m");
+      const lines = (await f.frame()).split("\n");
+      const first = lines.find((line) => line.includes("History subject 0"))!;
+      // Only the gutter and graph glyphs may stand before the label; the ID stays at the right.
+      expect(first.replace(/^[\s│○●|o─*]*/u, "")).toStartWith("Selected History subject 0");
+      expect(first).toContain("11111111 ⧉");
+      expect(lines.filter((line) => line.includes("Selected"))).toHaveLength(1);
+    } finally {
+      await f.close();
+    }
+  });
+
+/** Native-graph test commits for the JJ view, with the fields the header draws. */
+function nativeTestCommit(index: number, fields: Partial<ExtensionVcsHistoryCommit> = {}) {
+  return {
+    revisionId: `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+    displayId: String(index + 1).repeat(8),
+    logicalId: `change-${index}`,
+    parentRevisionIds: [],
+    subject: `History subject ${index}`,
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+    nativeGraph: { body: ["○  ", "│  ", "│  "] as [string, string, string], after: [] },
+    ...fields,
+  };
+}
+
+for (const width of [100, 56])
+  test(`JJ view Abandon preview strikes the row's text and not its blank third line at ${width} columns`, async () => {
+    const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+      sourceGraph: "○  ",
+      commits: [
+        nativeTestCommit(0, {
+          decorations: [
+            { kind: "local-branch", label: "preview-bookmark" },
+            { kind: "local-branch", label: "second-preview-bookmark" },
+          ],
+        }),
+        nativeTestCommit(1),
+        nativeTestCommit(2),
+      ],
+    });
+    const spans = () => f.setup.captureSpans().lines.flatMap((line) => line.spans);
+    const struck = () => spans().filter((span) => span.attributes & TextAttributes.STRIKETHROUGH);
+    try {
+      f.runtime.mutations!.availability = async () => ({
+        kind: "supported",
+        providerVersion: "test",
+        kinds: ["abandon"],
+      });
+      expect(struck()).toHaveLength(0);
+      await f.key("a");
+      await f.frame();
+      const content = struck()
+        .map((span) => span.text)
+        .join("");
+      // The ID, author and time, bookmarks and description of the abandoned row are struck ...
+      expect(content).toContain("11111111");
+      expect(content).toContain("Test");
+      expect(content).toContain("preview-bookmark");
+      expect(content).toContain("History subject 0");
+      expect(content).not.toMatch(/Abandon|Enter|Esc|⧉|[│○@]/u);
+      // ... and no struck span is only blanks: the placeholder line has nothing to cross out.
+      expect(struck().filter((span) => span.text.trim() === "")).toEqual([]);
+      // The other rows stay clean.
+      expect(content).not.toContain("History subject 1");
+      await f.key("escape");
+      expect(struck()).toHaveLength(0);
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const width of [100, 56])
+  test(`JJ view header keeps the ordinary palette through Rebase at ${width} columns`, async () => {
+    const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+      color: true,
+      sourceGraph: "○  ",
+      commits: [
+        nativeTestCommit(0, { decorations: [{ kind: "local-branch", label: "source-branch" }] }),
+        nativeTestCommit(1, {
+          decorations: [
+            { kind: "local-branch", label: "main" },
+            { kind: "local-branch", label: "another-long-bookmark-name" },
+            { kind: "ref", label: "@default", workspaceName: "default" },
+          ],
+        }),
+        nativeTestCommit(2),
+      ],
+    });
+    /** The foreground of each span after the change ID, across the row's three lines. */
+    const headerColors = (id: string) => {
+      const lines = f.setup.captureSpans().lines;
+      const joined = lines.map((entry) => entry.spans.map((span) => span.text).join(""));
+      const first = joined.findIndex((text) => text.includes(`${id} ⧉`));
+      expect(first).toBeGreaterThanOrEqual(0);
+      const colors: [string, string | null][] = [];
+      for (const [index, line] of lines.slice(first, first + 3).entries()) {
+        let offset = 0;
+        for (const span of line.spans) {
+          const after = index > 0 || offset >= joined[first]!.indexOf(`${id} ⧉`) + id.length + 2;
+          // Line 2 is the description, which is not part of the header.
+          if (after && index !== 1 && span.text.trim())
+            colors.push([span.text, capturedTestColorToHex(span.fg)]);
+          offset += span.text.length;
+        }
+      }
+      return colors;
+    };
+    try {
+      await f.frame();
+      const ordinary = { source: headerColors("11111111"), other: headerColors("22222222") };
+      // Author, separator, time and bookmarks each take their own palette token; the bookmarks
+      // (line 1, or the spilled line 3) never take the muted gray.
+      expect(ordinary.other.map(([text]) => text.trim()).join("")).toContain("Test");
+      expect(new Set(ordinary.other.map(([, color]) => color)).size).toBeGreaterThan(1);
+      const palette = resolveInteractiveLogPalette(resolveTheme("nord", null));
+      const tokens = (id: string) => {
+        const colors = headerColors(id);
+        const of = (needle: string) =>
+          colors.find(([text]) => text.includes(needle))?.[1]?.toLowerCase();
+        return {
+          author: of("Test"),
+          time: of("ago"),
+          summary: of("main"),
+          refs: of("@default"),
+        };
+      };
+      const expected = {
+        author: palette.author.toLowerCase(),
+        time: palette.relativeTime.toLowerCase(),
+        summary: palette.decoration.toLowerCase(),
+        refs: palette.decoration.toLowerCase(),
+      };
+      expect(palette.decoration.toLowerCase()).not.toBe(
+        resolveTheme("nord", null).muted.toLowerCase(),
+      );
+      expect(tokens("22222222")).toEqual(expected);
+      await f.key("R");
+      await f.key("enter");
+      await f.frame();
+      expect(f.flow.getSnapshot().operation).toBe("rebase");
+      expect(f.flow.getSnapshot().phase).toBe("destination");
+      // The `<< move >>` source and a bystander keep every header color, bookmarks included.
+      expect(headerColors("11111111")).toEqual(ordinary.source);
+      expect(headerColors("22222222")).toEqual(ordinary.other);
+      expect(tokens("22222222")).toEqual(expected);
+      // As does the destination row once the highlight lands on it, spilled bookmarks included.
+      await f.key("down");
+      await f.frame();
+      expect(headerColors("22222222")).toEqual(ordinary.other);
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const color of [false, true])
+  test(`JJ view Squash labels are bold and carry the From and Into palette, color ${color}`, async () => {
+    const f = await createTestOperationHistory(100, 24, 3, false, 0, {
+      color,
+      sourceGraph: "○  ",
+      commits: [nativeTestCommit(0), nativeTestCommit(1), nativeTestCommit(2)],
+    });
+    try {
+      await f.key("S");
+      await f.key("enter");
+      const frame = await f.key("down");
+      const lines = frame.split("\n");
+      // The labels open their rows' first lines, ahead of the change ID.
+      expect(lines.find((line) => line.includes("11111111"))).toMatch(/From 11111111 ⧉/u);
+      expect(lines.find((line) => line.includes("22222222"))).toMatch(/Into 22222222 ⧉/u);
+      const spans = f.setup
+        .captureSpans()
+        .lines.flatMap((line) => line.spans)
+        .filter((span) => span.text.trim() === "From" || span.text.trim() === "Into");
+      expect(spans.map((span) => span.text.trim())).toEqual(["From", "Into"]);
+      for (const span of spans) {
+        expect(span.attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD);
+        if (color)
+          expect(
+            contrastRatio(capturedTestColorToHex(span.fg)!, capturedTestColorToHex(span.bg)!),
+          ).toBeGreaterThanOrEqual(4.5);
+      }
+      // Squash's two roles keep their own colors.
+      if (color)
+        expect(capturedTestColorToHex(spans[0]!.fg)).not.toBe(capturedTestColorToHex(spans[1]!.fg));
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const [width, native] of [
+  [80, false],
+  [60, true],
+] as const)
+  test(`editing a summary inline on a Selected row keeps the label and fits the editor at ${width} columns${native ? " in the JJ view" : ""}`, async () => {
+    const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+      summaryMarkers: true,
+      sourceSubject: "Summary",
+      sourceIndex: 0,
+      sourceGraph: native ? "○  " : undefined,
+      graph: native ? undefined : false,
+    });
+    configureTestReadOnlySummary(f, "Summary\r\n\r\nbody retained");
+    try {
+      await f.key("m");
+      await f.key("e");
+      for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
+      expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summary");
+      // Typing past the editor's width scrolls it inside its cells: the row neither wraps nor
+      // loses its label or its ID.
+      await act(async () => {
+        f.setup.mockInput.typeText("x".repeat(80));
+      });
+      const lines = (await f.frame()).split("\n");
+      const y = lines.findIndex((line) => line.includes("11111111 ⧉"));
+      expect(y).toBeGreaterThanOrEqual(0);
+      for (const line of lines) expect(measureTextWidth(line)).toBeLessThanOrEqual(width);
+      if (native) {
+        // Label and ID on line 1; the editor holds line 2 inside the text area.
+        expect(lines[y]).toMatch(/Selected 11111111 ⧉/u);
+        expect(lines[y + 1]).toContain("x");
+        expect(lines[y + 1]!.trimEnd().length).toBeLessThanOrEqual(width - 2);
+      } else {
+        // One line: label, editor, then the ID at the right edge.
+        expect(lines[y]).toMatch(/Selected .*x+ +11111111 ⧉/u);
+        expect(lines[y]!.trimEnd().endsWith("⧉")).toBe(true);
+      }
+      expect(f.flow.getSnapshot().summary?.draft?.text.length).toBe("Summary".length + 80);
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const view of ["timeline", "graph", "jj"] as const)
+  test(`a refused destination dims its spilled workspace names in the ${view} view`, async () => {
+    const decorations = [
+      { kind: "local-branch" as const, label: "main" },
+      { kind: "ref" as const, label: "@default", workspaceName: "default" },
+      { kind: "ref" as const, label: "@peer", workspaceName: "peer" },
+    ];
+    const plain = (index: number) => {
+      const { nativeGraph: _native, ...rest } = nativeTestCommit(index);
+      return rest;
+    };
+    const commit = (index: number) => (view === "jj" ? nativeTestCommit(index) : plain(index));
+    const f = await createTestOperationHistory(48, 24, 3, false, 0, {
+      color: true,
+      ...(view === "jj" ? { sourceGraph: "○  " } : { graph: view === "graph" }),
+      commits: [commit(0), { ...commit(1), decorations }, commit(2)],
+    });
+    const theme = resolveTheme("nord", null);
+    const palette = resolveInteractiveLogPalette(theme);
+    /** The color of the summary `(@, main)`, which a refusal leaves alone. */
+    const summaryColor = () => {
+      const line = f.setup
+        .captureSpans()
+        .lines.find((entry) => entry.spans.some((span) => span.text.includes("main")));
+      expect(line, "the summary is drawn").toBeDefined();
+      const span = line!.spans.find((entry) => entry.text.includes("main"))!;
+      return capturedTestColorToHex(span.fg)?.toLowerCase();
+    };
+    /** The color of the spilled workspace names. */
+    const spillColor = () => {
+      const line = f.setup
+        .captureSpans()
+        .lines.find((entry) => entry.spans.some((span) => span.text.includes("@default")));
+      expect(line, "the workspace names spill to their own line").toBeDefined();
+      const span = line!.spans.find((entry) => entry.text.includes("@default"))!;
+      return capturedTestColorToHex(span.fg)?.toLowerCase();
+    };
+    try {
+      await f.key("down");
+      expect(spillColor()).toBe(palette.decoration.toLowerCase());
+      expect(summaryColor()).toBe(palette.decoration.toLowerCase());
+      // Rebase with the source as the destination candidate: the refused row dims its spilled names.
+      await f.key("R");
+      await f.key("enter");
+      await f.frame();
+      expect(f.flow.getSnapshot().phase).toBe("destination");
+      expect(spillColor()).toBe(theme.muted.toLowerCase());
+      expect(summaryColor()).toBe(palette.decoration.toLowerCase());
+      await f.key("escape");
+      expect(spillColor()).toBe(palette.decoration.toLowerCase());
+    } finally {
+      await f.close();
+    }
+  });
+
+test("a menu navigation command that closes the inline editor restores nothing and moves from the docked view at full height", async () => {
+  const f = await createTestOperationHistory(80, 16, 12, false, 0, {
+    sourceGraph: "○  ",
+    commits: Array.from({ length: 12 }, (_, index) => nativeTestCommit(index)),
+  });
+  configureTestReadOnlySummary(f, "History subject 7\r\n\r\nbody");
+  try {
+    for (let step = 0; step < 7; step++) await f.key("down");
+    const opened = f.controller.getSnapshot().top;
+    await f.key("e");
+    for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
+    expect(f.flow.getSnapshot().summary?.draft).toBeTruthy();
+    // The dock scrolled the list under the highlight, so restoring the opening view would show.
+    const docked = f.controller.getSnapshot().top;
+    expect(docked).toBeGreaterThan(opened);
+    const dockedLines = (await f.frame()).split("\n");
+    const dockedLine = dockedLines.findIndex((entry) => entry.includes("History subject 6"));
+    await f.key("f10");
+    await f.click("Navigate");
+    await f.click("Previous commit");
+    for (let i = 0; i < 10 && f.flow.getSnapshot().visit; i++) await f.frame();
+    const landed = (await f.frame()).split("\n");
+    expect(f.flow.getSnapshot().summary).toBeNull();
+    expect(f.controller.getSelectedRow()?.commit.displayId).toBe("77777777");
+    // Nothing was restored (the top is not the opening one), nothing scrolled in between (the top
+    // is the docked one), and the previous commit stays on the line it was drawn on.
+    expect(f.controller.getSnapshot().top).toBe(docked);
+    expect(landed.findIndex((entry) => entry.includes("History subject 6"))).toBe(dockedLine);
+  } finally {
+    await f.close();
+  }
+});
+
+test("while an operation key waits for in-flight navigation, keys belong to it: Ctrl+C cancels, nothing quits or opens", async () => {
+  let release!: (page: { commits: ExtensionVcsHistoryCommit[]; done: boolean }) => void;
+  const second = new Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>(
+    (resolve) => (release = resolve),
+  );
+  const row = (index: number) => nativeTestCommit(index, { nativeGraph: undefined });
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+    pages: async (call) =>
+      call === 1 ? { commits: [row(0), row(1), row(2)], done: false } : second,
+  });
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    // `G` jumps to the last commit, which needs the held page: navigation is in flight.
+    await f.key("G");
+    expect(f.controller.hasPendingNavigation()).toBe(true);
+    await f.key("a");
+    expect(f.flow.isAdmitting()).toBe(true);
+    // Typed keys and Enter fall on the pending operation, not on history.
+    await f.key("enter");
+    expect(f.outcomes).toHaveLength(0);
+    // Ctrl+C drops the gesture instead of quitting Hunk.
+    await f.key("\x03");
+    expect(f.outcomes).toHaveLength(0);
+    // The page is still held, yet the wait is over and the keyboard is history's again.
+    expect(f.flow.isAdmitting()).toBe(false);
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    // The next Ctrl+C is the ordinary quit.
+    await f.key("\x03");
+    expect(f.outcomes.length).toBeGreaterThan(0);
+    release({ commits: [row(3), row(4)], done: true });
+    await f.frame();
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.flow.getSnapshot().phase).toBe("idle");
+  } finally {
+    await f.close();
+  }
+});
+
+test("closing the inline editor with a click on a row's ID lands that row under the pointer", async () => {
+  const f = await createTestOperationHistory(80, 16, 12, false, 0, {
+    sourceGraph: "○  ",
+    commits: Array.from({ length: 12 }, (_, index) => nativeTestCommit(index)),
+  });
+  configureTestReadOnlySummary(f, "History subject 5\r\n\r\nbody");
+  try {
+    for (let step = 0; step < 5; step++) await f.key("down");
+    const before = f.controller.getSnapshot().top;
+    await f.key("e");
+    for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
+    expect(f.flow.getSnapshot().summary?.draft).toBeTruthy();
+    expect(f.controller.getSnapshot().top).not.toBe(before);
+    const docked = (await f.frame()).split("\n");
+    // Click the ID of the first row in view that is not the one being edited.
+    const subject = docked.findIndex((entry) => /History subject [0-4]\b/u.test(entry));
+    expect(subject).toBeGreaterThanOrEqual(0);
+    // This fixture is the JJ view: a row's ID is on the line above its subject.
+    const target = subject - 1;
+    const id = docked[target]!.match(/(\d)\1{7}/u)![0];
+    await f.click(docked[target]!.trim(), docked[target]!.indexOf(id));
+    for (let i = 0; i < 10 && f.flow.getSnapshot().visit; i++) await f.frame();
+    const landed = (await f.frame()).split("\n");
+    expect(f.flow.getSnapshot().summary).toBeNull();
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toContain(id);
+    // The list did not move under the pointer: the row is on the line it was clicked on.
+    expect(landed.findIndex((entry) => entry.includes(id))).toBe(target);
+  } finally {
+    await f.close();
+  }
+});
 
 /** Retain the actual mounted row callback so a later paint cannot replace the captured gesture. */
 function retainedTestHistoryRowClick(root: Renderable, subject: string) {

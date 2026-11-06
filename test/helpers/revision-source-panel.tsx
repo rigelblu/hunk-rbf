@@ -26,15 +26,18 @@ export async function createTestRevisionSourcePanelController(
       authoredAt: "2026-10-14T00:00:00Z",
       decorations: [],
     })),
+  /** Page through the history instead of returning it at once, so a test can hold a page back. */
+  pages?: (call: number) => Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>,
 ) {
   const preferences = persistedViewPreferencesFromOptions({});
-  const makeSource = () => ({
-    read: async () => ({
-      commits: await revisions(),
-      done: true,
-    }),
-    close: async () => {},
-  });
+  const makeSource = () => {
+    let calls = 0;
+    return {
+      read: async () =>
+        pages ? pages(++calls) : { commits: await revisions(), done: true as const },
+      close: async () => {},
+    };
+  };
   const runtime: HistoryRuntime = {
     input: {
       kind: "history",

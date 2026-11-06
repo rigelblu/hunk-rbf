@@ -22,8 +22,12 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
-- 2026-11-03 - fix (ux) | honor the selected graph style in Rebase, with metadata-first source labels in JJ style and ordinary rows in Hunk style (#hk-46)
+- 2026-11-10 - fix (ux) | read every JJ-view row jj style — change ID, author and time first, the description below — and keep that layout while I rebase, squash or abandon (#hk-108)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-11-10 - fix (ux) | get back the exact history view I started from when I cancel an operation or it changes nothing, while my own scrolling, clicks and Find always stand (#hk-108)
+
+- 2026-11-03 - fix (ux) | honor the selected graph style in Rebase, with metadata-first source labels in JJ style and ordinary rows in Hunk style (#hk-46)
 
 - 2026-11-02 - fix (ux) | keep the chosen history layout through Rebase and execute the ready move inline without confirmation or result dialogs (#hk-46)
 
