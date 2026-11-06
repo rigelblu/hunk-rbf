@@ -960,3 +960,95 @@ for (const mode of [
     if (mode === "hidden") expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-B");
     expect(f.applied).toHaveLength(1);
   });
+
+/** Run a Describe save whose verdict is `outcome`, with the user browsing away while it runs. */
+async function browseDuringSummarySave(outcome: "no-op" | "completed", hide: boolean) {
+  const f = await createSummaryTestFlow("before\nbody", true, true);
+  const originalApply = f.runtime.apply;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  f.runtime.apply = async (...args) => {
+    await held;
+    const result = await originalApply(...args);
+    return result.kind === "ran"
+      ? { ...result, verdict: { ...result.verdict, outcome, selectAfter: undefined } }
+      : result;
+  };
+  f.key("x");
+  await waitTestState(() => f.flow.summaryReady());
+  f.key("enter");
+  await waitTestState(() => f.flow.getSnapshot().phase === "applying");
+  if (hide) f.action("hide");
+  // The save runs; the user moves to the neighbor, away from the row the editor opened on.
+  await f.controller.select(1, 12);
+  release();
+  await waitTestState(() => f.flow.getSnapshot().phase === "idle");
+  return f;
+}
+
+test("an unchanged save that ends in view returns to the row the editor opened on", async () => {
+  const f = await browseDuringSummarySave("no-op", false);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-A");
+});
+
+test("hiding a running save takes the history back: an unchanged result never restores", async () => {
+  const f = await browseDuringSummarySave("no-op", true);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-B");
+  // The notice outlives the settled save; dismissing it later restores nothing either.
+  expect(f.flow.getSnapshot().resultNotice).not.toBeNull();
+  f.flow.dismissResultNotice();
+  expect(f.flow.getSnapshot().resultNotice).toBeNull();
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-B");
+});
+
+test("a click that closed the editor does not leave a navigation flag: the next Esc restores", async () => {
+  const f = await createSummaryTestFlow("before\nbody", true, true);
+  // The click closes the clean editor; its intent runs and the flag goes with it.
+  let landed = false;
+  expect(f.flow.requestSummaryClose(() => (landed = true), true)).toBe(true);
+  await waitTestState(() => landed);
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  // A later Describe on the same row, left by Discard, goes back to the row it opened on.
+  expect(await f.flow.beginSources("describe")).toBe(true);
+  await waitTestState(() => f.flow.summaryReady());
+  f.controller.highlightLoadedRevision("exact-B");
+  f.key("escape");
+  await waitTestState(() => f.flow.getSnapshot().phase === "idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-A");
+});
+
+/** A Describe whose save could not start, so its result stays docked over the editor. */
+async function describeResultOpen() {
+  const f = await createSummaryTestFlow("before\nbody", true, true);
+  f.runtime.apply = async () => ({
+    kind: "not-run" as const,
+    reason: "start-failed" as const,
+    text: "jj not found",
+  });
+  f.key("x");
+  await waitTestState(() => f.flow.summaryReady());
+  f.key("enter");
+  await waitTestState(() => f.flow.getSnapshot().phase === "result");
+  f.controller.highlightLoadedRevision("exact-B");
+  return f;
+}
+
+test("a click over an open Describe result is navigation: closing it restores nothing", async () => {
+  const f = await describeResultOpen();
+  let landed: number | undefined = -1;
+  expect(f.flow.requestSummaryClose((height) => (landed = height), true)).toBe(true);
+  // The draft is dirty, so closing asks first; discarding it carries the click through.
+  f.action("discard");
+  await waitTestState(() => landed !== -1 && f.flow.getSnapshot().phase === "idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-B");
+  // The open body height travels with the intent, so the click can land at the full body.
+  expect(landed).toBeGreaterThan(0);
+});
+
+test("control: closing the same Describe result for another reason restores the opening row", async () => {
+  const f = await describeResultOpen();
+  expect(f.flow.requestSummaryClose(() => {}, false)).toBe(true);
+  f.action("discard");
+  await waitTestState(() => f.flow.getSnapshot().phase === "idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-A");
+});

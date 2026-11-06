@@ -14,9 +14,41 @@ import type { LogRebasePresentation, RebaseLogRow } from "./rebasePresentation";
 import type { LogPresentation } from "./presentation";
 import { formatHistoryRelativeTime, resolveHistoryAuthorLabel } from "./formatting";
 
+/**
+ * Lay out the JJ view's metadata-first first line: operation label, change ID with copy icon,
+ * author · time, the head/bookmark/tag summary, then the bare workspace-ref group (hk-92's two
+ * groups). Every cell is measured here so the renderer only paints.
+ */
+export interface JjMetadataHeader {
+  /** Operation label (`Selected`, `From`, `<< move >>`, …) with its trailing space; empty when none. */
+  roleText: string;
+  identityWidth: number;
+  copyStart: number;
+  /** Width-fitted author and relative time; either may be cut to empty. */
+  author: string;
+  relativeTime: string;
+  /** Head, bookmarks and tags as `(@, main)` on line 1; one click opens the review. */
+  summary: string;
+  /** Workspace and other generic refs as the bare group `@default, @peer` on line 1. */
+  refs: string;
+  /** The summary when it did not fit on line 1; drawn on line 3. */
+  spillSummary: string;
+  /** The ref group when it did not fit on line 1; drawn on line 3 after any spilled summary. */
+  spillRefs: string;
+}
+
 export interface LogResponsiveRow {
   /** Add operation roles and annotations without changing the ordinary row body. */
   rebase?: RebaseLogRow;
+  /** Present for every JJ-view (native graph) row, in every operation state. */
+  metadataHeader?: JjMetadataHeader;
+  /**
+   * Operation label drawn before the subject on line 1 in timeline and Hunk graph rows, already
+   * accounted for in `title`'s width. Empty in the JJ view, where `metadataHeader.roleText` carries it.
+   */
+  label: string;
+  /** Cells the title, or an inline summary editor replacing it, may use on its line. */
+  titleWidth: number;
   graph: string;
   continuation: string;
   convergence: string;
@@ -47,6 +79,47 @@ export interface LogResponsiveRow {
   secondary: string;
 }
 
+/**
+ * Fit the summary and the bare ref group on one line. A non-empty group keeps at least `…` from
+ * 24 columns up (below that a row has no room to promise it): the summary gives up cells (its
+ * `…)` clip form) before the refs vanish, and the refs are cut before the summary is otherwise
+ * shortened.
+ */
+function fitDecorationGroups(
+  summaryRow: HistoryGraphRow,
+  summaryWanted: boolean,
+  refs: string,
+  room: number,
+  gap: number,
+) {
+  const separator = summaryWanted && refs ? gap : 0;
+  const summary = summaryWanted
+    ? fitResponsiveDecorations(summaryRow, Math.max(0, room - separator - (refs ? 1 : 0)))
+    : "";
+  const used = measureTextWidth(summary) + (summary && refs ? gap : 0);
+  return { summary, refs: refs ? fitText(refs, Math.max(0, room - used), "…") : "" };
+}
+
+/** Drop a `…` cut's dangling separator, so `hk46 ·…` reads `hk46…`. */
+function trimCutSeparator(fitted: string) {
+  return fitted.replace(/(?: ·)?\s*…$/u, "…");
+}
+
+/** Split a width-fitted `author · time` string back into its two fields. */
+function splitFittedMetadata(metadata: string, author: string, relativeTime: string) {
+  const separatorIndex = metadata.indexOf(" · ");
+  return {
+    author: author ? (separatorIndex >= 0 ? metadata.slice(0, separatorIndex) : metadata) : "",
+    relativeTime: relativeTime
+      ? separatorIndex >= 0
+        ? metadata.slice(separatorIndex + 3)
+        : author
+          ? ""
+          : metadata
+      : "",
+  };
+}
+
 /** Reserve the menu, breathing room and status bar before planning visible history entries. */
 export function resolveLogViewportBodyHeight(height: number) {
   return Math.max(1, height - 3);
@@ -75,12 +148,19 @@ export function projectResponsiveLogRow({
   width,
   now,
   rebase,
+  operationLabel = "",
 }: {
   row: HistoryGraphRow;
   presentation: LogPresentation;
   width: number;
   now?: number;
   rebase?: LogRebasePresentation | null;
+  /**
+   * Non-Rebase operation label (`Selected`, `From`, `Into`, `Abandon`, `[tag]`). Every view puts it
+   * at the start of line 1: the JJ view in the metadata header, the others before the subject. It
+   * never changes a row's height or which line bookmarks sit on, so measurement passes may omit it.
+   */
+  operationLabel?: string;
 }): LogResponsiveRow {
   // Filter semantic workspace metadata before fitting; ordinary refs retain their meaning.
   if (presentation.workspaceNames === false) {
@@ -240,19 +320,11 @@ export function projectResponsiveLogRow({
   const cutoffCount = row.commit.nativeGraph ? 0 : (row.cutoffLanes?.length ?? 0);
   const compactionCount =
     presentation.graph && !row.commit.nativeGraph && row.cutoffConvergences?.length ? 1 : 0;
-  const separatorIndex = metadata.indexOf(" · ");
-  const fittedAuthor = author
-    ? separatorIndex >= 0
-      ? metadata.slice(0, separatorIndex)
-      : metadata
-    : "";
-  const fittedRelativeTime = relativeTime
-    ? separatorIndex >= 0
-      ? metadata.slice(separatorIndex + 3)
-      : author
-        ? ""
-        : metadata
-    : "";
+  const { author: fittedAuthor, relativeTime: fittedRelativeTime } = splitFittedMetadata(
+    metadata,
+    author,
+    relativeTime,
+  );
   const destination =
     rebase && !rebase.selectingSources && row.commit.revisionId === rebase.destinationRevisionId;
   const annotation = destination
@@ -273,32 +345,86 @@ export function projectResponsiveLogRow({
         annotationPrefix: /^[ │|]*$/u.test(prefix) ? fitText(prefix, graphContentWidth, "…") : "",
       }
     : undefined;
-  if (rebaseRow && nativeGraph) {
-    const roleText = fitText(
-      rebaseRow.role ? `${rebaseRow.role} ` : "",
-      Math.max(0, textWidth - idActionWidth),
-      "…",
+  // The description (JJ view, line 2) or subject (other views, beside the label) and an inline
+  // summary editor in its place both fit this width.
+  const titleWidth = nativeGraph
+    ? textWidth
+    : operationLabel
+      ? Math.max(0, leftWidth - measureTextWidth(operationLabel) - 1)
+      : leftWidth;
+  let metadataHeader: JjMetadataHeader | undefined;
+  if (nativeGraph) {
+    const label = rebaseRow?.role || operationLabel;
+    const summaryFull = presentation.decorations
+      ? fitResponsiveDecorations(summaryRow, Number.MAX_SAFE_INTEGER)
+      : "";
+    const authorTime = [author, relativeTime].filter(Boolean).join(" · ");
+    // Place the decorations from the width without the label and from hk-92's clock-independent
+    // metadata reserve: starting an operation or a clock tick never moves a field to another line.
+    // While a label shows, author and time give way first, then the refs, then the summary.
+    const unlabeledRoom = Math.max(0, textWidth - idActionWidth - 1);
+    const reserve = Math.min(desiredMetadataWidth, unlabeledRoom);
+    const budget = Math.max(0, unlabeledRoom - reserve - (reserve ? 1 : 0));
+    const summaryWidth = measureTextWidth(summaryFull);
+    const summaryOnLine1 = Boolean(summaryFull) && summaryWidth <= budget;
+    const refsOnLine1 =
+      Boolean(refs) &&
+      (!summaryFull || summaryOnLine1) &&
+      measureTextWidth(refs) + (summaryOnLine1 ? summaryWidth + 1 : 0) <= budget;
+    // The label gives up its own tail before the summary's leading marker disappears: `(@)`, or
+    // `(@…)` once the summary is shortened. It keeps its first letter, `…` and the trailing space.
+    const available = Math.max(0, textWidth - idActionWidth);
+    const groupsMinimum =
+      (summaryOnLine1 ? Math.min(summaryWidth, 4) : 0) +
+      (refsOnLine1 ? 1 + (summaryOnLine1 ? 1 : 0) : 0);
+    const markerRoom = groupsMinimum ? groupsMinimum + 1 : 0;
+    const labelWidth = label ? measureTextWidth(label) + 1 : 0;
+    const labelRoom = Math.min(
+      labelWidth,
+      available,
+      Math.max(Math.min(labelWidth, 3), available - markerRoom),
     );
+    const roleText = !label
+      ? ""
+      : labelRoom >= labelWidth
+        ? `${label} `
+        : labelRoom >= 3
+          ? `${fitText(label, labelRoom - 1, "…")} `
+          : fitText(label, labelRoom, "…");
     const identityWidth = measureTextWidth(roleText) + idActionWidth;
     const metadataRoom = Math.max(0, textWidth - identityWidth - 1);
-    const headerMetadata = fitText(
-      [author, relativeTime].filter(Boolean).join(" · "),
+    const inline = fitDecorationGroups(
+      summaryRow,
+      summaryOnLine1,
+      refsOnLine1 ? refs : "",
       metadataRoom,
+      1,
     );
-    const decorationText = presentation.decorations ? formatHistoryDecorations(row).trim() : "";
-    const remaining = Math.max(
+    const afterGroups = Math.max(
       0,
-      metadataRoom - measureTextWidth(headerMetadata) - (headerMetadata ? 1 : 0),
+      metadataRoom -
+        measureTextWidth(inline.summary) -
+        measureTextWidth(inline.refs) -
+        (inline.summary && inline.refs ? 1 : 0) -
+        (inline.summary || inline.refs ? 1 : 0),
     );
-    const inlineDecorations = measureTextWidth(decorationText) <= remaining ? decorationText : "";
-    rebaseRow.nativeHeader = {
+    const headerMetadata = trimCutSeparator(fitText(authorTime, afterGroups, "…"));
+    const spill = fitDecorationGroups(
+      summaryRow,
+      Boolean(summaryFull) && !summaryOnLine1,
+      refs && !refsOnLine1 ? refs : "",
+      textWidth,
+      2,
+    );
+    metadataHeader = {
       roleText,
       identityWidth,
       copyStart: measureTextWidth(roleText) + measureTextWidth(displayId) + 1,
-      metadata: headerMetadata,
-      inlineDecorations,
-      decorations:
-        decorationText && !inlineDecorations ? fitText(decorationText, textWidth, "…") : "",
+      ...splitFittedMetadata(headerMetadata, author, relativeTime),
+      summary: inline.summary,
+      refs: inline.refs,
+      spillSummary: spill.summary,
+      spillRefs: spill.refs,
     };
   }
   return {
@@ -321,7 +447,7 @@ export function projectResponsiveLogRow({
             )
           : (row.cutoffLanes ?? []).map(() => "~")
         : [],
-    leftWidth: rebaseRow?.nativeHeader ? textWidth : leftWidth,
+    leftWidth: metadataHeader ? textWidth : leftWidth,
     rightWidth,
     columnGap,
     textWidth,
@@ -334,7 +460,9 @@ export function projectResponsiveLogRow({
     metadataGap,
     summaryGap,
     secondaryWidth,
-    title: formatHistoryTitle(row.commit, rebaseRow?.nativeHeader ? textWidth : leftWidth),
+    label: metadataHeader ? "" : operationLabel,
+    titleWidth,
+    title: formatHistoryTitle(row.commit, titleWidth),
     author: fittedAuthor,
     relativeTime: fittedRelativeTime,
     metadata,
@@ -343,5 +471,6 @@ export function projectResponsiveLogRow({
     secondary,
     nativeAfter,
     ...(rebaseRow ? { rebase: rebaseRow } : {}),
+    ...(metadataHeader ? { metadataHeader } : {}),
   };
 }
