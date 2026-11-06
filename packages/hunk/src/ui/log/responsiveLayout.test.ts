@@ -439,3 +439,452 @@ test("projects nativeGraph body and after lines", () => {
   expect(projected.nativeAfter).toEqual(["├──", "│  "]);
   expect(projected.graphWidth).toBeGreaterThan(0);
 });
+
+describe("JJ view metadata header", () => {
+  /** A native-graph row in render 02's voice: author `hk46`, no email handle to override it. */
+  const nativeCommit = (decorations: HistoryCommit["decorations"], displayId = "txktmups") => ({
+    ...row,
+    commit: {
+      ...row.commit,
+      displayId,
+      authorName: "hk46",
+      authorEmail: undefined,
+      decorations,
+      nativeGraph: {
+        body: ["○  ", "├─╯", "│  "] as [string, string, string],
+        after: [] as string[],
+      },
+    },
+  });
+  const shortBookmarks = nativeCommit([{ kind: "local-branch", label: "source" }]);
+  const longBookmarks = nativeCommit([
+    { kind: "local-branch", label: "tests/primary" },
+    { kind: "local-branch", label: "tests/secondary-with-a-long-name" },
+  ]);
+  /** Render 02's Into row: bookmarks that fit on line 1 only when the label doesn't count. */
+  const intoRow = nativeCommit(
+    [
+      { kind: "local-branch", label: "tests/primary" },
+      { kind: "remote-branch", label: "tests/primary@git" },
+    ],
+    "vxqnospw",
+  );
+  const workingCopy = nativeCommit([{ kind: "head", label: "@" }], "kkwlswwx");
+  const workingCopyWithBookmark = nativeCommit(
+    [
+      { kind: "head", label: "@" },
+      { kind: "local-branch", label: "source" },
+    ],
+    "kkwlswwx",
+  );
+  const labels = ["Selected", "From", "Into", "Abandon", "[tag]"] as const;
+  const rebaseMove = (input: { commit: { revisionId: string } }) => ({
+    selectingSources: true,
+    sourceRevisionIds: [input.commit.revisionId],
+    sourceLabels: ["txktmups"],
+    placement: "onto" as const,
+  });
+  type Projected = ReturnType<typeof projectResponsiveLogRow>;
+  const project = (
+    input: typeof shortBookmarks,
+    width: number,
+    extra: { operationLabel?: string; move?: boolean; at?: number } = {},
+  ) =>
+    projectResponsiveLogRow({
+      row: input,
+      presentation,
+      width,
+      now: extra.at ?? now,
+      ...(extra.move
+        ? { rebase: rebaseMove(input) }
+        : extra.operationLabel
+          ? { operationLabel: extra.operationLabel }
+          : {}),
+    });
+
+  /** Join the header cells the way the renderer lays out line 1. */
+  const firstLine = (p: Projected) => {
+    const h = p.metadataHeader!;
+    return [
+      `${h.roleText}${p.displayId} ${p.copyIcon}`,
+      [h.author, h.relativeTime].filter(Boolean).join(" · "),
+      h.summary,
+      h.refs,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  };
+
+  test("A3: draws the header for every native row, with the label first on line 1", () => {
+    for (const width of [40, 73, 100]) {
+      const ordinary = project(shortBookmarks, width);
+      expect(ordinary.metadataHeader).toBeDefined();
+      expect(ordinary.metadataHeader!.roleText).toBe("");
+      expect(ordinary.label).toBe("");
+      expect(firstLine(ordinary)).toStartWith("txktmups ⧉");
+      expect(ordinary.title).toContain("Responsive history title");
+      for (const operationLabel of labels) {
+        const p = project(shortBookmarks, width, { operationLabel });
+        expect(p.metadataHeader!.roleText).toBe(`${operationLabel} `);
+        expect(firstLine(p)).toStartWith(`${operationLabel} txktmups ⧉`);
+        expect(p.title).toBe(ordinary.title);
+        expect(p.label).toBe("");
+      }
+      expect(firstLine(project(shortBookmarks, width, { move: true }))).toStartWith(
+        "<< move >> txktmups ⧉",
+      );
+    }
+  });
+
+  test("A3: timeline and Hunk graph put the label before the subject on line 1", () => {
+    for (const graph of [false, true])
+      for (const width of [40, 73, 100]) {
+        const view = { ...presentation, graph };
+        const ordinary = projectResponsiveLogRow({ row, presentation: view, width, now });
+        expect(ordinary.metadataHeader).toBeUndefined();
+        expect(ordinary.label).toBe("");
+        for (const operationLabel of labels) {
+          const p = projectResponsiveLogRow({
+            row,
+            presentation: view,
+            width,
+            now,
+            operationLabel,
+          });
+          const where = `${graph ? "graph" : "timeline"} ${width} ${operationLabel}`;
+          expect(p.metadataHeader, where).toBeUndefined();
+          expect(p.label, where).toBe(operationLabel);
+          // Line 1 reads `<label> <subject>` inside the left column, ahead of the ID column.
+          const line = `${p.label} ${p.title}`;
+          expect(line, where).toStartWith(`${operationLabel} `);
+          if (width === 100) expect(line, where).toBe(`${operationLabel} Responsive history title`);
+          expect(measureTextWidth(line), where).toBeLessThanOrEqual(p.leftWidth);
+          expect(measureTextWidth(p.title), where).toBeLessThanOrEqual(
+            measureTextWidth(ordinary.title),
+          );
+          // The label costs the subject width, never a line.
+          expect(p.textRowCount, where).toBe(ordinary.textRowCount);
+          expect(p.commitHeight, where).toBe(ordinary.commitHeight);
+        }
+      }
+  });
+
+  test("A4: when the bookmarks fit on line 1, a label cuts author and time with an ellipsis first", () => {
+    // hk-92's clock-independent reserve (author + separator + 16 cells) decides the line: the
+    // 34-cell bookmark list sits on line 1 from a 70-cell text area, whatever the age says.
+    const at = Date.parse(commitDate) + 5_000;
+    const width = 79;
+    const ordinary = project(intoRow, width, { at });
+    expect(ordinary.textWidth).toBe(70);
+    expect(firstLine(ordinary)).toBe(
+      "vxqnospw ⧉ hk46 · just now (tests/primary, tests/primary@git)",
+    );
+    const cut = project(intoRow, width, { operationLabel: "Selected [A]", at });
+    expect(firstLine(cut)).toBe(
+      "Selected [A] vxqnospw ⧉ hk46 · jus… (tests/primary, tests/primary@git)",
+    );
+    expect(cut.metadataHeader!.spillSummary).toBe("");
+    // Narrower than that the bookmarks move to line 3, and a label doesn't move them back.
+    const narrow = project(intoRow, width - 1, { operationLabel: "Into", at });
+    expect(firstLine(narrow)).toBe("Into vxqnospw ⧉ hk46 · just now");
+    expect(narrow.metadataHeader!.spillSummary).toBe("(tests/primary, tests/primary@git)");
+  });
+
+  test("A4: bookmarks sit on the same line with and without a label at every width", () => {
+    for (const input of [shortBookmarks, longBookmarks, intoRow, workingCopyWithBookmark])
+      for (let width = 24; width <= 120; width += 1) {
+        const o = project(input, width).metadataHeader!;
+        for (const extra of [
+          ...labels.map((operationLabel) => ({ operationLabel })),
+          { move: true },
+        ]) {
+          const where = `${input.commit.displayId} ${width} ${JSON.stringify(extra)}`;
+          const p = project(input, width, extra);
+          const h = p.metadataHeader!;
+          expect(h.summary !== "", where).toBe(o.summary !== "");
+          expect(h.refs !== "", where).toBe(o.refs !== "");
+          expect(h.spillSummary !== "", where).toBe(o.spillSummary !== "");
+          expect(h.spillRefs !== "", where).toBe(o.spillRefs !== "");
+          expect(p.textRowCount, where).toBe(project(input, width).textRowCount);
+        }
+      }
+  });
+
+  test("A4: a label gives up author and time before it shortens the bookmarks", () => {
+    for (const input of [shortBookmarks, longBookmarks, intoRow])
+      for (let width = 24; width <= 120; width += 1) {
+        const o = project(input, width).metadataHeader!;
+        for (const operationLabel of [...labels, "<< move >>"]) {
+          const where = `${input.commit.displayId} ${width} ${operationLabel}`;
+          const p =
+            operationLabel === "<< move >>"
+              ? project(input, width, { move: true })
+              : project(input, width, { operationLabel });
+          const h = p.metadataHeader!;
+          // The label and `<id> ⧉` stay, and the line never overflows.
+          if (width >= 40) expect(h.roleText.startsWith(operationLabel), where).toBe(true);
+          expect(measureTextWidth(firstLine(p)), where).toBeLessThanOrEqual(p.textWidth);
+          // Author and time only shrink; bookmarks shrink only once they have nothing left to take.
+          expect(measureTextWidth(h.author + h.relativeTime), where).toBeLessThanOrEqual(
+            measureTextWidth(o.author + o.relativeTime),
+          );
+          if (h.summary !== o.summary || h.refs !== o.refs)
+            expect(h.author + h.relativeTime, where).toBe("");
+          // A cut field ends in the ellipsis the render shows, never a bare period.
+          expect(h.author + h.relativeTime, where).not.toMatch(/\.$/u);
+        }
+      }
+  });
+
+  test("A4: the working-copy marker survives every label, author·time length and width", () => {
+    const authors = ["hk46", "a-very-long-author-name-for-sorting-and-more"];
+    const views = [
+      presentation,
+      { ...presentation, author: false },
+      { ...presentation, author: false, date: false },
+      { ...presentation, date: false },
+    ];
+    for (const input of [workingCopy, workingCopyWithBookmark])
+      for (const authorName of authors)
+        for (const view of views)
+          for (let width = 24; width <= 120; width += 1)
+            for (const extra of [
+              ...labels.map((operationLabel) => ({ operationLabel })),
+              { operationLabel: "Selected [After]" },
+              { move: true },
+              {},
+            ]) {
+              const row = { ...input, commit: { ...input.commit, authorName } };
+              const where = `${input.commit.displayId} ${authorName} ${width} ${JSON.stringify(extra)} ${JSON.stringify(view)}`;
+              const h = projectResponsiveLogRow({
+                row,
+                presentation: view,
+                width,
+                now,
+                ...(extra.move
+                  ? { rebase: rebaseMove(row) }
+                  : extra.operationLabel
+                    ? { operationLabel: extra.operationLabel }
+                    : {}),
+              }).metadataHeader!;
+              const bookmarks = h.summary || h.spillSummary;
+              expect(bookmarks, where).toStartWith("(@");
+              if (input === workingCopy) expect(bookmarks, where).toBe("(@)");
+            }
+  });
+
+  test("A4: a cut that lands on the separator drops it, so the author reads hk46…", () => {
+    for (let width = 24; width <= 120; width += 1)
+      for (const input of [shortBookmarks, intoRow, workingCopy])
+        for (const operationLabel of ["", ...labels]) {
+          const h = project(input, width, { operationLabel }).metadataHeader!;
+          const where = `${input.commit.displayId} ${width} ${operationLabel}`;
+          expect(h.author, where).not.toMatch(/[ ·]…$/u);
+          expect(h.author, where).not.toMatch(/ ·$/u);
+          expect(h.relativeTime, where).not.toBe("…");
+        }
+    // Lengthening the label walks the cut across `hk46 · 1 day ago`: it passes the separator at
+    // `hk46 ·…`, `hk46 …` and `hk46 · …`, and each of those must read `hk46…`.
+    const shapes = new Set<string>();
+    for (let length = 0; length <= 40; length += 1) {
+      const h = projectResponsiveLogRow({
+        row: workingCopy,
+        presentation: { ...presentation, decorations: false },
+        width: 60,
+        now,
+        operationLabel: "x".repeat(length),
+      }).metadataHeader!;
+      shapes.add(JSON.stringify([h.author, h.relativeTime]));
+    }
+    expect([...shapes]).toContain(JSON.stringify(["hk46…", ""]));
+    expect([...shapes]).toContain(JSON.stringify(["hk46", "1…"]));
+  });
+
+  /** hk-92's row: current identity and a bookmark in the summary, workspace names in their own group. */
+  const workspaceRow = nativeCommit(
+    [
+      { kind: "head", label: "@" },
+      { kind: "ref", label: "@default", workspaceName: "default" },
+      { kind: "ref", label: "@peer", workspaceName: "peer" },
+      { kind: "local-branch", label: "main" },
+    ],
+    "kkwlswwx",
+  );
+
+  test("hk-92: the summary and the bare workspace group stay apart, inline and spilled", () => {
+    const wide = project(workspaceRow, 120).metadataHeader!;
+    expect(wide.summary).toBe("(@, main)");
+    expect(wide.refs).toBe("@default, @peer");
+    expect(firstLine(project(workspaceRow, 120))).toEndWith("(@, main) @default, @peer");
+    // Too narrow for both on line 1: the refs spill alone, and the summary stays.
+    let sawRefsSpill = false;
+    let sawBothSpill = false;
+    for (let width = 24; width <= 120; width += 1) {
+      const h = project(workspaceRow, width).metadataHeader!;
+      expect(h.summary + h.spillSummary, `${width}`).toBe("(@, main)");
+      // Only a pane too narrow for the whole group may cut it, with the ellipsis.
+      if (width >= 40) expect(h.refs + h.spillRefs, `${width}`).toBe("@default, @peer");
+      else expect(h.refs + h.spillRefs, `${width}`).toStartWith("@default");
+      if (h.summary && h.spillRefs) sawRefsSpill = true;
+      if (h.spillSummary && h.spillRefs) sawBothSpill = true;
+      // Neither group borrows the other's punctuation.
+      expect(h.refs + h.spillRefs).not.toMatch(/[()]/u);
+    }
+    expect(sawRefsSpill).toBe(true);
+    expect(sawBothSpill).toBe(true);
+  });
+
+  test("hk-92: the relative-time text never moves the decorations to another line", () => {
+    const ages = [5_000, 59 * 60_000, 3 * 7 * 86_400_000];
+    for (const input of [workspaceRow, longBookmarks, intoRow, workingCopyWithBookmark])
+      for (let width = 24; width <= 120; width += 1)
+        for (const extra of [{}, { operationLabel: "Selected" }, { move: true }]) {
+          const [base, ...others] = ages.map(
+            (age) =>
+              project(input, width, { ...extra, at: Date.parse(commitDate) + age }).metadataHeader!,
+          );
+          for (const h of others) {
+            const where = `${input.commit.displayId} ${width} ${JSON.stringify(extra)}`;
+            expect(h.summary !== "", where).toBe(base!.summary !== "");
+            expect(h.refs !== "", where).toBe(base!.refs !== "");
+            expect(h.spillSummary, where).toBe(base!.spillSummary);
+            expect(h.spillRefs, where).toBe(base!.spillRefs);
+          }
+        }
+  });
+
+  test("A4: a cut label keeps its first letter, the ellipsis and its trailing space", () => {
+    for (const view of [
+      presentation,
+      { ...presentation, author: false, date: false },
+      { ...presentation, date: false },
+    ])
+      for (let width = 24; width <= 40; width += 1)
+        for (const input of [workingCopy, workingCopyWithBookmark]) {
+          for (const operationLabel of ["Selected [After]", "Selected", "Abandon", "From"]) {
+            const p = projectResponsiveLogRow({
+              row: input,
+              presentation: view,
+              width,
+              now,
+              operationLabel,
+            });
+            const h = p.metadataHeader!;
+            const where = `${width} ${operationLabel} ${JSON.stringify(view)}`;
+            // Whole, or cut with the ellipsis before its trailing space; never a bare `…`.
+            if (h.roleText !== `${operationLabel} `) expect(h.roleText, where).toMatch(/^.+… $/u);
+            expect(h.roleText, where).not.toBe("… ");
+            expect(h.roleText.length, where).toBeGreaterThanOrEqual(3);
+            expect(operationLabel.startsWith(h.roleText[0]!), where).toBe(true);
+            // The label is cut before `(@` is: the marker is always there.
+            expect(h.summary || h.spillSummary, where).toStartWith("(@");
+            expect(measureTextWidth(firstLine(p)), where).toBeLessThanOrEqual(p.textWidth);
+          }
+        }
+  });
+
+  test("class guard: no decoration group ever vanishes, moves lines or is cut out of order", () => {
+    const summaries: Record<string, HistoryCommit["decorations"]> = {
+      none: [],
+      short: [
+        { kind: "head", label: "@" },
+        { kind: "local-branch", label: "main" },
+      ],
+      long: [
+        { kind: "head", label: "@" },
+        { kind: "local-branch", label: "feature/parser-rewrite2" },
+        { kind: "tag", label: "release-candidate-one" },
+      ],
+      clipped: [
+        { kind: "head", label: "@" },
+        { kind: "local-branch", label: "tests/primary-with-a-very-long-bookmark-name" },
+        { kind: "local-branch", label: "tests/secondary-with-another-long-bookmark-name" },
+        { kind: "tag", label: "release-candidate-with-a-long-tag" },
+      ],
+    };
+    const workspaces: Record<string, HistoryCommit["decorations"]> = {
+      none: [],
+      one: [{ kind: "ref", label: "@default", workspaceName: "default" }],
+      two: [
+        { kind: "ref", label: "@default", workspaceName: "default" },
+        { kind: "ref", label: "@peer", workspaceName: "peer" },
+      ],
+      long: [
+        {
+          kind: "ref",
+          label: "@peer-workspace-with-a-very-long-name-for-sweeps",
+          workspaceName: "peer-workspace-with-a-very-long-name-for-sweeps",
+        },
+      ],
+    };
+    const operationLabels = [
+      undefined,
+      "Selected",
+      "From",
+      "Into",
+      "Selected [After]",
+      "<< move >>",
+    ];
+    const views = [
+      presentation,
+      { ...presentation, author: false },
+      { ...presentation, author: false, date: false },
+      { ...presentation, date: false },
+    ];
+    let cases = 0;
+    for (const [summaryName, summary] of Object.entries(summaries))
+      for (const [refsName, refs] of Object.entries(workspaces))
+        for (const authorName of ["hk46", "a-very-long-author-name-for-sorting-and-more"])
+          for (const view of views) {
+            const input = nativeCommit([...summary, ...refs], "kkwlswwx");
+            const row = { ...input, commit: { ...input.commit, authorName } };
+            for (let width = 24; width <= 120; width += 3)
+              for (const operationLabel of operationLabels) {
+                const where = `${summaryName}/${refsName}/${authorName.length}/${JSON.stringify(view)}/${width}/${operationLabel}`;
+                const base = { row, presentation: view, width, now };
+                const o = projectResponsiveLogRow(base).metadataHeader!;
+                const p = projectResponsiveLogRow({
+                  ...base,
+                  ...(operationLabel === "<< move >>"
+                    ? { rebase: rebaseMove(row) }
+                    : operationLabel
+                      ? { operationLabel }
+                      : {}),
+                });
+                const h = p.metadataHeader!;
+                cases += 1;
+                // (a) A group that exists is drawn, on line 1 or line 3, at least as `…`.
+                const present = (a: string, b: string) => Boolean(a || b);
+                if (summaryName !== "none")
+                  expect(present(h.summary, h.spillSummary), `summary ${where}`).toBe(true);
+                if (refsName !== "none")
+                  expect(present(h.refs, h.spillRefs), `refs ${where}`).toBe(true);
+                // A summary that starts with the working copy keeps its `(@` under any label and refs.
+                if (summaryName !== "none")
+                  expect(h.summary || h.spillSummary, `marker ${where}`).toStartWith("(@");
+                // (b) Nothing is wider than the text area.
+                expect(measureTextWidth(firstLine(p)), `line 1 ${where}`).toBeLessThanOrEqual(
+                  p.textWidth,
+                );
+                expect(
+                  measureTextWidth([h.spillSummary, h.spillRefs].filter(Boolean).join("  ")),
+                  `line 3 ${where}`,
+                ).toBeLessThanOrEqual(p.textWidth);
+                // (c) A label never moves a group to the other line, or empties one.
+                expect(Boolean(h.summary), `summary line ${where}`).toBe(Boolean(o.summary));
+                expect(Boolean(h.refs), `refs line ${where}`).toBe(Boolean(o.refs));
+                expect(Boolean(h.spillSummary), `summary spill ${where}`).toBe(
+                  Boolean(o.spillSummary),
+                );
+                expect(Boolean(h.spillRefs), `refs spill ${where}`).toBe(Boolean(o.spillRefs));
+                // (d) Cut order: author and time, then the refs, then the summary.
+                const timeLeft = h.author + h.relativeTime;
+                if (h.refs !== o.refs || h.summary !== o.summary)
+                  expect(timeLeft, `time goes first ${where}`).toBe("");
+                if (o.summary && h.summary !== o.summary && o.refs)
+                  expect(h.refs, `refs go before the summary ${where}`).toBe("…");
+              }
+          }
+    expect(cases).toBeGreaterThan(5_000);
+  });
+});

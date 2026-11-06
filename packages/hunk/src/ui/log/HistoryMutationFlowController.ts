@@ -94,6 +94,21 @@ import { HistoryCreationPicker, creationPickerLayout } from "./HistoryCreationPi
 
 const CHECKING_DELAY_MS = 400;
 
+/**
+ * Whether a finished run is known to have left history as it was: a `no-op` or `failed` verdict
+ * whose read-back succeeded and lists no operation, revision or bookmark change, on a working
+ * copy that is not stale. The caller passes only runs that started; a rejected run keeps the
+ * opening view without asking.
+ */
+function leftHistoryUnchanged(
+  result: Extract<import("../../extension-api/types").ExtensionVcsMutationResult, { kind: "ran" }>,
+) {
+  if (result.verdict.outcome !== "no-op" && result.verdict.outcome !== "failed") return false;
+  if (result.isWorkingCopyStale || result.change.kind !== "read") return false;
+  const change = result.change.value;
+  return !change.operations.length && !change.revisions.length && !change.bookmarks.length;
+}
+
 /** Keep only the active generic overlay's preparation, including unresolved recovery diagnostics. */
 function retainsOperationDetails(operation: HistoryOperationKind | null) {
   return (
@@ -130,6 +145,18 @@ export class HistoryMutationFlowController
   private customModal: HistoryMutationModal | null = null;
   private closingRefusal = false;
   private visitRan = false;
+  /**
+   * True while history is known to be unchanged: no run, a refusal, a no-op, or a failed run
+   * whose read-back shows no operation, revision or bookmark change. Only then does closing the
+   * operation restore its opening view. Any other run (completed, unexpected, failed with
+   * effects, unread or throwing) may have moved things and keeps the focus the refresh reports.
+   */
+  private historyUnchanged = true;
+  /**
+   * The gesture waiting for queued navigation, so a second gesture cannot slip in. Esc or Ctrl+C
+   * calls `cancel`, which ends the wait at once instead of after the navigation settles.
+   */
+  private admission: { cancelled: boolean; cancel: () => void } | null = null;
   private readonly undisposed = new Set<string>();
   private cleanupReason = "";
   private refreshDiagnostic = "";
@@ -155,7 +182,9 @@ export class HistoryMutationFlowController
   private checkingTimer: ReturnType<typeof setTimeout> | null = null;
   private summaryCheckingTimer: ReturnType<typeof setTimeout> | null = null;
   private summaryQueue = Promise.resolve();
-  private summaryCloseIntent: (() => void) | null = null;
+  private summaryCloseIntent: ((openBodyHeight?: number) => void) | null = null;
+  /** The stored intent is the user's own navigation: closing the editor then restores nothing. */
+  private summaryCloseNavigation = false;
   private readonly summaryObservations = new Set<string>();
 
   constructor(
@@ -164,6 +193,13 @@ export class HistoryMutationFlowController
     private readonly canInteract: () => boolean = () => true,
     private readonly destinationLookup?: HistoryDestinationLookup,
   ) {
+    // Moving the highlight while a finished operation's result is still docked is the user taking
+    // the history back: closing that result later restores nothing. (Moving inside a choosing
+    // step belongs to the operation, so Esc there still restores.)
+    controller.userNavigationListener = () => {
+      if (this.snapshot.phase === "result" && !this.snapshot.visit)
+        this.controller.markOperationViewNavigated();
+    };
     this.sources = new RevisionSourceSelection(controller, (commit) =>
       commit.isImmutable
         ? { eligible: false, reason: "This revision is immutable." }
@@ -331,6 +367,8 @@ export class HistoryMutationFlowController
   /** Reuse operation ownership, queued input and cleanup quarantine when switching checkouts. */
   repositorySwitchRefusal() {
     if (this.closed || this.ending) return "The history session is shutting down.";
+    if (this.admission)
+      return "Finish or cancel the current history action before switching repositories.";
     if (this.undisposed.size || this.cleanupReason)
       return this.cleanupReason || "A history action is still cleaning up.";
     if (this.work || this.pendingInput || this.deliveringInput || this.snapshot.visit)
@@ -663,6 +701,22 @@ export class HistoryMutationFlowController
     return this.sources.indicator(revisionId);
   }
 
+  /** Whether a gesture is waiting for in-flight navigation before it can open. */
+  isAdmitting() {
+    return this.admission !== null;
+  }
+  /**
+   * Esc or Ctrl+C while a gesture waits for in-flight navigation drops the gesture and frees the
+   * keyboard at once, even if the navigation never settles. False when nothing waits.
+   */
+  cancelAdmission() {
+    const admission = this.admission;
+    if (!admission) return false;
+    admission.cancelled = true;
+    this.admission = null;
+    admission.cancel();
+    return true;
+  }
   /** Prepare recovery, capture creation or Abandon/Squash, or open Rebase source selection. */
   async beginSources(
     operation: HistoryOperationKind,
@@ -678,6 +732,7 @@ export class HistoryMutationFlowController
     if (
       this.closed ||
       this.ending ||
+      this.admission ||
       this.snapshot.visit ||
       this.work ||
       this.snapshot.refreshFailed ||
@@ -705,6 +760,32 @@ export class HistoryMutationFlowController
           emptyDescriptionTarget ? { revisionId: null } : undefined,
         )
       : null;
+    // The opening view is the ordinary one: queued navigation has settled and no result dock
+    // still covers the list. Only an in-flight selection or an open result makes this wait.
+    const resultOpen = this.snapshot.phase === "result" && !this.snapshot.visit;
+    if (this.controller.hasPendingNavigation() || resultOpen) {
+      const admission = { cancelled: false, cancel: () => {} };
+      const cancelled = new Promise<void>((resolve) => (admission.cancel = resolve));
+      this.admission = admission;
+      try {
+        await Promise.race([this.controller.settleNavigation(), cancelled]);
+        if (!admission.cancelled && resultOpen) {
+          // The operation key moves on from the open result: it is the user's own navigation, so
+          // the result's opening view is dropped rather than restored over whatever they did since.
+          this.controller.endOperationView();
+          this.closeResult();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      } finally {
+        if (this.admission === admission) this.admission = null;
+      }
+      if (admission.cancelled) return false;
+      if (!this.canInteract() || this.closed || this.ending || this.snapshot.visit || this.work)
+        return false;
+    }
+    this.controller.beginOperationView();
+    this.invocation = null;
+    this.historyUnchanged = true;
     const visit = Symbol(operation);
     this.visitRan = false;
     this.options = {};
@@ -1951,7 +2032,7 @@ export class HistoryMutationFlowController
       }
     }
     this.finish(visit);
-    if (this.invocation) this.highlight(this.invocation);
+    if (this.historyUnchanged) this.restoreOpeningView();
     this.publish({
       phase: "idle",
       modal: null,
@@ -1962,7 +2043,7 @@ export class HistoryMutationFlowController
       providerText: "",
     });
   }
-  /** Cancel a confirmation, retaining membership, destination and the invocation focus policy. */
+  /** Cancel a confirmation, retaining membership and destination; closing restores the opening view. */
   async cancelConfirmation(visit: symbol, attempt: number) {
     if (
       !this.isCurrent(visit, attempt) ||
@@ -2092,7 +2173,14 @@ export class HistoryMutationFlowController
               }
             : actual;
         this.publish({ result, prepared });
-        this.visitRan = result.kind === "ran" && result.process.started;
+        const startedRun = result.kind === "ran" && result.process.started ? result : null;
+        this.visitRan = startedRun !== null;
+        // Only a run read back as changing nothing keeps the opening view; a completed, unexpected
+        // or failed run that left effects (or could not be read) keeps the refresh's focus.
+        if (startedRun && !leftHistoryUnchanged(startedRun)) {
+          this.historyUnchanged = false;
+          this.controller.endOperationView();
+        }
         if (this.snapshot.visit !== visit) return;
         if (result.kind === "not-run" && result.reason === "changed") {
           if (prepared.request.kind === "describe-editor") {
@@ -2328,7 +2416,9 @@ export class HistoryMutationFlowController
             details: false,
             resultNotice: this.snapshot.directRecovery ? null : notice,
           };
-          if (notice || quietEditorReturn || quietCreation)
+          if (notice || quietEditorReturn || quietCreation) {
+            // A no-op ends its visit here, in the pass that unmounts the dock.
+            if (this.historyUnchanged) this.restoreOpeningView();
             this.publish({
               ...update,
               phase: "idle",
@@ -2339,10 +2429,12 @@ export class HistoryMutationFlowController
               sources: [],
               summary: null,
             });
-          else this.show({ ...update, phase: "result" });
+          } else this.show({ ...update, phase: "result" });
         }
       } catch (error) {
         // No successful outcome can be invented after an unreadable provider settlement.
+        this.historyUnchanged = false;
+        this.controller.endOperationView();
         const cleaned = await this.disposeHandle(prepared.handleId);
         disposed = true;
         this.finish(visit);
@@ -2384,11 +2476,14 @@ export class HistoryMutationFlowController
     });
   }
   /** Preserve one navigation/command/quit intent while the same slot protects or settles the summary. */
-  requestSummaryClose(intent: () => void): boolean {
+  requestSummaryClose(intent: (openBodyHeight?: number) => void, navigation = false): boolean {
     const s = this.snapshot,
       summary = s.summary;
     if (s.operation !== "describe" || !summary || !s.modal || summary.hidden) return false;
-    this.summaryCloseIntent ??= intent;
+    if (!this.summaryCloseIntent) {
+      this.summaryCloseIntent = intent;
+      this.summaryCloseNavigation = navigation;
+    }
     if (summary.discard || this.ending) return true;
     const dirty = summary.draft && summary.draft.text !== summary.draft.original;
     if (
@@ -2418,7 +2513,13 @@ export class HistoryMutationFlowController
       return;
     const intent = this.summaryCloseIntent;
     this.summaryCloseIntent = null;
-    intent();
+    // A click or key that closed the editor is the user's own navigation: nothing is restored, and
+    // the target lands at the body height the dock gave back, not the docked one.
+    const openBodyHeight = this.summaryCloseNavigation
+      ? this.controller.releaseOperationView()?.bodyHeight
+      : undefined;
+    this.summaryCloseNavigation = false;
+    intent(openBodyHeight);
   }
 
   /** Read an exact original/current baseline without manufacturing an editable blank on failure. */
@@ -2683,6 +2784,7 @@ export class HistoryMutationFlowController
     }
     if (action === "keep") {
       this.summaryCloseIntent = null;
+      this.summaryCloseNavigation = false;
       this.show({
         summary: {
           ...summary,
@@ -2719,6 +2821,8 @@ export class HistoryMutationFlowController
       return;
     }
     if (action === "hide" && s.phase === "applying") {
+      // The user takes the history back while the save runs: nothing restores when it settles.
+      this.controller.endOperationView();
       this.publish({ modal: null, summary: { ...summary, hidden: true } });
       return;
     }
@@ -2737,6 +2841,10 @@ export class HistoryMutationFlowController
       !this.work &&
       summaryRetryAllowed(s.result, s.prepared, summary.observation)
     ) {
+      // Retrying means the user is editing again: a close intent stored earlier is stale, and so
+      // is its navigation flag (Discard must restore normally).
+      this.summaryCloseIntent = null;
+      this.summaryCloseNavigation = false;
       this.visitRan = false;
       this.show({
         visit: Symbol("describe-retry"),
@@ -3078,7 +3186,6 @@ export class HistoryMutationFlowController
           await this.disposeSummaryObservations();
         this.finish(visit);
         if (!this.closed) {
-          if (!this.visitRan && this.invocation) this.highlight(this.invocation);
           if (this.visitRan || this.snapshot.refreshFailed || this.undisposed.size)
             this.show({
               phase: "result",
@@ -3092,7 +3199,9 @@ export class HistoryMutationFlowController
                 ? { prepared: null, request: null, sources: [] }
                 : {}),
             });
-          else
+          else {
+            // The dock unmounts in this pass, so the opening view comes back with it.
+            if (this.historyUnchanged && !this.summaryCloseNavigation) this.restoreOpeningView();
             this.publish({
               phase: "idle",
               modal: null,
@@ -3105,6 +3214,7 @@ export class HistoryMutationFlowController
               providerText: "",
               details: false,
             });
+          }
         }
       } finally {
         if (this.ending === ending) this.ending = null;
@@ -3178,7 +3288,10 @@ export class HistoryMutationFlowController
           this.closingRefusal = false;
         }
       })();
-    } else
+    } else {
+      // A refusal or no-op closes back to the view the operation opened with; an applied result
+      // keeps the focus its refresh reported.
+      if (this.historyUnchanged && !this.summaryCloseNavigation) this.restoreOpeningView();
       this.publish({
         phase: "idle",
         modal: null,
@@ -3197,6 +3310,7 @@ export class HistoryMutationFlowController
             }
           : {}),
       });
+    }
     this.continueSummaryClose();
   }
   /** Retry a failed post-run refresh without replaying the mutation. */
@@ -3260,6 +3374,13 @@ export class HistoryMutationFlowController
       else this.highlight(this.pendingSelectAfter);
     }
     this.pendingSelectAfter = null;
+  }
+  /**
+   * Close without applying: the row highlighted when the operation opened is highlighted again,
+   * in the view it opened with. A visit that captured nothing restores nothing.
+   */
+  private restoreOpeningView() {
+    this.controller.restoreOperationView();
   }
   /** Select only a loaded exact/logical revision under the existing controller policy. */
   highlight(commit: { revisionId: string; logicalId?: string }): boolean {

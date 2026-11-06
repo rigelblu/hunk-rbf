@@ -28,6 +28,7 @@ import {
 } from "./queryReplacement";
 
 import type { LogPresentation } from "./presentation";
+import { historyNoticeLifetimeMs } from "./noticeLifetime";
 export type { LogPresentation } from "./presentation";
 
 /** Return whether traversal filters can omit commits between adjacent displayed rows. */
@@ -151,6 +152,20 @@ function isPendingHistoryCandidate(candidate: HistoryRefreshCandidate | null) {
   return Boolean(candidate && !candidate.accepted && !candidate.abort.signal.aborted);
 }
 
+/** Where the list stood when an operation opened. */
+interface OperationView {
+  revisionId: string;
+  logicalId?: string;
+  top: number;
+  /** How far the selected entry was scrolled to reach its description (an entry taller than the body). */
+  entryScroll: number;
+  selectedRowOffset: number | null;
+  anchor: number | null;
+  bodyHeight: number;
+  /** The user moved the highlight since: closing the operation leaves it where they put it. */
+  userMoved?: boolean;
+}
+
 /** Retain interactive log state independently of renderer mount/unmount cycles. */
 export class LogController {
   private source: HistoryRuntime["source"];
@@ -185,6 +200,10 @@ export class LogController {
   private rebasePresentation: LogRebasePresentation | null = null;
   private viewportWidth = 80;
   private viewportAnchorOffset: number | null = null;
+  /** The view the current operation opened with; one per visit, consumed by its restore. */
+  private operationView: OperationView | null = null;
+  /** Told whenever the user moves the highlight, so an operation can let go of the history. */
+  userNavigationListener: (() => void) | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private startupNotices = new Set<string>();
   private graphPreference: ExtensionVcsHistoryGraphStyle = "default";
@@ -485,6 +504,7 @@ export class LogController {
   /** Select a target, optionally extending a contiguous range from the current focus. */
   select(index: number, viewportBodyHeight: number, { extend = false }: { extend?: boolean } = {}) {
     if (!this.admissionOpen) return Promise.resolve();
+    this.userNavigationListener?.();
     this.clearNotice();
     this.viewportAnchorOffset = null;
     if (extend && historyInputCanHideIntermediateCommits(this.acceptedInput)) {
@@ -535,6 +555,82 @@ export class LogController {
         void this.loadMore();
     })();
     return this.trackNavigation(navigation);
+  }
+
+  /**
+   * Remember the view an operation opens with: the list top, where the selected row sits and which
+   * row it is. Called once per operation, after queued navigation has settled and before the
+   * operation's dock is first published, so the geometry is still the ordinary one.
+   */
+  beginOperationView() {
+    const row = this.getSelectedRow();
+    this.operationView = row
+      ? {
+          revisionId: row.commit.revisionId,
+          ...(row.commit.logicalId ? { logicalId: row.commit.logicalId } : {}),
+          top: this.snapshot.top,
+          entryScroll: this.snapshot.entryScroll,
+          selectedRowOffset: this.planViewport().selectedRowOffset,
+          anchor: this.viewportAnchorOffset,
+          bodyHeight: this.viewportBodyHeight,
+        }
+      : null;
+  }
+
+  /** Forget the captured view: the operation may have changed history, so its view is not coming back. */
+  endOperationView() {
+    this.operationView = null;
+  }
+
+  /**
+   * The user moved the highlight while a finished operation's result was still docked: keep the
+   * opening body height (a later operation key needs it) but never restore the opening view.
+   */
+  markOperationViewNavigated() {
+    if (this.operationView) this.operationView = { ...this.operationView, userMoved: true };
+  }
+
+  /**
+   * Take the captured view away without restoring it, for a user navigation that closes the
+   * operation: the caller lands the clicked row at the body height the dock is giving back.
+   */
+  releaseOperationView() {
+    const view = this.operationView;
+    this.operationView = null;
+    return view;
+  }
+
+  /**
+   * Close an operation known to have left history unchanged: select the row that was highlighted
+   * when it opened and put the list top back, at the full body height the dock is about to give
+   * back. Runs once, in the pass that unmounts the dock; nothing stays pending, so later browsing
+   * is never undone. Returns false when nothing was captured, so a stale visit restores nothing.
+   */
+  restoreOperationView() {
+    const view = this.operationView;
+    this.operationView = null;
+    if (!view || view.userMoved || !this.admissionOpen || this.closed) return false;
+    // The refresh matches rows by change identity; so does the restore, when the commit moved.
+    let index = this.snapshot.rows.findIndex((row) => row.commit.revisionId === view.revisionId);
+    if (index < 0 && view.logicalId)
+      index = this.snapshot.rows.findIndex((row) => row.commit.logicalId === view.logicalId);
+    // The operation closes, so its row annotations (a Rebase caption) go with its dock; the
+    // saved offsets were measured without them.
+    this.rebasePresentation = null;
+    if (index >= 0) {
+      this.selectionGeneration += 1;
+      this.navigationTarget = null;
+      this.setNavigationPromise(null);
+      this.publish({ selected: index, entryScroll: view.entryScroll, top: view.top });
+    } else {
+      // The row left the list while the operation ran: keep the selection the refresh chose, and
+      // still hand back the dock's scroll.
+      this.publish({ top: view.top });
+    }
+    this.viewportAnchorOffset = index >= 0 ? view.selectedRowOffset : null;
+    this.clampViewport(view.bodyHeight);
+    this.viewportAnchorOffset = view.anchor;
+    return index >= 0;
   }
 
   /** Highlight an exact loaded operation endpoint using current geometry and retained range state. */
@@ -789,6 +885,11 @@ export class LogController {
     this.navigationWaiters.clear();
   }
 
+  /** Whether a queued selection is still resolving, so the highlight is not final yet. */
+  hasPendingNavigation() {
+    return this.navigationPromise !== null;
+  }
+
   /** Wait for the latest selection, rechecking immediately when an older request is canceled. */
   async settleNavigation() {
     while (this.navigationPromise) {
@@ -817,6 +918,7 @@ export class LogController {
   /** Scroll an oversized entry through existing wheel/page controls without selecting its stubs. */
   scrollEntry(delta: number, viewportBodyHeight: number) {
     if (!this.admissionOpen) return false;
+    this.userNavigationListener?.();
     const row = this.snapshot.rows[this.snapshot.selected];
     // Native connectors remain scrollable when the viewport clips the three detail rows.
     if (!row || (viewportBodyHeight < LOG_ENTRY_HEIGHT && !row.commit.nativeGraph)) return false;
@@ -935,6 +1037,8 @@ export class LogController {
             .join(" ")
             .toLocaleLowerCase();
           if (haystack.includes(needle)) {
+            // Finding a match is the user moving the highlight, like any other navigation.
+            this.userNavigationListener?.();
             this.publish({
               selected: index,
               entryScroll: 0,
@@ -979,7 +1083,7 @@ export class LogController {
       this.noticeTimer = setTimeout(() => {
         this.noticeTimer = null;
         if (!this.closed && this.snapshot.notice === safe) this.publish({ notice: "" });
-      }, 2500);
+      }, historyNoticeLifetimeMs());
       this.noticeTimer.unref?.();
     }
   }

@@ -1,4 +1,4 @@
-import { RebaseMetadataRow } from "./RebaseMetadataRow";
+import { JjMetadataRow } from "./JjMetadataRow";
 import { useSessionActivity } from "../session/useSessionActivity";
 import type { LogRebasePresentation } from "./rebasePresentation";
 import { HistoryResultNotice, historyResultNoticeLayout } from "./HistoryOperationView";
@@ -82,7 +82,7 @@ import {
   resolveInteractiveLogPalette,
   resolveSquashRolePalette,
 } from "./colorPolicy";
-import { formatHistoryTitle, splitHistoryTitle, planHistoryTitlePrefix } from "../history/title";
+import { splitHistoryTitle, planHistoryTitlePrefix } from "../history/title";
 import { resolveHistoryTitlePalette } from "../history/titlePalette";
 import { formatHistoryDay } from "./formatting";
 import { LOG_DAY_HEADER_HEIGHT } from "./geometry";
@@ -112,6 +112,7 @@ import {
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistorySummaryField } from "./HistorySummaryView";
 import { historyScopeText } from "../history/staticProjection";
+import { historyNoticeLifetimeMs } from "./noticeLifetime";
 
 /** Reserve the review-range rail and Rebase-only focus marker before revision rows. */
 const LOG_FOCUS_CELLS_WIDTH = 2;
@@ -147,6 +148,30 @@ export type LogAppOutcome =
       parentRevisionId?: string;
       inspectionToken?: HistoryInspectionToken;
     };
+
+/** Commands that move the highlight without extending a selection; a custom modal keeps these. */
+const HISTORY_CURSOR_COMMANDS = [
+  "hunk.history.previousCommit",
+  "hunk.history.nextCommit",
+  "hunk.history.pageUp",
+  "hunk.history.pageDown",
+  "hunk.history.halfPageUp",
+  "hunk.history.halfPageDown",
+  "hunk.history.jumpToFirst",
+  "hunk.history.jumpToLast",
+  "hunk.history.nextMatch",
+  "hunk.history.previousMatch",
+];
+
+/** Commands that only move the highlight: closing an operation's editor for one is plain navigation. */
+const HISTORY_NAVIGATION_COMMANDS = new Set<string>([
+  ...HISTORY_CURSOR_COMMANDS,
+  "hunk.history.extendPrevious",
+  "hunk.history.extendNext",
+]);
+
+/** Commands a custom modal still lets through: cursor movement plus search. */
+const CUSTOM_MODAL_COMMANDS = new Set<string>([...HISTORY_CURSOR_COMMANDS, "hunk.history.search"]);
 
 /** Render the bounded history list inside Hunk's shared desktop chrome. */
 export function LogApp({
@@ -203,6 +228,15 @@ export function LogApp({
   );
   const operations = mutationFlow ?? localMutationFlow;
   const operation = useSyncExternalStore(operations.subscribe, operations.getSnapshot);
+  /** Allow the inline summary editor only while its draft is current and the terminal can host it. */
+  const summaryFieldEnabled = (current: typeof operation) =>
+    renderer.width >= 60 &&
+    renderer.height >= 16 &&
+    operations.getSnapshot().summary?.draft === current.summary?.draft &&
+    !current.details &&
+    !current.summary?.discard &&
+    current.phase !== "applying" &&
+    current.phase !== "result";
   useEffect(() => {
     if (!mutationFlow)
       return () => {
@@ -659,7 +693,7 @@ export function LogApp({
 
   useEffect(() => {
     if (!transientNotice) return;
-    const timeout = setTimeout(() => setTransientNotice(""), 2500);
+    const timeout = setTimeout(() => setTransientNotice(""), historyNoticeLifetimeMs());
     return () => clearTimeout(timeout);
   }, [transientNotice]);
 
@@ -937,6 +971,9 @@ export function LogApp({
     menu.closeMenu();
     onSwitchRepository?.();
   };
+  /** The body height a navigation command lands at: the open one when it just closed an operation's dock. */
+  const closedDockBodyHeight = useRef<number | undefined>(undefined);
+  const navigationBodyHeight = () => closedDockBodyHeight.current ?? viewportBodyHeight;
   const commandHandlers: HistoryCommandHandlers = {
     "hunk.history.openSelection": () => void requestOpenSelected(),
     "hunk.history.copyRevision": () => copySelected(),
@@ -1010,29 +1047,30 @@ export function LogApp({
       controller.clearRevisionMarks();
     },
     "hunk.history.previousCommit": () =>
-      void controller.move(-1, viewportBodyHeight, {
+      void controller.move(-1, navigationBodyHeight(), {
         extend:
           (!operations.getSnapshot().visit || operations.getSnapshot().phase === "sources") &&
           controller.getSnapshot().visualSelectionActive,
       }),
     "hunk.history.nextCommit": () =>
-      void controller.move(1, viewportBodyHeight, {
+      void controller.move(1, navigationBodyHeight(), {
         extend:
           (!operations.getSnapshot().visit || operations.getSnapshot().phase === "sources") &&
           controller.getSnapshot().visualSelectionActive,
       }),
     "hunk.history.extendPrevious": () =>
-      void controller.move(-1, viewportBodyHeight, { extend: true }),
-    "hunk.history.extendNext": () => void controller.move(1, viewportBodyHeight, { extend: true }),
-    "hunk.history.pageUp": () => void controller.page(-1, viewportBodyHeight),
-    "hunk.history.pageDown": () => void controller.page(1, viewportBodyHeight),
-    "hunk.history.halfPageUp": () => void controller.halfPage(-1, viewportBodyHeight),
-    "hunk.history.halfPageDown": () => void controller.halfPage(1, viewportBodyHeight),
-    "hunk.history.jumpToFirst": () => void controller.first(viewportBodyHeight),
-    "hunk.history.jumpToLast": () => void controller.last(viewportBodyHeight),
+      void controller.move(-1, navigationBodyHeight(), { extend: true }),
+    "hunk.history.extendNext": () =>
+      void controller.move(1, navigationBodyHeight(), { extend: true }),
+    "hunk.history.pageUp": () => void controller.page(-1, navigationBodyHeight()),
+    "hunk.history.pageDown": () => void controller.page(1, navigationBodyHeight()),
+    "hunk.history.halfPageUp": () => void controller.halfPage(-1, navigationBodyHeight()),
+    "hunk.history.halfPageDown": () => void controller.halfPage(1, navigationBodyHeight()),
+    "hunk.history.jumpToFirst": () => void controller.first(navigationBodyHeight()),
+    "hunk.history.jumpToLast": () => void controller.last(navigationBodyHeight()),
     "hunk.history.search": () => beginSearch(),
-    "hunk.history.nextMatch": () => void controller.findMatch(1, viewportBodyHeight),
-    "hunk.history.previousMatch": () => void controller.findMatch(-1, viewportBodyHeight),
+    "hunk.history.nextMatch": () => void controller.findMatch(1, navigationBodyHeight()),
+    "hunk.history.previousMatch": () => void controller.findMatch(-1, navigationBodyHeight()),
     "hunk.history.openFirstParent": () => {
       const parent = controller.getSelectedRow()?.commit.parentRevisionIds[0];
       if (parent) void openSelected(parent);
@@ -1059,7 +1097,14 @@ export function LogApp({
               "hunk.view.openThemeSelector",
               "hunk.app.switchRepository",
             ].includes(id) &&
-            operations.requestSummaryClose(() => handler(key, entry))
+            operations.requestSummaryClose((openBodyHeight) => {
+              closedDockBodyHeight.current = openBodyHeight;
+              try {
+                handler(key, entry);
+              } finally {
+                closedDockBodyHeight.current = undefined;
+              }
+            }, HISTORY_NAVIGATION_COMMANDS.has(id))
           )
             return;
           handler(key, entry);
@@ -1403,6 +1448,13 @@ export function LogApp({
     };
     const name = key.name;
     const sequence = key.sequence ?? "";
+    // A gesture waiting for in-flight navigation owns the keyboard: Esc and Ctrl+C drop it, and
+    // nothing else reaches ordinary history (no quit, no review opening, no stray commands).
+    if (operations.isAdmitting()) {
+      if (name === "escape" || (key.ctrl && name === "c")) operations.cancelAdmission();
+      consume();
+      return;
+    }
     if (viewPreferenceQuit.saveConfigPromptOpen) {
       handleViewPreferenceQuitPromptKey(key, logViewPreferenceQuit);
       consume();
@@ -1614,21 +1666,7 @@ export function LogApp({
     const customNavigation = operations.hasCustomModal();
     const command = dispatchAppCommand(
       customNavigation
-        ? commands.filter((command) =>
-            [
-              "hunk.history.previousCommit",
-              "hunk.history.nextCommit",
-              "hunk.history.pageUp",
-              "hunk.history.pageDown",
-              "hunk.history.halfPageUp",
-              "hunk.history.halfPageDown",
-              "hunk.history.jumpToFirst",
-              "hunk.history.jumpToLast",
-              "hunk.history.search",
-              "hunk.history.nextMatch",
-              "hunk.history.previousMatch",
-            ].includes(command.id),
-          )
+        ? commands.filter((command) => CUSTOM_MODAL_COMMANDS.has(command.id))
         : commands,
       key,
     );
@@ -1705,16 +1743,16 @@ export function LogApp({
     menu.closeMenu();
     const direction = event.scroll?.direction;
     const delta = direction === "up" ? -3 : direction === "down" ? 3 : 0;
-    const navigate = () => {
-      if (delta && !controller.scrollEntry(delta, viewportBodyHeight))
-        void controller.move(delta, viewportBodyHeight);
+    const navigate = (openBodyHeight?: number) => {
+      const height = openBodyHeight ?? viewportBodyHeight;
+      if (delta && !controller.scrollEntry(delta, height)) void controller.move(delta, height);
     };
     const current = operations.getSnapshot();
     if (current.operation === "describe" && current.modal?.presentation === "overlay") {
       event.stopPropagation();
       return;
     }
-    if (delta && operations.requestSummaryClose(navigate)) {
+    if (delta && operations.requestSummaryClose(navigate, true)) {
       event.stopPropagation();
       return;
     }
@@ -1838,13 +1876,6 @@ export function LogApp({
               selection !== undefined &&
               index >= selection.newestIndex &&
               index <= selection.oldestIndex;
-            const projected = projectResponsiveLogRow({
-              row,
-              presentation: snapshot.presentation,
-              width: rowProjectionWidth,
-              now: relativeTimeNow,
-              rebase: rebasePresentation,
-            });
             const operationMark =
               (operation.operation === "abandon" && !operation.details) ||
               (operation.operation === "create" && !operation.details) ||
@@ -1855,6 +1886,39 @@ export function LogApp({
             const persistentSelected = snapshot.marks.some(
               (mark) => mark.kind === "resolved" && mark.revisionId === row.commit.revisionId,
             );
+            const squashRole =
+              operation.operation === "squash"
+                ? operationMark?.tags.find((tag) => tag === "from" || tag === "into")
+                : undefined;
+            // Description entry keeps real selection labels before a draft or native editor is ready.
+            // Other operations retain their existing role cues on the measured row.
+            const operationLabel = rebasePresentation
+              ? ""
+              : [
+                  squashRole === "from"
+                    ? "From"
+                    : squashRole === "into"
+                      ? "Into"
+                      : persistentSelected &&
+                          (!operation.visit ||
+                            operation.operation === "describe" ||
+                            operation.operation === "describe-editor")
+                        ? "Selected"
+                        : "",
+                  ...(operationMark?.tags
+                    .filter((tag) => tag !== squashRole)
+                    .map((tag) => (tag === "Abandon" ? tag : `[${tag}]`)) ?? []),
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+            const projected = projectResponsiveLogRow({
+              row,
+              presentation: snapshot.presentation,
+              width: rowProjectionWidth,
+              now: relativeTimeNow,
+              rebase: rebasePresentation,
+              operationLabel,
+            });
             // Preview removal on the captured exact source, independently of the moving highlight.
             const abandonPreview =
               capturedAbandonSource?.revisionId === row.commit.revisionId &&
@@ -1864,7 +1928,7 @@ export function LogApp({
               : TextAttributes.NONE;
             /** Resolve the clicked exact row after the stored close intent, never an obsolete array index. */
             const selectCapturedRow = (after?: () => void, extend = false) => {
-              const navigate = () => {
+              const navigate = (openBodyHeight?: number) => {
                 if (!activity.active || operations.getSnapshot().find) return;
                 const current = controller
                   .getSnapshot()
@@ -1873,14 +1937,16 @@ export function LogApp({
                   controller.setNotice("The clicked revision is no longer in this history view.");
                   return;
                 }
-                void controller.select(current, viewportBodyHeight, { extend }).then(() => {
-                  if (activity.active) after?.();
-                });
+                void controller
+                  .select(current, openBodyHeight ?? viewportBodyHeight, { extend })
+                  .then(() => {
+                    if (activity.active) after?.();
+                  });
               };
-              if (!operations.requestSummaryClose(navigate)) navigate();
+              if (!operations.requestSummaryClose(navigate, true)) navigate();
             };
             /** Apply revision-cell actions without treating source selection as review navigation. */
-            const handleRevisionMouseUp = (event: TuiMouseEvent) => {
+            const handleRevisionMouseUp = (event: TuiMouseEvent, copyCell = true) => {
               event.stopPropagation();
               if (!activity.active || operations.getSnapshot().find) return;
               if (event.button !== MouseButton.LEFT) return;
@@ -1903,12 +1969,13 @@ export function LogApp({
                 1 +
                 markColumnWidth +
                 projected.graphWidth +
-                (projected.rebase?.nativeHeader?.copyStart ??
+                (projected.metadataHeader?.copyStart ??
                   projected.leftWidth +
                     projected.columnGap +
                     projected.rightWidth -
                     measureTextWidth(projected.copyIcon));
-              const copy = event.x >= copyIconStart;
+              // Only the ID cell carries `⧉`; bookmarks beside it select and open like the ID.
+              const copy = copyCell && event.x >= copyIconStart;
               if (copy && controller.getSelectedRow()?.commit.revisionId === row.commit.revisionId)
                 copySelected(row);
               else
@@ -1931,37 +1998,6 @@ export function LogApp({
                       snapshot.visualSelectionActive)
                   ? blendHex(theme.selectedHunk, theme.background, 0.2)
                   : theme.background;
-            const squashRole =
-              operation.operation === "squash"
-                ? operationMark?.tags.find((tag) => tag === "from" || tag === "into")
-                : undefined;
-            // Description entry keeps real selection labels before a draft or native editor is ready.
-            // Other operations retain their existing role cues on the measured row.
-            const membership = projected.rebase
-              ? ""
-              : [
-                  squashRole === "from"
-                    ? "From"
-                    : squashRole === "into"
-                      ? "Into"
-                      : persistentSelected &&
-                          (!operation.visit ||
-                            operation.operation === "describe" ||
-                            operation.operation === "describe-editor")
-                        ? "Selected"
-                        : "",
-                  ...(operationMark?.tags
-                    .filter((tag) => tag !== squashRole)
-                    .map((tag) => (tag === "Abandon" ? tag : `[${tag}]`)) ?? []),
-                ]
-                  .filter(Boolean)
-                  .join(" ");
-            const title = membership
-              ? formatHistoryTitle(
-                  row.commit,
-                  Math.max(0, projected.leftWidth - measureTextWidth(membership) - 1),
-                )
-              : projected.title;
             const rolePalette = squashRole
               ? resolveSquashRolePalette(theme, squashRole, rowBackground, useColor)
               : undefined;
@@ -1994,6 +2030,52 @@ export function LogApp({
                   </text>
                 </box>
               ));
+            /** Line content for the title: its generated markers and subject, or the inline summary editor. */
+            const titleBlock =
+              inlineSummaryRow && operation.summary?.draft ? (
+                <>
+                  {titlePrefix.width ? (
+                    <text>
+                      {titlePrefix.spans.map((span, spanIndex) => (
+                        <span key={spanIndex} fg={titlePalette[span.role]}>
+                          {span.text}
+                        </span>
+                      ))}{" "}
+                    </text>
+                  ) : null}
+                  <HistorySummaryField
+                    draft={operation.summary.draft}
+                    width={Math.max(
+                      1,
+                      projected.titleWidth - (titlePrefix.width ? titlePrefix.width + 1 : 0),
+                    )}
+                    theme={theme}
+                    flow={operations}
+                    onFocus={menu.closeMenu}
+                    visit={operation.visit}
+                    attempt={operation.attempt}
+                    enabled={() => summaryFieldEnabled(operation)}
+                  />
+                </>
+              ) : (
+                <text fg={theme.text} style={{ height: 1 }}>
+                  {splitHistoryTitle(row.commit, projected.title).map((span, spanIndex) => (
+                    <span
+                      key={spanIndex}
+                      fg={titlePalette[span.role]}
+                      attributes={contentAttributes}
+                    >
+                      {span.text}
+                    </span>
+                  ))}
+                </text>
+              );
+            /** Timeline and Hunk graph rows carry the operation label before the subject. */
+            const labelBlock = projected.label ? (
+              <text fg={rolePalette?.fg ?? theme.text}>
+                <b>{projected.label}</b>{" "}
+              </text>
+            ) : null;
             const revisionControl = (
               <RevisionIdControl
                 displayRevision={projected.displayId}
@@ -2101,19 +2183,22 @@ export function LogApp({
                         )
                           return;
                         if (
-                          operations.requestSummaryClose(() => {
+                          operations.requestSummaryClose((openBodyHeight) => {
                             const currentIndex = controller
                               .getSnapshot()
                               .rows.findIndex(
                                 (current) => current.commit.revisionId === row.commit.revisionId,
                               );
                             if (currentIndex >= 0)
-                              void controller.select(currentIndex, viewportBodyHeight);
+                              void controller.select(
+                                currentIndex,
+                                openBodyHeight ?? viewportBodyHeight,
+                              );
                             else
                               controller.setNotice(
                                 "The clicked revision is no longer in this history view.",
                               );
-                          })
+                          }, true)
                         ) {
                           event.stopPropagation();
                           return;
@@ -2211,17 +2296,19 @@ export function LogApp({
                           flexDirection: "column",
                         }}
                       >
-                        {projected.rebase?.nativeHeader ? (
-                          <RebaseMetadataRow
+                        {projected.metadataHeader ? (
+                          <JjMetadataRow
                             projected={projected}
-                            theme={theme}
+                            palette={logPalette}
+                            roleColor={
+                              projected.rebase ? theme.accent : (rolePalette?.fg ?? theme.text)
+                            }
+                            strikethrough={abandonPreview}
+                            mutedRefs={operationMark?.muted ? theme.muted : logPalette.decoration}
                             revisionControl={revisionControl}
                             onIdentityMouseUp={handleRevisionMouseUp}
-                            title={splitHistoryTitle(row.commit, title).map((span, spanIndex) => (
-                              <span key={spanIndex} fg={titlePalette[span.role]}>
-                                {span.text}
-                              </span>
-                            ))}
+                            onBookmarkMouseUp={(event) => handleRevisionMouseUp(event, false)}
+                            title={titleBlock}
                           />
                         ) : (
                           <>
@@ -2239,70 +2326,8 @@ export function LogApp({
                                   flexDirection: "row",
                                 }}
                               >
-                                {inlineSummaryRow && operation.summary?.draft ? (
-                                  <>
-                                    {membership ? (
-                                      <text fg={theme.text}>
-                                        <b>{membership}</b>{" "}
-                                      </text>
-                                    ) : null}
-                                    {titlePrefix.width ? (
-                                      <text>
-                                        {titlePrefix.spans.map((span, index) => (
-                                          <span key={index} fg={titlePalette[span.role]}>
-                                            {span.text}
-                                          </span>
-                                        ))}{" "}
-                                      </text>
-                                    ) : null}
-                                    <HistorySummaryField
-                                      draft={operation.summary.draft}
-                                      width={Math.max(
-                                        1,
-                                        projected.leftWidth -
-                                          (membership ? measureTextWidth(membership) + 1 : 0) -
-                                          (titlePrefix.width ? titlePrefix.width + 1 : 0),
-                                      )}
-                                      theme={theme}
-                                      flow={operations}
-                                      onFocus={menu.closeMenu}
-                                      visit={operation.visit}
-                                      attempt={operation.attempt}
-                                      enabled={() =>
-                                        renderer.width >= 60 &&
-                                        renderer.height >= 16 &&
-                                        operations.getSnapshot().summary?.draft ===
-                                          operation.summary?.draft &&
-                                        !operation.details &&
-                                        !operation.summary?.discard &&
-                                        operation.phase !== "applying" &&
-                                        operation.phase !== "result"
-                                      }
-                                    />
-                                  </>
-                                ) : (
-                                  <text fg={theme.text} style={{ height: 1 }}>
-                                    {membership ? (
-                                      <>
-                                        <span
-                                          fg={rolePalette?.fg ?? theme.text}
-                                          attributes={TextAttributes.BOLD}
-                                        >
-                                          {membership}
-                                        </span>{" "}
-                                      </>
-                                    ) : null}
-                                    {splitHistoryTitle(row.commit, title).map((span, spanIndex) => (
-                                      <span
-                                        key={spanIndex}
-                                        fg={titlePalette[span.role]}
-                                        attributes={contentAttributes}
-                                      >
-                                        {span.text}
-                                      </span>
-                                    ))}
-                                  </text>
-                                )}
+                                {labelBlock}
+                                {titleBlock}
                               </box>
                               {projected.columnGap ? (
                                 <box style={{ width: projected.columnGap }} />

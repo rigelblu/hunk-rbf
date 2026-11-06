@@ -1,0 +1,163 @@
+/** Paint the JJ view's metadata-first row body within the shared graph and mark gutters. */
+import type { ReactNode } from "react";
+import { TextAttributes, type MouseEvent as TuiMouseEvent } from "@opentui/core";
+import type { LogResponsiveRow } from "./responsiveLayout";
+import { CommitMetadataText } from "../components/CommitMetadataText";
+import { measureTextWidth } from "../lib/text";
+import type { InteractiveLogPalette } from "./colorPolicy";
+
+/**
+ * Draw the two decoration groups hk-92 keeps apart: the head/bookmark/tag summary, which opens the
+ * review on one click, and the bare workspace-ref group, whose separators and cut marker included
+ * take no handler, so a click selects the row, a second opens it and Shift extends the range.
+ */
+function DecorationGroups({
+  summary,
+  refs,
+  gap,
+  fg,
+  refsFg = fg,
+  attributes,
+  onSummaryMouseUp,
+}: {
+  summary: string;
+  refs: string;
+  gap: number;
+  fg: string;
+  /** The ref group's color, when it differs from the summary's. */
+  refsFg?: string;
+  attributes: number;
+  onSummaryMouseUp: (event: TuiMouseEvent) => void;
+}) {
+  return (
+    <box
+      style={{
+        width: measureTextWidth(summary) + (summary && refs ? gap : 0) + measureTextWidth(refs),
+        height: 1,
+        flexDirection: "row",
+      }}
+    >
+      {summary ? (
+        <box style={{ width: measureTextWidth(summary), height: 1 }} onMouseUp={onSummaryMouseUp}>
+          <text fg={fg} attributes={attributes}>
+            {summary}
+          </text>
+        </box>
+      ) : null}
+      {summary && refs ? <box style={{ width: gap, height: 1 }} /> : null}
+      {refs ? (
+        <text fg={refsFg} attributes={attributes}>
+          {refs}
+        </text>
+      ) : null}
+    </box>
+  );
+}
+
+/**
+ * Draw line 1 (label, change ID with copy icon, author · time, bookmarks), line 2 (description)
+ * and optional line 3 (spilled bookmarks) of one JJ-view row, in ordinary history and in every
+ * operation. Cell widths come from the responsive projection; this component only paints them.
+ */
+export function JjMetadataRow({
+  projected: p,
+  palette,
+  roleColor,
+  strikethrough,
+  mutedRefs,
+  revisionControl,
+  title,
+  onIdentityMouseUp,
+  onBookmarkMouseUp,
+}: {
+  projected: LogResponsiveRow;
+  palette: Pick<InteractiveLogPalette, "author" | "separator" | "relativeTime" | "decoration">;
+  /** Color of the operation label: Squash's From/Into palette, Rebase's accent, else plain text. */
+  roleColor: string;
+  strikethrough: boolean;
+  /** Color of the ref group spilled to line 3: dimmed on a refused destination, as in the other views. */
+  mutedRefs: string;
+  revisionControl: ReactNode;
+  /** Line 2 content: the description, or Describe's inline summary editor. */
+  title: ReactNode;
+  onIdentityMouseUp: (event: TuiMouseEvent) => void;
+  /** The summary keeps the click it had before the metadata-first line: select and open. */
+  onBookmarkMouseUp: (event: TuiMouseEvent) => void;
+}) {
+  const header = p.metadataHeader!;
+  const attributes = strikethrough ? TextAttributes.STRIKETHROUGH : TextAttributes.NONE;
+  return (
+    <>
+      <box style={{ width: p.textWidth, height: 1, flexDirection: "row" }}>
+        {header.roleText ? (
+          <text fg={roleColor}>
+            <b>{header.roleText}</b>
+          </text>
+        ) : null}
+        <box
+          style={{
+            width: header.identityWidth - measureTextWidth(header.roleText),
+            height: 1,
+            flexShrink: 0,
+          }}
+          onMouseUp={onIdentityMouseUp}
+        >
+          {revisionControl}
+        </box>
+        <box
+          style={{
+            width: Math.max(0, p.textWidth - header.identityWidth),
+            height: 1,
+            flexDirection: "row",
+          }}
+        >
+          {header.author || header.relativeTime || header.summary || header.refs ? (
+            <text> </text>
+          ) : null}
+          {header.author || header.relativeTime ? (
+            <CommitMetadataText
+              author={header.author}
+              relativeTime={header.relativeTime}
+              authorColor={palette.author}
+              separatorColor={palette.separator}
+              relativeTimeColor={palette.relativeTime}
+              strikethrough={strikethrough}
+            />
+          ) : null}
+          {(header.author || header.relativeTime) && (header.summary || header.refs) ? (
+            <text> </text>
+          ) : null}
+          {header.summary || header.refs ? (
+            <DecorationGroups
+              summary={header.summary}
+              refs={header.refs}
+              gap={1}
+              fg={palette.decoration}
+              attributes={attributes}
+              onSummaryMouseUp={onBookmarkMouseUp}
+            />
+          ) : null}
+        </box>
+      </box>
+      <box style={{ width: p.textWidth, height: 1, flexDirection: "row" }}>{title}</box>
+      {p.textRowCount === 3 ? (
+        <box style={{ width: p.textWidth, height: 1, flexDirection: "row" }}>
+          {header.spillSummary || header.spillRefs ? (
+            <DecorationGroups
+              summary={header.spillSummary}
+              refs={header.spillRefs}
+              gap={2}
+              fg={palette.decoration}
+              refsFg={mutedRefs}
+              attributes={attributes}
+              onSummaryMouseUp={onBookmarkMouseUp}
+            />
+          ) : (
+            // The blank placeholder is not content, so an Abandon preview never strikes it.
+            <text style={{ width: p.textWidth, height: 1 }}> </text>
+          )}
+        </box>
+      ) : null}
+    </>
+  );
+}

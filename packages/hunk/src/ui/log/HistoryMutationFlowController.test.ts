@@ -8,7 +8,7 @@ import {
 } from "../../../../../test/helpers/mutation-result";
 import { isValidElement } from "react";
 import type { ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import type { KeyEvent } from "@opentui/core";
 import type {
   ExtensionVcsMutationPrepared,
@@ -92,8 +92,9 @@ function deferredTestFlow<T>() {
 async function createTestFlow(
   revisions?: () => ExtensionVcsHistoryCommit[] | Promise<ExtensionVcsHistoryCommit[]>,
   destinationLookup?: HistoryDestinationLookup,
+  pages?: Parameters<typeof createTestRevisionSourcePanelController>[1],
 ) {
-  const controller = await createTestRevisionSourcePanelController(revisions);
+  const controller = await createTestRevisionSourcePanelController(revisions, pages);
   const disposed: string[] = [];
   const applied: string[] = [];
   let preparation = 0;
@@ -3893,3 +3894,375 @@ for (const custom of [false, true])
     }
     expect(f.applied).toHaveLength(0);
   });
+
+test("an operation opened during in-flight navigation restores the settled row, not the stale one", async () => {
+  const row = (revisionId: string): ExtensionVcsHistoryCommit => ({
+    revisionId,
+    displayId: revisionId,
+    subject: revisionId,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  });
+  const second = deferredTestFlow<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>();
+  const f = await createTestFlow(undefined, undefined, async (call) =>
+    call === 1 ? { commits: [row("A"), row("B"), row("C")], done: false } : second.promise,
+  );
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  // Selecting past the loaded page leaves the highlight unsettled while the next page loads.
+  const moving = f.controller.select(4, 20);
+  expect(f.controller.hasPendingNavigation()).toBe(true);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  const entry = f.flow.beginSources("abandon");
+  second.resolve({ commits: [row("D"), row("E"), row("F")], done: true });
+  await moving;
+  expect(await entry).toBe(true);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("E");
+  // Browse away, then cancel: the settled row comes back, not the row highlighted at the gesture.
+  await f.controller.select(0, 20);
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("E");
+});
+
+test("a failed run that changed history keeps the refresh's focus when its result closes", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(p);
+  if (actual.kind !== "ran") throw Error("Expected actual result");
+  f.runtime.apply = async () => ({
+    ...actual,
+    verdict: { ...actual.verdict, selectAfter: { revisionId: "C" } },
+  });
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+});
+
+test("a failed run that read back no change closes to the view it opened with", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(p);
+  if (actual.kind !== "ran") throw Error("Expected actual result");
+  f.runtime.apply = async () => ({
+    ...actual,
+    change: { kind: "read" as const, value: { operations: [], bookmarks: [], revisions: [] } },
+    verdict: { ...actual.verdict, selectAfter: undefined },
+  });
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  f.controller.highlightLoadedRevision("C");
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+});
+
+test("the user moving the highlight while a result is docked keeps it there when the result closes", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(p);
+  if (actual.kind !== "ran") throw Error("Expected actual result");
+  f.runtime.apply = async () => ({
+    ...actual,
+    change: { kind: "read" as const, value: { operations: [], bookmarks: [], revisions: [] } },
+    verdict: { ...actual.verdict, selectAfter: undefined },
+  });
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  await f.controller.select(2, 20);
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+});
+
+test("finding a match while a result is docked keeps the found row when the result closes", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(p);
+  if (actual.kind !== "ran") throw Error("Expected actual result");
+  f.runtime.apply = async () => ({
+    ...actual,
+    change: { kind: "read" as const, value: { operations: [], bookmarks: [], revisions: [] } },
+    verdict: { ...actual.verdict, selectAfter: undefined },
+  });
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  await f.controller.search("C");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+});
+
+test("cancelling the admission wait frees the keyboard at once, before the navigation settles", async () => {
+  const row = (id: string): ExtensionVcsHistoryCommit => ({
+    revisionId: id,
+    displayId: id,
+    subject: id,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  });
+  const never = deferredTestFlow<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>();
+  const f = await createTestFlow(undefined, undefined, async (call) =>
+    call === 1 ? { commits: [row("A"), row("B"), row("C")], done: false } : never.promise,
+  );
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  void f.controller.select(4, 20);
+  const entry = f.flow.beginSources("abandon");
+  await tickTestFlow();
+  expect(f.flow.isAdmitting()).toBe(true);
+  expect(f.flow.cancelAdmission()).toBe(true);
+  // The page never arrives, yet the gesture ends and the wait is over.
+  expect(f.flow.isAdmitting()).toBe(false);
+  expect(await entry).toBe(false);
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  // A second cancel is the ordinary key again.
+  expect(f.flow.cancelAdmission()).toBe(false);
+});
+
+/** Twelve plain rows, so the list has somewhere to scroll. */
+function longTestRows(skip?: string): ExtensionVcsHistoryCommit[] {
+  return Array.from({ length: 12 }, (_, index) => `R${index}`)
+    .filter((id) => id !== skip)
+    .map((revisionId) => ({
+      revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    }));
+}
+
+test("closing after the opening row left the list still hands back the dock's scroll", async () => {
+  let skip: string | undefined;
+  const f = await createTestFlow(() => longTestRows(skip));
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  f.controller.setViewport(80, 8);
+  await f.controller.select(9, 8);
+  const opened = f.controller.getSnapshot().top;
+  expect(opened).toBeGreaterThan(0);
+  expect(await f.flow.beginSources("abandon")).toBe(true);
+  // The dock takes rows and the list scrolls; then another client abandons the opening row.
+  f.controller.setViewport(80, 3);
+  await f.controller.select(10, 3);
+  expect(f.controller.getSnapshot().top).not.toBe(opened);
+  skip = "R9";
+  await f.controller.refresh();
+  const selectedAfterRefresh = f.controller.getSelectedRow()?.commit.revisionId;
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  // The refresh's selection stands, and the list top is the opening view's.
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(selectedAfterRefresh);
+  expect(f.controller.getSnapshot().top).toBe(opened);
+});
+
+test("Esc while a gesture waits for in-flight navigation drops it, and switching repositories is refused", async () => {
+  const row = (revisionId: string): ExtensionVcsHistoryCommit => ({
+    revisionId,
+    displayId: revisionId,
+    subject: revisionId,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  });
+  const second = deferredTestFlow<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>();
+  const f = await createTestFlow(undefined, undefined, async (call) =>
+    call === 1 ? { commits: [row("A"), row("B"), row("C")], done: false } : second.promise,
+  );
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  const moving = f.controller.select(4, 20);
+  expect(f.flow.cancelAdmission()).toBe(false);
+  const entry = f.flow.beginSources("abandon");
+  await tickTestFlow();
+  expect(f.flow.repositorySwitchRefusal()).toContain("Finish or cancel");
+  expect(f.flow.cancelAdmission()).toBe(true);
+  second.resolve({ commits: [row("D"), row("E"), row("F")], done: true });
+  await moving;
+  expect(await entry).toBe(false);
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  expect(f.flow.repositorySwitchRefusal()).toBeNull();
+});
+
+describe("a closed result keeps the refresh's focus unless history is known unchanged", () => {
+  /** Apply Abandon with `outcome`, browse to the third row, close the result, and report the focus. */
+  async function focusAfter(
+    outcome: (
+      actual: Extract<ExtensionVcsMutationResult, { kind: "ran" }>,
+    ) => ExtensionVcsMutationResult,
+    options: { throws?: boolean } = {},
+  ) {
+    const f = await createTestFlow();
+    const p = await confirmAbandonTest(f);
+    const actual = abandonedTestResult(p);
+    if (actual.kind !== "ran") throw Error("Expected actual result");
+    f.runtime.apply = async () => {
+      if (options.throws) throw new Error("provider settlement lost");
+      return outcome(actual);
+    };
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    // Something other than the user moves the highlight while the result is docked.
+    f.controller.highlightLoadedRevision("C");
+    f.flow.closeResult();
+    expect(f.flow.getSnapshot().phase).toBe("idle");
+    return f.controller.getSelectedRow()?.commit.revisionId;
+  }
+  const noChange = { operations: [], bookmarks: [], revisions: [] };
+  test("a no-op whose read-back lists a change", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, outcome: "no-op", selectAfter: undefined },
+        change: { kind: "read", value: { ...noChange, bookmarks: [{ name: "main" } as never] } },
+      })),
+    ).toBe("C");
+  });
+  test("a no-op whose read-back lists an operation", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, outcome: "no-op", selectAfter: undefined },
+        change: { kind: "read", value: { ...noChange, operations: [{ id: "op" } as never] } },
+      })),
+    ).toBe("C");
+  });
+  test("a failed run whose read-back lists a revision change", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, selectAfter: undefined },
+        change: { kind: "read", value: { ...noChange, revisions: [{ before: [], after: [] }] } },
+      })),
+    ).toBe("C");
+  });
+  test("a failed run whose read-back could not be read", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, selectAfter: undefined },
+        change: { kind: "unread", reason: "the repository could not be read" },
+      })),
+    ).toBe("C");
+  });
+  for (const outcome of ["completed", "unexpected"] as const)
+    test(`${outcome === "unexpected" ? "an" : "a"} ${outcome} run with an empty read-back still keeps the refresh's focus`, async () => {
+      expect(
+        await focusAfter((actual) => ({
+          ...actual,
+          verdict: { ...actual.verdict, outcome, selectAfter: undefined },
+          change: { kind: "read", value: noChange },
+        })),
+      ).toBe("C");
+    });
+  test("a no-op on a stale working copy", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, outcome: "no-op", selectAfter: undefined },
+        change: { kind: "read", value: noChange },
+        isWorkingCopyStale: true,
+      })),
+    ).toBe("C");
+  });
+  test("an apply that throws", async () => {
+    expect(await focusAfter((actual) => actual, { throws: true })).toBe("C");
+  });
+  test("control: a no-op with an empty read-back returns to the opening row", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, outcome: "no-op", selectAfter: undefined },
+        change: { kind: "read", value: noChange },
+      })),
+    ).toBe("A");
+  });
+});
+
+test("an operation key over an open result captures the un-docked view", async () => {
+  const f = await createTestFlow(() => longTestRows());
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  // A body tall enough for every row; the open result's dock then takes most of it.
+  f.controller.setViewport(80, 60);
+  expect(f.controller.getSnapshot().top).toBe(0);
+  // A review range refuses Abandon and leaves a result open.
+  await f.controller.select(3, 60, { extend: true });
+  await f.flow.beginSources("abandon");
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  f.controller.setViewport(80, 6);
+  await f.controller.select(11, 6);
+  expect(f.controller.getSnapshot().top).toBeGreaterThan(0);
+  expect(await f.flow.beginSources("abandon")).toBe(true);
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  // Esc lays the list out for the full body the first dock took away. When the dock then
+  // unmounts and the renderer reports that body, the list does not move again.
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("R11");
+  const afterEsc = f.controller.getSnapshot().top;
+  f.controller.setViewport(80, 60);
+  expect(f.controller.getSnapshot().top).toBe(afterEsc);
+});
+
+test("closing restores how far an entry taller than the body was scrolled", async () => {
+  const f = await createTestFlow(() =>
+    longTestRows().map((row) => ({
+      ...row,
+      nativeGraph: { body: ["○  ", "│  ", "│  "] as [string, string, string], after: [] },
+    })),
+  );
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  // A one-row body makes every JJ-view entry taller than the viewport, so the user scrolls inside it.
+  f.controller.setViewport(80, 1);
+  expect(f.controller.scrollEntry(1, 1)).toBe(true);
+  const scrolled = f.controller.getSnapshot().entryScroll;
+  expect(scrolled).toBeGreaterThan(0);
+  expect(await f.flow.beginSources("abandon")).toBe(true);
+  await f.controller.select(1, 1);
+  expect(f.controller.getSnapshot().entryScroll).toBe(0);
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("R0");
+  expect(f.controller.getSnapshot().entryScroll).toBe(scrolled);
+});

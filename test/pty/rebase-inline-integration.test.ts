@@ -123,7 +123,9 @@ function inlineRebaseTestBody(text: string, view: "timeline" | "graph" | "jj") {
   const lines = text.split("\n");
   const first = lines.findIndex((line) => line.includes("Inline source"));
   expect(first, text).toBeGreaterThanOrEqual(0);
-  return lines.slice(first, first + (view === "jj" ? 3 : 2)).map((line) => line.slice(3));
+  // The JJ view draws its metadata line above the description.
+  const start = view === "jj" ? first - 1 : first;
+  return lines.slice(start, start + (view === "jj" ? 3 : 2)).map((line) => line.slice(3));
 }
 
 /** Retain actual terminal text/cells and a rendered SVG when a dogfood capture directory is supplied. */
@@ -179,15 +181,29 @@ for (const cols of [80, 120])
             expect(lines[titleRow - 1]).toContain(f.source[1].slice(0, 8));
             expect(lines[titleRow - 1]).not.toContain("Inline source");
             expect(lines[titleRow - 1]).toContain("⧉");
-            expect(lines.slice(titleRow - 1, titleRow + 2).map((line) => line.slice(3, 8))).toEqual(
-              body.map((line) => line.slice(0, 5)),
+            // Rebase adds only its label: the lines are otherwise those of ordinary history.
+            // Only the label opening line 1 is dropped; one anywhere else stays and fails.
+            const unlabeled = (line: string, index: number) =>
+              (index === 0
+                ? line.slice(3).replace(/^([\s│○●├─╯|]*)<< move >> /u, "$1")
+                : line.slice(3)
+              )
+                .replace(/\s+/gu, " ")
+                .trim();
+            expect(lines.slice(titleRow - 1, titleRow + 2).map(unlabeled)).toEqual(
+              body.map((line) => line.replace(/\s+/gu, " ").trim()),
             );
           };
           expect(body[0]).toContain(f.source[1].slice(0, 8));
-          expect(body[0]!.indexOf("Inline source")).toBeLessThan(
-            body[0]!.indexOf(f.source[1].slice(0, 8)),
-          );
-          expect(body[1]).toContain("inline");
+          if (view === "jj") {
+            expect(body[0]).toContain("inline");
+            expect(body[1]).toContain("Inline source");
+          } else {
+            expect(body[0]!.indexOf("Inline source")).toBeLessThan(
+              body[0]!.indexOf(f.source[1].slice(0, 8)),
+            );
+            expect(body[1]).toContain("inline");
+          }
           await beginInlineRebaseTest(session);
           await captureInlineRebaseTest(session, `${view}-${cols}-sources`);
           assertActiveBody(await session.text());

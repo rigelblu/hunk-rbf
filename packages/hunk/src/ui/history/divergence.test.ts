@@ -74,11 +74,35 @@ describe("HK-43.2 divergent history presentation", () => {
         });
         expect(projected.title).toStartWith("(empty) (divergent)");
         expect(projected.displayId).toBe(commit.displayId);
-        expect(projected.leftWidth - "Selected ".length).toBeGreaterThanOrEqual(
-          "(empty) (divergent)".length,
-        );
+        const selected = projectResponsiveLogRow({
+          row,
+          presentation: { ...presentation, graph },
+          width,
+          operationLabel: "Selected",
+        });
+        expect(selected.displayId).toBe(commit.displayId);
+        // The markers survive the label in every view.
+        expect(selected.title).toStartWith("(empty) (divergent)");
+        if (selected.metadataHeader) {
+          // JJ view: `Selected` sits on line 1 beside the ID, so the description line is untouched.
+          expect(selected.metadataHeader.roleText).toBe("Selected ");
+          expect(selected.label).toBe("");
+          expect(selected.title).toBe(projected.title);
+        } else {
+          // Other views: `Selected` precedes the subject and the markers still fit beside it.
+          expect(selected.label).toBe("Selected");
+          expect(selected.leftWidth - "Selected ".length).toBeGreaterThanOrEqual(
+            "(empty) (divergent)".length,
+          );
+        }
+        // Native graph rows draw a full-width metadata line instead of title and ID columns.
         expect(
-          projected.graphWidth + projected.leftWidth + projected.columnGap + projected.rightWidth,
+          projected.metadataHeader
+            ? projected.graphWidth + projected.textWidth
+            : projected.graphWidth +
+                projected.leftWidth +
+                projected.columnGap +
+                projected.rightWidth,
         ).toBeLessThanOrEqual(width - 4);
       }
   });
