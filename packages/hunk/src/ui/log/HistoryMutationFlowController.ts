@@ -2,7 +2,7 @@
  * Keep summary editing, revision mutation and direct native recovery in the history session.
  * Inline summary edits retain their exact raw body and draft through reads, checks and navigation.
  * Direct Undo/Redo keeps normal history quiet and shows actual problems inline.
- * Rebase inspection temporarily borrows review without ending the visit. Squash captures
+ * Squash captures
  * persistent selection once and keeps surviving intent through cancellation and actual readback.
  * The provider runtime owns processes, freshness and readback; the log controller owns rows,
  * ranges and reading position. Every callback carries its visit and preparation generation.
@@ -29,13 +29,6 @@ import {
   type HistoryMutationStartOptions,
   type HistoryMutationToggle,
 } from "./mutationFlow";
-import { RevisionSourceSelection } from "./revisionSourceSelection";
-import {
-  handleRevisionSourcePanelKey,
-  revisionSourcePanelLayout,
-  type RevisionSourcePanelActions,
-  type RevisionSourcePanelState,
-} from "./RevisionSourcePanel";
 import {
   HistoryOperationView,
   destinationLayout,
@@ -50,15 +43,11 @@ import { rebaseDockLayout } from "./RebaseInlineView";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type {
   HistoryOperationKind,
-  HistoryInspectionToken,
+  HistoryOperationPhase,
   HistoryOperationSnapshot,
   HistoryOperationViewFlow,
 } from "./historyOperationTypes";
-export type {
-  HistoryOperationKind,
-  HistoryInspectionToken,
-  HistoryOperationSnapshot,
-} from "./historyOperationTypes";
+export type { HistoryOperationKind, HistoryOperationSnapshot } from "./historyOperationTypes";
 
 import {
   cleanSquashResultNotice,
@@ -70,6 +59,7 @@ import {
   MUTATION_STALE_NOTICE,
   abandonStaleRefusalText,
   inlineRebaseRefusalText,
+  rebaseEmptySourceChoice,
 } from "./mutationPresentation";
 
 import { HistorySummaryView, historySummaryLayout, type SummaryAction } from "./HistorySummaryView";
@@ -116,6 +106,18 @@ function retainsOperationDetails(operation: HistoryOperationKind | null) {
   );
 }
 
+const REBASE_SCOPE_PHASES: readonly HistoryOperationPhase[] = ["destination", "preparing"];
+
+function removedSourceIds(
+  sources: readonly { revisionId: string }[],
+  before: ReadonlySet<string>,
+  after: ReadonlySet<string>,
+): string[] {
+  return sources
+    .filter((source) => before.has(source.revisionId) && !after.has(source.revisionId))
+    .map((source) => source.revisionId);
+}
+
 const REBASE_EMPTY_TOGGLE: HistoryMutationToggle = {
   id: "skipEmptied",
   label: "Abandon the moved revision if this empties it",
@@ -130,7 +132,6 @@ export class HistoryMutationFlowController
   implements HistoryMutationFlow, HistoryOperationViewFlow
 {
   private readonly listeners = new Set<() => void>();
-  private readonly sources: RevisionSourceSelection;
   private abort: AbortController | null = null;
   private work: Promise<void> | null = null;
   private pendingInput = 0;
@@ -138,7 +139,6 @@ export class HistoryMutationFlowController
   private queue: Promise<void> = Promise.resolve();
   private ending: Promise<void> | null = null;
   private closed = false;
-  private inspection = 0;
   private invocation: ExtensionVcsHistoryCommit | null = null;
   private options: HistoryMutationStartOptions = {};
   private customVisit = false;
@@ -200,11 +200,6 @@ export class HistoryMutationFlowController
       if (this.snapshot.phase === "result" && !this.snapshot.visit)
         this.controller.markOperationViewNavigated();
     };
-    this.sources = new RevisionSourceSelection(controller, (commit) =>
-      commit.isImmutable
-        ? { eligible: false, reason: "This revision is immutable." }
-        : { eligible: true },
-    );
     this.ownedModal = {
       presentation: "docked",
       render: (frame) =>
@@ -239,19 +234,10 @@ export class HistoryMutationFlowController
                   : this.snapshot.operation === "squash" &&
                       ["destination", "preparing", "result"].includes(this.snapshot.phase)
                     ? squashDockLayout(this, frame).rows
-                    : this.snapshot.phase === "sources"
-                      ? revisionSourcePanelLayout({
-                          operationLabel:
-                            this.snapshot.operation === "squash" ? "squash" : "rebase",
-                          width: frame.terminalWidth,
-                          state: this.sourceState(),
-                          actions: this.sourceActions(frame),
-                        }).rows
-                      : this.snapshot.phase === "destination" ||
-                          (this.hasBuiltInRebasePresentation() &&
-                            this.snapshot.phase === "preparing")
-                        ? destinationLayout(this, frame).rows
-                        : 1;
+                    : this.snapshot.phase === "destination" ||
+                        (this.hasBuiltInRebasePresentation() && this.snapshot.phase === "preparing")
+                      ? destinationLayout(this, frame).rows
+                      : 1;
       },
       statusLine: (frame) =>
         this.hasBuiltInRebasePresentation()
@@ -325,7 +311,6 @@ export class HistoryMutationFlowController
       visit: null,
       attempt: 0,
       operation: null,
-      suspended: false,
       checkingVisible: false,
       sources: [],
       creation: null,
@@ -383,7 +368,6 @@ export class HistoryMutationFlowController
       !this.customVisit &&
       !this.customModal &&
       this.snapshot.operation === "rebase" &&
-      !this.snapshot.suspended &&
       ((this.snapshot.visit !== null && !["idle", "result"].includes(this.snapshot.phase)) ||
         (this.snapshot.phase === "result" && this.snapshot.rebaseResultInline === true))
     );
@@ -394,7 +378,7 @@ export class HistoryMutationFlowController
     if (
       !this.hasBuiltInRebasePresentation() ||
       this.pendingInput > 0 ||
-      !["sources", "destination"].includes(s.phase) ||
+      !REBASE_SCOPE_PHASES.includes(s.phase) ||
       s.find ||
       s.details
     )
@@ -436,7 +420,7 @@ export class HistoryMutationFlowController
     const next = { ...previous, ...update };
     if (next.phase === "idle" || (next.visit !== previous.visit && next.visit !== null))
       next.rebaseResultInline = false;
-    if (next.visit !== previous.visit || !["sources", "destination"].includes(next.phase))
+    if (next.visit !== previous.visit || !REBASE_SCOPE_PHASES.includes(next.phase))
       next.rebaseScopeOpen = false;
     const pending = this.isPendingPreparationFeedback(next);
     const samePreparation =
@@ -571,13 +555,7 @@ export class HistoryMutationFlowController
     this.queue = this.queue
       .then(async () => {
         await this.controller.settleNavigation();
-        if (
-          !this.closed &&
-          !this.ending &&
-          this.canInteract() &&
-          this.snapshot.visit === visit &&
-          !this.snapshot.suspended
-        ) {
+        if (!this.closed && !this.ending && this.canInteract() && this.snapshot.visit === visit) {
           this.deliveringInput = true;
           try {
             await action();
@@ -639,66 +617,16 @@ export class HistoryMutationFlowController
     for (const handleId of handles) await this.disposeHandle(handleId);
     return this.undisposed.size === 0;
   }
-  /** Require an explicit single ready source; never borrow the highlighted row after clearing. */
-  sourceState(): RevisionSourcePanelState {
-    const targets = this.snapshot.visit
-      ? this.sources.targets(this.snapshot.visit)
-      : Object.freeze({ kind: "empty" as const });
-    const selectedCount = this.controller.getSnapshot().marks.length;
-    const selected =
-      targets.kind === "ready" && targets.revisionIds.length === 1
-        ? this.controller
-            .getSnapshot()
-            .rows.find((row) => row.commit.revisionId === targets.revisionIds[0])?.commit
-        : undefined;
-    const refusal =
-      targets.kind === "ready" && targets.revisionIds.length !== 1
-        ? `This action takes one revision. ${targets.revisionIds.length} are selected.`
-        : targets.kind === "ready" && (!selected || selected.isImmutable)
-          ? "The selected source is unavailable or immutable."
-          : undefined;
-    return {
-      targets,
-      selectedCount,
-      ...(refusal ? { continueRefusal: refusal } : {}),
-      ...(this.snapshot.reason ? { notice: this.snapshot.reason } : {}),
-    };
-  }
-
-  /** Build callbacks with the exact visit shown in this frame. */
-  sourceActions(frame: HistoryMutationModalFrame): RevisionSourcePanelActions {
-    const visit = this.snapshot.visit!;
-    const attempt = this.snapshot.attempt;
-    return {
-      toggle: () => this.toggleSource(visit),
-      continue: () => this.continueSources(visit),
-      cancel: () => {
-        if (this.snapshot.rebaseScopeOpen) return;
-        void this.cancelVisit(visit, attempt);
-      },
-      inspect: () => {
-        if (
-          this.snapshot.visit === visit &&
-          this.snapshot.phase === "sources" &&
-          !this.snapshot.suspended &&
-          !this.snapshot.rebaseScopeOpen
-        )
-          frame.inspectHighlighted?.();
-      },
-      reviewMarks: () => {
-        if (
-          this.snapshot.visit === visit &&
-          this.snapshot.phase === "sources" &&
-          !this.snapshot.suspended &&
-          !this.snapshot.rebaseScopeOpen
-        )
-          frame.reviewMarks?.();
-      },
-    };
-  }
-  /** Draw marks from the same controller/locked source set, never another selection store. */
+  /** Draw marks from the locked rebase source, never another selection store. */
   indicator(revisionId: string) {
-    return this.sources.indicator(revisionId);
+    if (
+      this.snapshot.visit &&
+      this.snapshot.operation === "rebase" &&
+      this.snapshot.sources[0]?.revisionId === revisionId
+    ) {
+      return "✓";
+    }
+    return " ";
   }
 
   /** Whether a gesture is waiting for in-flight navigation before it can open. */
@@ -812,7 +740,6 @@ export class HistoryMutationFlowController
               hidden: false,
             }
           : null,
-      suspended: false,
       prepared: null,
       result: null,
       request: null,
@@ -899,6 +826,56 @@ export class HistoryMutationFlowController
           this.invocation = Object.freeze({ ...selected });
           captured = [this.invocation];
           this.publish({ sources: captured });
+        }
+        if (operation === "rebase") {
+          const targets = this.controller.getOperationTargets();
+          const state = this.controller.getSnapshot();
+          const range = this.controller.getSelection();
+          const hasRange =
+            (state.selectionAnchor !== null || state.visualSelectionActive) &&
+            range !== undefined &&
+            range.count > 1;
+          const marksCount = state.marks.length;
+          let refusal: string | null = null;
+          if (targets.kind === "blocked") {
+            refusal =
+              targets.reason === "refresh-failed"
+                ? "History refresh failed. Refresh before using this selection."
+                : "Review unresolved selections or clear them before Rebase.";
+          } else if (hasRange && marksCount >= 1) {
+            refusal =
+              "Rebase moves one revision. Keep one selected or clear the selection with M and Esc.";
+          } else if (hasRange) {
+            refusal = "Rebase moves one revision. Keep one selected or clear the range with Esc.";
+          } else if (marksCount >= 2) {
+            refusal = "Rebase moves one revision. Keep one selected or clear the selection with M.";
+          } else if (targets.kind === "empty") {
+            refusal = "No revision is highlighted.";
+          }
+          if (refusal || targets.kind !== "ready") {
+            this.finish(visit);
+            this.show({
+              phase: "result",
+              reason: refusal ?? "No revision is selected.",
+              result: null,
+            });
+            return;
+          }
+          const sourceCommit = state.rows.find(
+            (row) => row.commit.revisionId === targets.revisionIds[0],
+          )?.commit;
+          if (!sourceCommit || sourceCommit.isImmutable) {
+            this.finish(visit);
+            this.show({
+              phase: "result",
+              reason: sourceCommit?.isImmutable
+                ? "This revision is immutable."
+                : "The selected source is unavailable or immutable.",
+              result: null,
+            });
+            return;
+          }
+          captured = Object.freeze([Object.freeze({ ...sourceCommit })]);
         }
         if (operation === "squash" || operation === "abandon" || operation === "create") {
           const targets = this.controller.getOperationTargets();
@@ -1126,30 +1103,25 @@ export class HistoryMutationFlowController
           entered = this.isCurrent(visit, attempt) && this.snapshot.phase === "confirmation";
           return;
         }
-        const range = this.controller.getSelection();
-        if (range && range.count > 1) {
-          this.finish(visit);
+        if (operation === "rebase") {
+          const source = captured[0]!;
+          const targets = this.controller.getOperationTargets();
+          if (targets.kind === "ready" && targets.source === "marks") {
+            this.controller.highlightLoadedRevision(source.revisionId);
+          }
+          this.rebaseCandidate = null;
+          this.rebaseTarget = null;
           this.show({
-            phase: "result",
-            reason: "A review range is not an operation source. Clear the review range first.",
-            result: null,
+            phase: "destination",
+            sources: captured,
+            rebaseSkipEmptied: false,
+            placement: "onto",
+            reason: "",
           });
+          entered = true;
+          this.scheduleRebasePreview();
           return;
         }
-        this.invocation = this.controller.getSelectedRow()?.commit ?? null;
-        const entry = this.sources.begin(visit);
-        if (entry.kind !== "changed") {
-          this.finish(visit);
-          this.show({
-            phase: "result",
-            reason:
-              entry.kind === "refused" ? entry.reason : "Source selection is no longer active.",
-            result: null,
-          });
-          return;
-        }
-        this.show({ phase: "sources" });
-        entered = true;
       } catch (error) {
         if (this.isCurrent(visit, attempt)) {
           this.finish(visit);
@@ -1348,55 +1320,6 @@ export class HistoryMutationFlowController
       }
     });
   }
-  /** Resolve a clicked immutable render identity against live rows before toggling it. */
-  toggleSource(visit: symbol, revisionId?: string) {
-    this.enqueue(visit, () => {
-      if (this.snapshot.phase !== "sources" || this.snapshot.rebaseScopeOpen) return;
-      const index =
-        revisionId === undefined
-          ? this.controller.getSnapshot().selected
-          : this.controller
-              .getSnapshot()
-              .rows.findIndex((row) => row.commit.revisionId === revisionId);
-      const edit = this.sources.toggle(visit, index);
-      this.publish({ reason: edit.kind === "refused" ? edit.reason : "" });
-    });
-  }
-  /** Lock the complete provider-order source snapshot only after one-source validation. */
-  continueSources(visit: symbol) {
-    this.enqueue(visit, () => {
-      if (this.snapshot.phase !== "sources" || this.snapshot.rebaseScopeOpen) return;
-      const state = this.sourceState();
-      if (state.targets.kind !== "ready" || state.continueRefusal) return;
-      const commits = state.targets.revisionIds.map(
-        (id) =>
-          this.controller.getSnapshot().rows.find((row) => row.commit.revisionId === id)?.commit,
-      );
-      if (commits.length !== 1 || !commits[0] || commits[0].isImmutable) {
-        this.publish({ reason: "The selected source is no longer available." });
-        return;
-      }
-      this.sources.lock(visit);
-      this.squashCandidate = null;
-      this.rebaseCandidate = null;
-      this.rebaseTarget = null;
-      this.show({
-        phase: "destination",
-        rebaseSkipEmptied: false,
-        sources: Object.freeze([Object.freeze({ ...commits[0] })]),
-        reason: "",
-      });
-      this.scheduleSquashPreview();
-      this.scheduleRebasePreview();
-    });
-  }
-  /** Serialize inspection with source edits so accepted Space cannot disappear behind suspension. */
-  inspectSource(visit: symbol, inspect: (token: HistoryInspectionToken) => void | Promise<void>) {
-    this.enqueue(visit, async () => {
-      const token = this.beginInspection(visit);
-      if (token) await inspect(token);
-    });
-  }
   /** Enable Squash only for the prepared exact candidate currently highlighted in history. */
   squashDestinationReady(): boolean {
     const s = this.snapshot;
@@ -1521,7 +1444,6 @@ export class HistoryMutationFlowController
       s.sources.length !== 1 ||
       this.ending ||
       this.closed ||
-      s.suspended ||
       s.find ||
       s.rebaseScopeOpen ||
       !["destination", "preparing"].includes(s.phase)
@@ -1588,7 +1510,8 @@ export class HistoryMutationFlowController
       (this.rebaseFrame && rebaseDockLayout(this, this.rebaseFrame).tooSmall) ||
       this.snapshot.find ||
       this.snapshot.rebaseScopeOpen ||
-      !["destination", "preparing"].includes(this.snapshot.phase)
+      !["destination", "preparing"].includes(this.snapshot.phase) ||
+      rebaseEmptySourceChoice(this.snapshot.prepared) === null
     )
       return;
     this.publish({ rebaseSkipEmptied: !this.snapshot.rebaseSkipEmptied });
@@ -1616,31 +1539,6 @@ export class HistoryMutationFlowController
         this.scheduleRebasePreview();
       }
     });
-  }
-  /** Suspend editing while the session prepares and borrows the highlighted singleton review. */
-  beginInspection(visit: symbol): HistoryInspectionToken | null {
-    if (
-      this.closed ||
-      this.snapshot.rebaseScopeOpen ||
-      this.ending ||
-      (this.pendingInput > 0 && !this.deliveringInput) ||
-      this.snapshot.visit !== visit ||
-      this.snapshot.phase !== "sources" ||
-      this.snapshot.suspended
-    )
-      return null;
-    const token = Object.freeze({ visit, inspection: ++this.inspection });
-    this.publish({ suspended: true });
-    return token;
-  }
-  /** Resume only the inspection belonging to the retained visit. */
-  finishInspection(token: HistoryInspectionToken) {
-    if (
-      this.snapshot.visit === token.visit &&
-      token.inspection === this.inspection &&
-      this.snapshot.phase === "sources"
-    )
-      this.publish({ suspended: false });
   }
   /** Retain an exact off-view destination until ordinary history focus changes. */
   destinationCandidate(highlighted: ExtensionVcsHistoryCommit | null) {
@@ -1815,10 +1713,10 @@ export class HistoryMutationFlowController
   /** Start only this retained visit's request; the runtime owns freshness and command execution. */
   start(request: ExtensionVcsMutationRequest, options: HistoryMutationStartOptions = {}) {
     const visit = this.snapshot.visit;
-    if (!visit || this.closed || this.ending || this.work || this.snapshot.suspended) return;
+    if (!visit || this.closed || this.ending || this.work) return;
     if (
       this.snapshot.refreshFailed ||
-      (!["sources", "destination", "creation"].includes(this.snapshot.phase) &&
+      (!["destination", "creation"].includes(this.snapshot.phase) &&
         !(this.snapshot.operation === "squash" && this.snapshot.phase === "preparing"))
     )
       return;
@@ -2266,10 +2164,7 @@ export class HistoryMutationFlowController
                 if (prepared.request.kind === "squash") {
                   const before = new Set(change.before.map((revision) => revision.revisionId));
                   const after = new Set(change.after.map((revision) => revision.revisionId));
-                  const removed = prepared.request.sources.filter(
-                    (source) => before.has(source.revisionId) && !after.has(source.revisionId),
-                  );
-                  const removedIds = new Set(removed.map((source) => source.revisionId));
+                  const removedIds = removedSourceIds(prepared.request.sources, before, after);
                   const destination = prepared.request.destination.revisionId;
                   const nextDestination = result.verdict.selectAfter?.revisionId;
                   // A completed whole-transfer verdict attests the destination replacement;
@@ -2284,10 +2179,10 @@ export class HistoryMutationFlowController
                   if (
                     before.size !== change.before.length ||
                     after.size !== change.after.length ||
-                    after.size !== before.size - removed.length ||
+                    after.size !== before.size - removedIds.length ||
                     !change.before.every(
                       (revision) =>
-                        removedIds.has(revision.revisionId) ||
+                        removedIds.includes(revision.revisionId) ||
                         after.has(revision.revisionId) ||
                         (replacedDestination && revision.revisionId === destination),
                     ) ||
@@ -2298,10 +2193,10 @@ export class HistoryMutationFlowController
                     )
                   )
                     return [];
-                  return [...removedIds];
+                  return removedIds;
                 }
                 if (prepared.request.kind !== "abandon") return [];
-                // Abandon's provider attests its exact command edge even when a preceding
+                // Abandon: the provider attests its exact command edge even when a preceding
                 // snapshot rewrote a surviving sibling. Require final aggregate absence too.
                 const before = new Set(change.before.map((revision) => revision.revisionId));
                 const after = new Set(change.after.map((revision) => revision.revisionId));
@@ -2309,11 +2204,7 @@ export class HistoryMutationFlowController
                   result.verdict.selectAfter &&
                   (result.verdict.outcome === "completed" || result.verdict.outcome === "failed")
                 )
-                  return prepared.request.sources
-                    .filter(
-                      (source) => before.has(source.revisionId) && !after.has(source.revisionId),
-                    )
-                    .map((source) => source.revisionId);
+                  return removedSourceIds(prepared.request.sources, before, after);
                 // Unknown after IDs without provider proof may be ordinary rewrites.
                 if (
                   after.size !== change.after.length ||
@@ -2321,13 +2212,14 @@ export class HistoryMutationFlowController
                   !change.after.every((revision) => before.has(revision.revisionId))
                 )
                   return [];
-                return prepared.request.sources
-                  .filter(
-                    (source) => before.has(source.revisionId) && !after.has(source.revisionId),
-                  )
-                  .map((source) => source.revisionId);
+                return removedSourceIds(prepared.request.sources, before, after);
               })
             : [];
+        if (prepared.request.kind === "rebase" && result.kind === "ran") {
+          for (const source of prepared.request.sources) {
+            this.controller.removeRevisionMark(source.revisionId);
+          }
+        }
         this.pendingSelectAfter =
           result.kind === "ran" ? (result.verdict.selectAfter ?? null) : null;
         this.pendingMarkReplacement =
@@ -2337,7 +2229,9 @@ export class HistoryMutationFlowController
           result.verdict.outcome === "completed" &&
           result.change.kind === "read" &&
           result.description?.kind === "read" &&
-          result.description.revision.revisionId === this.pendingSelectAfter?.revisionId &&
+          this.pendingSelectAfter?.revisionId &&
+          this.pendingSelectAfter.revisionId !== capturedMark.mark.revisionId &&
+          result.description.revision.revisionId === this.pendingSelectAfter.revisionId &&
           result.description.revision.logicalId === prepared.request.source.logicalId
             ? { captured: capturedMark, revisionId: this.pendingSelectAfter.revisionId }
             : undefined;
@@ -3093,12 +2987,10 @@ export class HistoryMutationFlowController
   private finish(visit: symbol) {
     if (this.snapshot.visit !== visit) return;
     const rebaseResultInline = this.hasBuiltInRebasePresentation();
-    this.sources.end(visit);
     this.customVisit = false;
     this.customModal = null;
     this.publish({
       visit: null,
-      suspended: false,
       find: null,
       foundDestination: null,
       rebaseResultInline,
@@ -3419,12 +3311,10 @@ export class HistoryMutationFlowController
       !visit ||
       this.closed ||
       this.ending ||
-      this.snapshot.suspended ||
       this.snapshot.refreshFailed ||
       this.undisposed.size ||
-      !["sources", "destination"].includes(this.snapshot.phase) ||
-      this.snapshot.prepared ||
-      this.snapshot.phase === "applying"
+      this.snapshot.phase !== "destination" ||
+      this.snapshot.prepared
     )
       return () => {};
     this.customVisit = true;
@@ -3459,7 +3349,6 @@ export class HistoryMutationFlowController
       isCurrent: () =>
         !this.closed &&
         !this.ending &&
-        !this.snapshot.suspended &&
         this.snapshot.visit === visit &&
         this.snapshot.modal === wrapped,
       enqueue: (action) => {
@@ -3518,7 +3407,6 @@ export class HistoryMutationFlowController
   handleKey(key: KeyEvent, frame: HistoryMutationModalFrame): boolean {
     const s = this.snapshot;
     if (this.ending) return true;
-    if (s.suspended) return true;
     if (s.operation === "describe") return this.handleSummaryKey(key, frame);
     if (s.operation === "describe-editor") {
       if (key.eventType === "release" || key.eventType === "repeat" || key.repeated) return true;
@@ -3571,8 +3459,6 @@ export class HistoryMutationFlowController
         this.closeRebaseScope(s.visit!);
       return true;
     }
-    if (s.phase === "sources")
-      return handleRevisionSourcePanelKey(key, this.sourceState(), this.sourceActions(frame));
     if (this.hasBuiltInRebasePresentation()) this.rebaseFrame = frame;
     if (s.find && this.hasBuiltInRebasePresentation() && rebaseDockLayout(this, frame).tooSmall) {
       if (plain && !repeat && key.name === "escape") void this.cancelVisit(s.visit!, s.attempt);
@@ -3675,8 +3561,11 @@ export class HistoryMutationFlowController
         return true;
       }
       if (["enter", "return"].includes(key.name)) this.previewDestination(s.visit!, s.attempt);
-      else if (key.name === "s" && !key.shift) this.toggleRebaseEmpty(s.visit!, s.attempt);
-      else if (key.sequence === "F" || (key.shift && key.name === "f"))
+      else if (key.name === "e" && !key.shift) {
+        if (rebaseEmptySourceChoice(s.prepared) !== null) {
+          this.toggleRebaseEmpty(s.visit!, s.attempt);
+        }
+      } else if (key.sequence === "F" || (key.shift && key.name === "f"))
         this.openDestinationSearch(s.visit!, s.attempt);
       else if (
         key.name === "o" ||

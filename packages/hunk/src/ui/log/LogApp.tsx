@@ -105,10 +105,7 @@ import {
   type EditorActionId,
   type RevsetEditorState,
 } from "./revsetEditor";
-import {
-  HistoryMutationFlowController,
-  type HistoryInspectionToken,
-} from "./HistoryMutationFlowController";
+import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistorySummaryField } from "./HistorySummaryView";
 import { historyScopeText } from "../history/staticProjection";
@@ -146,7 +143,6 @@ export type LogAppOutcome =
       commits: readonly ExtensionVcsHistoryCommit[];
       count: number;
       parentRevisionId?: string;
-      inspectionToken?: HistoryInspectionToken;
     };
 
 /** Commands that move the highlight without extending a selection; a custom modal keeps these. */
@@ -385,9 +381,6 @@ export function LogApp({
       },
       highlighted: controller.getSelectedRow()?.commit ?? null,
       copyRevision: (revisionId) => copyMark(revisionId),
-      inspectHighlighted: () => {
-        void requestInspectHighlighted(visit);
-      },
       reviewMarks: () => {
         if (operations.getSnapshot().visit === visit) setMarksDialogIndex(0);
       },
@@ -397,35 +390,30 @@ export function LogApp({
     if (!operations.hasBuiltInRebasePresentation()) return null;
     if (operation.phase === "result")
       return {
-        selectingSources: false,
         sourceRevisionIds: [],
         sourceLabels: [],
         placement: operation.placement,
       };
-    const selectingSources = operation.phase === "sources";
-    const destination = selectingSources
-      ? null
-      : operations.destinationCandidate(snapshot.rows[snapshot.selected]?.commit ?? null);
+    const destination = operations.destinationCandidate(
+      snapshot.rows[snapshot.selected]?.commit ?? null,
+    );
     const targetIndex = snapshot.rows.findIndex(
       (row) => row.commit.revisionId === destination?.revisionId,
     );
     const previous =
       targetIndex > 0 ? snapshot.rows[targetIndex - 1]?.commit.nativeGraph : undefined;
     return {
-      selectingSources,
-      sourceRevisionIds: selectingSources
-        ? snapshot.marks.flatMap((mark) => (mark.kind === "resolved" ? [mark.revisionId] : []))
-        : operation.sources.map((source) => source.revisionId),
+      sourceRevisionIds: operation.sources.map((source) => source.revisionId),
       sourceLabels: operation.sources.map((source) => sanitizeTerminalLine(source.displayId)),
       destinationRevisionId: destination?.revisionId,
       destinationLabel: destination ? sanitizeTerminalLine(destination.displayId) : undefined,
       placement: operation.placement,
       annotationPrefix: previous ? (previous.after.at(-1) ?? previous.body[2]) : undefined,
     };
-  }, [operations, operation, snapshot.marks, snapshot.rows, snapshot.selected]);
+  }, [operations, operation, snapshot.rows, snapshot.selected]);
   // Geometry and paint consume the same adopted context; layout effects settle changes before paint.
   const rebasePresentation = controller.getRebasePresentation();
-  const operationDocked = operation.modal?.presentation === "docked" && !operation.suspended;
+  const operationDocked = operation.modal?.presentation === "docked";
   const reservesOperationRows = operationDocked || Boolean(operation.rebaseScopeOpen);
   const replacesStatus =
     reservesOperationRows &&
@@ -489,7 +477,7 @@ export function LogApp({
       ? [
           operation.phase === "result"
             ? `Rebase · Result${operation.refreshFailed ? " · History may be out of date" : ""}`
-            : `Rebase · ${operation.phase === "sources" ? operations.sourceState().selectedCount : operation.sources.length} source${(operation.phase === "sources" ? operations.sourceState().selectedCount : operation.sources.length) === 1 ? "" : "s"} · Scope: Revisions`,
+            : `Rebase · ${operation.sources.length} source${operation.sources.length === 1 ? "" : "s"} · Scope: Revisions`,
         ]
       : squashContext
         ? ["Squash"]
@@ -639,21 +627,13 @@ export function LogApp({
       setTransientNotice("Clipboard is unavailable in this terminal.");
     }
   };
-  const openSelected = async (
-    parentRevisionId?: string,
-    pending = false,
-    inspectionToken?: HistoryInspectionToken,
-  ) => {
+  const openSelected = async (parentRevisionId?: string, pending = false) => {
     if (reviewPending.current && !pending) return;
     reviewPending.current = true;
     interactionActive.current = true;
     reviewQuitEnabled.current = false;
     await controller.settleNavigation();
-    const highlighted = controller.getSelectedRow();
-    const currentSelection =
-      inspectionToken && highlighted
-        ? { newest: highlighted, oldest: highlighted, focus: highlighted, count: 1 }
-        : controller.getSelection();
+    const currentSelection = controller.getSelection();
     if (!currentSelection) {
       reviewPending.current = false;
       return;
@@ -674,10 +654,7 @@ export function LogApp({
           newestCommit: currentSelection.newest.commit,
           oldestCommit: currentSelection.oldest.commit,
         },
-        commits: inspectionToken
-          ? [currentSelection.focus.commit]
-          : controller.getSelectedRows(8).map((row) => row.commit),
-        ...(inspectionToken ? { inspectionToken } : {}),
+        commits: controller.getSelectedRows(8).map((row) => row.commit),
         count: currentSelection.count,
         ...(parentRevisionId === undefined ? {} : { parentRevisionId }),
       });
@@ -746,17 +723,6 @@ export function LogApp({
       return;
     }
     await openSelected(undefined, true);
-  };
-  /** Inspect only the highlight, retaining any unrelated review range and operation sources. */
-  const requestInspectHighlighted = async (expectedVisit: symbol | null) => {
-    if (reviewPending.current || !expectedVisit) return;
-    operations.inspectSource(expectedVisit, async (token) => {
-      if (!controller.getSelectedRow()) {
-        operations.finishInspection(token);
-        return;
-      }
-      await openSelected(undefined, false, token);
-    });
   };
   // The revset editor. Its state lives here while it is open; applying goes through the controller.
   const queryGeneration = snapshot.query?.generation ?? 0;
@@ -1048,15 +1014,11 @@ export function LogApp({
     },
     "hunk.history.previousCommit": () =>
       void controller.move(-1, navigationBodyHeight(), {
-        extend:
-          (!operations.getSnapshot().visit || operations.getSnapshot().phase === "sources") &&
-          controller.getSnapshot().visualSelectionActive,
+        extend: !operations.getSnapshot().visit && controller.getSnapshot().visualSelectionActive,
       }),
     "hunk.history.nextCommit": () =>
       void controller.move(1, navigationBodyHeight(), {
-        extend:
-          (!operations.getSnapshot().visit || operations.getSnapshot().phase === "sources") &&
-          controller.getSnapshot().visualSelectionActive,
+        extend: !operations.getSnapshot().visit && controller.getSnapshot().visualSelectionActive,
       }),
     "hunk.history.extendPrevious": () =>
       void controller.move(-1, navigationBodyHeight(), { extend: true }),
@@ -1084,7 +1046,7 @@ export function LogApp({
     getOperation: operations.getSnapshot,
     canRebaseScope: () =>
       operations.hasBuiltInRebasePresentation() &&
-      ["sources", "destination"].includes(operations.getSnapshot().phase) &&
+      operations.getSnapshot().phase === "destination" &&
       !operations.getSnapshot().find,
     handlers: Object.fromEntries(
       Object.entries(commandHandlers).map(([id, handler]) => [
@@ -1890,10 +1852,15 @@ export function LogApp({
               operation.operation === "squash"
                 ? operationMark?.tags.find((tag) => tag === "from" || tag === "into")
                 : undefined;
+            const isBuiltInRebase = operations.hasBuiltInRebasePresentation();
             // Description entry keeps real selection labels before a draft or native editor is ready.
             // Other operations retain their existing role cues on the measured row.
-            const operationLabel = rebasePresentation
-              ? ""
+            // Built-in rebase never includes rowMark tags ([source]/[destination]), showing
+            // Selected only when there is no active visit.
+            const operationLabel = isBuiltInRebase
+              ? persistentSelected && !operation.visit
+                ? "Selected"
+                : ""
               : [
                   squashRole === "from"
                     ? "From"
@@ -1953,14 +1920,10 @@ export function LogApp({
               clearTransientNotice();
               if (event.modifiers.ctrl) {
                 lastClick.current = { revisionId: null, at: 0 };
-                const visit = operation.visit;
-                if (visit && operations.getSnapshot().phase === "sources")
-                  operations.toggleSource(visit, row.commit.revisionId);
                 return;
               }
               if (event.modifiers.shift) {
-                if (operations.getSnapshot().visit && operations.getSnapshot().phase !== "sources")
-                  return;
+                if (operations.getSnapshot().visit) return;
                 lastClick.current = { revisionId: null, at: 0 };
                 selectCapturedRow(undefined, true);
                 return;
@@ -2091,20 +2054,15 @@ export function LogApp({
                   });
                 }}
                 primaryMouseOnly
+                // Ctrl-click is intentionally inert (does not toggle marks or mutate selection)
+                // in ordinary history and across operation steps; it clears double-click state only.
                 onMarkClick={() => {
                   if (!activity.active || operations.getSnapshot().find) return;
                   lastClick.current = { revisionId: null, at: 0 };
-                  const visit = operation.visit;
-                  if (visit && operations.getSnapshot().phase === "sources")
-                    operations.toggleSource(visit, row.commit.revisionId);
                 }}
                 onShiftClick={() => {
                   if (!activity.active || operations.getSnapshot().find) return;
-                  if (
-                    operations.getSnapshot().visit &&
-                    operations.getSnapshot().phase !== "sources"
-                  )
-                    return;
+                  if (operations.getSnapshot().visit) return;
                   clearTransientNotice();
                   lastClick.current = { revisionId: null, at: 0 };
                   selectCapturedRow(undefined, true);
@@ -2205,17 +2163,10 @@ export function LogApp({
                         }
                         if (event.modifiers.ctrl) {
                           lastClick.current = { revisionId: null, at: 0 };
-                          const visit = operation.visit;
-                          if (visit && operations.getSnapshot().phase === "sources")
-                            operations.toggleSource(visit, row.commit.revisionId);
                           return;
                         }
                         if (event.modifiers.shift) {
-                          if (
-                            operations.getSnapshot().visit &&
-                            operations.getSnapshot().phase !== "sources"
-                          )
-                            return;
+                          if (operations.getSnapshot().visit) return;
                           lastClick.current = { revisionId: null, at: 0 };
                           selectCapturedRow(undefined, true);
                           return;
@@ -2249,10 +2200,7 @@ export function LogApp({
                             )
                               return;
                             event.stopPropagation();
-                            if (current.phase !== "sources") return;
                             lastClick.current = { revisionId: null, at: 0 };
-                            if (event.button === MouseButton.LEFT)
-                              operations.toggleSource(current.visit, row.commit.revisionId);
                           }}
                         >
                           <text fg={theme.accent}>

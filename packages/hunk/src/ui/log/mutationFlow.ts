@@ -50,8 +50,6 @@ export interface HistoryMutationModalFrame {
   terminalHeight: number;
   /** The history's highlighted row. In a docked mode it is the candidate. */
   highlighted: ExtensionVcsHistoryCommit | null;
-  /** Borrow the highlighted singleton review while retaining this source visit. */
-  inspectHighlighted?: () => void;
   /** Open the existing unresolved-mark recovery overlay. */
   reviewMarks?: () => void;
   /** Copy the exact displayed off-view identity through the existing terminal clipboard. */

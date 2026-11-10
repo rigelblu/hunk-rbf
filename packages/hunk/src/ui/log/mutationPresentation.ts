@@ -623,3 +623,14 @@ export function mutationResultLines(
     lines.push("Provider output:", result.process.text || "(no output)");
   return mutationSafeLines(lines);
 }
+
+/** Determine whether a rebase preview offers leaving an emptied source or keeping it in history. */
+export function rebaseEmptySourceChoice(
+  prepared: ExtensionVcsMutationPrepared | null,
+): "keep" | "leave" | null {
+  if (!prepared || prepared.request.kind !== "rebase") return null;
+  const emptied = prepared.projection.emptiedSource;
+  if (emptied === "stays") return "leave";
+  if (emptied === "leaves") return "keep";
+  return null;
+}

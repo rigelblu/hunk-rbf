@@ -13,7 +13,6 @@ import type {
   HistoryMutationToggle,
 } from "./mutationFlow";
 import type { CreationDraft } from "./creationDraft";
-import type { RevisionSourcePanelActions, RevisionSourcePanelState } from "./RevisionSourcePanel";
 export type HistoryOperationKind =
   | "squash"
   | "rebase"
@@ -30,14 +29,9 @@ export function isHistoryRecoveryOperation(
 ): operation is "undo" | "redo" {
   return operation === "undo" || operation === "redo";
 }
-export interface HistoryInspectionToken {
-  readonly visit: symbol;
-  readonly inspection: number;
-}
 export type HistoryOperationPhase =
   | "idle"
   | "creation"
-  | "sources"
   | "destination"
   | "preparing"
   | "confirmation"
@@ -53,7 +47,6 @@ export interface HistoryOperationSnapshot {
   readonly operation: HistoryOperationKind | null;
   /** Apply standard recovery directly; custom descriptors keep their own confirmation policy. */
   readonly directRecovery?: boolean;
-  readonly suspended: boolean;
   /** Reveal the current retained preparation after its short feedback delay. */
   readonly checkingVisible: boolean;
   /** Offer the existing marks recovery after ending a refused Abandon attempt. */
@@ -89,8 +82,6 @@ export interface HistoryOperationViewFlow {
   hasBuiltInRebasePresentation?(): boolean;
   openRebaseScope?(): void;
   closeRebaseScope?(visit: symbol): void;
-  sourceState(): RevisionSourcePanelState;
-  sourceActions(frame: HistoryMutationModalFrame): RevisionSourcePanelActions;
   destinationRefusal(commit: ExtensionVcsHistoryCommit | null): string | null;
   destinationCandidate(
     highlighted: ExtensionVcsHistoryCommit | null,

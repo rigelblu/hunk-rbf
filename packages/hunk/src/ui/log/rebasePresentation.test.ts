@@ -126,63 +126,60 @@ describe("Rebase graph-local projection", () => {
 
 for (const width of [80, 120])
   for (const mode of ["timeline", "default", "native"] as const)
-    for (const selectingSources of [true, false])
-      test(`Rebase honors selected ${mode} row geometry at ${width} columns in ${selectingSources ? "sources" : "destination"}`, () => {
-        const prefs = { ...presentation, graph: mode !== "timeline" };
-        const native = mode === "native";
-        for (const row of [source, target, child]) {
-          // A bookmark makes the header comparison cover line-1 bookmarks too.
-          const withBookmark = {
-            ...row,
-            commit: {
-              ...row.commit,
-              decorations: [{ kind: "local-branch" as const, label: "feature/parser" }],
-            },
-          };
-          const input = native
-            ? withBookmark
-            : { ...withBookmark, commit: { ...withBookmark.commit, nativeGraph: undefined } };
-          const ordinary = projectResponsiveLogRow({ row: input, presentation: prefs, width });
-          const active = projectResponsiveLogRow({
-            row: input,
-            presentation: prefs,
-            width,
-            rebase: { ...rebase, selectingSources },
-          });
-          const { rebase: decoration, commitHeight, ...body } = active;
-          const { commitHeight: ordinaryHeight, ...ordinaryBody } = ordinary;
-          if (native) {
-            // The JJ view draws the same metadata header with or without Rebase; only the label differs.
-            const { metadataHeader: activeHeader, ...activeShared } = body;
-            const { metadataHeader: ordinaryHeader, ...ordinaryShared } = ordinaryBody;
-            expect(activeShared).toEqual(ordinaryShared);
-            expect(activeHeader).toBeDefined();
-            expect(ordinaryHeader).toBeDefined();
-            expect(active.leftWidth).toBe(active.textWidth);
-            expect(measureTextWidth(active.title)).toBeLessThanOrEqual(active.leftWidth);
-            expect(activeHeader!.identityWidth).toBeLessThanOrEqual(active.textWidth);
-            expect(activeHeader!.copyStart).toBeLessThan(active.textWidth);
-            // Only the moved source gains a label; every other row's header is the ordinary one.
-            expect(ordinaryHeader!.roleText).toBe("");
-            if (row === source) {
-              expect(activeHeader!.roleText).toBe("<< move >> ");
-              expect(activeHeader!.summary !== "").toBe(ordinaryHeader!.summary !== "");
-              expect(activeHeader!.spillSummary).toBe(ordinaryHeader!.spillSummary);
-              if (activeHeader!.summary !== ordinaryHeader!.summary)
-                expect(activeHeader!.author + activeHeader!.relativeTime).toBe("");
-              expect(ordinaryHeader!.summary).not.toBe("");
-            } else {
-              expect(activeHeader).toEqual(ordinaryHeader);
-            }
+    test(`Rebase honors selected ${mode} row geometry at ${width} columns in destination`, () => {
+      const prefs = { ...presentation, graph: mode !== "timeline" };
+      const native = mode === "native";
+      for (const row of [source, target, child]) {
+        // A bookmark makes the header comparison cover line-1 bookmarks too.
+        const withBookmark = {
+          ...row,
+          commit: {
+            ...row.commit,
+            decorations: [{ kind: "local-branch" as const, label: "feature/parser" }],
+          },
+        };
+        const input = native
+          ? withBookmark
+          : { ...withBookmark, commit: { ...withBookmark.commit, nativeGraph: undefined } };
+        const ordinary = projectResponsiveLogRow({ row: input, presentation: prefs, width });
+        const active = projectResponsiveLogRow({
+          row: input,
+          presentation: prefs,
+          width,
+          rebase,
+        });
+        const { rebase: decoration, commitHeight, ...body } = active;
+        const { commitHeight: ordinaryHeight, ...ordinaryBody } = ordinary;
+        if (native) {
+          // The JJ view draws the same metadata header with or without Rebase; only the label differs.
+          const { metadataHeader: activeHeader, ...activeShared } = body;
+          const { metadataHeader: ordinaryHeader, ...ordinaryShared } = ordinaryBody;
+          expect(activeShared).toEqual(ordinaryShared);
+          expect(activeHeader).toBeDefined();
+          expect(ordinaryHeader).toBeDefined();
+          expect(active.leftWidth).toBe(active.textWidth);
+          expect(measureTextWidth(active.title)).toBeLessThanOrEqual(active.leftWidth);
+          expect(activeHeader!.identityWidth).toBeLessThanOrEqual(active.textWidth);
+          expect(activeHeader!.copyStart).toBeLessThan(active.textWidth);
+          // Only the moved source gains a label; every other row's header is the ordinary one.
+          expect(ordinaryHeader!.roleText).toBe("");
+          if (row === source) {
+            expect(activeHeader!.roleText).toBe("<< move >> ");
+            expect(activeHeader!.summary !== "").toBe(ordinaryHeader!.summary !== "");
+            expect(activeHeader!.spillSummary).toBe(ordinaryHeader!.spillSummary);
+            if (activeHeader!.summary !== ordinaryHeader!.summary)
+              expect(activeHeader!.author + activeHeader!.relativeTime).toBe("");
+            expect(ordinaryHeader!.summary).not.toBe("");
           } else {
-            expect(body).toEqual(ordinaryBody);
-            expect(active.metadataHeader).toBeUndefined();
+            expect(activeHeader).toEqual(ordinaryHeader);
           }
-          expect(commitHeight).toBe(
-            ordinaryHeight +
-              decoration!.annotationBefore.length +
-              decoration!.annotationAfter.length,
-          );
-          if (selectingSources || row !== target) expect(commitHeight).toBe(ordinaryHeight);
+        } else {
+          expect(body).toEqual(ordinaryBody);
+          expect(active.metadataHeader).toBeUndefined();
         }
-      });
+        expect(commitHeight).toBe(
+          ordinaryHeight + decoration!.annotationBefore.length + decoration!.annotationAfter.length,
+        );
+        if (row !== target) expect(commitHeight).toBe(ordinaryHeight);
+      }
+    });

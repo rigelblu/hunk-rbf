@@ -221,7 +221,7 @@ test("marks preserve paging bindings, remaps, context labels, and clear availabi
 });
 
 test("operation locks follow command identity through remapped keyboard bindings", () => {
-  let phase: HistoryOperationSnapshot["phase"] = "sources";
+  let phase: HistoryOperationSnapshot["phase"] = "destination";
   let visit: symbol | null = Symbol("visit");
   const invoked: string[] = [];
   const handlers = Object.fromEntries(
@@ -248,19 +248,16 @@ test("operation locks follow command identity through remapped keyboard bindings
     resolvedKeys: keys,
   });
   expect(dispatchAppCommand(commands, key("e", "", true))).toBeUndefined();
-  expect(dispatchAppCommand(commands, key("r", "", true))?.id).toBe("hunk.history.refresh");
-  expect(dispatchAppCommand(commands, key("n", "", true))?.id).toBe("hunk.history.extendNext");
-  phase = "destination";
   expect(dispatchAppCommand(commands, key("r", "", true))).toBeUndefined();
   expect(dispatchAppCommand(commands, key("n", "", true))).toBeUndefined();
   expect(dispatchAppCommand(commands, key("x"))?.id).toBe("hunk.history.nextCommit");
   visit = null;
   expect(dispatchAppCommand(commands, key("e", "", true))?.id).toBe("hunk.history.editRevset");
+  expect(dispatchAppCommand(commands, key("r", "", true))?.id).toBe("hunk.history.refresh");
   expect(invoked).toEqual([
-    "hunk.history.refresh",
-    "hunk.history.extendNext",
     "hunk.history.nextCommit",
     "hunk.history.editRevset",
+    "hunk.history.refresh",
   ]);
 });
 
@@ -269,21 +266,15 @@ test("help describes operation keys and excludes commands locked in that phase",
     getSnapshot: () => ({ ...snapshot(), query: { editable: true } }) as LogSnapshot,
     handlers: noopHandlers,
   });
-  const source = buildHistoryHelpSections(commands, { phase: "sources", operation: "squash" });
-  const rows = source.flatMap((section) => section.rows);
-  expect(source[0]?.title).toBe("Source selection");
-  expect(rows).toContainEqual({
-    keys: "I / i",
-    description: "inspect highlighted revision and return",
-  });
-  expect(rows).toContainEqual({ keys: "Enter", description: "continue with one explicit source" });
-  expect(rows.some((row) => row.description.startsWith("open highlighted"))).toBe(false);
-  expect(rows.some((row) => row.description === "edit revset")).toBe(false);
-  expect(rows.find((row) => row.description === "page down")?.keys).not.toContain("Space");
   const dest = buildHistoryHelpSections(commands, { phase: "destination", operation: "rebase" });
+  expect(dest[0]?.title).toBe("Destination");
   expect(dest[0]?.rows).toContainEqual({
     keys: "o / A / B",
     description: "choose onto, after or before",
+  });
+  expect(dest[0]?.rows).toContainEqual({
+    keys: "e",
+    description: "let an emptied source leave history, or keep it",
   });
   expect(
     dest
@@ -302,29 +293,6 @@ test("help describes operation keys and excludes commands locked in that phase",
   expect(buildHistoryHelpSections(commands)[0]?.title).toBe("Navigation");
 });
 
-test("source help keeps remapped Refresh and removes a reserved Space-only paging row", () => {
-  const { keys } = resolveCommandKeys({
-    defaults: historyCommandKeyDefaults(),
-    userBindings: {
-      "hunk.history.refresh": "ctrl+r",
-      "hunk.history.pageDown": "space",
-    },
-  });
-  const commands = buildHistoryCommands({
-    getSnapshot: snapshot,
-    handlers: noopHandlers,
-    resolvedKeys: keys,
-  });
-  const rows = buildHistoryHelpSections(commands, {
-    phase: "sources",
-    operation: "squash",
-  }).flatMap((section) => section.rows);
-  expect(rows).toContainEqual({ keys: "Ctrl+R", description: "refresh history" });
-  expect(rows).toContainEqual({ keys: "r", description: "review unresolved marks when available" });
-  expect(rows.some((row) => row.description === "page down")).toBe(false);
-  expect(rows.every((row) => row.keys.length > 0)).toBe(true);
-});
-
 test("ordinary revision selection commands have distinct remappable keys and lifecycle guards", () => {
   expect(matchCommand(key("m"))).toBe("hunk.history.toggleRevisionSelection");
   expect(matchCommand(key("letter", "M"))).toBe("hunk.history.clearRevisionSelection");
@@ -338,7 +306,7 @@ test("ordinary revision selection commands have distinct remappable keys and lif
       markStatus: "checking",
     }),
   ).toBe(false);
-  for (const phase of ["sources", "destination", "preparing", "applying"] as const) {
+  for (const phase of ["destination", "preparing", "applying"] as const) {
     const commands = buildHistoryCommands({
       getSnapshot: snapshot,
       handlers: noopHandlers,
