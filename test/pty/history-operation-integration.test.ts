@@ -159,7 +159,7 @@ async function launchOperationPtyTest(
 async function beginOperationPtyTest(session: Session, kind: "squash" | "rebase") {
   await session.click("A source");
   session.writeRaw(kind === "squash" ? "S" : "R");
-  await session.waitForText(kind === "squash" ? / From / : /Choose rebase sources/, {
+  await session.waitForText(kind === "squash" ? / From / : /o \[?Onto\]? · A/, {
     timeout: 10_000,
   });
 }
@@ -541,8 +541,6 @@ describe("real operation selection PTY", () => {
         const session = await launchOperationPtyTest(f, 80, 18);
         try {
           await beginOperationPtyTest(session, "rebase");
-          await session.press("enter");
-          await session.waitForText(/o \[?Onto\]? · A/);
           await session.click("B destination");
           if (placement === "before") session.writeRaw("B");
           let text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
@@ -617,8 +615,6 @@ describe("real operation selection PTY", () => {
         try {
           await session.waitForText(/A source/);
           await beginOperationPtyTest(session, "rebase");
-          await session.press("enter");
-          await session.waitForText(/o \[?Onto\]? · A/);
           session.writeRaw("A");
           await session.waitForText(/\[After\]/);
           const before = f.jj(
@@ -662,58 +658,7 @@ describe("real operation selection PTY", () => {
         }
       },
     );
-  for (const cols of [80, 120])
-    jjTest(
-      `Space/checkmark input and I inspection retain exact selection at ${cols} columns`,
-      async () => {
-        const f = createOperationPtyTestRepo();
-        const session = await launchOperationPtyTest(f, cols);
-        try {
-          await beginOperationPtyTest(session, "rebase");
-          expectGroupedTimelineTestColumn(await session.text(), ["A source", "C base"], 3);
-          await session.press("space");
-          let text = await session.waitForText(/0 selected/);
-          expect(text).not.toContain("Enter Continue");
-          await session.press("enter");
-          expect(await session.text()).toContain("Choose rebase sources");
-          await session.press("space");
-          await session.waitForText(/1 selected/);
-          await session.click("C base");
-          await session.press("space");
-          await session.waitForText(/2 selected/);
-          await clickOperationTestCell(session, "B destination", 1, 2);
-          expect(await session.text()).toContain("2 selected");
-          await clickOperationTestCell(session, "B destination", 1);
-          await session.waitForText(/3 selected/);
-          await clickOperationTestCell(session, "B destination", 1);
-          await session.waitForText(/2 selected/);
-          text = await session.text();
-          const lines = text.split("\n");
-          const baseRow = lines[lines.findIndex((line) => line.includes("C base"))]!;
-          expect(baseRow).toContain("✓");
-          await session.click("B destination");
-          session.writeRaw("I");
-          await session.waitForText(/export const destination = true/, { timeout: 15_000 });
-          expect(await session.text()).not.toContain("Choose rebase sources");
-          await session.press("q");
-          text = await session.waitForText(/Choose rebase sources/, { timeout: 15_000 });
-          expect(text).toContain("2 selected");
-          expect(text.split("\n").find((line) => line.includes("B destination"))).toContain(
-            f.destination[1].slice(0, 8),
-          );
-          await session.press("escape");
-          text = await harness.waitForSnapshot(
-            session,
-            (text) => !text.includes("Choose rebase sources") && text.includes("Jujutsu history"),
-            10_000,
-          );
-          expect(text).not.toContain("✓");
-          expectGroupedTimelineTestColumn(text, ["A source", "C base"], 3);
-        } finally {
-          session.close();
-        }
-      },
-    );
+
   jjTest(
     "real Squash keeps From/Into in graph, opens configured editor once and retains the edited result",
     async () => {
@@ -946,20 +891,22 @@ describe("real operation selection PTY", () => {
     },
   );
   jjTest(
-    "real Rebase After and empty toggle share inline preparation/dispatch/readback",
+    "real Rebase After shares inline preparation/dispatch/readback and s is inert",
     async () => {
       const f = createOperationPtyTestRepo();
       const session = await launchOperationPtyTest(f, 80);
       try {
         await beginOperationPtyTest(session, "rebase");
-        await session.press("enter");
-        await session.waitForText(/o \[?Onto\]? · A/);
         await session.click("B destination");
         session.writeRaw("A");
         await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
-        expect(await session.text()).toContain("abandon if empty: off");
+        expect(await session.text()).not.toContain("abandon if empty");
+        expect(await session.text()).not.toContain("Let it leave history");
+        const beforePress = await session.text();
         session.writeRaw("s");
-        await session.waitForText(/abandon if empty: on/);
+        await session.waitIdle();
+        await Bun.sleep(50);
+        expect(await session.text()).toBe(beforePress);
         const ready = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
         expect(ready).not.toContain("Confirm rebase");
         expect(ready).not.toContain("Details");
@@ -990,7 +937,6 @@ describe("real operation selection PTY", () => {
       const session = await launchOperationPtyTest(f);
       try {
         await beginOperationPtyTest(session, "rebase");
-        await session.press("enter");
         session.resize({ cols: 28, rows: 12 });
         let text = await session.waitForText(/Resize to continue\./);
         expect(text).toContain("Esc Cancel");
@@ -1022,24 +968,23 @@ describe("real operation selection PTY", () => {
     },
   );
   jjTest(
-    "explicit source-phase refresh retains missing intent and recovery copies original IDs",
+    "explicit marks refresh retains missing intent and recovery copies original IDs",
     async () => {
       const f = createOperationPtyTestRepo(12);
       const session = await launchOperationPtyTest(f, 80, 18);
       try {
         await session.click("Recovery 11");
-        session.writeRaw("R");
-        await session.waitForText(/1 selected/);
+        session.writeRaw("m");
         for (let i = 0; i < 11; i++) {
           await session.press("down");
-          await session.press("space");
+          session.writeRaw("m");
         }
-        await session.waitForText(/12 selected/);
+        await session.waitIdle();
         f.jj("abandon", "-r", 'description(glob:"Recovery *")');
         await session.press(["ctrl", "r"]);
-        let text = await session.waitForText(/Resolve your marks/, { timeout: 15_000 });
+        let text = await session.waitForText(/12 selected · 12 unresolved/, { timeout: 15_000 });
         expect(text).toContain("12 selected");
-        expect(text).not.toContain("Enter Continue");
+        expect(text).toContain("r Review unresolved");
         await session.press("r");
         await session.waitForText(/Review marks/);
         await harness.pressAndWaitForSnapshot(session, "pagedown", (snapshot) =>
@@ -1049,13 +994,10 @@ describe("real operation selection PTY", () => {
           snapshot.includes(`Copied ${f.recovery[8]!.slice(0, 8)}`),
         );
         expect(session.getRawOutput()).toContain(Buffer.from(f.recovery[8]!).toString("base64"));
-        await session.press("end");
-        await session.waitIdle();
-        text = await session.text();
-        expect(text).toContain("Recovery");
         await session.press("r");
-        text = await session.waitForText(/0 selected/);
-        expect(text).toContain("Choose rebase sources");
+        text = await session.waitForText(/No explicit selection/);
+        expect(text).not.toContain("unresolved");
+        expect(text).not.toContain("Review marks");
       } finally {
         session.close();
       }
@@ -1986,11 +1928,9 @@ for (const { cols, rows, native } of [
         await session.press("enter");
         text = await harness.waitForSnapshot(
           session,
-          (text) => text.includes("Choose rebase sources") && !text.includes("Rebase scope"),
+          (text) => text.includes("o [Onto]") && !text.includes("Rebase scope"),
         );
         expect(text).toContain("✓");
-        await session.press("enter");
-        await session.waitForText(/o \[Onto\]/);
         await session.click("B destination");
         text = await session.waitForText(/Enter Rebase/);
         const sourceRows = text.split("\n");
@@ -2062,8 +2002,6 @@ jjTest("tiny Rebase keeps visible mouse Cancel and refuses hidden Rebase", async
     f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
   try {
     await beginOperationPtyTest(session, "rebase");
-    await session.press("enter");
-    await session.waitForText(/o \[Onto\]/);
     await session.click("B destination");
     await session.waitForText(/Enter Rebase/);
     const before = operation();
@@ -2089,8 +2027,6 @@ jjTest("inline Rebase copy uses full immutable ID without opening review", async
   const session = await launchOperationPtyTest(f, 120, 28);
   try {
     await beginOperationPtyTest(session, "rebase");
-    await session.press("enter");
-    await session.waitForText(/o \[Onto\]/);
     await session.click("B destination");
     let text = await session.waitForText(/Enter Rebase/);
     const lines = text.replace(/^\n/, "").split("\n");
@@ -2217,7 +2153,7 @@ async function startHoldsTest(view: HoldsView, options: { immutableSource?: bool
     rows: 40,
   });
   const quiet = (text: string) =>
-    !/Enter (?:Rebase|Squash|Abandon|Save|Undo|Redo)|Esc (?:Cancel|Dismiss|Close)|Space (?:Select|Remove)|Choose rebase|Scope:|will be/u.test(
+    !/Enter (?:Rebase|Squash|Abandon|Save|Undo|Redo)|Esc (?:Cancel|Dismiss|Close)|Space (?:Select|Remove)|Scope:|will be/u.test(
       text,
     );
   const settle = () => harness.waitForSnapshot(session, quiet, 15_000);
@@ -2381,13 +2317,14 @@ describe("history view holds its rows through operations", () => {
         const t = await startHoldsTest(view);
         const { session, settle, holds, holdsAfter, select, expectLabelFirst } = t;
         try {
-          // Rebase: sources, destination with its caption row, then Esc.
+          // Rebase: destination with its caption row, then Esc.
           await select("A source");
           session.writeRaw("R");
-          await session.waitForText(/Choose rebase sources/, { timeout: 10_000 });
-          await holds("Rebase sources");
-          await session.press("enter");
-          await session.waitForText(/o \[Onto\]/);
+          await session.waitForText(
+            /This is the source\. Pick another revision as the destination\./,
+            { timeout: 10_000 },
+          );
+          await holds("Rebase destination (on source)", { caption: "source" });
           await session.click("B destination");
           await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
           await holds("Rebase destination", { caption: "destination" });
@@ -2617,9 +2554,7 @@ describe("history view holds its rows through operations", () => {
           expectUnlabeled("before Rebase", before);
           await select(subjects.source);
           session.writeRaw("R");
-          await session.waitForText(/Choose rebase sources/, { timeout: 10_000 });
-          await session.press("enter");
-          await session.waitForText(/o \[Onto\]/);
+          await session.waitForText(/o \[Onto\]/, { timeout: 10_000 });
           await session.click(subjects.destination);
           await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
           await session.press("enter");
@@ -2734,9 +2669,7 @@ describe("history view holds its rows through operations", () => {
           // caption on the destination and `<< move >>` on the source.
           await select(subjects.source);
           session.writeRaw("R");
-          await session.waitForText(/Choose rebase sources/, { timeout: 10_000 });
-          await session.press("enter");
-          await session.waitForText(/o \[Onto\]/);
+          await session.waitForText(/o \[Onto\]/, { timeout: 10_000 });
           await session.click(subjects.base);
           await session.waitForText(/Nothing would change/, { timeout: 20_000 });
           expect(await session.text()).not.toContain("Enter Rebase");
@@ -2905,7 +2838,7 @@ prompt_save_view_preferences = false
           await harness.waitForSnapshot(
             session,
             (text) =>
-              !/Enter (?:Rebase|Squash|Abandon|Save|Undo|Redo)|Esc (?:Cancel|Dismiss|Close)|Space (?:Select|Remove)|Choose rebase|Scope:|will be|Edit summary|History refreshed/u.test(
+              !/Enter (?:Rebase|Squash|Abandon|Save|Undo|Redo)|Esc (?:Cancel|Dismiss|Close)|Space (?:Select|Remove)|Scope:|will be|Edit summary|History refreshed/u.test(
                 text,
               ),
             15_000,
@@ -2948,9 +2881,7 @@ prompt_save_view_preferences = false
               "Rebase",
               async () => {
                 session.writeRaw("R");
-                await session.waitForText(/Choose rebase sources/, { timeout: 10_000 });
-                await session.press("enter");
-                await session.waitForText(/o \[Onto\]/);
+                await session.waitForText(/o \[Onto\]/, { timeout: 10_000 });
                 await session.press("up");
                 await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
               },
@@ -3017,9 +2948,7 @@ prompt_save_view_preferences = false
               "Rebase onto its own parent",
               async () => {
                 session.writeRaw("R");
-                await session.waitForText(/Choose rebase sources/, { timeout: 10_000 });
-                await session.press("enter");
-                await session.waitForText(/o \[Onto\]/);
+                await session.waitForText(/o \[Onto\]/, { timeout: 10_000 });
                 await session.press("down");
                 await session.waitForText(/Nothing would change/, { timeout: 20_000 });
               },
@@ -3141,8 +3070,6 @@ prompt_save_view_preferences = false
               let afterEsc: Map<string, number> | null = null;
               if (withOperation) {
                 session.writeRaw("R");
-                await session.waitForText(/Choose rebase sources/, { timeout: 15_000 });
-                await session.press("enter");
                 await session.waitForText(/o \[Onto\]/, { timeout: 15_000 });
                 // The Rebase dock scrolled the list, so the Esc below has something to put back.
                 expect(
@@ -3152,7 +3079,7 @@ prompt_save_view_preferences = false
                 await session.press("escape");
                 await harness.waitForSnapshot(
                   session,
-                  (text) => !/o \[Onto\]|Choose rebase/u.test(text),
+                  (text) => !text.includes("o [Onto]"),
                   10_000,
                 );
                 const afterText = await session.text();

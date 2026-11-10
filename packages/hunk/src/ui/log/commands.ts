@@ -130,7 +130,6 @@ export function historyOperationCommandAllowed(
   )
     return false;
   if (
-    operation.phase !== "sources" &&
     [
       "hunk.history.refresh",
       "hunk.history.startVisualSelection",
@@ -216,7 +215,6 @@ export function buildHistoryHelpSections(
 ): readonly HelpSection[] {
   const order: readonly HistoryCommandHelpSection[] = ["Navigation", "Commit", "Application"];
   const byId = new Map(commands.map((command) => [command.id, command]));
-  const source = operation?.phase === "sources";
   const destination = operation?.phase === "destination";
   const creation =
     operation?.operation === "create" &&
@@ -232,29 +230,16 @@ export function buildHistoryHelpSections(
           command !== undefined &&
           (entry.id !== "hunk.app.switchRepository" || command.isEnabled?.() !== false) &&
           command.keyLabels.length > 0 &&
-          ((!source && !destination && !creation) ||
+          ((!destination && !creation) ||
             historyOperationCommandAllowed(entry.id as HistoryCommandId, context)),
       )
       .map(({ command }) => ({
-        keys: command!.keyLabels
-          .filter((label) => !(source || creation) || label !== "Space")
-          .join(" / "),
+        keys: command!.keyLabels.filter((label) => !creation || label !== "Space").join(" / "),
         description: command!.title.toLocaleLowerCase(),
       }))
       .filter((row) => row.keys.length > 0),
   }));
-  if (source)
-    sections.unshift({
-      title: "Source selection",
-      rows: [
-        { keys: "Space", description: "select/unselect highlighted revision" },
-        { keys: "I / i", description: "inspect highlighted revision and return" },
-        { keys: "Enter", description: "continue with one explicit source" },
-        { keys: "Esc", description: "cancel this action" },
-        { keys: "r", description: "review unresolved marks when available" },
-      ],
-    });
-  else if (creation)
+  if (creation)
     sections.unshift({
       title: "New between",
       rows: [
@@ -279,7 +264,10 @@ export function buildHistoryHelpSections(
           : []),
         { keys: "Esc", description: "cancel this action" },
         ...(operation?.operation === "rebase"
-          ? [{ keys: "o / A / B", description: "choose onto, after or before" }]
+          ? [
+              { keys: "o / A / B", description: "choose onto, after or before" },
+              { keys: "e", description: "let an emptied source leave history, or keep it" },
+            ]
           : []),
       ],
     });

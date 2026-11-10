@@ -787,28 +787,21 @@ export class LogController {
     return true;
   }
 
-  /** Seed a fresh operation's marks from the highlight after the host checks eligibility. */
-  seedSourceSelection(expectedRevisionId: string) {
-    const row = this.snapshot.rows[this.snapshot.selected];
-    if (
-      this.closed ||
-      !row ||
-      row.commit.revisionId !== expectedRevisionId ||
-      this.snapshot.markStatus !== "ready"
-    )
-      return false;
+  /** Remove one revision's mark without changing other marks, review ranges or reading position. */
+  removeRevisionMark(revisionId: string) {
+    if (this.closed) return false;
+    const marks = this.snapshot.marks.filter(
+      (entry) =>
+        entry.mark.revisionId !== revisionId &&
+        (entry.kind !== "resolved" || entry.revisionId !== revisionId),
+    );
+    if (marks.length === this.snapshot.marks.length) return false;
     this.markGeneration += 1;
     this.publish({
-      marks: Object.freeze([
-        Object.freeze({
-          kind: "resolved" as const,
-          mark: revisionMark(
-            row.commit,
-            revisionMarkSeenUnder(this.acceptedTraversalKey, this.source.scope),
-          ),
-          revisionId: row.commit.revisionId,
-        }),
-      ]),
+      marks: Object.freeze(marks),
+      ...(marks.length === 0 && this.snapshot.markStatus !== "checking"
+        ? { markStatus: "ready" as const }
+        : {}),
     });
     return true;
   }
@@ -828,7 +821,7 @@ export class LogController {
   }
 
   /** Return a detached immutable operation snapshot, independently of review endpoints. */
-  getOperationTargets(options: { allowHighlightedFallback?: boolean } = {}) {
+  getOperationTargets() {
     if (this.snapshot.pendingMarkEdits)
       return Object.freeze({
         kind: "blocked" as const,
@@ -839,7 +832,6 @@ export class LogController {
       ...this.snapshot,
       status: this.snapshot.markStatus,
       generation: this.operationGeneration,
-      allowHighlightedFallback: options.allowHighlightedFallback,
     });
   }
 

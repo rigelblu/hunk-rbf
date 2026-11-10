@@ -234,8 +234,6 @@ async function createTestOperationHistory(
       mutationFlow={flow}
       onOutcome={(outcome) => {
         outcomes.push(outcome);
-        if (outcome.kind === "open-review" && outcome.inspectionToken)
-          flow.finishInspection(outcome.inspectionToken);
       }}
       sessionViewPreferences={preferences}
       autoRefreshEnabled={options.autoRefresh ?? false}
@@ -274,7 +272,12 @@ async function createTestOperationHistory(
     });
     return flushTestFrame(setup);
   };
-  const click = async (text: string, x?: number, button = MouseButton.LEFT) => {
+  const click = async (
+    text: string,
+    x?: number,
+    button = MouseButton.LEFT,
+    options?: Parameters<typeof setup.mockMouse.click>[3],
+  ) => {
     const lines = (await flushTestFrame(setup)).split("\n");
     const y = lines.findIndex((line) => line.includes(text));
     if (y < 0) throw new Error(`Missing ${text}:\n${lines.join("\n")}`);
@@ -283,6 +286,7 @@ async function createTestOperationHistory(
         x ?? lines[y]!.indexOf(text),
         y,
         button as Parameters<typeof setup.mockMouse.click>[2],
+        options,
       );
     });
     return flushTestFrame(setup);
@@ -643,7 +647,7 @@ test("owner cancellation prevents retained destination actions from starting old
       staleChoose();
     });
     expect(choices, await f.frame()).toEqual([]);
-    expect(f.flow.sourceState().targets).toMatchObject({ revisionIds: ["mode-2"] });
+    expect(f.flow.getSnapshot().sources.map((s) => s.revisionId)).toEqual(["mode-2"]);
     expect(f.applied).toEqual([]);
   } finally {
     await f.close();
@@ -1575,128 +1579,89 @@ test("ordinary history hides marks and x controls, preserves Space paging and En
     await f.close();
   }
 });
-for (const width of [80, 120])
-  test(`mounted source selection at ${width} columns uses Space and primary checkmark without advancing focus`, async () => {
-    const f = await createTestOperationHistory(width);
-    try {
-      let frame = await f.key("R");
-      expect(frame).toContain("Choose rebase sources");
-      expect(frame).toContain("1 selected");
-      expect(frame).toContain("I Inspect");
-      expect(frame).toContain("✓");
-      await f.key("down");
-      await f.key("down");
-      await f.key("space");
-      expect(f.controller.getSnapshot().selected).toBe(2);
-      expect(f.controller.getSnapshot().marks).toHaveLength(2);
-      await f.click("History subject 1", 1, MouseButton.RIGHT);
-      expect(f.controller.getSnapshot().marks).toHaveLength(2);
-      await f.click("History subject 1", 1);
-      await f.click("History subject 1", 1);
-      expect(f.controller.getSnapshot().marks).toHaveLength(2);
-      expect(f.controller.getSnapshot().selected).toBe(2);
-      expect(f.outcomes).toHaveLength(0);
-      frame = await f.key("enter");
-      expect(frame).toContain("2 are selected");
-      expect(f.flow.getSnapshot().phase).toBe("sources");
-    } finally {
-      await f.close();
-    }
-  });
-test("empty source membership withholds Continue and Enter never opens review or advances", async () => {
+
+test("R opens destination directly on single selected mark or highlight with source caption", async () => {
   const f = await createTestOperationHistory();
   try {
-    await f.key("R");
-    let frame = await f.key("space");
-    expect(frame).toContain("0 selected");
-    expect(frame).not.toContain("Enter Continue");
-    await f.key("enter");
-    expect(f.flow.getSnapshot().phase).toBe("sources");
-    expect(f.outcomes).toHaveLength(0);
+    const frame = await f.key("R");
+    expect(frame).toContain("Scope: Revisions");
+    expect(frame).toContain("This is the source. Pick another revision as the destination.");
+    expect(frame).toContain("<< onto >> rebase revisions 11111111 onto 11111111");
+    expect(f.flow.getSnapshot().phase).toBe("destination");
+    expect(f.flow.indicator(f.originalIds[0]!)).toBe("✓");
     await f.key("escape");
     expect(f.flow.getSnapshot().visit).toBeNull();
-    expect(await f.frame()).not.toContain("Choose rebase sources");
   } finally {
     await f.close();
   }
 });
-test("I inspects only highlight while marks and a review range stay retained", async () => {
+
+test("two or more marked revisions refuse with M notice, leaving labels visible and restoring highlight on Esc", async () => {
   const f = await createTestOperationHistory();
   try {
-    await f.key("R");
-    await act(async () => f.controller.select(1, 15, { extend: true }));
-    await f.key("I");
-    const outcome = f.outcomes.at(-1);
-    expect(outcome?.kind).toBe("open-review");
-    if (outcome?.kind === "open-review") {
-      expect(outcome.count).toBe(1);
-      expect(outcome.commits[0]?.revisionId).toBe(f.originalIds[1]);
-      expect(outcome.inspectionToken).toBeDefined();
-    }
-    expect(f.controller.getSelection()?.count).toBe(2);
-    expect(f.controller.getSnapshot().marks).toHaveLength(1);
-    expect(f.flow.getSnapshot().suspended).toBe(false);
-  } finally {
-    await f.close();
-  }
-});
-test("Enter Continue opens destination; locked membership and range resist source/Shift gestures", async () => {
-  const f = await createTestOperationHistory();
-  try {
-    await f.key("R");
-    let frame = await f.key("enter");
-    expect(frame).toContain("Scope: Revisions");
-    expect(frame).toContain("This is the source");
-    expect(frame).not.toContain("Enter Rebase");
+    await f.key("m");
     await f.key("down");
-    await f.key("space");
-    await f.key("shift+down");
-    await f.click(`History subject ${f.controller.getSnapshot().selected}`, 3);
-    expect(f.controller.getSnapshot().marks).toHaveLength(1);
-    expect(f.controller.getSelection()?.count).toBe(1);
-    frame = await f.frame();
-    expect(frame).toContain("Enter Rebase");
-    expect(frame).not.toContain("Confirm rebase");
+    await f.key("m");
+    // Row 1 is highlighted; rows 0 and 1 are marked.
+    const highlightedBefore = f.controller.getSelectedRow()!.commit.revisionId;
+    const frame = await f.key("R");
+    expect(frame).toContain("Rebase · Result");
+    expect(frame).toContain(
+      "Rebase moves one revision. Keep one selected or clear the selection with M.",
+    );
+    expect(frame).toContain("Esc Close");
+    expect(frame).toContain("Selected");
     expect(f.applied).toHaveLength(0);
-    const destination = f.controller.getSelectedRow()!.commit.revisionId;
-    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
-      kind: "rebase",
-      sources: [{ revisionId: f.originalIds[0] }],
-      destination: { revisionId: destination },
-    });
-    expect(f.flow.indicator(f.originalIds[0]!)).toBe("✓");
-    frame = await f.key("enter");
-    expect(f.applied).toHaveLength(1);
-    expect(frame).not.toContain("Confirm rebase");
-    expect(f.controller.getSnapshot().marks).toHaveLength(0);
+    // Esc closes refusal and restores row highlighted before R
     await f.key("escape");
-    expect(f.flow.getSnapshot().phase).toBe("idle");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(highlightedBefore);
+    expect(f.controller.getSnapshot().marks).toHaveLength(2);
   } finally {
     await f.close();
   }
 });
-test("failed/unresolved source recovery exposes lowercase r and preserves original full-ID copy", async () => {
-  const f = await createTestOperationHistory(80, 18, 3);
+
+test("range selection of two or more revisions refuses naming Esc", async () => {
+  const f = await createTestOperationHistory();
   try {
-    await f.key("R");
-    f.removeHistory();
-    await act(async () => {
-      await f.controller.refresh();
-    });
-    let frame = await f.frame();
-    expect(frame).toContain("No commits");
-    expect(frame).toContain("r Review marks");
-    frame = await f.key("r");
-    expect(frame).toContain("Review marks");
-    await f.key("y");
-    expect(f.copied).toContain(f.originalIds[0]!);
-    await f.key("r");
-    expect(f.controller.getSnapshot().marks).toHaveLength(0);
-    expect(f.flow.getSnapshot().phase).toBe("sources");
+    await act(async () => f.controller.select(1, 15, { extend: true }));
+    const highlightedBefore = f.controller.getSelectedRow()!.commit.revisionId;
+    const frame = await f.key("R");
+    expect(frame).toContain("Rebase · Result");
+    expect(frame).toContain(
+      "Rebase moves one revision. Keep one selected or clear the range with Esc.",
+    );
+    expect(frame).toContain("Esc Close");
+    expect(f.applied).toHaveLength(0);
+    await f.key("escape");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(highlightedBefore);
   } finally {
     await f.close();
   }
 });
+
+test("mixed marks and range refuse naming M and Esc", async () => {
+  const f = await createTestOperationHistory();
+  try {
+    await f.key("m");
+    await f.key("down");
+    await act(async () => f.controller.select(2, 15, { extend: true }));
+    const frame = await f.key("R");
+    expect(frame).toContain("Rebase · Result");
+    expect(frame).toContain(
+      "Rebase moves one revision. Keep one selected or clear the selection with M and",
+    );
+    expect(frame).toContain("Esc.");
+    expect(frame).toContain("Esc Close");
+    expect(f.applied).toHaveLength(0);
+    await f.key("escape");
+  } finally {
+    await f.close();
+  }
+});
+
 test("menu entry starts selection even with remapped ordinary Rebase/Squash keys", async () => {
   const f = await createTestOperationHistory();
   try {
@@ -1714,13 +1679,10 @@ test("menu entry starts selection even with remapped ordinary Rebase/Squash keys
   }
 });
 
-test("destination navigation never inherits source visual-range extension", async () => {
+test("destination navigation never inherits visual-range extension", async () => {
   const f = await createTestOperationHistory();
   try {
     await f.key("R");
-    await f.key("v");
-    expect(f.controller.getSnapshot().visualSelectionActive).toBe(true);
-    await f.key("enter");
     expect(f.flow.getSnapshot().phase).toBe("destination");
     await f.key("down");
     expect(f.controller.getSelection()?.count).toBe(1);
@@ -1728,7 +1690,7 @@ test("destination navigation never inherits source visual-range extension", asyn
     expect(f.controller.getSnapshot().selectionAnchor).toBeNull();
     await f.key("shift+down");
     expect(f.controller.getSnapshot().selected).toBe(1);
-    expect(f.controller.getSnapshot().marks).toHaveLength(1);
+    expect(f.controller.getSnapshot().marks).toHaveLength(0);
     expect(await f.frame()).toContain(`<< onto >> rebase revisions 11111111 onto 22222222`);
   } finally {
     await f.close();
@@ -3192,6 +3154,7 @@ test("private dock serializes batched navigation, blocks commands and yields inp
     const keys: string[] = [];
     const entered: string[] = [];
     let textInput = false;
+    await f.key("m");
     await act(async () => {
       await f.flow.beginSources("rebase");
       f.flow.openModal({
@@ -3381,6 +3344,8 @@ test("Abandon unresolved recovery ends its refusal before r opens Review marks w
     expect(f.controller.getSnapshot().marks).toEqual(marks);
     expect(f.flow.getSnapshot().phase).toBe("idle");
     expect(f.applied).toEqual([]);
+    await f.key("y");
+    expect(f.copied).toEqual([f.originalIds[0]!]);
     await f.key("r");
     expect(f.controller.getSnapshot().marks).toHaveLength(0);
     expect(f.flow.getSnapshot().phase).toBe("idle");
@@ -3942,6 +3907,8 @@ for (const width of [80, 120])
         expect(ordinaryBody[0]).toContain("11111111");
         expect(ordinaryBody[mode === "native" ? 0 : 1]).toContain("Test");
         const assertActiveBody = (frame: string) => {
+          expect(frame).not.toContain("[source]");
+          expect(frame).not.toContain("[destination]");
           if (mode !== "native") {
             expect(body(frame)).toEqual(ordinaryBody);
             return;
@@ -3961,14 +3928,12 @@ for (const width of [80, 120])
         };
         await f.key("R");
         assertActiveBody(await f.frame());
-        const sourceLine = (await f.frame()).split("\n").find((line) => line.includes("11111111"))!;
-        await f.click("11111111", sourceLine.indexOf("11111111") + 9);
+        const sourceLine = (await f.frame())
+          .split("\n")
+          .find((line) => !line.includes("rebase revisions") && line.includes("11111111"))!;
+        const matchText = mode === "native" ? "<< move >>" : "History subject 0";
+        await f.click(matchText, sourceLine.indexOf("11111111") + 9);
         expect(f.copied).toEqual([f.originalIds[0]!]);
-        await f.click("11111111", sourceLine.indexOf("✓"));
-        expect(f.flow.sourceState().targets.kind).toBe("empty");
-        await f.click("11111111", sourceLine.indexOf("✓"));
-        expect(f.flow.sourceState().targets.kind).toBe("ready");
-        await f.key("enter");
         await f.key("down");
         assertActiveBody(await f.frame());
         const selected = f.controller.getSnapshot().selected;
@@ -4746,7 +4711,13 @@ for (const width of [33, 80, 120])
       /** Read the complete source entry without treating source membership as row content. */
       const entry = (frame: string) => {
         const lines = frame.split("\n");
-        const id = lines.findIndex((line) => line.includes("11111111"));
+        const id = lines.findIndex(
+          (line) =>
+            !line.includes("onto") &&
+            !line.includes("revisions") &&
+            line.trim() !== "11111111" &&
+            line.includes("11111111"),
+        );
         expect(id, frame).toBeGreaterThanOrEqual(0);
         return { lines, id };
       };
@@ -4771,7 +4742,6 @@ for (const width of [33, 80, 120])
           }
         };
         assertStyle(await f.key("R"));
-        await f.key("enter");
         assertStyle(await f.key("down"));
         expect(f.controller.getSnapshot().graphStyle).toBe(native ? "native" : "default");
         expect(f.applied).toHaveLength(0);
@@ -4783,3 +4753,134 @@ for (const width of [33, 80, 120])
         await f.close();
       }
     });
+
+test("Ctrl-click on row ID, row body, and secondary metadata is inert in ordinary history and in Rebase destination step", async () => {
+  const commits: ExtensionVcsHistoryCommit[] = Array.from({ length: 5 }, (_, index) => ({
+    revisionId: `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+    displayId: String(index + 1).repeat(8),
+    logicalId: `change-${index}`,
+    isImmutable: false,
+    parentRevisionIds: [],
+    subject: `History subject ${index}`,
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [{ kind: "local-branch" as const, label: `branch-${index}` }],
+  }));
+  const f = await createTestOperationHistory(80, 24, 5, false, 0, { commits });
+  try {
+    const initialMarks = f.controller.getSnapshot().marks;
+    expect(initialMarks).toHaveLength(0);
+    const initialSelectedRow = f.controller.getSelectedRow()?.commit.revisionId;
+    expect(initialSelectedRow?.startsWith("11111111")).toBe(true);
+
+    // 1. Ordinary history
+    // Ctrl-click on row 1's ID (exercises RevisionIdControl onMarkClick)
+    await f.click("22222222", undefined, MouseButton.LEFT, { modifiers: { ctrl: true } });
+    expect(f.controller.getSnapshot().marks).toEqual(initialMarks);
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(initialSelectedRow);
+
+    // Ctrl-click on row 1's subject (exercises row box onMouseUp ~:2164)
+    await f.click("History subject 1", undefined, MouseButton.LEFT, { modifiers: { ctrl: true } });
+    expect(f.controller.getSnapshot().marks).toEqual(initialMarks);
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(initialSelectedRow);
+
+    // Ctrl-click on row 1's branch decoration (exercises handleRevisionMouseUp ~:1921)
+    await f.click("branch-1", undefined, MouseButton.LEFT, { modifiers: { ctrl: true } });
+    expect(f.controller.getSnapshot().marks).toEqual(initialMarks);
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(initialSelectedRow);
+
+    // 2. Open Rebase destination step
+    await f.key("R");
+    expect(f.flow.getSnapshot().phase).toBe("destination");
+
+    // Capture the initial destination candidate
+    const initialDest = f.flow.destinationCandidate(
+      f.controller.getSelectedRow()?.commit ?? null,
+    )?.revisionId;
+    expect(initialDest).toBe(initialSelectedRow);
+
+    // Ctrl-click on row 2's ID in Rebase destination step
+    await f.click("33333333", undefined, MouseButton.LEFT, { modifiers: { ctrl: true } });
+    expect(f.controller.getSnapshot().marks).toEqual(initialMarks);
+    expect(f.flow.getSnapshot().phase).toBe("destination");
+    expect(
+      f.flow.destinationCandidate(f.controller.getSelectedRow()?.commit ?? null)?.revisionId,
+    ).toBe(initialDest);
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(initialSelectedRow);
+
+    // Ctrl-click on row 2's subject in Rebase destination step
+    await f.click("History subject 2", undefined, MouseButton.LEFT, { modifiers: { ctrl: true } });
+    expect(f.controller.getSnapshot().marks).toEqual(initialMarks);
+    expect(f.flow.getSnapshot().phase).toBe("destination");
+    expect(
+      f.flow.destinationCandidate(f.controller.getSelectedRow()?.commit ?? null)?.revisionId,
+    ).toBe(initialDest);
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(initialSelectedRow);
+
+    // Ctrl-click on row 2's branch decoration in Rebase destination step
+    await f.click("branch-2", undefined, MouseButton.LEFT, { modifiers: { ctrl: true } });
+    expect(f.controller.getSnapshot().marks).toEqual(initialMarks);
+    expect(f.flow.getSnapshot().phase).toBe("destination");
+    expect(
+      f.flow.destinationCandidate(f.controller.getSelectedRow()?.commit ?? null)?.revisionId,
+    ).toBe(initialDest);
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(initialSelectedRow);
+
+    await f.key("escape");
+  } finally {
+    await f.close();
+  }
+});
+
+test("1-row range takes highlight as source; 2-row range refuses naming Esc; m mark + 2-row range refuses naming M and Esc", async () => {
+  const f = await createTestOperationHistory(80, 24, 5);
+  try {
+    // 1. 1-row range (v count 1) takes highlight as source
+    await f.key("v");
+    expect(f.controller.getSelection()?.count).toBe(1);
+    await f.key("R");
+    expect(f.flow.getSnapshot().phase).toBe("destination");
+    expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe(
+      f.controller.getSelectedRow()?.commit.revisionId,
+    );
+    await f.key("escape");
+    expect(f.flow.getSnapshot().phase).toBe("idle");
+
+    // Clear range
+    await f.key("escape");
+
+    // 2. 2-row range refuses naming Esc
+    await f.key("v");
+    await f.key("down");
+    expect(f.controller.getSelection()?.count).toBe(2);
+    let frame = await f.key("R");
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(frame).toContain(
+      "Rebase moves one revision. Keep one selected or clear the range with Esc.",
+    );
+    expect(frame).toContain("Esc Close");
+    await f.key("escape");
+
+    // 3. m mark + 2-row range refuses naming M and Esc
+    await f.key("escape");
+    await f.key("m");
+    expect(f.controller.getSnapshot().marks).toHaveLength(1);
+    await f.key("down");
+    await f.key("v");
+    await f.key("down");
+    expect(f.controller.getSelection()?.count).toBe(2);
+    frame = await f.key("R");
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(frame).toContain(
+      "Rebase moves one revision. Keep one selected or clear the selection with M and",
+    );
+    expect(frame).toContain("Esc.");
+    expect(frame).toContain("Esc Close");
+    await f.key("escape");
+  } finally {
+    await f.close();
+  }
+});

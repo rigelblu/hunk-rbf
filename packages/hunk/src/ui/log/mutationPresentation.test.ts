@@ -15,6 +15,7 @@ import {
   HISTORY_REFRESH_FAILURE,
   creationOutcomeLines,
   abandonStaleRefusalText,
+  rebaseEmptySourceChoice,
 } from "./mutationPresentation";
 
 test("Abandon stale copy omits only the known native operation reference and docs footer", () => {
@@ -137,9 +138,11 @@ function createTestRebasePrepared(): ExtensionVcsMutationPrepared {
   };
 }
 
-/** Make a plural-capable provider specimen, without changing the bundled JJ provider's arity. */
-function createTestNoticeReceipt(count = 1, includeInto = false) {
-  const revision = (id: string): ExtensionVcsMutationRevision => ({
+function testRevision(
+  id: string,
+  overrides: Partial<ExtensionVcsMutationRevision> = {},
+): ExtensionVcsMutationRevision {
+  return {
     revisionId: id,
     logicalId: id + "logical",
     parents: [],
@@ -151,7 +154,13 @@ function createTestNoticeReceipt(count = 1, includeInto = false) {
     isWorkingCopy: false,
     isImmutable: false,
     isRoot: false,
-  });
+    ...overrides,
+  };
+}
+
+/** Make a plural-capable provider specimen, without changing the bundled JJ provider's arity. */
+function createTestNoticeReceipt(count = 1, includeInto = false) {
+  const revision = (id: string) => testRevision(id);
   const sources = Array.from({ length: count }, (_, i) => revision(`source${i}`));
   const destination = revision("destination");
   const prepared: ExtensionVcsMutationPrepared = {
@@ -693,3 +702,70 @@ for (const fact of [
     expect(view.lines).toContain("JJ could not read the repository.");
     expect(view.lines).not.toContain("Error: Couldn’t verify squash.");
   });
+
+test("rebaseEmptySourceChoice maps emptiedSource projection values", () => {
+  expect(rebaseEmptySourceChoice(null)).toBeNull();
+  const prepared = createTestRebasePrepared();
+  if (prepared.request.kind !== "rebase") throw new Error("Expected rebase request");
+  expect(rebaseEmptySourceChoice(prepared)).toBeNull();
+
+  // "stays" -> "leave"
+  const staysPrepared: ExtensionVcsMutationPrepared = {
+    ...prepared,
+    projection: {
+      ...prepared.projection,
+      emptiedSource: "stays",
+    },
+  };
+  expect(rebaseEmptySourceChoice(staysPrepared)).toBe("leave");
+
+  // "leaves" -> "keep"
+  const leavesPrepared: ExtensionVcsMutationPrepared = {
+    ...prepared,
+    request: {
+      ...prepared.request,
+      skipEmptied: true,
+    },
+    projection: {
+      ...prepared.projection,
+      emptiedSource: "leaves",
+    },
+  };
+  expect(rebaseEmptySourceChoice(leavesPrepared)).toBe("keep");
+
+  // Absent -> null
+  const absentPrepared: ExtensionVcsMutationPrepared = {
+    ...prepared,
+    projection: {
+      ...prepared.projection,
+      emptiedSource: undefined,
+    },
+  };
+  expect(rebaseEmptySourceChoice(absentPrepared)).toBeNull();
+
+  // Notes or warnings alone without emptiedSource projection field -> null
+  const notesOnlyPrepared: ExtensionVcsMutationPrepared = {
+    ...prepared,
+    projection: {
+      ...prepared.projection,
+      notes: ["source will become empty and will stay in history."],
+      warnings: ["source will leave history in this rebase."],
+      emptiedSource: undefined,
+    },
+  };
+  expect(rebaseEmptySourceChoice(notesOnlyPrepared)).toBeNull();
+
+  // Non-rebase request with projection field -> null
+  const nonRebasePrepared: ExtensionVcsMutationPrepared = {
+    ...prepared,
+    request: {
+      kind: "abandon",
+      sources: prepared.request.sources,
+    },
+    projection: {
+      ...prepared.projection,
+      emptiedSource: "stays",
+    },
+  };
+  expect(rebaseEmptySourceChoice(nonRebasePrepared)).toBeNull();
+});

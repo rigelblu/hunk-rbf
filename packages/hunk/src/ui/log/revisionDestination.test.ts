@@ -278,7 +278,6 @@ for (const ending of ["choose", "replace", "cancel"] as const)
     const calls: string[] = [];
     try {
       await flow.beginSources("rebase");
-      flow.continueSources(flow.getSnapshot().visit!);
       await new Promise<void>((resolve) => setImmediate(resolve));
       const source = controller.getSelectedRow()!.commit;
       await controller.select(1, 20);
@@ -337,7 +336,6 @@ test("placement replacement closes through the current real flow and restores fi
   const flow = new HistoryMutationFlowController(controller, runtime);
   try {
     expect(await flow.beginSources("rebase")).toBe(true);
-    flow.continueSources(flow.getSnapshot().visit!);
     await new Promise<void>((resolve) => setImmediate(resolve));
     await controller.select(1, 20);
     const source = controller.getSnapshot().rows[0]!.commit;
