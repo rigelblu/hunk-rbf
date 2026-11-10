@@ -36,7 +36,6 @@ const runtime: HistoryMutationRuntime = {
 };
 const flow = new HistoryMutationFlowController(controller, runtime);
 await flow.beginSources("rebase");
-flow.continueSources(flow.getSnapshot().visit!);
 await new Promise<void>((resolve) => setImmediate(resolve));
 const source = controller.getSnapshot().rows[0]!.commit;
 const outside = {

@@ -1,6 +1,5 @@
 /** Describe built-in Rebase row presentation without changing captured mutation inputs. */
 export interface LogRebasePresentation {
-  selectingSources: boolean;
   sourceRevisionIds: readonly string[];
   sourceLabels: readonly string[];
   destinationRevisionId?: string;

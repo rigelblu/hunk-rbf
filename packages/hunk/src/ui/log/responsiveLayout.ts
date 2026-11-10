@@ -325,8 +325,7 @@ export function projectResponsiveLogRow({
     author,
     relativeTime,
   );
-  const destination =
-    rebase && !rebase.selectingSources && row.commit.revisionId === rebase.destinationRevisionId;
+  const destination = rebase && row.commit.revisionId === rebase.destinationRevisionId;
   const annotation = destination
     ? wrapText(
         `<< ${rebase.placement} >> rebase revisions ${rebase.sourceLabels.join(" ")} ${rebase.placement} ${rebase.destinationLabel ?? ""}`,

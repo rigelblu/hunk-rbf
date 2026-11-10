@@ -1473,21 +1473,14 @@ export function App({
     highlighted: null,
   });
   const operationResultModal =
-    historyOperation?.phase === "result" &&
-    !historyOperation.suspended &&
-    historyOperation.modal?.presentation === "overlay"
+    historyOperation?.phase === "result" && historyOperation.modal?.presentation === "overlay"
       ? historyOperation.modal
       : null;
 
   useAppKeyboardShortcuts({
     handleOperationResultKey: (key) => {
       const current = historyMutationFlow?.getSnapshot();
-      if (
-        current?.phase !== "result" ||
-        current.suspended ||
-        current.modal?.presentation !== "overlay"
-      )
-        return false;
+      if (current?.phase !== "result" || current.modal?.presentation !== "overlay") return false;
       current.modal.handleKey(key, operationResultFrame());
       return true;
     },

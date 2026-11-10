@@ -5,7 +5,6 @@ import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
-import { RevisionSourcePanel } from "./RevisionSourcePanel";
 import { planRevisionDestinationPanel } from "./revisionDestination";
 import { RevisionDestinationPanel } from "./RevisionDestinationPanel";
 import {
@@ -762,16 +761,6 @@ export function HistoryOperationView({
       </ConfirmDialog>
     );
   }
-  if (s.phase === "sources")
-    return (
-      <RevisionSourcePanel
-        operationLabel={s.operation === "squash" ? "squash" : "rebase"}
-        width={frame.terminalWidth}
-        state={flow.sourceState()}
-        actions={flow.sourceActions(frame)}
-        theme={theme}
-      />
-    );
   if (
     s.directRecovery ||
     (s.operation === "squash" && ["destination", "preparing", "result"].includes(s.phase)) ||
