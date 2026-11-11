@@ -52,8 +52,11 @@ export interface HistoryMutationModalFrame {
   highlighted: ExtensionVcsHistoryCommit | null;
   /** Open the existing unresolved-mark recovery overlay. */
   reviewMarks?: () => void;
-  /** Copy the exact displayed off-view identity through the existing terminal clipboard. */
-  copyRevision?: (revisionId: string) => void;
+  /**
+   * Copy the exact revision ID through the existing terminal clipboard; `shownId` is the ID the
+   * screen paints, which the copy notice names.
+   */
+  copyRevision?: (revisionId: string, shownId?: string) => void;
 }
 
 /** What a docked mode draws on one history row while it is open. */

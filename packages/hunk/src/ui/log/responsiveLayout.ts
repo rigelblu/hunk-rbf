@@ -13,7 +13,11 @@ import { fitText, measureTextWidth } from "../lib/text";
 import { planRebaseCaption } from "./rebasePresentation";
 import type { LogRebasePresentation, RebaseLogRow } from "./rebasePresentation";
 import type { LogPresentation } from "./presentation";
-import { formatHistoryRelativeTime, resolveHistoryAuthorLabel } from "./formatting";
+import {
+  formatHistoryRelativeTime,
+  formatHistoryRevisionId,
+  resolveHistoryAuthorLabel,
+} from "./formatting";
 
 /**
  * Lay out the JJ view's metadata-first first line: operation label, change ID with copy icon,
@@ -24,7 +28,6 @@ export interface JjMetadataHeader {
   /** Operation label (`Selected`, `From`, `<< move >>`, …) with its trailing space; empty when none. */
   roleText: string;
   identityWidth: number;
-  copyStart: number;
   /** Width-fitted author and relative time; either may be cut to empty. */
   author: string;
   relativeTime: string;
@@ -205,7 +208,7 @@ export function projectResponsiveLogRow({
       : rawContinuation;
   const rawNativeAfter =
     presentation.graph && row.commit.nativeGraph ? row.commit.nativeGraph.after : [];
-  const safeId = sanitizeTerminalLine(row.commit.displayId).replaceAll("\t", " ");
+  const safeId = formatHistoryRevisionId(row.commit.displayId);
   const maxIdWidth = Math.max(
     1,
     Math.min(measureTextWidth(safeId), Math.max(8, Math.floor(contentWidth * 0.35))),
@@ -419,7 +422,6 @@ export function projectResponsiveLogRow({
     metadataHeader = {
       roleText,
       identityWidth,
-      copyStart: measureTextWidth(roleText) + measureTextWidth(displayId) + 1,
       ...splitFittedMetadata(headerMetadata, author, relativeTime),
       summary: inline.summary,
       refs: inline.refs,

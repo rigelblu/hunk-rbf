@@ -43,6 +43,7 @@ import { RevisionIdControl } from "../components/RevisionIdControl";
 import { ViewPreferenceQuitDialog } from "../components/chrome/ViewPreferenceQuitDialog";
 import { useMenuController } from "../hooks/useMenuController";
 import { useThemeSelectorController } from "../hooks/useThemeSelectorController";
+import { useTimedNotice } from "../hooks/useTimedNotice";
 import {
   useViewPreferenceQuitController,
   type ViewPreferenceQuitScheduler,
@@ -110,6 +111,12 @@ import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistorySummaryField } from "./HistorySummaryView";
 import { historyScopeText } from "../history/staticProjection";
 import { historyNoticeLifetimeMs } from "./noticeLifetime";
+import {
+  fitRebaseCopyNoticeSuffix,
+  historyCopyNotice,
+  historyCopyOutcome,
+  rebaseCopyNoticeSuffix,
+} from "./historyCopyNotice";
 
 /** Reserve the review-range rail and Rebase-only focus marker before revision rows. */
 const LOG_FOCUS_CELLS_WIDTH = 2;
@@ -261,6 +268,8 @@ export function LogApp({
   const [marksDialogIndex, setMarksDialogIndex] = useState<number | null>(null);
   const [parentSelectorIndex, setParentSelectorIndex] = useState<number | null>(null);
   const [transientNotice, setTransientNotice] = useState("");
+  // The Rebase line carries a copy's words, because Rebase replaces the footer that shows them.
+  const rebaseCopyNotice = useTimedNotice(historyNoticeLifetimeMs());
   const [relativeTimeNow, setRelativeTimeNow] = useState(() => Date.now());
   const [openingCommit, setOpeningCommit] = useState<{
     id: string;
@@ -380,7 +389,8 @@ export function LogApp({
         );
       },
       highlighted: controller.getSelectedRow()?.commit ?? null,
-      copyRevision: (revisionId) => copyMark(revisionId),
+      copyRevision: (revisionId, shownId) =>
+        copyRevision(revisionId, shownId ?? revisionId.slice(0, 8)),
       reviewMarks: () => {
         if (operations.getSnapshot().visit === visit) setMarksDialogIndex(0);
       },
@@ -472,13 +482,17 @@ export function LogApp({
   );
   const rebaseContext = Boolean(desiredRebasePresentation);
   const actionContext = squashContext || Boolean(capturedAbandonSource) || rebaseContext;
+  const rebaseLine = !rebaseContext
+    ? ""
+    : operation.phase === "result"
+      ? `Rebase · Result${operation.refreshFailed ? " · History may be out of date" : ""}`
+      : `Rebase · ${operation.sources.length} source${operation.sources.length === 1 ? "" : "s"} · Scope: Revisions`;
+  const rebaseCopySuffix = rebaseContext
+    ? fitRebaseCopyNoticeSuffix(rebaseLine, rebaseCopyNotice.text ?? "", contextWidth)
+    : "";
   const historyContextLines = [
     ...(rebaseContext
-      ? [
-          operation.phase === "result"
-            ? `Rebase · Result${operation.refreshFailed ? " · History may be out of date" : ""}`
-            : `Rebase · ${operation.sources.length} source${operation.sources.length === 1 ? "" : "s"} · Scope: Revisions`,
-        ]
+      ? [rebaseLine]
       : squashContext
         ? ["Squash"]
         : operationDocked && operation.operation === "abandon"
@@ -610,22 +624,23 @@ export function LogApp({
     quitScheduler,
   });
 
-  /** Copy the retained original identity even when its mark no longer resolves. */
-  const copyMark = (revisionId: string) => {
-    if (renderer.isOsc52Supported?.() && typeof renderer.copyToClipboardOSC52 === "function") {
-      renderer.copyToClipboardOSC52(revisionId);
-      setTransientNotice(`Copied ${sanitizeTerminalLine(revisionId.slice(0, 8))}`);
-    } else setTransientNotice("Clipboard is unavailable in this terminal.");
+  /**
+   * Copy one exact revision ID and name the ID the screen shows. During built-in Rebase the words
+   * go only to the Rebase line, so leaving Rebase never restores a stale footer notice.
+   */
+  const copyRevision = (revisionId: string, shownId: string) => {
+    const copied =
+      Boolean(renderer.isOsc52Supported?.()) && typeof renderer.copyToClipboardOSC52 === "function";
+    if (copied) renderer.copyToClipboardOSC52(revisionId);
+    const outcome = historyCopyOutcome(copied, shownId);
+    if (operations.hasBuiltInRebasePresentation())
+      rebaseCopyNotice.show(rebaseCopyNoticeSuffix(outcome));
+    else setTransientNotice(historyCopyNotice(outcome));
   };
+  /** Copy the retained original identity even when its mark no longer resolves. */
+  const copyMark = (revisionId: string) => copyRevision(revisionId, revisionId.slice(0, 8));
   const copySelected = (row = controller.getSelectedRow()) => {
-    const currentRow = row;
-    if (!currentRow) return;
-    if (renderer.isOsc52Supported?.() && typeof renderer.copyToClipboardOSC52 === "function") {
-      renderer.copyToClipboardOSC52(currentRow.commit.revisionId);
-      setTransientNotice(`Copied ${currentRow.commit.displayId}`);
-    } else {
-      setTransientNotice("Clipboard is unavailable in this terminal.");
-    }
+    if (row) copyRevision(row.commit.revisionId, row.commit.displayId);
   };
   const openSelected = async (parentRevisionId?: string, pending = false) => {
     if (reviewPending.current && !pending) return;
@@ -674,7 +689,13 @@ export function LogApp({
     return () => clearTimeout(timeout);
   }, [transientNotice]);
 
-  const clearTransientNotice = () => setTransientNotice("");
+  const clearTransientNotice = () => {
+    setTransientNotice("");
+    rebaseCopyNotice.clear();
+  };
+  // Leaving the visit (Esc, a Cancel click, Enter) ends its copy notice with it.
+  const clearRebaseCopyNotice = rebaseCopyNotice.clear;
+  useEffect(() => clearRebaseCopyNotice(), [clearRebaseCopyNotice, operation.visit, rebaseContext]);
   /** Stop pending review preparation before beginning the history-owned quit decision. */
   const requestLogQuit = (exitCode?: number) => {
     if (operations.requestSummaryClose(() => requestLogQuit(exitCode))) return;
@@ -1775,21 +1796,35 @@ export function LogApp({
             flexDirection: "column",
           }}
         >
-          {historyContextLines.map((line, index) => (
-            <text
-              key={index}
-              onMouseUp={(event: TuiMouseEvent) => {
-                if (desiredRebasePresentation && event.button === MouseButton.LEFT) {
-                  event.stopPropagation();
-                  executeCommand("hunk.history.rebaseScope");
-                }
-              }}
-              fg={actionContext && index === 0 ? theme.text : theme.muted}
-              style={{ height: 1 }}
-            >
-              {actionContext && index === 0 ? <b>{line}</b> : line}
-            </text>
-          ))}
+          {historyContextLines.map((line, index) => {
+            const copyWords = index === 0 ? rebaseCopySuffix : "";
+            return (
+              <box key={index} style={{ height: 1, flexDirection: "row" }}>
+                <text
+                  onMouseUp={(event: TuiMouseEvent) => {
+                    if (desiredRebasePresentation && event.button === MouseButton.LEFT) {
+                      event.stopPropagation();
+                      executeCommand("hunk.history.rebaseScope");
+                    }
+                  }}
+                  fg={actionContext && index === 0 ? theme.text : theme.muted}
+                  style={{ height: 1, flexGrow: copyWords ? 0 : 1, flexShrink: 0 }}
+                >
+                  {actionContext && index === 0 ? <b>{line}</b> : line}
+                </text>
+                {copyWords ? (
+                  // The copy words sit beside the Scope target, never inside it.
+                  <text
+                    fg={theme.muted}
+                    style={{ height: 1, flexGrow: 1 }}
+                    onMouseUp={(event: TuiMouseEvent) => event.stopPropagation()}
+                  >
+                    {copyWords}
+                  </text>
+                ) : null}
+              </box>
+            );
+          })}
         </box>
       ) : null}
       <box style={{ width: "100%", height: 1 }} onMouseScroll={scrollHistory} />
@@ -1913,8 +1948,12 @@ export function LogApp({
               };
               if (!operations.requestSummaryClose(navigate, true)) navigate();
             };
-            /** Apply revision-cell actions without treating source selection as review navigation. */
-            const handleRevisionMouseUp = (event: TuiMouseEvent, copyCell = true) => {
+            /**
+             * Select the clicked row, and open it outside an operation visit, for clicks on row
+             * cells around the revision control. Copying belongs to `RevisionIdControl`, which
+             * covers its whole box and stops propagation.
+             */
+            const handleRevisionMouseUp = (event: TuiMouseEvent) => {
               event.stopPropagation();
               if (!activity.active || operations.getSnapshot().find) return;
               if (event.button !== MouseButton.LEFT) return;
@@ -1929,24 +1968,9 @@ export function LogApp({
                 selectCapturedRow(undefined, true);
                 return;
               }
-              const copyIconStart =
-                1 +
-                markColumnWidth +
-                projected.graphWidth +
-                (projected.metadataHeader?.copyStart ??
-                  projected.leftWidth +
-                    projected.columnGap +
-                    projected.rightWidth -
-                    measureTextWidth(projected.copyIcon));
-              // Only the ID cell carries `⧉`; bookmarks beside it select and open like the ID.
-              const copy = copyCell && event.x >= copyIconStart;
-              if (copy && controller.getSelectedRow()?.commit.revisionId === row.commit.revisionId)
-                copySelected(row);
-              else
-                selectCapturedRow(() => {
-                  if (copy) copySelected(row);
-                  else if (!operations.getSnapshot().visit) void openSelected();
-                });
+              selectCapturedRow(() => {
+                if (!operations.getSnapshot().visit) void openSelected();
+              });
             };
             const sourceSelected =
               operationMark?.tags.includes("from") || Boolean(projected.rebase?.role);
@@ -2082,7 +2106,11 @@ export function LogApp({
                 onCopy={() => {
                   if (!activity.active || operations.getSnapshot().find) return;
                   clearTransientNotice();
-                  if (controller.getSelectedRow()?.commit.revisionId === row.commit.revisionId)
+                  // While the highlight names the Rebase destination, copy only.
+                  if (
+                    operations.highlightNamesDestination() ||
+                    controller.getSelectedRow()?.commit.revisionId === row.commit.revisionId
+                  )
                     copySelected(row);
                   else selectCapturedRow(() => copySelected(row));
                 }}
@@ -2268,7 +2296,7 @@ export function LogApp({
                             mutedRefs={operationMark?.muted ? theme.muted : logPalette.decoration}
                             revisionControl={revisionControl}
                             onIdentityMouseUp={handleRevisionMouseUp}
-                            onBookmarkMouseUp={(event) => handleRevisionMouseUp(event, false)}
+                            onBookmarkMouseUp={handleRevisionMouseUp}
                             title={titleBlock}
                           />
                         ) : (
@@ -2342,6 +2370,7 @@ export function LogApp({
                               {projected.secondary ? (
                                 <box
                                   style={{ width: projected.secondaryWidth, height: 1 }}
+                                  // Line 2 never draws `⧉`: a click here chooses the row.
                                   onMouseUp={handleRevisionMouseUp}
                                 >
                                   <text fg={logPalette.decoration} attributes={contentAttributes}>

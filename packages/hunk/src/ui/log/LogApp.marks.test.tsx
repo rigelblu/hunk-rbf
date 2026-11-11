@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatKeyChord } from "../lib/keymap";
 import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import {
   MouseButton,
   TextAttributes,
@@ -481,6 +481,13 @@ test("private destination mode highlights loaded choices, replaces found choices
     frame = await f.key("down");
     expect(frame).not.toContain("not in view");
     expect(frame).toMatch(/\[destination\] Mode subject 3/);
+    // A private mode keeps select-then-copy: a row `⧉` click chooses that row.
+    const cell = testCopyCell(frame, "mode4");
+    await act(async () => {
+      await f.setup.mockMouse.click(cell.x, cell.y, MouseButton.LEFT);
+    });
+    expect(f.copied).toEqual(["mode-4"]);
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("mode-4");
     await f.key("escape");
     expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("mode-0");
   } finally {
@@ -5236,5 +5243,579 @@ test("1-row range takes highlight as source; 2-row range refuses naming Esc; m m
     await f.key("escape");
   } finally {
     await f.close();
+  }
+});
+
+/** Read the Rebase line above the history from a settled frame. */
+function rebaseTestLine(frame: string) {
+  return (
+    frame
+      .split("\n")
+      .find((line) => line.includes("Rebase · "))
+      ?.trim() ?? ""
+  );
+}
+
+/** Reach the built-in Rebase destination step with the second row as the prepared destination. */
+async function startTestRebaseDestination(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+) {
+  await f.key("R");
+  await f.key("down");
+  const frame = await f.frame();
+  expect(frame).toContain("Enter Rebase");
+  return frame;
+}
+
+/** Find a row's change ID followed by its `⧉`, never by subject. */
+function testCopyCell(frame: string, displayId: string) {
+  const lines = frame.split("\n");
+  const y = lines.findIndex((line) => /⧉/u.test(line) && line.includes(`${displayId} ⧉`));
+  if (y < 0) throw new Error(`Missing ${displayId} ⧉:\n${frame}`);
+  return { x: lines[y]!.indexOf(`${displayId} ⧉`) + displayId.length + 1, y };
+}
+
+for (const mode of ["timeline", "default", "native"] as const)
+  test(`Rebase ${mode} row ⧉ copies without moving the destination and names the change ID`, async () => {
+    const f = await createTestOperationHistory(80, 30, 4, false, 0, {
+      color: true,
+      graph: mode !== "timeline",
+      ...(mode === "native" ? { sourceGraph: "│ ○  " } : {}),
+    });
+    try {
+      const before = await startTestRebaseDestination(f);
+      const caption = before.split("\n").find((line) => line.includes("rebase revisions"));
+      expect(caption, before).toBeDefined();
+      const selected = f.controller.getSnapshot().selected;
+      const attempt = f.flow.getSnapshot().attempt;
+      const destination = f.flow.getSnapshot().prepared?.request;
+      // The source row is not highlighted: its `⧉` used to choose it as the destination.
+      const cell = testCopyCell(before, "11111111");
+      await act(async () => {
+        await f.setup.mockMouse.click(cell.x, cell.y, MouseButton.LEFT);
+      });
+      const frame = await f.frame();
+      expect(f.copied).toEqual([f.originalIds[0]!]);
+      expect(f.controller.getSnapshot().selected).toBe(selected);
+      expect(f.flow.getSnapshot().attempt).toBe(attempt);
+      expect(f.flow.getSnapshot().prepared?.request).toBe(destination);
+      expect(frame.split("\n").find((line) => line.includes("rebase revisions"))).toBe(caption);
+      expect(frame).toContain("Enter Rebase");
+      expect(frame).not.toContain("This is the source");
+      expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied 11111111");
+      // The words sit in a muted, regular span after the bold base.
+      const spans = f.setup.captureSpans().lines.flatMap((line) => line.spans);
+      const suffix = spans.find((span) => span.text.includes(" · Copied 11111111"))!;
+      expect(suffix.text.trim()).toBe("· Copied 11111111");
+      expect(suffix.attributes & TextAttributes.BOLD).toBe(0);
+      expect(capturedTestColorToHex(suffix.fg)).toBe(
+        resolveTheme("nord", null).muted.toLowerCase(),
+      );
+      expect(f.applied).toEqual([]);
+      // The next key clears the words, as in ordinary history.
+      expect(rebaseTestLine(await f.key("o"))).toBe("Rebase · 1 source · Scope: Revisions");
+    } finally {
+      await f.close();
+    }
+  });
+
+test("Rebase copy says when the terminal has no clipboard, on the Rebase line only", async () => {
+  const f = await createTestOperationHistory(80, 30, 4);
+  try {
+    await startTestRebaseDestination(f);
+    f.setup.renderer.isOsc52Supported = () => false;
+    const frame = await f.key("y");
+    expect(f.copied).toEqual([]);
+    expect(rebaseTestLine(frame)).toBe(
+      "Rebase · 1 source · Scope: Revisions · Can't copy: no clipboard",
+    );
+    expect(frame).not.toContain("Clipboard is unavailable");
+  } finally {
+    await f.close();
+  }
+});
+
+test("Rebase y and the menu copy the destination and name it on the Rebase line", async () => {
+  const f = await createTestOperationHistory(80, 30, 4);
+  try {
+    await startTestRebaseDestination(f);
+    const selected = f.controller.getSnapshot().selected;
+    const attempt = f.flow.getSnapshot().attempt;
+    let frame = await f.key("y");
+    expect(f.copied).toEqual([f.originalIds[1]!]);
+    expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied 22222222");
+    for (const menu of ["File", "Commit"]) {
+      await f.click(menu);
+      frame = await f.clickMenuItem("Copy commit ID");
+      expect(rebaseTestLine(frame), frame).toBe(
+        "Rebase · 1 source · Scope: Revisions · Copied 22222222",
+      );
+    }
+    expect(f.copied).toEqual([f.originalIds[1]!, f.originalIds[1]!, f.originalIds[1]!]);
+    expect(f.controller.getSnapshot().selected).toBe(selected);
+    expect(f.flow.getSnapshot().attempt).toBe(attempt);
+    expect(frame).toContain("Enter Rebase");
+  } finally {
+    await f.close();
+  }
+});
+
+for (const [width, fits] of [
+  [56, true],
+  [55, false],
+] as const)
+  test(`Rebase copy words show only whole after the whole base at ${width} columns`, async () => {
+    const f = await createTestOperationHistory(width, 30, 4);
+    try {
+      await startTestRebaseDestination(f);
+      const frame = await f.key("y");
+      expect(f.copied).toEqual([f.originalIds[1]!]);
+      expect(rebaseTestLine(frame)).toBe(
+        `Rebase · 1 source · Scope: Revisions${fits ? " · Copied 22222222" : ""}`,
+      );
+    } finally {
+      await f.close();
+    }
+  });
+
+test("Rebase copy then a Cancel click leaves no copy words in ordinary history", async () => {
+  const f = await createTestOperationHistory(80, 30, 4);
+  try {
+    await startTestRebaseDestination(f);
+    expect(rebaseTestLine(await f.key("y"))).toContain("Copied 22222222");
+    const frame = await f.click("Cancel");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(frame).not.toContain("Rebase · ");
+    expect(frame).not.toContain("Copied");
+    // Leaving the visit ended the words: a new Rebase starts without them.
+    await act(async () => {
+      await f.flow.beginSources("rebase");
+    });
+    expect(rebaseTestLine(await f.frame())).toBe("Rebase · 1 source · Scope: Revisions");
+  } finally {
+    await f.close();
+  }
+});
+
+test("Rebase Result line carries the copy words after a non-clean result", async () => {
+  const f = await createTestOperationHistory(80, 30, 4);
+  try {
+    await startTestRebaseDestination(f);
+    await f.key("enter");
+    let frame = await f.frame();
+    expect(f.flow.getSnapshot().phase, frame).toBe("result");
+    expect(rebaseTestLine(frame), frame).toBe("Rebase · Result");
+    const cell = testCopyCell(frame, "33333333");
+    await act(async () => {
+      await f.setup.mockMouse.click(cell.x, cell.y, MouseButton.LEFT);
+    });
+    frame = await f.frame();
+    expect(f.copied).toEqual([f.originalIds[2]!]);
+    expect(rebaseTestLine(frame)).toBe("Rebase · Result · Copied 33333333");
+    expect(frame).not.toContain("Clipboard is unavailable");
+  } finally {
+    await f.close();
+  }
+});
+
+/** Serve one off-view Find match whose change ID differs from its commit ID prefix. */
+function createTestOffViewLookup(): InteractiveHistoryRuntime["destinationLookup"] {
+  return {
+    expressions: (text) => ({ names: text }),
+    query: {
+      open: async () => ({
+        read: async () => ({
+          commits: [
+            {
+              revisionId: "off-view",
+              displayId: "found",
+              subject: "Outside result",
+              parentRevisionIds: [],
+              authorName: "Test",
+              authoredAt: "2026-10-23T00:00:00Z",
+              decorations: [],
+            },
+          ],
+          done: true,
+        }),
+        close: async () => {},
+      }),
+      accept: async () => {
+        throw new Error("Unexpected accept");
+      },
+    },
+  };
+}
+
+test("Rebase pinned copy and a row ⧉ keep the found destination and keep-or-drop choice", async () => {
+  const f = await createTestOperationHistory(80, 30, 4, false, 0, {
+    destinationLookup: createTestOffViewLookup(),
+  });
+  const prepare = f.runtime.mutations!.prepare;
+  let prepares = 0;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    prepares++;
+    const result = await prepare(request, signal);
+    if (result.kind !== "ready" || request.kind !== "rebase") return result;
+    const emptiedSource = request.skipEmptied ? ("leaves" as const) : ("stays" as const);
+    return {
+      ...result,
+      prepared: {
+        ...result.prepared,
+        projection: { ...result.prepared.projection, emptiedSource },
+      },
+    };
+  };
+  try {
+    await startTestRebaseDestination(f);
+    await f.key("F");
+    await f.key("x");
+    await f.key("enter");
+    await f.key("enter");
+    let frame = await f.frame();
+    expect(frame).toContain("not in view");
+    expect(frame).toContain("Enter Rebase");
+    expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("off-view");
+    const pinned = frame.split("\n").find((line) => line.includes("Destination (not in view):"))!;
+    frame = await f.click("Destination (not in view):", pinned.indexOf("found ⧉") + 6);
+    expect(f.copied).toEqual(["off-view"]);
+    expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied found");
+    expect(frame).toContain("not in view");
+    expect(frame).toContain("Enter Rebase");
+    // An inert key clears the words, so they can only come back from the ID-text click.
+    expect(rebaseTestLine(await f.key("s"))).toBe("Rebase · 1 source · Scope: Revisions");
+    expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("off-view");
+    frame = await f.click("Destination (not in view):", pinned.indexOf("found ⧉"));
+    expect(f.copied).toEqual(["off-view", "off-view"]);
+    expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied found");
+    frame = await f.key("e");
+    expect(frame).toContain("e Keep it in history");
+    expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
+    const attempt = f.flow.getSnapshot().attempt;
+    const preview = f.flow.getSnapshot().prepared;
+    const preparesBefore = prepares;
+    const selected = f.controller.getSnapshot().selected;
+    const cell = testCopyCell(frame, "33333333");
+    await act(async () => {
+      await f.setup.mockMouse.click(cell.x, cell.y, MouseButton.LEFT);
+    });
+    frame = await f.frame();
+    expect(f.copied).toEqual(["off-view", "off-view", f.originalIds[2]!]);
+    expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied 33333333");
+    expect(frame).toContain("not in view");
+    expect(frame).toContain("e Keep it in history");
+    expect(frame).toContain("Enter Rebase");
+    expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("off-view");
+    expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
+    expect(f.flow.getSnapshot().attempt).toBe(attempt);
+    expect(f.flow.getSnapshot().prepared).toBe(preview);
+    expect(f.controller.getSnapshot().selected).toBe(selected);
+    expect(prepares).toBe(preparesBefore);
+  } finally {
+    await f.close();
+  }
+});
+
+test("ordinary line-2 decorations under the ⧉ column select and open, never copy", async () => {
+  const commits = Array.from({ length: 4 }, (_, index) => ({
+    revisionId: `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+    displayId: String(index + 1).repeat(8),
+    logicalId: `change-${index}`,
+    parentRevisionIds: [],
+    subject: `History subject ${index}`,
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: index === 0 ? [{ kind: "tag" as const, label: "v1" }] : [],
+  }));
+  const f = await createTestOperationHistory(80, 30, 4, false, 0, { commits });
+  try {
+    const frame = await f.frame();
+    const lines = frame.split("\n");
+    const idLine = lines.findIndex((line) => line.includes("11111111 ⧉"));
+    const second = lines[idLine + 1]!;
+    expect(second.trimEnd(), frame).toEndWith("(tag: v1)");
+    expect(second.trimEnd().length - 1).toBe(lines[idLine]!.indexOf("⧉"));
+    expect(f.controller.getSnapshot().selected).toBe(0);
+    await act(async () => {
+      await f.setup.mockMouse.click(second.trimEnd().length - 1, idLine + 1, MouseButton.LEFT);
+    });
+    await f.frame();
+    expect(f.copied).toEqual([]);
+    expect(f.controller.getSnapshot().selected).toBe(0);
+    expect(f.outcomes.map((outcome) => outcome.kind)).toEqual(["open-review"]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Rebase line-2 decorations under the ⧉ column choose the row and never copy", async () => {
+  const commits = Array.from({ length: 4 }, (_, index) => ({
+    revisionId: `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+    displayId: String(index + 1).repeat(8),
+    logicalId: `change-${index}`,
+    parentRevisionIds: [],
+    subject: `History subject ${index}`,
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: index === 0 ? [{ kind: "tag" as const, label: "v1" }] : [],
+  }));
+  const f = await createTestOperationHistory(80, 30, 4, false, 0, { commits });
+  try {
+    const frame = await startTestRebaseDestination(f);
+    const lines = frame.split("\n");
+    const idLine = lines.findIndex((line) => line.includes("11111111 ⧉"));
+    const second = lines[idLine + 1]!;
+    expect(second.trimEnd(), frame).toEndWith("(tag: v1)");
+    expect(f.controller.getSnapshot().selected).toBe(1);
+    // The last cell of the line-2 decorations lies under line 1's `⧉` column; line 2 has no `⧉`.
+    expect(second.indexOf("⧉")).toBe(-1);
+    expect(second.trimEnd().length - 1).toBe(lines[idLine]!.indexOf("⧉"));
+    await act(async () => {
+      await f.setup.mockMouse.click(second.trimEnd().length - 1, idLine + 1, MouseButton.LEFT);
+    });
+    const after = await f.frame();
+    expect(f.copied).toEqual([]);
+    expect(f.controller.getSnapshot().selected).toBe(0);
+    expect(rebaseTestLine(after)).toBe("Rebase · 1 source · Scope: Revisions");
+  } finally {
+    await f.close();
+  }
+});
+
+/**
+ * Fake the timers but keep real immediates, so terminal input and React still settle; returns a
+ * settle step that reads the Rebase line after one gesture.
+ */
+function useTestFakeTimerFrames(f: Awaited<ReturnType<typeof createTestOperationHistory>>) {
+  const realImmediate = globalThis.setImmediate;
+  jest.useFakeTimers();
+  globalThis.setImmediate = realImmediate;
+  return async (gesture: () => unknown) => {
+    const tick = () => new Promise<void>((resolve) => realImmediate(resolve));
+    await act(async () => {
+      await gesture();
+      for (let i = 0; i < 3; i++) {
+        jest.advanceTimersByTime(0);
+        await tick();
+        await f.setup.renderOnce();
+      }
+    });
+    await act(async () => {
+      await f.setup.renderOnce();
+    });
+    return rebaseTestLine(f.setup.captureCharFrame());
+  };
+}
+
+test("Rebase repeat copy restarts the 2.5 s the words stay", async () => {
+  const f = await createTestOperationHistory(80, 30, 4);
+  try {
+    await startTestRebaseDestination(f);
+    const settled = useTestFakeTimerFrames(f);
+    const copyAgain = () => settled(() => f.setup.mockInput.pressKey("y"));
+    const advance = (ms: number) => settled(() => jest.advanceTimersByTime(ms));
+    const copied = "Rebase · 1 source · Scope: Revisions · Copied 22222222";
+    expect(await copyAgain()).toBe(copied);
+    expect(await advance(2_000)).toBe(copied);
+    // The same words again restart the timer: without it they would be gone 2.5 s after the first.
+    expect(await copyAgain()).toBe(copied);
+    expect(await advance(2_000)).toBe(copied);
+    expect(await advance(400)).toBe(copied);
+    expect(await advance(200)).toBe("Rebase · 1 source · Scope: Revisions");
+    expect(f.copied).toEqual([f.originalIds[1]!, f.originalIds[1]!]);
+  } finally {
+    jest.useRealTimers();
+    await f.close();
+  }
+});
+
+test("Rebase pinned ⧉ repeat restarts the words without any clearing input", async () => {
+  const f = await createTestOperationHistory(80, 30, 4, false, 0, {
+    destinationLookup: createTestOffViewLookup(),
+  });
+  try {
+    await startTestRebaseDestination(f);
+    await f.key("F");
+    await f.key("x");
+    await f.key("enter");
+    const frame = await f.key("enter");
+    expect(frame).toContain("not in view");
+    const lines = frame.split("\n");
+    const y = lines.findIndex((line) => line.includes("Destination (not in view):"));
+    const x = lines[y]!.indexOf("found ⧉") + 6;
+    const settled = useTestFakeTimerFrames(f);
+    // A plain press and release: the mock click waits on a timer the fake clock never fires.
+    const copyPinned = () =>
+      settled(async () => {
+        await f.setup.mockMouse.pressDown(x, y, MouseButton.LEFT);
+        await f.setup.mockMouse.release(x, y, MouseButton.LEFT);
+      });
+    const advance = (ms: number) => settled(() => jest.advanceTimersByTime(ms));
+    const copied = "Rebase · 1 source · Scope: Revisions · Copied found";
+    expect(await copyPinned()).toBe(copied);
+    expect(await advance(2_000)).toBe(copied);
+    expect(await copyPinned()).toBe(copied);
+    expect(await advance(2_400)).toBe(copied);
+    expect(await advance(200)).toBe("Rebase · 1 source · Scope: Revisions");
+    expect(f.copied).toEqual(["off-view", "off-view"]);
+  } finally {
+    jest.useRealTimers();
+    await f.close();
+  }
+});
+
+/** Hold the provider's next preparation until the test settles it. */
+function holdTestPreparation(f: Awaited<ReturnType<typeof createTestOperationHistory>>) {
+  const prepare = f.runtime.mutations!.prepare;
+  const held: Array<() => void> = [];
+  f.runtime.mutations!.prepare = (request, signal) =>
+    new Promise((resolve) => held.push(() => void prepare(request, signal).then(resolve)));
+  return () => {
+    f.runtime.mutations!.prepare = prepare;
+    for (const release of held.splice(0)) release();
+  };
+}
+
+test("Rebase row ⧉ while the preview prepares copies without moving the destination", async () => {
+  const f = await createTestOperationHistory(80, 30, 4);
+  const release = holdTestPreparation(f);
+  try {
+    await f.key("R");
+    const before = await f.key("down");
+    expect(f.flow.getSnapshot().phase).toBe("preparing");
+    const caption = before.split("\n").find((line) => line.includes("rebase revisions"));
+    expect(caption, before).toContain("11111111 onto 22222222");
+    const cell = testCopyCell(before, "11111111");
+    await act(async () => {
+      await f.setup.mockMouse.click(cell.x, cell.y, MouseButton.LEFT);
+    });
+    const frame = await f.frame();
+    expect(f.flow.getSnapshot().phase).toBe("preparing");
+    expect(f.copied).toEqual([f.originalIds[0]!]);
+    expect(f.controller.getSnapshot().selected).toBe(1);
+    expect(frame.split("\n").find((line) => line.includes("rebase revisions"))).toBe(caption);
+    expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied 11111111");
+  } finally {
+    release();
+    await f.close();
+  }
+});
+
+test("Rebase row ⧉ while JJ applies copies and leaves the caption", async () => {
+  const f = await createTestOperationHistory(80, 30, 4);
+  const apply = f.runtime.mutations!.apply;
+  let finish!: () => void;
+  f.runtime.mutations!.apply = (handle, signal) =>
+    new Promise((resolve) => (finish = () => void apply(handle, signal).then(resolve)));
+  try {
+    const ready = await startTestRebaseDestination(f);
+    const caption = ready.split("\n").find((line) => line.includes("rebase revisions"));
+    await f.key("enter");
+    const applying = await f.frame();
+    expect(f.flow.getSnapshot().phase, applying).toBe("applying");
+    expect(applying.split("\n").find((line) => line.includes("rebase revisions"))).toBe(caption);
+    const cell = testCopyCell(applying, "33333333");
+    await act(async () => {
+      await f.setup.mockMouse.click(cell.x, cell.y, MouseButton.LEFT);
+    });
+    const frame = await f.frame();
+    expect(f.flow.getSnapshot().phase).toBe("applying");
+    expect(f.copied).toEqual([f.originalIds[2]!]);
+    expect(f.controller.getSnapshot().selected).toBe(1);
+    expect(frame.split("\n").find((line) => line.includes("rebase revisions"))).toBe(caption);
+    expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied 33333333");
+  } finally {
+    finish?.();
+    await f.close();
+  }
+});
+
+test("Rebase copy words are not a Scope control; the base still is", async () => {
+  const previous = process.env.HUNK_TEST_HISTORY_NOTICE_MS;
+  let f: Awaited<ReturnType<typeof createTestOperationHistory>> | undefined;
+  try {
+    // Hold the words up so they can't expire mid-sequence under load.
+    process.env.HUNK_TEST_HISTORY_NOTICE_MS = "60000";
+    f = await createTestOperationHistory(80, 30, 4);
+    await startTestRebaseDestination(f);
+    await f.key("y");
+    let frame = await f.click("Copied 22222222");
+    expect(f.flow.getSnapshot().rebaseScopeOpen).toBeFalsy();
+    expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied 22222222");
+    // The first and last cells of the words are inert too.
+    for (const text of [" · Copied", "22222222"]) {
+      const line = frame.split("\n").find((entry) => entry.includes("Rebase · "))!;
+      const x = text === " · Copied" ? line.indexOf(" · Copied") : line.lastIndexOf(text) + 7;
+      frame = await f.click("Rebase · ", x);
+      expect(f.flow.getSnapshot().rebaseScopeOpen).toBeFalsy();
+    }
+    // The base's last cell, right before the words, still opens Scope.
+    const line = frame.split("\n").find((entry) => entry.includes("Rebase · "))!;
+    expect(line.slice(line.indexOf(" · Copied") - 1, line.indexOf(" · Copied"))).toBe("s");
+    await f.click("Rebase · ", line.indexOf(" · Copied") - 1);
+    expect(f.flow.getSnapshot().rebaseScopeOpen).toBe(true);
+  } finally {
+    if (previous === undefined) delete process.env.HUNK_TEST_HISTORY_NOTICE_MS;
+    else process.env.HUNK_TEST_HISTORY_NOTICE_MS = previous;
+    await f?.close();
+  }
+});
+
+test("Rebase Enter Rebase click after a copy leaves the Result line without the words", async () => {
+  const f = await createTestOperationHistory(80, 30, 4);
+  try {
+    await startTestRebaseDestination(f);
+    expect(rebaseTestLine(await f.key("y"))).toContain("Copied 22222222");
+    const frame = await f.click("Enter Rebase");
+    expect(f.flow.getSnapshot().phase, frame).toBe("result");
+    expect(rebaseTestLine(frame)).toBe("Rebase · Result");
+  } finally {
+    await f.close();
+  }
+});
+
+for (const [width, fits] of [
+  [35, true],
+  [34, false],
+] as const)
+  test(`Rebase Result line shows the words only whole at ${width} columns`, async () => {
+    const f = await createTestOperationHistory(width, 30, 4);
+    try {
+      await startTestRebaseDestination(f);
+      await f.key("enter");
+      const result = await f.frame();
+      expect(rebaseTestLine(result), result).toBe("Rebase · Result");
+      const cell = testCopyCell(result, "33333333");
+      await act(async () => {
+        await f.setup.mockMouse.click(cell.x, cell.y, MouseButton.LEFT);
+      });
+      const frame = await f.frame();
+      expect(f.copied).toEqual([f.originalIds[2]!]);
+      expect(rebaseTestLine(frame)).toBe(`Rebase · Result${fits ? " · Copied 33333333" : ""}`);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("Rebase copy words follow the history notice lifetime override", async () => {
+  const previous = process.env.HUNK_TEST_HISTORY_NOTICE_MS;
+  let f: Awaited<ReturnType<typeof createTestOperationHistory>> | undefined;
+  try {
+    process.env.HUNK_TEST_HISTORY_NOTICE_MS = "60000";
+    const app = await createTestOperationHistory(80, 30, 4);
+    f = app;
+    await startTestRebaseDestination(app);
+    const settled = useTestFakeTimerFrames(app);
+    const copied = "Rebase · 1 source · Scope: Revisions · Copied 22222222";
+    expect(await settled(() => app.setup.mockInput.pressKey("y"))).toBe(copied);
+    expect(await settled(() => jest.advanceTimersByTime(5_000))).toBe(copied);
+    expect(await settled(() => jest.advanceTimersByTime(55_100))).toBe(
+      "Rebase · 1 source · Scope: Revisions",
+    );
+  } finally {
+    jest.useRealTimers();
+    if (previous === undefined) delete process.env.HUNK_TEST_HISTORY_NOTICE_MS;
+    else process.env.HUNK_TEST_HISTORY_NOTICE_MS = previous;
+    await f?.close();
   }
 });

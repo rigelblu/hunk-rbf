@@ -1546,6 +1546,19 @@ export class HistoryMutationFlowController
       ? (this.snapshot.foundDestination ?? highlighted)
       : highlighted;
   }
+  /**
+   * Report whether the highlight names the built-in Rebase destination, so a copy-only gesture
+   * must leave the highlight alone. True while the visit chooses, re-prepares or applies: moving
+   * the highlight would choose another destination, or rename the one JJ is applying. Custom
+   * modes keep their own select-then-copy.
+   */
+  highlightNamesDestination() {
+    return (
+      this.hasBuiltInRebasePresentation() &&
+      this.snapshot.visit !== null &&
+      ["destination", "preparing", "applying"].includes(this.snapshot.phase)
+    );
+  }
   /** Offer lookup only when app composition supplies both provider syntax and a query reader. */
   canFindDestination() {
     return this.snapshot.operation === "rebase" && Boolean(this.destinationLookup);
