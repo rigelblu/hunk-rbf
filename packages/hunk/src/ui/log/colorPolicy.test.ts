@@ -7,7 +7,7 @@ import {
   interactiveLogUsesColor,
   monochromeLogTheme,
   resolveInteractiveLogPalette,
-  resolveSquashRolePalette,
+  resolveOperationRolePalette,
 } from "./colorPolicy";
 
 describe("interactive log color policy", () => {
@@ -57,15 +57,15 @@ describe("interactive log color policy", () => {
   });
 });
 
-test("Squash role words retain readable text without fills on every built-in normal/focused row", () => {
+test("Squash and Rebase role words retain readable text without fills on every built-in normal/focused row", () => {
   for (const id of BUNDLED_SHIKI_THEME_IDS) {
     const theme = resolveTheme(id, null);
     for (const row of [theme.background, theme.selectedHunk]) {
-      for (const role of ["from", "into"] as const) {
-        const palette = resolveSquashRolePalette(theme, role, row);
+      for (const role of ["from", "into", "move"] as const) {
+        const palette = resolveOperationRolePalette(theme, role, row);
         expect(contrastRatio(palette.fg, row)).toBeGreaterThanOrEqual(4.5);
         expect(palette.bg).toBeUndefined();
-        expect(resolveSquashRolePalette(theme, role, row, false)).toEqual({ fg: theme.text });
+        expect(resolveOperationRolePalette(theme, role, row, false)).toEqual({ fg: theme.text });
       }
     }
   }
@@ -78,10 +78,10 @@ test("Squash uses reported terminal role colors and repairs an accent that match
   setDetectedTerminalColors({ background: "#2e3440", foreground: "#d8dee9", palette: colors });
   try {
     const theme = resolveTheme("terminal", "dark");
-    expect(resolveSquashRolePalette(theme, "from", theme.background).fg).toBe(colors[3]);
-    expect(resolveSquashRolePalette(theme, "into", theme.background).fg).toBe(colors[6]);
+    expect(resolveOperationRolePalette(theme, "from", theme.background).fg).toBe(colors[3]);
+    expect(resolveOperationRolePalette(theme, "into", theme.background).fg).toBe(colors[6]);
     const colliding = { ...theme, id: "custom", accent: theme.selectedHunk };
-    const palette = resolveSquashRolePalette(colliding, "from", theme.selectedHunk);
+    const palette = resolveOperationRolePalette(colliding, "from", theme.selectedHunk);
     expect(contrastRatio(palette.fg, theme.selectedHunk)).toBeGreaterThanOrEqual(4.5);
     expect(palette.bg).toBeUndefined();
   } finally {
@@ -96,7 +96,7 @@ test("named and custom themes keep Squash colors independent of terminal detecti
     for (const theme of [named, custom]) {
       setDetectedTerminalColors(undefined);
       const before = ["from", "into"].map((role) =>
-        resolveSquashRolePalette(theme, role as "from" | "into", theme.background),
+        resolveOperationRolePalette(theme, role as "from" | "into", theme.background),
       );
       for (const cyan of ["#88c0d0", "#ff00ff"]) {
         const palette = Array<string | undefined>(16);
@@ -105,7 +105,7 @@ test("named and custom themes keep Squash colors independent of terminal detecti
         setDetectedTerminalColors({ background: "#2e3440", foreground: "#d8dee9", palette });
         expect(
           ["from", "into"].map((role) =>
-            resolveSquashRolePalette(theme, role as "from" | "into", theme.background),
+            resolveOperationRolePalette(theme, role as "from" | "into", theme.background),
           ),
         ).toEqual(before);
       }
@@ -123,7 +123,7 @@ test("terminal Squash badges follow newly reported role colors", () => {
       palette[6] = cyan;
       setDetectedTerminalColors({ background: "#2e3440", foreground: "#d8dee9", palette });
       const theme = resolveTheme("terminal", "dark");
-      const badge = resolveSquashRolePalette(theme, "into", theme.background);
+      const badge = resolveOperationRolePalette(theme, "into", theme.background);
       expect(contrastRatio(badge.fg, theme.background)).toBeGreaterThanOrEqual(4.5);
       palettes.push(badge);
     }

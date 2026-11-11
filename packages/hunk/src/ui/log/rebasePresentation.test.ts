@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { planHistoryPage } from "../../core/history/lanePlanner";
 import type { HistoryCommit } from "../../core/history/types";
-import { measureTextWidth } from "../lib/text";
+import { measureTextWidth, wrapText } from "../lib/text";
 import { projectResponsiveLogRow } from "./responsiveLayout";
+import { planRebaseCaption } from "./rebasePresentation";
 import { commitEntryHeight, planLogViewportGeometry } from "./geometry";
 
 const commit: HistoryCommit = {
@@ -58,14 +59,13 @@ describe("Rebase graph-local projection", () => {
         expect(p.rebase).toBeDefined();
         const before = p.rebase!.annotationBefore,
           after = p.rebase!.annotationAfter;
-        const text = [...before, ...after].join(" ");
-        expect(text).toContain(
+        const lines = [...before, ...after].map((line) => line.map((run) => run.text).join(""));
+        expect(lines.join(" ")).toContain(
           `<< ${placement} >> rebase revisions krrktkyu ${placement} vzvpuxkp`,
         );
         expect(placement === "before" ? after.length : before.length).toBeGreaterThan(0);
         expect(placement === "before" ? before : after).toHaveLength(0);
-        for (const line of [...before, ...after])
-          expect(measureTextWidth(line)).toBeLessThanOrEqual(p.textWidth);
+        for (const line of lines) expect(measureTextWidth(line)).toBeLessThanOrEqual(p.textWidth);
         expect(commitEntryHeight(target, false, { width, presentation, rebase: context })).toBe(
           p.commitHeight,
         );
@@ -174,7 +174,28 @@ for (const width of [80, 120])
             expect(activeHeader).toEqual(ordinaryHeader);
           }
         } else {
-          expect(body).toEqual(ordinaryBody);
+          // Only the moved source gains `<< move >>` before its subject, which gives up those
+          // cells; the columns, ID and every other row stay ordinary.
+          const { label, titleWidth, title, ...shared } = body;
+          const {
+            label: ordinaryLabel,
+            titleWidth: ordinaryTitleWidth,
+            title: ordinaryTitle,
+            ...ordinaryShared
+          } = ordinaryBody;
+          expect(shared).toEqual(ordinaryShared);
+          expect(ordinaryLabel).toBe("");
+          if (row === source) {
+            expect(label).toBe("<< move >>");
+            expect(titleWidth).toBe(ordinaryTitleWidth - "<< move >> ".length);
+            expect(measureTextWidth(title)).toBeLessThanOrEqual(titleWidth);
+          } else {
+            expect([label, titleWidth, title]).toEqual([
+              ordinaryLabel,
+              ordinaryTitleWidth,
+              ordinaryTitle,
+            ]);
+          }
           expect(active.metadataHeader).toBeUndefined();
         }
         expect(commitHeight).toBe(
@@ -183,3 +204,126 @@ for (const width of [80, 120])
         if (row !== target) expect(commitHeight).toBe(ordinaryHeight);
       }
     });
+
+describe("Rebase caption runs", () => {
+  const idRuns = (lines: ReturnType<typeof planRebaseCaption>) => {
+    // Rejoin an ID a narrow width split across lines; words always sit between two IDs.
+    const ids: string[] = [];
+    let open = false;
+    for (const line of lines)
+      line.forEach((run, index) => {
+        if (run.role !== "id") {
+          open = false;
+          return;
+        }
+        if (open && index === 0) ids[ids.length - 1] += run.text;
+        else ids.push(run.text);
+        open = index === line.length - 1;
+      });
+    return ids;
+  };
+  test("color only the IDs, on exactly wrapText's lines at every width", () => {
+    for (const width of [1, 8, 20, 33, 42, 80, 120])
+      for (const placement of ["onto", "after", "before"] as const) {
+        const context = { sourceLabels: ["krrktkyu"], destinationLabel: "vzvpuxkp", placement };
+        const lines = planRebaseCaption(context, width);
+        const text = `<< ${placement} >> rebase revisions krrktkyu ${placement} vzvpuxkp`;
+        expect(lines.map((line) => line.map((run) => run.text).join(""))).toEqual(
+          wrapText(text, width),
+        );
+        expect(idRuns(lines), `${placement} at ${width}`).toEqual(["krrktkyu", "vzvpuxkp"]);
+        for (const line of lines) {
+          for (const run of line) if (run.role === "id") expect(run.text).toMatch(/^[a-z]+$/u);
+          if (width >= 8)
+            expect(measureTextWidth(line.map((run) => run.text).join(""))).toBeLessThanOrEqual(
+              width,
+            );
+        }
+        const words = lines.flatMap((line) => line.filter((run) => run.role === "text"));
+        expect(words.map((run) => run.text).join(" ")).not.toMatch(/krrktkyu|vzvpuxkp/u);
+      }
+  });
+  test("mark both IDs when the source is the destination, and IDs that spell caption words", () => {
+    const same = planRebaseCaption(
+      { sourceLabels: ["krrktkyu"], destinationLabel: "krrktkyu", placement: "onto" },
+      80,
+    );
+    expect(same).toEqual([
+      [
+        { text: "<< onto >> rebase revisions ", role: "text" },
+        { text: "krrktkyu", role: "id" },
+        { text: " onto ", role: "text" },
+        { text: "krrktkyu", role: "id" },
+      ],
+    ]);
+    const spelled = planRebaseCaption(
+      { sourceLabels: ["onto"], destinationLabel: "rebase", placement: "onto" },
+      80,
+    );
+    expect(spelled[0]!.filter((run) => run.role === "id").map((run) => run.text)).toEqual([
+      "onto",
+      "rebase",
+    ]);
+    expect(spelled[0]![0]).toEqual({ text: "<< onto >> rebase revisions ", role: "text" });
+  });
+  test("mark only the source without a destination, and IDs on whitespace-collapsed text", () => {
+    expect(
+      planRebaseCaption({ sourceLabels: ["krrktkyu"], placement: "after" }, 80)[0]!.filter(
+        (run) => run.role === "id",
+      ),
+    ).toEqual([{ text: "krrktkyu", role: "id" }]);
+    const spaced = planRebaseCaption(
+      { sourceLabels: ["  ab   cd "], destinationLabel: "e\tf", placement: "onto" },
+      80,
+    );
+    expect(spaced.map((line) => line.map((run) => run.text).join(""))).toEqual(
+      wrapText("<< onto >> rebase revisions   ab   cd  onto e\tf", 80),
+    );
+    expect(spaced[0]!.filter((run) => run.role === "id").map((run) => run.text)).toEqual([
+      "ab cd",
+      "e f",
+    ]);
+  });
+  test("start timeline and Hunk graph source rows with << move >> and keep the ID column", () => {
+    for (const graph of [false, true])
+      for (const width of [40, 73, 120]) {
+        const ordinaryPresentation = { ...presentation, graph };
+        const row = { ...source, commit: { ...commit, nativeGraph: undefined } };
+        const plain = projectResponsiveLogRow({ row, presentation: ordinaryPresentation, width });
+        const moved = projectResponsiveLogRow({
+          row,
+          presentation: ordinaryPresentation,
+          width,
+          rebase,
+          operationLabel: "Selected",
+        });
+        expect(moved.label).toBe("<< move >>");
+        expect(moved.leftWidth).toBe(plain.leftWidth);
+        expect(moved.rightWidth).toBe(plain.rightWidth);
+        expect(moved.commitHeight).toBe(plain.commitHeight);
+        expect(moved.titleWidth).toBe(Math.max(0, plain.leftWidth - "<< move >> ".length));
+        expect(measureTextWidth(moved.label) + 1 + moved.titleWidth).toBeLessThanOrEqual(
+          moved.leftWidth,
+        );
+        const bystander = projectResponsiveLogRow({
+          row: { ...child, commit: { ...child.commit, nativeGraph: undefined } },
+          presentation: ordinaryPresentation,
+          width,
+          rebase,
+          operationLabel: "Selected",
+        });
+        expect(bystander.label).toBe("Selected");
+      }
+  });
+  test("fit the timeline label and its trailing space inside a narrow left column", () => {
+    const row = { ...source, commit: { ...commit, nativeGraph: undefined } };
+    const timeline = { ...presentation, graph: false };
+    for (let width = 8; width <= 40; width++) {
+      const moved = projectResponsiveLogRow({ row, presentation: timeline, width, rebase });
+      const used = moved.label ? measureTextWidth(moved.label) + 1 : 0;
+      expect(used, `width ${width}`).toBeLessThanOrEqual(moved.leftWidth);
+      expect(used + moved.titleWidth).toBeLessThanOrEqual(moved.leftWidth);
+      if (moved.leftWidth >= 11) expect(moved.label).toBe("<< move >>");
+    }
+  });
+});

@@ -1,6 +1,6 @@
 import { JjMetadataRow } from "./JjMetadataRow";
 import { useSessionActivity } from "../session/useSessionActivity";
-import type { LogRebasePresentation } from "./rebasePresentation";
+import type { LogRebasePresentation, RebaseCaptionLine } from "./rebasePresentation";
 import { HistoryResultNotice, historyResultNoticeLayout } from "./HistoryOperationView";
 import {
   MouseButton,
@@ -80,7 +80,7 @@ import { ParentSelectorDialog } from "./ParentSelectorDialog";
 import {
   monochromeLogTheme,
   resolveInteractiveLogPalette,
-  resolveSquashRolePalette,
+  resolveOperationRolePalette,
 } from "./colorPolicy";
 import { splitHistoryTitle, planHistoryTitlePrefix } from "../history/title";
 import { resolveHistoryTitlePalette } from "../history/titlePalette";
@@ -1856,8 +1856,9 @@ export function LogApp({
             const isBuiltInRebase = operations.hasBuiltInRebasePresentation();
             // Description entry keeps real selection labels before a draft or native editor is ready.
             // Other operations retain their existing role cues on the measured row.
-            // Built-in rebase never includes rowMark tags ([source]/[destination]), showing
-            // Selected only when there is no active visit.
+            // Built-in Rebase never passes rowMark tags ([source]/[destination]): its rows show
+            // Selected only when there is no active visit, and the projection puts the source's
+            // `<< move >>` role ahead of that in every view.
             const operationLabel = isBuiltInRebase
               ? persistentSelected && !operation.visit
                 ? "Selected"
@@ -1963,12 +1964,17 @@ export function LogApp({
                   ? blendHex(theme.selectedHunk, theme.background, 0.2)
                   : theme.background;
             const rolePalette = squashRole
-              ? resolveSquashRolePalette(theme, squashRole, rowBackground, useColor)
-              : undefined;
+              ? resolveOperationRolePalette(theme, squashRole, rowBackground, useColor)
+              : projected.rebase?.role
+                ? resolveOperationRolePalette(theme, "move", rowBackground, useColor)
+                : undefined;
             const titlePalette = resolveHistoryTitlePalette(theme, rowBackground, useColor);
             const titlePrefix = planHistoryTitlePrefix(row.commit);
             /** Paint only measured placement rows around the unchanged ordinary commit body. */
-            const renderRebaseAnnotations = (lines: readonly string[], position: string) =>
+            const renderRebaseAnnotations = (
+              lines: readonly RebaseCaptionLine[],
+              position: string,
+            ) =>
               lines.map((line, annotationIndex) => (
                 <box
                   key={`${position}-${annotationIndex}`}
@@ -1985,12 +1991,18 @@ export function LogApp({
                       colors={graphColors}
                     />
                   </box>
-                  <text
-                    fg={theme.accent}
-                    attributes={TextAttributes.BOLD}
-                    style={{ width: projected.textWidth, height: 1 }}
-                  >
-                    {line}
+                  <text fg={theme.text} style={{ width: projected.textWidth, height: 1 }}>
+                    {line.map((run, runIndex) =>
+                      run.role === "id" ? (
+                        <span key={runIndex} fg={theme.accent} attributes={TextAttributes.BOLD}>
+                          {run.text}
+                        </span>
+                      ) : (
+                        <span key={runIndex} fg={theme.text}>
+                          {run.text}
+                        </span>
+                      ),
+                    )}
                   </text>
                 </box>
               ));
@@ -2209,8 +2221,11 @@ export function LogApp({
                             operation.visit &&
                             operations.indicator(row.commit.revisionId) === "✓"
                               ? "✓"
-                              : operation.operation === "rebase" &&
+                              : // Built-in Rebase marks its destination with the caption alone;
+                                // the private destination mode keeps its `>` focus mark.
+                                operation.operation === "rebase" &&
                                   operation.visit &&
+                                  !isBuiltInRebase &&
                                   index === snapshot.selected
                                 ? ">"
                                 : " "}
@@ -2249,9 +2264,7 @@ export function LogApp({
                           <JjMetadataRow
                             projected={projected}
                             palette={logPalette}
-                            roleColor={
-                              projected.rebase ? theme.accent : (rolePalette?.fg ?? theme.text)
-                            }
+                            roleColor={rolePalette?.fg ?? theme.text}
                             strikethrough={abandonPreview}
                             mutedRefs={operationMark?.muted ? theme.muted : logPalette.decoration}
                             revisionControl={revisionControl}

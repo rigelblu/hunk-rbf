@@ -9,7 +9,8 @@ import {
   renderHistoryCutoffConvergence,
 } from "../history/staticProjection";
 import { formatHistoryTitle, planHistoryTitlePrefix } from "../history/title";
-import { fitText, measureTextWidth, wrapText } from "../lib/text";
+import { fitText, measureTextWidth } from "../lib/text";
+import { planRebaseCaption } from "./rebasePresentation";
 import type { LogRebasePresentation, RebaseLogRow } from "./rebasePresentation";
 import type { LogPresentation } from "./presentation";
 import { formatHistoryRelativeTime, resolveHistoryAuthorLabel } from "./formatting";
@@ -43,8 +44,9 @@ export interface LogResponsiveRow {
   /** Present for every JJ-view (native graph) row, in every operation state. */
   metadataHeader?: JjMetadataHeader;
   /**
-   * Operation label drawn before the subject on line 1 in timeline and Hunk graph rows, already
-   * accounted for in `title`'s width. Empty in the JJ view, where `metadataHeader.roleText` carries it.
+   * Operation label drawn before the subject on line 1 in timeline and Hunk graph rows, fitted so
+   * it and its trailing space stay inside `leftWidth` and already accounted for in `title`'s width.
+   * Empty in the JJ view, where `metadataHeader.roleText` carries it.
    */
   label: string;
   /** Cells the title, or an inline summary editor replacing it, may use on its line. */
@@ -326,12 +328,7 @@ export function projectResponsiveLogRow({
     relativeTime,
   );
   const destination = rebase && row.commit.revisionId === rebase.destinationRevisionId;
-  const annotation = destination
-    ? wrapText(
-        `<< ${rebase.placement} >> rebase revisions ${rebase.sourceLabels.join(" ")} ${rebase.placement} ${rebase.destinationLabel ?? ""}`,
-        textWidth,
-      )
-    : [];
+  const annotation = destination ? planRebaseCaption(rebase, textWidth) : [];
   const prefix =
     rebase?.placement === "before"
       ? (rawNativeAfter.at(-1) ?? rawConvergence ?? rawContinuation)
@@ -344,16 +341,20 @@ export function projectResponsiveLogRow({
         annotationPrefix: /^[ │|]*$/u.test(prefix) ? fitText(prefix, graphContentWidth, "…") : "",
       }
     : undefined;
+  // One label rule for every view: the Rebase role (`<< move >>` on the source) wins, else the
+  // caller's operation label. The caller never passes built-in rowMark tags for Rebase.
+  const label = rebaseRow?.role || operationLabel;
+  // Timeline and Hunk graph rows keep the label and its trailing space inside the left column.
+  const lineLabel = nativeGraph || !label ? "" : fitText(label, Math.max(0, leftWidth - 1), "…");
   // The description (JJ view, line 2) or subject (other views, beside the label) and an inline
   // summary editor in its place both fit this width.
   const titleWidth = nativeGraph
     ? textWidth
-    : operationLabel
-      ? Math.max(0, leftWidth - measureTextWidth(operationLabel) - 1)
+    : lineLabel
+      ? Math.max(0, leftWidth - measureTextWidth(lineLabel) - 1)
       : leftWidth;
   let metadataHeader: JjMetadataHeader | undefined;
   if (nativeGraph) {
-    const label = rebaseRow?.role || operationLabel;
     const summaryFull = presentation.decorations
       ? fitResponsiveDecorations(summaryRow, Number.MAX_SAFE_INTEGER)
       : "";
@@ -459,7 +460,7 @@ export function projectResponsiveLogRow({
     metadataGap,
     summaryGap,
     secondaryWidth,
-    label: metadataHeader ? "" : operationLabel,
+    label: lineLabel,
     titleWidth,
     title: formatHistoryTitle(row.commit, titleWidth),
     author: fittedAuthor,

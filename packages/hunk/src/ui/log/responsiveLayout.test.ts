@@ -569,6 +569,45 @@ describe("JJ view metadata header", () => {
       }
   });
 
+  test("a timeline or Hunk graph label wider than the left column is cut with … and never moves the ID", () => {
+    for (const graph of [false, true]) {
+      const view = { ...presentation, graph };
+      const ordinary = projectResponsiveLogRow({ row, presentation: view, width: 40, now });
+      const wide = "[a-private-destination-tag-wider-than-the-column]";
+      expect(measureTextWidth(wide)).toBeGreaterThan(ordinary.leftWidth - 1);
+      const cut = projectResponsiveLogRow({
+        row,
+        presentation: view,
+        width: 40,
+        now,
+        operationLabel: wide,
+      });
+      const where = graph ? "graph" : "timeline";
+      expect(cut.label, where).toEndWith("…");
+      expect(wide.startsWith(cut.label.slice(0, -1)), where).toBe(true);
+      expect(measureTextWidth(cut.label), where).toBe(ordinary.leftWidth - 1);
+      expect(cut.titleWidth, where).toBeGreaterThanOrEqual(0);
+      expect(measureTextWidth(cut.label) + 1 + cut.titleWidth, where).toBeLessThanOrEqual(
+        cut.leftWidth,
+      );
+      // The ID column holds still: same left, gap and right widths as ordinary history.
+      expect([cut.leftWidth, cut.columnGap, cut.rightWidth, cut.graphWidth], where).toEqual([
+        ordinary.leftWidth,
+        ordinary.columnGap,
+        ordinary.rightWidth,
+        ordinary.graphWidth,
+      ]);
+      const fits = projectResponsiveLogRow({
+        row,
+        presentation: view,
+        width: 40,
+        now,
+        operationLabel: "[tag]",
+      });
+      expect(fits.label, where).toBe("[tag]");
+    }
+  });
+
   test("A4: when the bookmarks fit on line 1, a label cuts author and time with an ellipsis first", () => {
     // hk-92's clock-independent reserve (author + separator + 16 cells) decides the line: the
     // 34-cell bookmark list sits on line 1 from a 70-cell text area, whatever the age says.
