@@ -2030,26 +2030,36 @@ jjTest("tiny Rebase keeps visible mouse Cancel and refuses hidden Rebase", async
   }
 });
 
-jjTest("inline Rebase copy uses full immutable ID without opening review", async () => {
+jjTest("inline Rebase copy uses full immutable ID without moving the destination", async () => {
   const f = createOperationPtyTestRepo();
   const session = await launchOperationPtyTest(f, 120, 28);
   try {
     await beginOperationPtyTest(session, "rebase");
     await session.click("B destination");
     let text = await session.waitForText(/Enter Rebase/);
+    const captionLine = (frame: string) =>
+      frame.split("\n").find((line) => line.includes("rebase revisions"));
+    const caption = captionLine(text);
+    expect(caption, text).toContain(`onto ${f.destination[1].slice(0, 8)}`);
     const lines = text.replace(/^\n/, "").split("\n");
     const y = lines.findIndex((line) => line.includes("A source"));
     const x = lines[y]!.indexOf("⧉");
     expect(x).toBeGreaterThan(0);
     await session.clickAt(x, y);
+    const copied = `Rebase · 1 source · Scope: Revisions · Copied ${f.source[1].slice(0, 8)}`;
+    await harness.waitForSnapshot(session, (frame) => frame.includes(copied));
+    // Re-read a settled frame before checking that nothing else changed.
+    await session.waitIdle();
     text = await session.text();
-    expect(text).toContain(`onto ${f.source[1].slice(0, 8)}`);
+    expect(text).toContain(copied);
+    expect(captionLine(text)).toBe(caption);
+    expect(text).toContain("Enter Rebase");
     expect(text).not.toContain("Confirm rebase");
-    expect(text).toContain("This is the source");
-    expect(session.getRawOutput()).toContain(Buffer.from(f.source[0]).toString("base64"));
+    expect(text).not.toContain("This is the source");
     expect(text.split("\n").find((line) => line.includes("A source"))).toContain(
       f.source[1].slice(0, 8),
     );
+    expect(session.getRawOutput()).toContain(Buffer.from(f.source[0]).toString("base64"));
     await session.press("escape");
   } finally {
     session.close();

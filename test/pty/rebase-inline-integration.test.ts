@@ -11,6 +11,8 @@ import {
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Session } from "tuistory";
+import { StyleFlags } from "ghostty-opentui";
+import { resolveTheme } from "../../packages/hunk/src/ui/themes";
 import { createPtyHarness } from "./harness";
 
 const harness = createPtyHarness();
@@ -131,6 +133,7 @@ async function launchInlineRebaseTest(
   cols: number,
   narrowQuery = false,
   allQuery = true,
+  extraArgs: string[] = [],
 ) {
   const session = await harness.launchHunk({
     args: [
@@ -141,6 +144,7 @@ async function launchInlineRebaseTest(
       "--color",
       "always",
       "--no-extensions",
+      ...extraArgs,
     ],
     cwd: f.cwd,
     env: f.env,
@@ -982,6 +986,247 @@ process.exit(await child.exited);
         expect(readback.status).toBe(0);
         expect(readback.stdout).toContain("Inline source");
         expect(readback.stdout).toContain("[empty=true]");
+      } finally {
+        session.close();
+      }
+    },
+  );
+});
+
+/** Count how many times the terminal received an OSC 52 copy of one exact revision ID. */
+function inlineCopyTestCount(session: Session, revisionId: string) {
+  return session.getRawOutput().split(Buffer.from(revisionId).toString("base64")).length - 1;
+}
+
+/** Wait for one more OSC 52 copy of an exact revision ID; a dropped click stays a failure. */
+async function waitForInlineCopyTest(session: Session, revisionId: string, count: number) {
+  const start = Date.now();
+  while (inlineCopyTestCount(session, revisionId) < count) {
+    if (Date.now() - start > 5_000) throw new Error(`No OSC 52 copy of ${revisionId}`);
+    await Bun.sleep(30);
+  }
+}
+
+/** Click the `⧉` after one change ID, found by the ID, never by subject. */
+async function clickInlineCopyTest(session: Session, changeId: string, from = "") {
+  // Screen rows start after the snapshot's leading newline.
+  const lines = (await session.text()).replace(/^\n/, "").split("\n");
+  const y = lines.findIndex(
+    (line) => line.includes(from) && line.includes(changeId) && line.includes("⧉"),
+  );
+  expect(y, lines.join("\n")).toBeGreaterThanOrEqual(0);
+  const x = lines[y]!.indexOf("⧉", lines[y]!.indexOf(changeId));
+  expect(x).toBeGreaterThan(0);
+  await session.clickAt(x, y);
+}
+
+describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destination", () => {
+  for (const view of ["timeline", "graph", "jj"] as const)
+    jjTest(`${view} row ⧉ and y copy in the destination step`, async () => {
+      const f = createInlineRebaseTestRepo(view);
+      // The session runs `--theme nord`, so the expected colors come from that theme.
+      const session = await launchInlineRebaseTest(f, 80, false, true, ["--theme", "nord"]);
+      const nord = resolveTheme("nord", null);
+      const before = f.operation();
+      const parents = f.parents(f.source[1]);
+      const source = f.source[1].slice(0, 8);
+      const destination = f.destination[1].slice(0, 8);
+      const base = "Rebase · 1 source · Scope: Revisions";
+      const rebaseLine = (text: string) =>
+        text
+          .split("\n")
+          .find((line) => line.includes("Rebase · "))
+          ?.trim();
+      try {
+        await beginInlineRebaseTest(session);
+        await session.click("Inline destination");
+        const ready = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        const caption = ready.split("\n").find((line) => line.includes("rebase revisions"));
+        expect(caption, ready).toContain(`${source} onto ${destination}`);
+        await clickInlineCopyTest(session, source);
+        await waitForInlineCopyTest(session, f.source[0], 1);
+        let text = await harness.waitForSnapshot(
+          session,
+          (frame) => rebaseLine(frame) === `${base} · Copied ${source}`,
+        );
+        expect(text.split("\n").find((line) => line.includes("rebase revisions"))).toBe(caption);
+        expect(text).toContain("Enter Rebase");
+        expect(text).not.toContain("This is the source");
+        if (view === "timeline") {
+          // Read settled cells: a bold base in the text color, then muted, regular words.
+          await session.waitIdle();
+          const line = session
+            .getTerminalData()
+            .lines.find((entry) => entry.spans.some((span) => span.text.includes("Rebase · ")))!;
+          const hex = (color: string | null | undefined) => color?.toLowerCase();
+          const baseSpan = line.spans.find((span) => span.text.includes("Scope: Revisions"))!;
+          const suffixSpan = line.spans.find((span) => span.text.includes("Copied"))!;
+          expect(baseSpan.text.trim()).toBe(base);
+          expect(baseSpan.flags & StyleFlags.BOLD).toBe(StyleFlags.BOLD);
+          expect(hex(baseSpan.fg)).toBe(hex(nord.text));
+          expect(suffixSpan.text.trimEnd()).toBe(` · Copied ${source}`);
+          expect(suffixSpan.flags & StyleFlags.BOLD).toBe(0);
+          expect(hex(suffixSpan.fg)).toBe(hex(nord.muted));
+        }
+        // Without other input the words end on their own.
+        text = await harness.waitForSnapshot(session, (frame) => rebaseLine(frame) === base, 5_000);
+        expect(text).toContain("Enter Rebase");
+        session.writeRaw("y");
+        await waitForInlineCopyTest(session, f.destination[0], 1);
+        text = await harness.waitForSnapshot(
+          session,
+          (frame) => rebaseLine(frame) === `${base} · Copied ${destination}`,
+        );
+        expect(text.split("\n").find((line) => line.includes("rebase revisions"))).toBe(caption);
+        // A Cancel click right after a copy restores ordinary history with no copy words. The
+        // jj reads wait until after this check, so a stray footer notice can't expire unseen.
+        await session.click("Cancel");
+        await harness.waitForSnapshot(
+          session,
+          (frame) => frame.includes("Inline source") && !frame.includes("Scope: Revisions"),
+        );
+        // Read a settled frame: a footer notice may paint a moment after history returns.
+        await session.waitIdle();
+        expect(await session.text()).not.toContain("Copied");
+        expect(f.operation()).toBe(before);
+        expect(f.parents(f.source[1])).toEqual(parents);
+        await quitInlineRebaseTest(session);
+      } finally {
+        session.close();
+      }
+    });
+
+  jjTest("pinned off-view ⧉ and ID text copy the found destination and keep it", async () => {
+    const f = createInlineRebaseTestRepo();
+    const session = await launchInlineRebaseTest(f, 80, true);
+    const before = f.operation();
+    const destination = f.destination[1].slice(0, 8);
+    try {
+      await beginInlineRebaseTest(session);
+      session.writeRaw("F");
+      await session.waitForText(/Find rebase destination/);
+      session.writeRaw("inline-target");
+      await session.press("enter");
+      await session.waitForText(/Enter Choose/, { timeout: 20_000 });
+      await session.press("enter");
+      await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+      await clickInlineCopyTest(session, destination, "Destination (not in view):");
+      await waitForInlineCopyTest(session, f.destination[0], 1);
+      let text = await harness.waitForSnapshot(session, (frame) =>
+        frame.includes(`Scope: Revisions · Copied ${destination}`),
+      );
+      expect(text).toContain("not in view");
+      expect(text).toContain("Enter Rebase");
+      // An inert key clears the words, so only the ID-text click can bring them back.
+      session.writeRaw("s");
+      text = await harness.waitForSnapshot(
+        session,
+        (frame) => frame.includes("Scope: Revisions") && !frame.includes("Copied"),
+      );
+      expect(text).toContain("not in view");
+      // The pinned ID text copies the same exact ID.
+      const lines = text.replace(/^\n/, "").split("\n");
+      const y = lines.findIndex((line) => line.includes("Destination (not in view):"));
+      await session.clickAt(lines[y]!.indexOf(destination), y);
+      await waitForInlineCopyTest(session, f.destination[0], 2);
+      text = await harness.waitForSnapshot(session, (frame) =>
+        frame.includes(`Scope: Revisions · Copied ${destination}`),
+      );
+      expect(text).toContain("not in view");
+      expect(text).toContain("Enter Rebase");
+      expect(f.operation()).toBe(before);
+      await session.press("escape");
+      await quitInlineRebaseTest(session);
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest(
+    "emptied source with a pinned destination keeps pin, keep-or-drop and preview on a row ⧉",
+    async () => {
+      const f = createInlineRebaseTestRepo("timeline", { duplicateSource: true });
+      const realJj = Bun.which("jj")!;
+      const shimDir = join(f.cwd, "..", "rebase-copy-shim");
+      mkdirSync(shimDir, { recursive: true });
+      const previews = join(shimDir, "previews.jsonl");
+      writeFileSync(previews, "");
+      const shim = join(shimDir, "jj");
+      writeFileSync(
+        shim,
+        `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("rebase")) appendFileSync(${JSON.stringify(previews)}, JSON.stringify(args) + "\\n");
+const child = Bun.spawn([${JSON.stringify(realJj)}, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+process.exit(await child.exited);
+`,
+      );
+      chmodSync(shim, 0o755);
+      const before = f.operation();
+      const workingCopy = f
+        .jj(
+          "--ignore-working-copy",
+          "log",
+          "--no-graph",
+          "-r",
+          "@",
+          "-T",
+          'commit_id ++ " " ++ change_id',
+        )
+        .split(/\s+/) as [string, string];
+      const session = await harness.launchHunk({
+        args: [
+          "log",
+          `change_id(${f.source[1]}) | change_id(${workingCopy[1]})`,
+          "--vcs",
+          "jj",
+          "--color",
+          "always",
+          "--no-extensions",
+        ],
+        cwd: f.cwd,
+        env: { ...f.env, PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}` },
+        cols: 80,
+        rows: 30,
+      });
+      try {
+        await session.waitForText(/Inline working copy/, { timeout: 15_000 });
+        await beginInlineRebaseTest(session);
+        session.writeRaw("F");
+        await session.waitForText(/Find rebase destination/);
+        session.writeRaw("inline-target");
+        await session.press("enter");
+        await session.waitForText(/Enter Choose/, { timeout: 20_000 });
+        await session.press("enter");
+        await session.waitForText(/e Let it leave history/, { timeout: 20_000 });
+        session.writeRaw("e");
+        let text = await session.waitForText(/e Keep it in history/, { timeout: 20_000 });
+        text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        expect(text).toContain("not in view");
+        const preview = text.split("\n").filter((line) => line.includes("will leave history"));
+        expect(preview.length, text).toBeGreaterThan(0);
+        const dryRuns = readFileSync(previews, "utf8");
+        // The keep-or-drop preview ran, so an unchanged log can't be empty against empty.
+        expect(dryRuns).toContain("--skip-emptied");
+        await clickInlineCopyTest(session, workingCopy[1].slice(0, 8));
+        await waitForInlineCopyTest(session, workingCopy[0], 1);
+        text = await harness.waitForSnapshot(session, (frame) =>
+          frame.includes(`Scope: Revisions · Copied ${workingCopy[1].slice(0, 8)}`),
+        );
+        expect(text).toContain("not in view");
+        expect(text).toContain("e Keep it in history");
+        expect(text).toContain("Enter Rebase");
+        expect(text.split("\n").filter((line) => line.includes("will leave history"))).toEqual(
+          preview,
+        );
+        // Give a re-preparation time to start; none may.
+        await Bun.sleep(500);
+        expect(readFileSync(previews, "utf8")).toBe(dryRuns);
+        expect(await session.text()).toContain("e Keep it in history");
+        expect(f.operation()).toBe(before);
+        await session.press("escape");
+        await quitInlineRebaseTest(session);
       } finally {
         session.close();
       }

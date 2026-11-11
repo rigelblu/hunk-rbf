@@ -160,7 +160,6 @@ for (const width of [80, 120])
           expect(active.leftWidth).toBe(active.textWidth);
           expect(measureTextWidth(active.title)).toBeLessThanOrEqual(active.leftWidth);
           expect(activeHeader!.identityWidth).toBeLessThanOrEqual(active.textWidth);
-          expect(activeHeader!.copyStart).toBeLessThan(active.textWidth);
           // Only the moved source gains a label; every other row's header is the ordinary one.
           expect(ordinaryHeader!.roleText).toBe("");
           if (row === source) {

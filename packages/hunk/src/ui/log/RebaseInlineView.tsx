@@ -9,6 +9,7 @@ import { fitText, wrapText, measureTextWidth } from "../lib/text";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 import { resolveLogViewportBodyHeight } from "./responsiveLayout";
 import { resolveHistoryErrorColor } from "./colorPolicy";
+import { formatHistoryRevisionId } from "./formatting";
 import {
   rebaseOutcomePresentation,
   mutationSafeLines,
@@ -25,7 +26,9 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
   const applying = s.phase === "applying";
   const destination = flow.destinationCandidate(frame.highlighted);
   const pinned = !result && !applying && Boolean(s.foundDestination) ? destination : null;
-  const splitPinned = Boolean(pinned && measureTextWidth(pinned.displayId) + 29 > width);
+  // Measure the pinned ID as its line paints it.
+  const pinnedId = pinned ? formatHistoryRevisionId(pinned.displayId) : "";
+  const splitPinned = Boolean(pinned && measureTextWidth(pinnedId) + 29 > width);
   const pinnedRows = pinned ? (splitPinned ? 3 : 2) : 0;
   const expected = { visit: s.visit, attempt: s.attempt, phase: s.phase };
   const placements: ConfirmDialogAction[] =
@@ -142,7 +145,7 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     placementRows.length + actionRowReserve + pinnedRows + emptyReserve + (applying ? 1 : 0);
   const tooSmall =
     width < 31 ||
-    Boolean(pinned && measureTextWidth(pinned.displayId) + 2 > width) ||
+    Boolean(pinned && measureTextWidth(pinnedId) + 2 > width) ||
     dockBudget <
       Math.max(!result && !applying ? 5 : 1, normalChrome + Math.min(2, material.length));
   const compact = tooSmall && !applying;
@@ -239,18 +242,20 @@ export function RebaseInlineView({
               Destination (not in view):{" "}
             </text>
             <RevisionIdControl
-              displayRevision={sanitizeTerminalLine(layout.pinned.displayId)}
+              displayRevision={formatHistoryRevisionId(layout.pinned.displayId)}
               revisionColor={theme.text}
               copyColor={theme.muted}
               primaryMouseOnly
               onCopy={() => {
                 const current = flow.getSnapshot();
+                const pinned = layout.pinned!;
+                // Copy only the identity this visit still pins, whatever pinned it.
                 if (
                   current.visit === s.visit &&
                   current.attempt === s.attempt &&
-                  current.foundDestination?.revisionId === layout.pinned?.revisionId
+                  rebaseDockLayout(flow, frame).pinned?.revisionId === pinned.revisionId
                 )
-                  frame.copyRevision?.(layout.pinned!.revisionId);
+                  frame.copyRevision?.(pinned.revisionId, pinned.displayId);
               }}
             />
           </box>
