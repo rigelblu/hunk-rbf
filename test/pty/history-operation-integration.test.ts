@@ -535,6 +535,31 @@ process.exit(await child.exited);
   },
 );
 
+/**
+ * Wait until Rebase is ready for the chosen placement on a settled screen, so Enter runs it.
+ * A placement key re-prepares the preview; a frame caught mid-repaint can show the new caption
+ * beside the old `Enter Rebase`, and an Enter sent then lands while preparing and is dropped.
+ */
+async function waitForReadyRebaseTest(
+  session: Session,
+  placement: "onto" | "before" | "after",
+  timeoutMs = 20_000,
+) {
+  const ready = (text: string) =>
+    text.includes(`<< ${placement} >>`) &&
+    text.includes("Enter Rebase") &&
+    !text.includes("Preparing");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await harness.waitForSnapshot(session, ready, Math.max(1, deadline - Date.now()));
+    await session.waitIdle();
+    await Bun.sleep(150);
+    const settled = await session.text();
+    if (ready(settled)) return settled;
+  }
+  throw new Error(`Rebase ${placement} never settled ready:\n${await session.text()}`);
+}
+
 describe("real operation selection PTY", () => {
   for (const placement of ["onto", "before"] as const)
     jjTest(
@@ -546,7 +571,7 @@ describe("real operation selection PTY", () => {
           await beginOperationPtyTest(session, "rebase");
           await session.click("B destination");
           if (placement === "before") session.writeRaw("B");
-          let text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+          let text = await waitForReadyRebaseTest(session, placement);
           expect(text).not.toContain("Confirm rebase");
           expect(text).not.toContain("Details");
           await session.press("enter");
@@ -3474,7 +3499,7 @@ describe("Rebase reads like jjui", () => {
           );
 
           session.writeRaw("o");
-          await session.waitForText(/<< onto >>[\s\S]*Enter Rebase/, { timeout: 15_000 });
+          await waitForReadyRebaseTest(session, "onto", 15_000);
           await session.press("enter");
           await session.waitForText(/Rebased\./, { timeout: 25_000 });
           // Wait for the refreshed history: every row back on screen beside the result.
@@ -3522,7 +3547,7 @@ describe("a Before rebase result keeps every row in view", () => {
           await session.click("B destination");
           await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
           session.writeRaw("B");
-          await session.waitForText(/<< before >>[\s\S]*Enter Rebase/, { timeout: 15_000 });
+          await waitForReadyRebaseTest(session, "before", 15_000);
           await session.press("enter");
           await session.waitForText(/Rebased\./, { timeout: 25_000 });
           // The rewritten destination sorts first after the refresh; the rows above the
