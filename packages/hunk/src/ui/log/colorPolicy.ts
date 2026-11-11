@@ -43,14 +43,20 @@ export function resolveInteractiveLogPalette(theme: AppTheme): InteractiveLogPal
   };
 }
 
-/** Keep full Squash role words readable against their actual row without badge fills. */
-export function resolveSquashRolePalette(
+/**
+ * Keep full operation role words — Squash `From`/`Into`, Rebase `<< move >>` — readable against
+ * their actual row without badge fills. The Rebase caption IDs use the theme accent as is;
+ * `<< move >>` uses that accent raised to 4.5:1 against its own row, so on a light theme whose
+ * accent falls short there (github-light, ayu-light, everforest-light) the label reads darker.
+ */
+export function resolveOperationRolePalette(
   theme: AppTheme,
-  role: "from" | "into",
+  role: "from" | "into" | "move",
   rowBackground: string,
   color = true,
 ): { fg: string; bg?: string } {
   if (!color) return { fg: theme.text };
+  if (role === "move") return { fg: ensureMinimumContrast(theme.accent, rowBackground, 4.5) };
   const detected = theme.id === TERMINAL_THEME_ID ? getDetectedTerminalColors() : undefined;
   const fallback = FALLBACK_TERMINAL_COLORS[theme.appearance];
   const accent =

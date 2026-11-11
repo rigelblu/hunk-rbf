@@ -215,7 +215,13 @@ for (const cols of [80, 120])
           /** Observe selected native metadata order, or unchanged ordinary Hunk body cells. */
           const assertActiveBody = (frame: string) => {
             if (view !== "jj") {
-              expect(inlineRebaseTestBody(frame, view)).toEqual(body);
+              // `<< move >>` opens the source's first line; the ID column and line 2 hold still.
+              const active = inlineRebaseTestBody(frame, view);
+              expect(active[0], frame).toMatch(/^[\s│○●◆@├─╮╯╰|~]*<< move >> Inline source/u);
+              expect(active[0]!.indexOf(f.source[1].slice(0, 8))).toBe(
+                body[0]!.indexOf(f.source[1].slice(0, 8)),
+              );
+              expect(active[1]).toBe(body[1]);
               return;
             }
             const lines = frame.split("\n");
@@ -455,7 +461,8 @@ jjTest(
         );
         const indicator = lines.findIndex((line) => line.includes("PgUp/PgDn"));
         expect(target, text).toBeGreaterThanOrEqual(0);
-        expect(lines[target]!.slice(0, 3)).toContain(">");
+        // Built-in Rebase marks its destination with the caption alone, never a `>` gutter mark.
+        expect(lines[target]!.slice(0, 3)).not.toContain(">");
         expect(lines[target + 1], text).toContain("Inline destination");
         expect(lines[target], text).toContain("inline");
         expect(target + 2, text).toBeLessThan(indicator);
