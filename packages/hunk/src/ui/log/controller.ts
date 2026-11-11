@@ -643,6 +643,8 @@ export class LogController {
     this.selectionGeneration += 1;
     this.navigationTarget = null;
     this.setNavigationPromise(null);
+    // A jump to another row is navigation: it fills normally, never inheriting the old row's line.
+    this.viewportAnchorOffset = null;
     this.publish({ selected: index, entryScroll: 0 });
     this.clampViewport(this.viewportBodyHeight);
     return true;

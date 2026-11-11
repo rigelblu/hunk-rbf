@@ -3485,3 +3485,55 @@ describe("Rebase reads like jjui", () => {
       120_000,
     );
 });
+
+describe("a Before rebase result keeps every row in view", () => {
+  for (const view of ["timeline", "graph", "jj"] as const)
+    jjTest(
+      `a Before rebase result keeps every row in view with the source highlighted in ${view}`,
+      async () => {
+        const { session, ids, subjects, select } = await startHoldsTest(view, { color: true });
+        /** The background behind a row's change ID, where every view draws its highlight. */
+        const rowBackground = (id: string) => {
+          const line = session.getTerminalData().lines.find((entry) =>
+            entry.spans
+              .map((span) => span.text)
+              .join("")
+              .includes(`${id} ⧉`),
+          );
+          return line?.spans.find((span) => span.text.includes(id))?.bg ?? null;
+        };
+        try {
+          await select("A source");
+          session.writeRaw("R");
+          await session.waitForText(
+            /This is the source\. Pick another revision as the destination\./,
+            { timeout: 10_000 },
+          );
+          await session.click("B destination");
+          await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+          session.writeRaw("B");
+          await session.waitForText(/<< before >>[\s\S]*Enter Rebase/, { timeout: 15_000 });
+          await session.press("enter");
+          await session.waitForText(/Rebased\./, { timeout: 25_000 });
+          // The rewritten destination sorts first after the refresh; the rows above the
+          // highlighted source must still be drawn, not left scrolled off with blank rows below.
+          const all = (frame: string) =>
+            frame.includes("Rebased.") &&
+            Object.values(subjects).every((subject) => frame.includes(subject));
+          await harness.waitForSnapshot(session, all, 15_000);
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          const settled = await session.text();
+          expect(all(settled), `${view}: every row after the settle\n${settled}`).toBe(true);
+          const source = rowBackground(ids.source);
+          expect(source, `${view}: source row\n${settled}`).not.toBeNull();
+          for (const name of ["current", "base"] as const)
+            expect(rowBackground(ids[name]), `${view}: ${name} is not highlighted`).not.toBe(
+              source,
+            );
+        } finally {
+          session.close();
+        }
+      },
+      90_000,
+    );
+});

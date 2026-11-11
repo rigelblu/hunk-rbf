@@ -2482,6 +2482,61 @@ test("operation endpoint highlighting retains range and current geometry without
   }
 });
 
+describe("operation endpoint highlighting and reading anchors", () => {
+  const rebase = {
+    sourceRevisionIds: ["first"],
+    sourceLabels: ["first"],
+    placement: "onto" as const,
+  };
+  test("a jump to another row fills from the top instead of keeping the old row's screen line", async () => {
+    const { runtime } = createTestRuntime(["first", "second", "third", "fourth"]);
+    const controller = new LogController(runtime);
+    try {
+      while (!controller.getSnapshot().historyDone) await controller.loadMore();
+      controller.setViewport(120, 30);
+      await controller.select(0, 30);
+      // A presentation change records the highlighted row's screen line as a reading anchor.
+      controller.setViewport(120, 30, rebase);
+      expect(controller.highlightLoadedRevision("third")).toBe(true);
+      const plan = controller.planViewport();
+      expect(controller.getSnapshot().selected).toBe(2);
+      expect(controller.getSnapshot().top).toBe(0);
+      expect(plan.top).toBe(0);
+      expect(plan.entries.map((entry) => entry.row.commit.revisionId)).toEqual([
+        "first",
+        "second",
+        "third",
+        "fourth",
+      ]);
+      expect(plan.usedHeight).toBeLessThan(30);
+    } finally {
+      await controller.close();
+    }
+  });
+  test("highlighting the row already highlighted keeps its reading anchor", async () => {
+    const entries = Array.from({ length: 20 }, (_, index) => `revision-${index}`);
+    const { runtime } = createTestRuntime(entries);
+    const controller = new LogController(runtime);
+    try {
+      while (!controller.getSnapshot().historyDone) await controller.loadMore();
+      controller.setViewport(120, 13);
+      await controller.select(18, 13);
+      await controller.select(14, 13);
+      const top = controller.getSnapshot().top;
+      const offset = controller.planViewport().selectedRowOffset;
+      expect(top).toBeGreaterThan(0);
+      controller.setViewport(120, 13, rebase);
+      expect(controller.highlightLoadedRevision("revision-14")).toBe(true);
+      // A taller body would backfill earlier rows; the kept anchor holds the row on its line.
+      controller.clampViewport(40);
+      expect(controller.planViewport(40).selectedRowOffset).toBe(offset);
+      expect(controller.planViewport(40).backfilled).toBe(false);
+    } finally {
+      await controller.close();
+    }
+  });
+});
+
 test("proved removal keeps clamped row position through two filtered mutations without an ambiguity warning", async () => {
   const { runtime, setHistory } = createTestRuntime(["A", "B", "C", "D"]);
   const controller = new LogController(runtime);
