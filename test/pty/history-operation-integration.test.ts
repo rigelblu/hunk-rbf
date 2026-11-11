@@ -14,6 +14,9 @@ import { tmpdir } from "node:os";
 import type { Session } from "tuistory";
 import { StyleFlags } from "ghostty-opentui";
 import { expectGroupedTimelineTestColumn } from "../helpers/historyTimeline";
+import { ensureMinimumContrast } from "../../packages/hunk/src/ui/lib/color";
+import { resolveOperationRolePalette } from "../../packages/hunk/src/ui/log/colorPolicy";
+import { resolveTheme } from "../../packages/hunk/src/ui/themes";
 import { createPtyHarness } from "./harness";
 
 const harness = createPtyHarness();
@@ -1938,7 +1941,12 @@ for (const { cols, rows, native } of [
         expect(sourceTitle, text).toBeGreaterThanOrEqual(native ? 1 : 0);
         const sourceLine = sourceRows[sourceTitle - (native ? 1 : 0)]!;
         expect(sourceLine).toContain(f.source[1].slice(0, 8));
-        if (native) expect(sourceLine).toContain("<< move >>");
+        // Every view opens the source's first line with `<< move >>`.
+        expect(sourceLine, text).toMatch(
+          native
+            ? /^[\s✓│○●◆@├─╮╯╰|~]*<< move >> [a-z]{8} ⧉/u
+            : /^[\s✓│○●◆@├─╮╯╰|~]*<< move >> A source/u,
+        );
         expect(
           sourceRows.filter((line) => line.includes(f.source[1].slice(0, 8)) && line.includes("✓")),
         ).toHaveLength(1);
@@ -2114,7 +2122,10 @@ type HoldsRows = ReturnType<typeof readHistoryRows>;
  * Launch the production CLI in one history view with the shared four-revision fixture and return
  * the helpers every "history view holds" case uses to compare rows against ordinary history.
  */
-async function startHoldsTest(view: HoldsView, options: { immutableSource?: boolean } = {}) {
+async function startHoldsTest(
+  view: HoldsView,
+  options: { immutableSource?: boolean; color?: boolean } = {},
+) {
   const f = createOperationPtyTestRepo(0, true, true);
   if (options.immutableSource)
     writeFileSync(
@@ -2146,7 +2157,14 @@ async function startHoldsTest(view: HoldsView, options: { immutableSource?: bool
     base: "C base",
   };
   const session = await harness.launchHunk({
-    args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+    args: [
+      "log",
+      "--vcs",
+      "jj",
+      "--all",
+      ...(options.color ? ["--color", "always", "--theme", "nord"] : ["--color", "never"]),
+      "--no-extensions",
+    ],
     cwd: f.cwd,
     env: { ...f.env, XDG_CONFIG_HOME: configHome },
     cols: 120,
@@ -2328,8 +2346,7 @@ describe("history view holds its rows through operations", () => {
           await session.click("B destination");
           await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
           await holds("Rebase destination", { caption: "destination" });
-          // `<< move >>` in timeline and Hunk graph belongs to hk-46.3.
-          if (view === "jj") await expectLabelFirst("<< move >>", "source");
+          await expectLabelFirst("<< move >>", "source");
           await session.press("escape");
           await settle();
           await holdsAfter("after Rebase Esc", {});
@@ -3330,4 +3347,141 @@ prompt_save_view_preferences = false
       );
     }
   });
+});
+
+describe("Rebase reads like jjui", () => {
+  for (const view of ["timeline", "graph", "jj"] as const)
+    jjTest(
+      `Rebase reads like jjui in ${view}: no > mark, only the caption IDs accented, << move >> first`,
+      async () => {
+        const t = await startHoldsTest(view, { color: true });
+        const { session, ids, select, expectLabelFirst } = t;
+        const graphOnly = /^[\s│○●◆@├─╮╯╰|~]*$/u;
+        const rowIds = Object.values(ids);
+        // The session runs `--theme nord`, so every expected color comes from that theme.
+        const nord = resolveTheme("nord", null);
+        const hex = (color: string | null | undefined) => color?.toLowerCase();
+        const styled = () =>
+          session.getTerminalData().lines.map((line) => ({
+            text: line.spans.map((span) => span.text).join(""),
+            spans: line.spans,
+          }));
+        /** History rows (those with a change ID and `⧉`) and caption rows carry no `>` gutter mark. */
+        const expectNoGutterMark = (state: string) => {
+          const lines = styled();
+          const dock = lines.findIndex((line) => line.text.includes("Find rebase destination"));
+          const history = dock < 0 ? lines : lines.slice(0, dock);
+          const read = new Set<string>();
+          for (const line of history) {
+            const id = rowIds.find((entry) => line.text.includes(`${entry} ⧉`));
+            if (id) read.add(id);
+            if (id || line.text.includes("rebase revisions"))
+              expect(line.text.slice(0, 3), `${view} ${state}: ${line.text}`).not.toContain(">");
+          }
+          expect(
+            [...read].sort(),
+            `${view} ${state}: every row read\n${lines.map((line) => line.text).join("\n")}`,
+          ).toEqual([...rowIds].sort());
+        };
+        const expectNoRowMarkTags = (text: string, state: string) => {
+          expect(text, `${view} ${state}`).not.toContain("[source]");
+          expect(text, `${view} ${state}`).not.toContain("[destination]");
+        };
+        /** By style: the two IDs are nord's accent in bold, every caption word nord's text, not bold. */
+        const expectCaption = (state: string, placement: string, expected: [string, string]) => {
+          const line = styled().find((entry) => entry.text.includes(`<< ${placement} >>`));
+          expect(line, `${view} ${state}`).toBeDefined();
+          expect(line!.text.replace(/\s+/gu, " "), `${view} ${state}`).toContain(
+            `<< ${placement} >> rebase revisions ${expected[0]} ${placement} ${expected[1]}`,
+          );
+          const spans = line!.spans.filter((span) => !graphOnly.test(span.text));
+          const idSpans = spans.filter((span) => rowIds.includes(span.text.trim()));
+          const words = spans.filter((span) => !rowIds.includes(span.text.trim()));
+          expect(
+            idSpans.map((span) => span.text.trim()),
+            `${view} ${state}`,
+          ).toEqual(expected);
+          expect(words.length, `${view} ${state}`).toBeGreaterThan(0);
+          for (const span of idSpans) {
+            expect(span.flags & StyleFlags.BOLD, `${view} ${state}: ${span.text}`).toBe(
+              StyleFlags.BOLD,
+            );
+            expect(hex(span.fg), `${view} ${state}: ${span.text}`).toBe(hex(nord.accent));
+          }
+          for (const span of words) {
+            for (const id of rowIds) expect(span.text, `${view} ${state}`).not.toContain(id);
+            expect(span.flags & StyleFlags.BOLD, `${view} ${state}: "${span.text}"`).toBe(0);
+            expect(hex(span.fg), `${view} ${state}: "${span.text}"`).toBe(hex(nord.text));
+          }
+        };
+        /** `<< move >>` opens the source's first line in bold, in the move color for its row. */
+        const expectMoveFirst = async (state: string) => {
+          await expectLabelFirst("<< move >>", "source");
+          const line = styled().find((entry) => entry.text.includes("<< move >>"))!;
+          const span = line.spans.find((entry) => entry.text.trim() === "<< move >>");
+          expect(span, `${view} ${state}`).toBeDefined();
+          expect(span!.flags & StyleFlags.BOLD, `${view} ${state}`).toBe(StyleFlags.BOLD);
+          expect(span!.bg, `${view} ${state}: row background`).toBeTruthy();
+          // nord's accent raised to 4.5:1 against this row, through the shared role palette.
+          const move = hex(ensureMinimumContrast(nord.accent, span!.bg!, 4.5));
+          expect(hex(resolveOperationRolePalette(nord, "move", span!.bg!, true).fg)).toBe(move);
+          expect(hex(span!.fg), `${view} ${state}: << move >> color`).toBe(move);
+        };
+        try {
+          await select("A source");
+          session.writeRaw("R");
+          let text = await session.waitForText(
+            /This is the source\. Pick another revision as the destination\./,
+            { timeout: 10_000 },
+          );
+          expectNoRowMarkTags(text, "after R");
+          expectNoGutterMark("after R");
+          expectCaption("after R", "onto", [ids.source, ids.source]);
+          await expectMoveFirst("after R");
+
+          await session.click("B destination");
+          text = await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+          expectNoRowMarkTags(text, "ready");
+          expectNoGutterMark("ready");
+          expectCaption("ready", "onto", [ids.source, ids.destination]);
+          await expectMoveFirst("ready");
+
+          session.writeRaw("B");
+          text = await session.waitForText(/<< before >>[\s\S]*Enter Rebase/, { timeout: 15_000 });
+          expectNoGutterMark("Before");
+          expectCaption("Before", "before", [ids.source, ids.destination]);
+
+          session.writeRaw("F");
+          text = await session.waitForText(/Find rebase destination/, { timeout: 10_000 });
+          expectNoRowMarkTags(text, "Find");
+          expectNoGutterMark("Find");
+          await expectMoveFirst("Find");
+          await session.press("escape");
+          await harness.waitForSnapshot(
+            session,
+            (frame) => !frame.includes("Find rebase destination") && frame.includes("Enter Rebase"),
+            10_000,
+          );
+
+          session.writeRaw("o");
+          await session.waitForText(/<< onto >>[\s\S]*Enter Rebase/, { timeout: 15_000 });
+          await session.press("enter");
+          await session.waitForText(/Rebased\./, { timeout: 25_000 });
+          // Wait for the refreshed history: every row back on screen beside the result.
+          text = await harness.waitForSnapshot(
+            session,
+            (frame) =>
+              frame.includes("Rebased.") &&
+              Object.values(t.subjects).every((subject) => frame.includes(subject)),
+            15_000,
+          );
+          expectNoRowMarkTags(text, "inline result");
+          await session.press("escape");
+          await harness.waitForSnapshot(session, (frame) => !frame.includes("Rebased."), 10_000);
+        } finally {
+          session.close();
+        }
+      },
+      120_000,
+    );
 });

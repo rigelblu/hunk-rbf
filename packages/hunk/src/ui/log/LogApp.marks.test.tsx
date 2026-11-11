@@ -431,6 +431,14 @@ test("private destination mode highlights loaded choices, replaces found choices
     let frame = await f.frame();
     expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("mode-2");
     expect(frame).toMatch(/\[destination\] Mode subject 2/);
+    // Only built-in Rebase drops the `>` focus mark; this private mode keeps it on its highlight.
+    const focusLine = frame.split("\n").find((line) => line.includes("Mode subject 2"))!;
+    expect(focusLine.slice(0, 2), frame).toContain(">");
+    expect(
+      frame
+        .split("\n")
+        .filter((line) => line.includes("Mode subject") && line.slice(0, 2).includes(">")),
+    ).toHaveLength(1);
     const positions = () =>
       frame
         .split("Choose move destination")[0]!
@@ -3872,6 +3880,29 @@ for (const [kind, marked] of [
     }
   });
 
+/**
+ * Compare a timeline or Hunk graph line 1 against ordinary history apart from the label region:
+ * the graph and gap before it, the ID with `⧉` and decorations after it hold every cell, and the
+ * subject between them is the ordinary one or its `.` cut, shorter by exactly the label's cells.
+ */
+function expectTestLabeledLine(active: string, ordinary: string, subject: string, id: string) {
+  const label = "<< move >> ";
+  const start = ordinary.indexOf(subject);
+  const idColumn = ordinary.indexOf(id);
+  expect(start, ordinary).toBeGreaterThanOrEqual(0);
+  expect(active.length, active).toBe(ordinary.length);
+  expect(active.slice(0, start), active).toBe(ordinary.slice(0, start));
+  expect(active.slice(start, start + label.length), active).toBe(label);
+  expect(active.indexOf(id), active).toBe(idColumn);
+  expect(active.slice(idColumn), active).toBe(ordinary.slice(idColumn));
+  const ordinaryTitle = ordinary.slice(start, idColumn).trimEnd();
+  const activeTitle = active.slice(start + label.length, idColumn).trimEnd();
+  if (activeTitle === ordinaryTitle) return;
+  // History titles cut with fitText's `.` marker.
+  expect(activeTitle, active).toEndWith(".");
+  expect(ordinaryTitle.startsWith(activeTitle.slice(0, -1)), `${active}\n${ordinary}`).toBe(true);
+}
+
 for (const width of [80, 120])
   for (const mode of ["timeline", "default", "native"] as const)
     test(`Rebase honors ${mode} row style through source, destination and Find at ${width}`, async () => {
@@ -3910,7 +3941,9 @@ for (const width of [80, 120])
           expect(frame).not.toContain("[source]");
           expect(frame).not.toContain("[destination]");
           if (mode !== "native") {
-            expect(body(frame)).toEqual(ordinaryBody);
+            const active = body(frame);
+            expectTestLabeledLine(active[0]!, ordinaryBody[0]!, "History subject 0", "11111111");
+            expect(active[1]).toBe(ordinaryBody[1]);
             return;
           }
           // Rebase adds only its label: the JJ view draws the same lines as ordinary history.
@@ -4736,9 +4769,9 @@ for (const width of [33, 80, 120])
               current.lines.slice(current.id, current.id + 3).every((line) => line.includes("│")),
             ).toBe(true);
           } else {
-            expect(current.lines.slice(current.id, current.id + 2).map((s) => s.slice(3))).toEqual(
-              before,
-            );
+            const lines = current.lines.slice(current.id, current.id + 2).map((s) => s.slice(3));
+            expectTestLabeledLine(lines[0]!, before[0]!, "Style source", "11111111");
+            expect(lines[1]).toBe(before[1]);
           }
         };
         assertStyle(await f.key("R"));
@@ -4753,6 +4786,326 @@ for (const width of [33, 80, 120])
         await f.close();
       }
     });
+
+/** Read one captured line's text and spans, for checks by style rather than plain text. */
+function captureTestLines(f: Awaited<ReturnType<typeof createTestOperationHistory>>) {
+  return f.setup.captureSpans().lines.map((line) => ({
+    text: line.spans.map((span) => span.text).join(""),
+    spans: line.spans,
+  }));
+}
+
+/** Split a frame's lines at the first operation dock line, so history checks never read the dock. */
+function splitTestHistoryDock(lines: readonly string[]) {
+  const dock = lines.findIndex((line) =>
+    /This is the source\.|^ o \[?Onto|Find rebase destination|Rebased\./u.test(line),
+  );
+  return dock < 0
+    ? { history: lines, dock: [] }
+    : { history: lines.slice(0, dock), dock: lines.slice(dock) };
+}
+
+/**
+ * Assert no history row draws `>` in its gutter and that every fixture row was read: Find's own
+ * `>` cursor sits in the dock below, which this never reads.
+ */
+function expectNoTestHistoryGutterMark(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+  ids: readonly string[],
+  state: string,
+) {
+  const lines = captureTestLines(f).map((line) => line.text);
+  const { history } = splitTestHistoryDock(lines);
+  const read = new Set<string>();
+  for (const line of history) {
+    const id = ids.find((entry) => line.includes(`${entry} ⧉`));
+    if (id) read.add(id);
+    if (id || line.includes("rebase revisions"))
+      expect(line.slice(0, 2), `${state}\n${lines.join("\n")}`).not.toContain(">");
+  }
+  expect([...read].sort(), `${state}: every fixture row read\n${lines.join("\n")}`).toEqual(
+    [...ids].sort(),
+  );
+}
+
+for (const color of [true, false])
+  for (const theme of color ? (["nord", "github-light-default"] as const) : (["nord"] as const))
+    for (const width of [40, 73, 120])
+      for (const mode of ["timeline", "default", "native"] as const)
+        test(`built-in Rebase reads like jjui in ${mode} at ${width}, ${theme}, color ${color}`, async () => {
+          const f = await createTestOperationHistory(width, 30, 3, false, 0, {
+            color,
+            theme,
+            graph: mode !== "timeline",
+            ...(mode === "native"
+              ? { commits: [nativeTestCommit(0), nativeTestCommit(1), nativeTestCommit(2)] }
+              : {}),
+            destinationLookup: {
+              expressions: () => ({ names: "names" }),
+              query: {
+                open: async () => ({
+                  read: async () => ({ commits: [], done: true }),
+                  close: async () => {},
+                }),
+                accept: async () => {
+                  throw new Error("Find must not replace history");
+                },
+              },
+            },
+          });
+          const palette = resolveTheme(theme, null);
+          const hex = (value: Parameters<typeof capturedTestColorToHex>[0]) =>
+            capturedTestColorToHex(value)?.toLowerCase();
+          const bold = (span: { attributes: number }) =>
+            (span.attributes & TextAttributes.BOLD) === TextAttributes.BOLD;
+          const graphOnly = /^[\s│○●◆@├─╮╯╰|~]*$/u;
+          const rowIds = ["11111111", "22222222", "33333333"];
+          const expectNoGutterMark = (state: string) =>
+            expectNoTestHistoryGutterMark(f, rowIds, state);
+          /** The source row's first line and its line count, read between neighbouring ID lines. */
+          const sourceEntry = (captionLines: readonly number[] = []) => {
+            const lines = captureTestLines(f).map((line) => line.text);
+            const first = lines.findIndex((line) => line.includes("11111111 ⧉"));
+            const next = lines.findIndex((line) => line.includes("22222222 ⧉"));
+            expect(first, lines.join("\n")).toBeGreaterThanOrEqual(0);
+            expect(next, lines.join("\n")).toBeGreaterThan(first);
+            const between = captionLines.filter((index) => index > first && index < next);
+            return {
+              height: next - first - between.length,
+              idColumn: lines[first]!.indexOf("11111111"),
+            };
+          };
+          const ordinaryEntry = mode === "native" ? undefined : sourceEntry();
+          /** Rule (5): `<< move >>` costs the subject cells, never a line or the ID column. */
+          const expectSourceEntryHolds = (state: string, captionLines: readonly number[]) => {
+            if (!ordinaryEntry) return;
+            expect(sourceEntry(captionLines), state).toEqual(ordinaryEntry);
+          };
+          /** Only the caption's two IDs take the accent and bold; its words stay plain text. */
+          const expectCaption = (state: string, placement: string, ids: [string, string]) => {
+            const lines = captureTestLines(f);
+            const start = lines.findIndex((line) => line.text.includes(`<< ${placement} >>`));
+            expect(start, state).toBeGreaterThanOrEqual(0);
+            const expected = `<< ${placement} >> rebase revisions ${ids[0]} ${placement} ${ids[1]}`;
+            let read = "";
+            let captionEnd = start;
+            const idSpans: string[] = [];
+            for (const [offset, line] of lines.slice(start).entries()) {
+              captionEnd = start + offset;
+              const spans = line.spans.filter((span) => !graphOnly.test(span.text));
+              for (const span of spans) {
+                const text = span.text.trim();
+                if (/^[123]{8}$/u.test(text)) {
+                  idSpans.push(text);
+                  expect(bold(span), `${state}: ${text} bold`).toBe(true);
+                  if (color)
+                    expect(hex(span.fg), `${state}: ${text}`).toBe(palette.accent.toLowerCase());
+                } else {
+                  expect(text, state).not.toMatch(/[123]{8}/u);
+                  expect(bold(span), `${state}: "${text}" not bold`).toBe(false);
+                  if (color)
+                    expect(hex(span.fg), `${state}: "${text}"`).toBe(palette.text.toLowerCase());
+                }
+              }
+              // Monochrome graph cells can share a span with the caption's first word.
+              const lineText = spans
+                .map((span) => span.text)
+                .join("")
+                .replace(/^[\s│○●◆@├─╮╯╰|~]+/u, "");
+              read = `${read} ${lineText}`.replace(/\s+/gu, " ").trim();
+              if (read.length >= expected.length) break;
+            }
+            expect(read, state).toBe(expected);
+            expect(idSpans, state).toEqual(ids);
+            return Array.from({ length: captionEnd - start + 1 }, (_, index) => start + index);
+          };
+          /** `<< move >>` opens the source's first line, bold and in a readable accent. */
+          const expectMoveFirst = (state: string) => {
+            const line = captureTestLines(f).find((entry) => entry.text.includes("<< move >>"));
+            expect(line, state).toBeDefined();
+            const index = line!.text.indexOf("<< move >>");
+            expect(line!.text.slice(2, index), state).toMatch(graphOnly);
+            expect(line!.text, state).toContain(
+              mode === "native" ? "<< move >> 11111111 ⧉" : "<< move >> History s",
+            );
+            const span = line!.spans.find((entry) => entry.text.trim() === "<< move >>");
+            expect(span, state).toBeDefined();
+            expect(bold(span!), state).toBe(true);
+            if (color) {
+              expect(hex(span!.fg), state).not.toBe(palette.text.toLowerCase());
+              expect(
+                contrastRatio(hex(span!.fg)!, hex(span!.bg)!),
+                `${state}: << move >> contrast`,
+              ).toBeGreaterThanOrEqual(4.5);
+            }
+          };
+          const expectNoRowMarkTags = (frame: string, state: string) => {
+            expect(frame, state).not.toContain("[source]");
+            expect(frame, state).not.toContain("[destination]");
+          };
+          try {
+            let frame = await f.key("R");
+            expect(frame.replace(/\s+/gu, " ")).toContain(
+              "This is the source. Pick another revision as the destination.",
+            );
+            expectNoRowMarkTags(frame, "after R");
+            expectNoGutterMark("after R");
+            expectSourceEntryHolds(
+              "after R",
+              expectCaption("after R", "onto", ["11111111", "11111111"]),
+            );
+            expectMoveFirst("after R, source highlighted");
+            await f.key("down");
+            expect(await f.frame()).toContain("Enter Rebase");
+            expectNoRowMarkTags(await f.frame(), "ready");
+            expectNoGutterMark("ready");
+            expectSourceEntryHolds(
+              "ready",
+              expectCaption("ready", "onto", ["11111111", "22222222"]),
+            );
+            expectMoveFirst("ready, destination highlighted");
+            await f.key("B");
+            expect(await f.frame()).toContain("<< before >>");
+            expectNoGutterMark("Before");
+            expectCaption("Before", "before", ["11111111", "22222222"]);
+            frame = await f.key("F");
+            expect(frame).toContain("Find rebase destination");
+            expectNoRowMarkTags(frame, "Find");
+            expectNoGutterMark("Find");
+            expectMoveFirst("Find");
+            await f.key("escape");
+            await f.key("o");
+            frame = await f.frame();
+            expect(frame).toContain("Enter Rebase");
+            frame = await f.key("enter");
+            expect(f.applied).toHaveLength(1);
+            expect(f.flow.getSnapshot().phase).toBe("result");
+            expectNoRowMarkTags(await f.frame(), "inline result");
+          } finally {
+            await f.close();
+          }
+        });
+
+/** Build the three-row Rebase fixture for one history view. */
+function createTestRebaseViewHistory(
+  mode: "timeline" | "default" | "native",
+  options: Parameters<typeof createTestOperationHistory>[5] = {},
+) {
+  return createTestOperationHistory(80, 30, 3, false, 0, {
+    graph: mode !== "timeline",
+    ...(mode === "native"
+      ? { commits: [nativeTestCommit(0), nativeTestCommit(1), nativeTestCommit(2)] }
+      : {}),
+    ...options,
+  });
+}
+
+for (const mode of ["timeline", "default", "native"] as const)
+  test(`Find matches keep their own > cursor while no history gutter draws one in ${mode}`, async () => {
+    const found = (index: number) => ({
+      revisionId: `found00${index}${"b".repeat(32)}`,
+      displayId: `found00${index}`,
+      subject: `Found target ${index}`,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-27T00:00:00Z",
+      decorations: [],
+    });
+    const f = await createTestRebaseViewHistory(mode, {
+      destinationLookup: {
+        expressions: () => ({ names: "names" }),
+        query: {
+          open: async () => ({
+            read: async () => ({ commits: [found(1), found(2)], done: true }),
+            close: async () => {},
+          }),
+          accept: async () => {
+            throw new Error("Find must not replace history");
+          },
+        },
+      },
+    });
+    try {
+      await f.key("R");
+      await f.key("down");
+      expect(await f.frame()).toContain("Enter Rebase");
+      await f.key("F");
+      await f.key("found");
+      await f.key("enter");
+      const frame = await f.frame();
+      expect(frame, frame).toContain("Found target 2");
+      const { dock } = splitTestHistoryDock(frame.split("\n"));
+      // Find draws its cursor as before this slice: `>` opens the selected match's line only.
+      expect(
+        dock.filter((line) => line.includes("Found target")).map((line) => line.trimEnd()),
+      ).toEqual([" > found001  · Found target 1", "   found002  · Found target 2"]);
+      expectNoTestHistoryGutterMark(f, ["11111111", "22222222", "33333333"], "Find with matches");
+      await f.key("down");
+      expect(
+        splitTestHistoryDock((await f.frame()).split("\n"))
+          .dock.filter((line) => line.includes("Found target"))
+          .map((line) => line.trimEnd()),
+      ).toEqual(["   found001  · Found target 1", " > found002  · Found target 2"]);
+      expectNoTestHistoryGutterMark(f, ["11111111", "22222222", "33333333"], "Find moved");
+      expect(f.applied).toHaveLength(0);
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const mode of ["timeline", "default", "native"] as const)
+  test(`a source selected with m opens Rebase with << move >> first and no Selected label in ${mode}`, async () => {
+    const f = await createTestRebaseViewHistory(mode);
+    try {
+      await f.key("m");
+      expect(await f.frame()).toContain("Selected");
+      await f.key("down");
+      await f.key("R");
+      const frame = await f.frame();
+      expect(f.flow.getSnapshot().phase).toBe("destination");
+      expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe(f.originalIds[0]!);
+      const line = frame.split("\n").find((entry) => entry.includes("<< move >>"));
+      expect(line, frame).toBeDefined();
+      expect(line!.slice(2), frame).toMatch(
+        mode === "native"
+          ? /^[\s│○●◆@├─╮╯╰|~]*<< move >> 11111111 ⧉/u
+          : /^[\s│○●◆@├─╮╯╰|~]*<< move >> History subject 0/u,
+      );
+      expect(frame, frame).not.toContain("Selected");
+      expect(frame, frame).not.toContain("[source]");
+      expect(frame, frame).not.toContain("[destination]");
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const mode of ["timeline", "default", "native"] as const)
+  test(`the plural Rebase refusal keeps Selected bold in the text color in ${mode}`, async () => {
+    const f = await createTestRebaseViewHistory(mode, { color: true, theme: "nord" });
+    const palette = resolveTheme("nord", null);
+    try {
+      await f.key("m");
+      await f.key("down");
+      await f.key("m");
+      const frame = await f.key("R");
+      expect(f.flow.getSnapshot().phase).toBe("result");
+      expect(frame.replace(/\s+/gu, " ")).toContain(
+        "Rebase moves one revision. Keep one selected or clear the selection with M.",
+      );
+      const spans = f.setup
+        .captureSpans()
+        .lines.flatMap((line) => line.spans)
+        .filter((span) => span.text.trim() === "Selected");
+      expect(spans, frame).toHaveLength(2);
+      expect(palette.accent.toLowerCase()).not.toBe(palette.text.toLowerCase());
+      for (const span of spans) {
+        expect(span.attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD);
+        expect(capturedTestColorToHex(span.fg)?.toLowerCase()).toBe(palette.text.toLowerCase());
+      }
+    } finally {
+      await f.close();
+    }
+  });
 
 test("Ctrl-click on row ID, row body, and secondary metadata is inert in ordinary history and in Rebase destination step", async () => {
   const commits: ExtensionVcsHistoryCommit[] = Array.from({ length: 5 }, (_, index) => ({
