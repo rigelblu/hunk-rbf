@@ -689,6 +689,181 @@ test("tiny layout rejects keyboard and retained Rebase action; resize never queu
   await tickTestFlow();
   expect(f.applied).toHaveLength(1);
 });
+test("highlight names the destination while built-in Rebase chooses, re-prepares and applies", async () => {
+  const f = await createTestFlow();
+  const preparing: Array<{
+    request: ExtensionVcsMutationRequest;
+    settle: ReturnType<typeof deferredTestFlow<ExtensionVcsMutationPreparation>>;
+  }> = [];
+  f.runtime.prepare = (request) => {
+    const settle = deferredTestFlow<ExtensionVcsMutationPreparation>();
+    preparing.push({ request, settle });
+    return settle.promise;
+  };
+  const applying = deferredTestFlow<ExtensionVcsMutationResult>();
+  f.runtime.apply = (id) => {
+    f.applied.push(id);
+    return applying.promise;
+  };
+  expect(f.flow.highlightNamesDestination()).toBe(false);
+  expect(await f.flow.beginSources("rebase")).toBe(true);
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.highlightNamesDestination()).toBe(true);
+  // Moving the highlight starts a preparation the provider holds.
+  await f.controller.select(1, 20);
+  await settleTestProgress();
+  expect(preparing).toHaveLength(1);
+  expect(f.flow.getSnapshot().phase).toBe("preparing");
+  expect(f.flow.highlightNamesDestination()).toBe(true);
+  preparing[0]!.settle.resolve({ kind: "ready", prepared: f.prepareTest(preparing[0]!.request) });
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+  const s = f.flow.getSnapshot();
+  f.flow.apply(s.visit!, s.attempt);
+  await settleTestProgress();
+  expect(f.flow.getSnapshot().phase).toBe("applying");
+  expect(f.flow.highlightNamesDestination()).toBe(true);
+  applying.resolve({ kind: "not-run", reason: "start-failed", text: "Test command did not start" });
+  for (let i = 0; i < 30 && f.flow.getSnapshot().phase !== "result"; i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.highlightNamesDestination()).toBe(false);
+  f.flow.closeResult();
+  f.runtime.prepare = async (request) => ({ kind: "ready", prepared: f.prepareTest(request) });
+  await f.controller.select(0, 20);
+  await f.flow.beginSources("squash");
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.highlightNamesDestination()).toBe(false);
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  await tickTestFlow();
+  // An extension-owned Rebase destination keeps its own select-then-copy.
+  expect(await f.flow.beginSources("rebase")).toBe(true);
+  expect(f.flow.highlightNamesDestination()).toBe(true);
+  f.flow.openModal(testCustomModal());
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.highlightNamesDestination()).toBe(false);
+});
+
+test("the pinned line splits by the ID it paints, tabs as spaces", async () => {
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      async open() {
+        return {
+          read: async () => ({
+            commits: [
+              {
+                revisionId: "outside-commit",
+                displayId: "out\tside",
+                subject: "Found destination",
+                parentRevisionIds: [],
+                authorName: "Test",
+                authoredAt: "2026-10-23T00:00:00Z",
+                decorations: [],
+              },
+            ],
+            done: true,
+          }),
+          close: async () => {},
+        };
+      },
+      async accept() {
+        throw new Error("Find must never accept a query");
+      },
+    },
+  });
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.editDestinationSearch(visit, attempt, "outside");
+  f.flow.submitDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.chooseDestinationSearch(visit, attempt);
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().foundDestination?.displayId).toBe("out\tside");
+  // `out side` paints 8 cells; the raw tab measures none, which would keep 38 columns on one line.
+  const layout = (width: number) => rebaseDockLayout(f.flow, f.frame(width, 30));
+  expect(layout(8 + 29 + 2).splitPinned).toBe(false);
+  expect(layout(8 + 29 + 1).splitPinned).toBe(true);
+});
+
+test("a retained pinned copy control copies nothing once the attempt or pin changed", async () => {
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      async open(target) {
+        if (target.kind !== "expression") throw new Error("Unexpected launch read");
+        return {
+          read: async () => ({
+            commits: [
+              {
+                revisionId: "outside-commit",
+                displayId: "outside",
+                subject: "Found destination",
+                parentRevisionIds: [],
+                authorName: "Test",
+                authoredAt: "2026-10-23T00:00:00Z",
+                decorations: [],
+              },
+            ],
+            done: true,
+          }),
+          close: async () => {},
+        };
+      },
+      async accept() {
+        throw new Error("Find must never accept a query");
+      },
+    },
+  });
+  const copies: Array<[string, string | undefined]> = [];
+  const frame = () => ({
+    ...f.frame(),
+    copyRevision: (revisionId: string, shownId?: string) => copies.push([revisionId, shownId]),
+  });
+  /** Retain the pinned line's production copy handler from one render. */
+  function pinnedTestCopy(tree: unknown): (() => void) | undefined {
+    if (Array.isArray(tree)) return tree.map(pinnedTestCopy).find(Boolean);
+    if (!isValidElement<Record<string, unknown>>(tree)) return undefined;
+    if (typeof tree.props.onCopy === "function" && tree.props.displayRevision === "outside")
+      return tree.props.onCopy as () => void;
+    return pinnedTestCopy(tree.props.children);
+  }
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.editDestinationSearch(visit, attempt, "outside");
+  f.flow.submitDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.chooseDestinationSearch(visit, attempt);
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("outside-commit");
+  const current = pinnedTestCopy(RebaseInlineView({ flow: f.flow, frame: frame() }));
+  current!();
+  expect(copies).toEqual([["outside-commit", "outside"]]);
+  // A placement change re-prepares the same pinned destination under a new attempt.
+  const stale = pinnedTestCopy(RebaseInlineView({ flow: f.flow, frame: frame() }));
+  const staleAttempt = f.flow.getSnapshot().attempt;
+  f.flow.choosePlacement(visit, "after", staleAttempt);
+  for (let i = 0; i < 30 && f.flow.getSnapshot().placement !== "after"; i++) await tickTestFlow();
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().attempt).not.toBe(staleAttempt);
+  expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("outside-commit");
+  stale!();
+  expect(copies).toHaveLength(1);
+  pinnedTestCopy(RebaseInlineView({ flow: f.flow, frame: frame() }))!();
+  expect(copies).toHaveLength(2);
+  // Ordinary movement replaces the pin; the old control copies nothing.
+  const replaced = pinnedTestCopy(RebaseInlineView({ flow: f.flow, frame: frame() }));
+  await f.controller.select(1, 20);
+  expect(f.flow.getSnapshot().foundDestination).toBeNull();
+  replaced!();
+  expect(copies).toHaveLength(2);
+});
+
 test("one Apply runs once; closing a start failure clears the current result", async () => {
   const f = await createTestFlow();
   await f.readyRebase();

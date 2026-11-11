@@ -1,4 +1,5 @@
 import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
+import { sanitizeTerminalLine } from "../../lib/terminalText";
 
 const DAY_FORMATTER = new Intl.DateTimeFormat("en-US", {
   month: "short",
@@ -10,6 +11,11 @@ const DAY_FORMATTER = new Intl.DateTimeFormat("en-US", {
 export function historyDayKey(authoredAt: string) {
   const date = new Date(authoredAt);
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+/** Name a revision the way its history row paints it: one terminal line, tabs as spaces. */
+export function formatHistoryRevisionId(displayId: string) {
+  return sanitizeTerminalLine(displayId).replaceAll("\t", " ");
 }
 
 /** Format one GitHub-style local-calendar heading for a commit day. */

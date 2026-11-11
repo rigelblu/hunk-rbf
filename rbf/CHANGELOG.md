@@ -12,8 +12,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Improved for End Users
 
-- 2026-11-11 - feat (ux) | read a rebase the way jjui shows it: `<< move >>` starts the source's line in every history view, and only the two revision IDs in the `<< onto >>` caption are colored, with no `>` mark (#hk-46.3)
+- 2026-11-11 - feat (ux) | copy a revision ID during a rebase and see `Copied <change ID>` on the Rebase line, while the destination I chose stays put (#hk-46.5)
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
+
+- 2026-11-11 - feat (ux) | read a rebase the way jjui shows it: `<< move >>` starts the source's line in every history view, and only the two revision IDs in the `<< onto >>` caption are colored, with no `>` mark (#hk-46.3)
 
 - 2026-11-10 - feat (ux) | start a rebase straight from the revision I selected, with no source step, and see the keep-or-drop choice only when that revision would become empty (#hk-46.4)
 
