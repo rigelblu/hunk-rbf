@@ -382,9 +382,10 @@ function createTestDestinationModeHost(): RevisionDestinationHost {
 
 for (const { width, height, graph, trunk, expected } of [
   { width: 80, height: 18, graph: true, trunk: false, expected: 4 },
-  { width: 80, height: 18, graph: true, trunk: true, expected: 1 },
-  { width: 120, height: 32, graph: true, trunk: false, expected: 8 },
-  { width: 80, height: 14, graph: true, trunk: false, expected: 2 },
+  // Jumping to the candidate fills normally: rows above it stay drawn, never left scrolled off.
+  { width: 80, height: 18, graph: true, trunk: true, expected: 4 },
+  { width: 120, height: 32, graph: true, trunk: false, expected: 9 },
+  { width: 80, height: 14, graph: true, trunk: false, expected: 3 },
   { width: 80, height: 18, graph: false, trunk: false, expected: 4 },
 ]) {
   test(`private destination mode fits ${expected} complete revisions at ${width}x${height}, graph ${graph}, trunk ${trunk}`, async () => {
