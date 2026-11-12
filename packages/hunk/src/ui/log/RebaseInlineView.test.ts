@@ -56,7 +56,6 @@ function createTestRebase() {
       sources: [{ revisionId: source.revisionId }],
       destination: { revisionId: destination.revisionId },
       placement: "onto",
-      skipEmptied: false,
     },
     facts: {
       providerVersion: "0.46",
@@ -101,7 +100,6 @@ function createTestInlineView() {
     visit: Symbol(),
     attempt: 1,
     placement: "onto",
-    rebaseSkipEmptied: false,
     prepared,
     result: null,
     request: prepared.request,
@@ -120,7 +118,6 @@ function createTestInlineView() {
     rebaseDestinationReady: () => s.phase === "destination" && Boolean(s.prepared),
     canFindDestination: () => true,
     choosePlacement: () => {},
-    toggleRebaseEmpty: () => {},
     previewDestination: () => {},
     openDestinationSearch: () => {},
     cancelVisit: async () => {},
@@ -286,7 +283,6 @@ test("verified Before completion stays quiet when native JJ rewrites only the de
     sources: [{ revisionId: source.revisionId }],
     destination: { revisionId: destination.revisionId },
     placement: "before",
-    skipEmptied: false,
   };
   const change = {
     operations: [
@@ -335,107 +331,29 @@ test("narrow native annotation reserves its complete measured focused entry befo
   expect(smaller.actionRows.flat().map((a) => a.id)).toEqual(["cancel"]);
 });
 
-test("e keep-or-drop row layout: row count, reserved slot, unpainted during Find, absent in preparing/result/compact, placed after messages", () => {
+test("the destination dock reserves no keep-or-drop row: with a pinned destination it fits one row tighter", () => {
   const f = createTestInlineView();
-  f.prepared.projection.emptiedSource = "stays";
   f.prepared.projection.notes = [
     "line 1",
     "line 2",
-    "line 3",
-    "line 4",
     "source will become empty and will stay in history.",
   ];
-  if (f.prepared.request.kind === "rebase") {
-    f.prepared.request = {
-      ...f.prepared.request,
-      sources: [{ revisionId: "source-old", logicalId: "source" }],
-    };
-  }
-
-  // 1. Row count above 5-row floor and placement right after message block
+  f.update({
+    foundDestination: {
+      revisionId: "pinned-dest",
+      displayId: "dest",
+      subject: "Destination",
+    } as never,
+  });
+  // Placements, actions and the 2-row pinned line make 4 chrome rows; two message rows make the
+  // floor 6, where a reserved keep-or-drop row made it 7.
+  const fits = { ...f.frame(80, 20), historyBodyRows: 11, historyEntryRows: 5 };
+  const short = { ...f.frame(80, 20), historyBodyRows: 10, historyEntryRows: 5 };
+  expect(rebaseDockLayout(f.flow, fits).tooSmall).toBe(false);
+  expect(rebaseDockLayout(f.flow, short).tooSmall).toBe(true);
   const layout = rebaseDockLayout(f.flow, f.frame(80, 20));
-  expect(layout.emptyRows).toHaveLength(1);
-  expect(layout.emptyRows[0]![0]!.id).toBe("empty");
-  expect(layout.emptyRows[0]![0]!.keyLabel).toBe("e");
-  expect(layout.emptyRows[0]![0]!.label).toBe("Let it leave history");
   expect(layout.lines).toContain("source will become empty and will stay in history.");
-
-  // Dock is tall enough to be above the 5-row floor (layout.rows === 8)
-  expect(layout.rows).toBe(8);
-
-  // 2. Without emptiedSource, emptyRows is absent and rows is 7
-  const ordinaryFlow = createTestInlineView();
-  ordinaryFlow.prepared.projection.notes = [
-    "line 1",
-    "line 2",
-    "line 3",
-    "line 4",
-    "source will become empty and will stay in history.",
-  ];
-  ordinaryFlow.prepared.projection.emptiedSource = undefined;
-  const ordinaryLayout = rebaseDockLayout(ordinaryFlow.flow, ordinaryFlow.frame(80, 20));
-  expect(ordinaryLayout.emptyRows).toHaveLength(0);
-  expect(ordinaryLayout.rows).toBe(7);
-  expect(layout.rows).toBe(ordinaryLayout.rows + 1);
-
-  // Borderline height check: when pinned destination is present, normalChrome is 5 with emptyReserve (threshold = 7).
-  // Without emptyReserve, normalChrome would be 4 (threshold = 6).
-  // Both with emptiedSource ("stays") and without it (undefined), dockBudget = 7 is false, dockBudget = 6 is true.
-  f.update({
-    foundDestination: {
-      revisionId: "pinned-dest",
-      displayId: "dest",
-      subject: "Destination",
-    } as any,
-  });
-  ordinaryFlow.update({
-    foundDestination: {
-      revisionId: "pinned-dest",
-      displayId: "dest",
-      subject: "Destination",
-    } as any,
-  });
-  const borderlineFrame = { ...f.frame(80, 20), historyBodyRows: 12, historyEntryRows: 5 };
-  const subBorderlineFrame = { ...f.frame(80, 20), historyBodyRows: 11, historyEntryRows: 5 };
-  expect(rebaseDockLayout(f.flow, borderlineFrame).tooSmall).toBe(false);
-  expect(rebaseDockLayout(f.flow, subBorderlineFrame).tooSmall).toBe(true);
-  expect(rebaseDockLayout(ordinaryFlow.flow, borderlineFrame).tooSmall).toBe(false);
-  expect(rebaseDockLayout(ordinaryFlow.flow, subBorderlineFrame).tooSmall).toBe(true);
-  f.update({ foundDestination: null });
-
-  // Placement check: empty action row comes right after the message block in rendered output
-  const renderedView = RebaseInlineView({ flow: f.flow, frame: f.frame(80, 20) });
-  expect(isValidElement(renderedView)).toBe(true);
-  const elements = (renderedView as any).props.children.flat(Infinity).filter(Boolean);
-  const lastLineIdx = elements.findLastIndex((el: any) => el?.type === "text");
-  const emptyActionIdx = elements.findIndex((el: any) => el?.key === "empty-0");
-  expect(emptyActionIdx).toBe(lastLineIdx + 1);
-
-  // 3. Absent in preparing
-  f.update({ phase: "preparing", prepared: null });
-  const preparingLayout = rebaseDockLayout(f.flow, f.frame(80, 20));
-  expect(preparingLayout.emptyRows).toHaveLength(0);
-
-  // 4. Absent in result
-  f.update({ phase: "result", result: f.result });
-  const resultLayout = rebaseDockLayout(f.flow, f.frame(80, 20));
-  expect(resultLayout.emptyRows).toHaveLength(0);
-
-  // 5. Absent in compact (tooSmall)
-  f.update({ phase: "destination", result: null, prepared: f.prepared });
-  const compactLayout = rebaseDockLayout(f.flow, f.frame(28, 7));
-  expect(compactLayout.tooSmall).toBe(true);
-  expect(compactLayout.emptyRows).toHaveLength(0);
-
-  // 6. Counted but unpainted during Find (Find borrows the slot with rows={layout.rows})
-  f.update({
-    phase: "destination",
-    result: null,
-    prepared: f.prepared,
-    find: { query: "foo" } as any,
-  });
-  const findLayout = rebaseDockLayout(f.flow, f.frame(80, 20));
-  expect(findLayout.rows).toBe(layout.rows);
-  const rendered = RebaseInlineView({ flow: f.flow, frame: f.frame(80, 20) });
-  expect(isValidElement(rendered) && rendered.type).toBe(HistoryDestinationSearchPanel);
+  expect(
+    [...layout.actionRows, ...layout.placementRows].flat().map((action) => action.keyLabel),
+  ).not.toContain("e");
 });

@@ -61,14 +61,12 @@ function changeTest(
 /** Build a one-source request at the public provider seam. */
 function requestTest(
   placement: "onto" | "after" | "before" = "onto",
-  skipEmptied = false,
 ): Extract<ExtensionVcsMutationRequest, { kind: "rebase" }> {
   return {
     kind: "rebase",
     sources: [{ revisionId: "A", logicalId: "A" }],
     destination: { revisionId: "B", logicalId: "B" },
     placement,
-    skipEmptied,
   };
 }
 /** Judge against an independently supplied actual change and preview. */
@@ -95,7 +93,7 @@ function judgeTest(
   });
 }
 
-test("Rebase builds typed exact version args and adds skip only when requested", () => {
+test("Rebase builds typed exact version args and leaves emptied sources to JJ's default", () => {
   for (const [placement, flag] of [
     ["onto", "-o"],
     ["after", "-A"],
@@ -114,9 +112,6 @@ test("Rebase builds typed exact version args and adds skip only when requested",
       preview: "dry-run",
       interactive: false,
     });
-    const skip = rebaseKind.plan({ request: requestTest(placement, true), facts });
-    expect(isJjMutationRefusal(skip)).toBe(false);
-    if (!isJjMutationRefusal(skip)) expect(skip.args.at(-1)).toBe("--skip-emptied");
   }
   const protectedFacts = {
     ...facts,
@@ -315,7 +310,7 @@ for (const phase of ["preview", "result"] as const) {
         ],
       );
       const observed = { ...facts, revisions: [source, wcDestination] };
-      const request = requestTest(placement, true);
+      const request = requestTest(placement);
       const plan = { args: [], preview: "dry-run" as const, interactive: false };
       const output =
         phase === "preview"

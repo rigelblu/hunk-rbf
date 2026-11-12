@@ -1515,7 +1515,6 @@ export type ExtensionVcsMutationRequest =
       sources: readonly [ExtensionVcsMutationRevisionRef, ...ExtensionVcsMutationRevisionRef[]];
       destination: ExtensionVcsMutationRevisionRef;
       placement: "onto" | "before" | "after";
-      skipEmptied: boolean;
     }
   | { kind: "split"; source: ExtensionVcsMutationRevisionRef }
   | {
@@ -1548,13 +1547,6 @@ export interface ExtensionVcsMutationProjection {
   /** What the user must read before Apply: conflicts created, a bookmark Git cannot hold, and so on. */
   warnings: string[];
   named: ExtensionVcsMutationNamedRevision[];
-  /**
-   * For a rebase whose source becomes empty during the operation:
-   * - "stays": the source will become empty and stay in history (skip-emptied is off)
-   * - "leaves": the source will leave history (skip-emptied is on)
-   * Absent when the source does not become empty.
-   */
-  emptiedSource?: "stays" | "leaves";
 }
 
 /** The kind's judgement of what was read back after the run. */
