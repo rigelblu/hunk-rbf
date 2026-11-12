@@ -103,7 +103,7 @@ function createTestInlineView() {
     prepared,
     result: null,
     request: prepared.request,
-    sources: [],
+    sources: [{ revisionId: "source-old", displayId: "source", subject: "Source" }],
     reason: "",
     providerText: "",
     scroll: 0,

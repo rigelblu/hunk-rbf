@@ -4111,6 +4111,92 @@ describe("hk-105 the wheel only scrolls history", () => {
     }
   });
 
+  jjTest("a row's ⧉ only copies during Abandon and Squash, leaving the target", async () => {
+    const f = createWheelTestRepo();
+    const session = await launchWheelTest(f);
+    /** Click `name`'s row `⧉` and wait until its change ID reaches the clipboard. */
+    const copyRow = async (name: string) => {
+      const lines = await wheelTestLines(session);
+      const y = lines.findIndex(
+        (line) => line.includes(`${f.short(name)} ⧉`) && !/not in view/u.test(line),
+      );
+      expect(y, lines.join("\n")).toBeGreaterThanOrEqual(0);
+      const copied = Buffer.from(f.ids[name]![1]).toString("base64");
+      const before = session.getRawOutput().split(copied).length - 1;
+      await session.clickAt(lines[y]!.indexOf(`${f.short(name)} ⧉`) + 9, y);
+      const deadline = Date.now() + 10_000;
+      while (session.getRawOutput().split(copied).length - 1 === before && Date.now() < deadline)
+        await Bun.sleep(50);
+      expect(session.getRawOutput().split(copied).length - 1).toBe(before + 1);
+      await session.waitIdle({ timeout: 500 });
+    };
+    const visible = () =>
+      f
+        .jj("--ignore-working-copy", "log", "--no-graph", "-r", "all()", "-T", 'change_id ++ "\\n"')
+        .split(/\s+/u)
+        .filter(Boolean);
+    try {
+      // Squash from src into tgt: copying n1's ID leaves the Into target on tgt.
+      await waitForWheelTestHighlight(session, f.short("w"));
+      await highlightWheelTest(session, f, "src");
+      session.writeRaw("S");
+      await session.waitForText(/Pick another revision as the destination/, { timeout: 15_000 });
+      await highlightWheelTest(session, f, "tgt");
+      await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+      await copyRow("n1");
+      expect((await wheelTestHighlighted(session))[0]).toBe(f.short("tgt"));
+      expect(await session.text()).toContain("Enter Squash");
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !text.includes("Esc Cancel"), 15_000);
+
+      // Abandon on n5: copying n3's ID leaves the highlight, the target and Enter on n5.
+      await highlightWheelTest(session, f, "n5");
+      session.writeRaw("a");
+      await session.waitForText(/Enter Abandon/, { timeout: 20_000 });
+      await copyRow("n3");
+      expect((await wheelTestHighlighted(session))[0]).toBe(f.short("n5"));
+      const abandoning = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Abandon"),
+        10_000,
+      );
+      expect(abandoning, abandoning).toMatch(new RegExp(`Abandon · ${f.short("n5")}`, "u"));
+      await session.press("enter");
+      await session.waitForText(/1 revision was abandoned\./, { timeout: 30_000 });
+      expect(visible()).not.toContain(f.ids.n5![1]);
+      expect(visible()).toContain(f.ids.n3![1]);
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest(
+    "in an 11-row terminal the wheel does nothing while choosing a Rebase destination",
+    async () => {
+      const f = createWheelTestRepo();
+      // At 80x11 Rebase is ready, but the destination's pin would not fit beside it.
+      const session = await launchWheelTest(f, 80, 11);
+      try {
+        await waitForWheelTestHighlight(session, f.short("w"));
+        await highlightWheelTest(session, f, "src");
+        session.writeRaw("R");
+        await session.waitForText(/Esc Cancel/, { timeout: 15_000 });
+        await highlightWheelTest(session, f, "n4");
+        await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+        const before = await session.text();
+        await wheelTest(session, "down", 3);
+        await wheelTest(session, "up", 1);
+        expect(await session.text()).toBe(before);
+        expect((await wheelTestHighlighted(session))[0]).toBe(f.short("n4"));
+        await session.press("enter");
+        await session.waitForText(/Rebased\./u, { timeout: 30_000 });
+        expect(f.parents("src")).toEqual([f.ids.n4![1]]);
+      } finally {
+        session.close();
+      }
+    },
+  );
+
   jjTest("captures the Squash Into pin at 73 columns", async () => {
     const f = createWheelTestRepo();
     const session = await launchWheelTest(f, 73, 24);
@@ -4292,31 +4378,41 @@ describe("hk-105 the wheel only scrolls history", () => {
       await harness.waitForSnapshot(session, (text) => !text.includes("Esc Cancel"), 15_000);
       expect(wheelTestRowLines(await wheelTestLines(session))).toEqual(offView);
 
-      // A docked result stays docked through the wheel; closing it keeps the scrolled view.
+      // A docked result (Abandon refusing two marks) stays docked through the wheel; closing it
+      // keeps the scrolled view and restores nothing.
       // ↓ moves one step from the off-view highlight (W) and brings it into view.
       await session.press("down");
       await waitForWheelTestHighlight(session, f.short("src"));
       await highlightWheelTest(session, f, "n5");
+      session.writeRaw("m");
+      await highlightWheelTest(session, f, "n4");
+      session.writeRaw("m");
+      await session.waitIdle({ timeout: 500 });
+      const before = f.operation();
       session.writeRaw("a");
-      await session.waitForText(/Enter Abandon/, { timeout: 20_000 });
-      await session.press("enter");
-      await session.waitForText(/1 revision was abandoned\./, { timeout: 30_000 });
-      // One turn up leaves the view clear of history's end, so a taller body needs no re-clamp.
-      await wheelTest(session, "up", 1);
-      const scrolled = await wheelTestLines(session);
-      expect(scrolled.join("\n")).toContain("1 revision was abandoned.");
-      const scrolledRows = wheelTestRowLines(scrolled);
-      await session.press("escape");
-      await harness.waitForSnapshot(
-        session,
-        (text) => !text.includes("1 revision was abandoned."),
-        15_000,
+      const refusal = "This action takes one revision. 2 are marked.";
+      const refused = await session.waitForText(
+        /This action takes one revision\. 2 are marked\./u,
+        {
+          timeout: 20_000,
+        },
       );
+      expect(refused).not.toContain("Enter Abandon");
+      const openingRows = wheelTestRowLines(refused.replace(/^\n/u, "").split("\n"));
+      // One turn down stays clear of history's end, so a taller body needs no re-clamp.
+      await wheelTest(session, "down", 1);
+      const scrolled = await wheelTestLines(session);
+      expect(scrolled.join("\n")).toContain(refusal);
+      const scrolledRows = wheelTestRowLines(scrolled);
+      expect(scrolledRows).not.toEqual(openingRows);
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !text.includes(refusal), 15_000);
       const closed = wheelTestRowLines(await wheelTestLines(session));
       for (const [id, y] of Object.entries(closed))
         if (id in scrolledRows) expect(y).toBe(scrolledRows[id]!);
       expect(Object.keys(closed)[0]).toBe(Object.keys(scrolledRows)[0]);
       expect(Object.keys(closed).length).toBeGreaterThanOrEqual(Object.keys(scrolledRows).length);
+      expect(f.operation()).toBe(before);
     } finally {
       session.close();
     }

@@ -176,6 +176,8 @@ export class HistoryMutationFlowController
    * target is captured yet or one marked revision chose it, which the highlight never moves.
    */
   private abandonCandidate: string | null = null;
+  /** A highlight-chosen Abandon is still being admitted: its label follows the highlight. */
+  private abandonAdmitting = false;
   private rebaseCandidate: string | null = null;
   private rebaseFrame: HistoryMutationModalFrame | null = null;
   private highlightRevisionId: string | null = null;
@@ -763,6 +765,7 @@ export class HistoryMutationFlowController
     let entered = false;
     let launchEditor = false;
     this.abandonCandidate = null;
+    this.abandonAdmitting = false;
     let abandonFromHighlight = false;
     await this.track(async () => {
       try {
@@ -923,6 +926,7 @@ export class HistoryMutationFlowController
             (id) => rows.find((row) => row.commit.revisionId === id)?.commit,
           );
           abandonFromHighlight = operation === "abandon" && targets.source === "highlight";
+          this.abandonAdmitting = abandonFromHighlight;
           if (operation === "abandon" && commits.length === 1 && commits[0])
             this.publish({ sources: [Object.freeze({ ...commits[0] })] });
           if (
@@ -1096,13 +1100,34 @@ export class HistoryMutationFlowController
           return;
         }
         if (operation === "abandon") {
+          this.abandonAdmitting = false;
+          let target = captured[0]!;
+          if (abandonFromHighlight) {
+            // The highlight may have moved while admission waited: prepare the row it is on now,
+            // never the row it left.
+            const live = this.controller.getSelectedRow()?.commit ?? null;
+            this.abandonCandidate = live?.revisionId ?? "";
+            const refusal = abandonTargetRefusal(live);
+            if (refusal) {
+              this.show({
+                phase: "confirmation",
+                prepared: null,
+                request: null,
+                sources: [],
+                reason: refusal,
+                providerText: "",
+              });
+              entered = true;
+              return;
+            }
+            target = Object.freeze({ ...live! });
+          }
           const request: ExtensionVcsMutationRequest = {
             kind: "abandon",
-            sources: [toHistoryMutationRevisionRef(captured[0]!)],
+            sources: [toHistoryMutationRevisionRef(target)],
           };
           this.options = {};
-          if (abandonFromHighlight) this.abandonCandidate = captured[0]!.revisionId;
-          this.publish({ sources: captured, request });
+          this.publish({ sources: [target], request });
           await this.acceptPreparation(
             visit,
             attempt,
@@ -1425,6 +1450,16 @@ export class HistoryMutationFlowController
    */
   private scheduleAbandonRetarget() {
     const s = this.snapshot;
+    if (this.abandonAdmitting && s.visit && s.operation === "abandon") {
+      // While admission waits, only the label, strike-through and heading follow; admission then
+      // prepares the row the highlight is on.
+      const highlighted = this.controller.getSelectedRow()?.commit ?? null;
+      const target = highlighted && !abandonTargetRefusal(highlighted) ? highlighted : null;
+      // Publish only a change of label, never once per controller publish.
+      if (target?.revisionId !== s.sources[0]?.revisionId)
+        this.publish({ sources: target ? [Object.freeze({ ...target })] : [] });
+      return;
+    }
     if (
       !s.visit ||
       s.operation !== "abandon" ||
@@ -1621,17 +1656,13 @@ export class HistoryMutationFlowController
       : highlighted;
   }
   /**
-   * Report whether the highlight names the built-in Rebase destination, so a copy-only gesture
-   * must leave the highlight alone. True while the visit chooses, re-prepares or applies: moving
-   * the highlight would choose another destination, or rename the one JJ is applying. Custom
-   * modes keep their own select-then-copy.
+   * Report whether a `⧉` click only copies, leaving the highlight where it is. True while any
+   * built-in operation is open: there the highlight names a Rebase destination, a Squash Into
+   * target, the Abandon target or the step's context, so selecting the clicked row would retarget
+   * it. Ordinary history, a closed visit's result and an extension's own mode select, then copy.
    */
-  highlightNamesDestination() {
-    return (
-      this.hasBuiltInRebasePresentation() &&
-      this.snapshot.visit !== null &&
-      ["destination", "preparing", "applying"].includes(this.snapshot.phase)
-    );
+  copyLeavesHighlight() {
+    return this.snapshot.visit !== null && !this.customVisit && !this.customModal;
   }
   /** Offer lookup only when app composition supplies both provider syntax and a query reader. */
   canFindDestination() {
