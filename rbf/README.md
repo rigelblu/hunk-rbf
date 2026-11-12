@@ -291,9 +291,13 @@ This candidate is separate from the installed release; no release is cut by this
 In interactive JJ history, press **a** or choose **Commit > Abandon revision…** to remove one revision
 without leaving history. One marked revision takes precedence over the highlight and a
 separate review range. Without marks, highlight one revision and clear any review range.
-The captured revision is tagged **Abandon** and its content is struck through while the
-action is prepared or running. Browsing another row keeps that captured target. The graph,
-fixed target heading and controls stay unstruck. When ready, **Enter Abandon** runs it once;
+The target is tagged **Abandon** and its content is struck through while the action is
+prepared or running. Without a mark, the target follows the highlight: moving it with the keys,
+a click or the wheel moves the tag, the strike-through and the heading to the highlighted row,
+and **Enter Abandon** returns once that row is prepared. A marked target stays put while you
+browse. A highlighted row that can't be abandoned, such as an immutable one, shows why and
+offers no **Enter Abandon**. The graph, fixed target heading and controls stay unstruck. When
+ready, **Enter Abandon** runs it once;
 **Esc Cancel** leaves it and restores normal styling. There is no separate confirmation. File edits belong to the
 working-copy revision and leave your files when that revision is abandoned.
 

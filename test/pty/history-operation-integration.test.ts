@@ -336,10 +336,18 @@ for (const cols of [80, 120])
             JSON.stringify(preview),
           );
         }
+        // Browsing moves the target with the highlight (hk-118); a second `a` changes nothing.
         await session.press("up");
         session.writeRaw("a");
-        text = await session.waitForText(/1 revision will be abandoned\./);
-        expect(text).toContain(`Abandon · ${f.source[1].slice(0, 8)} / ${f.source[0].slice(0, 8)}`);
+        text = await harness.waitForSnapshot(
+          session,
+          (screen) =>
+            screen.includes(
+              `Abandon · ${f.destination[1].slice(0, 8)} / ${f.destination[0].slice(0, 8)}`,
+            ) && screen.includes("Enter Abandon"),
+          15_000,
+        );
+        expect(text).not.toContain(`Abandon · ${f.source[1].slice(0, 8)}`);
         await session.press("escape");
         await harness.waitForSnapshot(
           session,
