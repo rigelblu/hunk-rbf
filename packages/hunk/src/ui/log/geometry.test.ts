@@ -163,6 +163,86 @@ describe("log viewport geometry", () => {
   });
 });
 
+describe("detached view geometry", () => {
+  const long = planHistoryPage(
+    Array.from({ length: 8 }, (_, index) =>
+      commit(String.fromCharCode(101 + index), new Date(2026, 8, 6, 12 - index).toISOString()),
+    ),
+  ).rows;
+
+  test("starts at the scrolled entry with its top rows clipped while the selection sits below", () => {
+    const geometry = planLogViewportGeometry({
+      rows: long,
+      selected: 6,
+      requestedTop: 6,
+      requestedSelectedRowOffset: 3,
+      bodyHeight: 5,
+      groupByDay: false,
+      detachedView: { index: 1, offset: 1 },
+    });
+    expect(geometry.top).toBe(1);
+    expect(geometry.topClip).toBe(1);
+    expect(geometry.entries.map((entry) => [entry.index, entry.height])).toEqual([
+      [1, 1],
+      [2, 2],
+      [3, 2],
+    ]);
+    expect(geometry.usedHeight).toBe(5);
+    expect(geometry.selectedRowOffset).toBeNull();
+  });
+
+  test("reports the selection's first line when it is in a scrolled view", () => {
+    const geometry = planLogViewportGeometry({
+      rows: long,
+      selected: 2,
+      requestedTop: 0,
+      bodyHeight: 5,
+      groupByDay: false,
+      detachedView: { index: 1, offset: 1 },
+    });
+    expect(geometry.selectedRowOffset).toBe(1);
+  });
+
+  test("stops at the end of history and at its top", () => {
+    const end = planLogViewportGeometry({
+      rows: long,
+      selected: 0,
+      requestedTop: 0,
+      bodyHeight: 5,
+      groupByDay: false,
+      detachedView: { index: 7, offset: 1 },
+    });
+    // Eight two-row entries end at row 16: the view holds rows 11-15.
+    expect([end.top, end.topClip]).toEqual([5, 1]);
+    expect(end.entries.map((entry) => entry.index)).toEqual([5, 6, 7]);
+    expect(end.usedHeight).toBe(5);
+    const start = planLogViewportGeometry({
+      rows: long,
+      selected: 7,
+      requestedTop: 7,
+      bodyHeight: 5,
+      groupByDay: false,
+      detachedView: { index: -3, offset: -2 },
+    });
+    expect([start.top, start.topClip]).toEqual([0, 0]);
+  });
+
+  test("shows day headings where days start, not on whichever entry is on top", () => {
+    const geometry = planLogViewportGeometry({
+      rows,
+      selected: 0,
+      requestedTop: 0,
+      bodyHeight: 6,
+      groupByDay: true,
+      detachedView: { index: 1, offset: 0 },
+    });
+    expect(geometry.entries.map((entry) => [entry.index, entry.showDayHeader])).toEqual([
+      [1, false],
+      [2, true],
+    ]);
+  });
+});
+
 test("HK-93 cutoff topology measures stub heights without turning them into commits or day headings", () => {
   const first = {
     ...commit("x", "2026-10-10T00:00:00Z"),

@@ -1,10 +1,14 @@
 /** Draw the retained source/destination docks and shared mutation confirmation/result slot. */
 import { RebaseInlineView } from "./RebaseInlineView";
+import { RevisionIdControl } from "../components/RevisionIdControl";
+import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
+import { formatHistoryRevisionId } from "./formatting";
+import { revisionIdentityCopy } from "./historyCopyNotice";
 import { resolveHistoryErrorColor } from "./colorPolicy";
 import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
-import type { HistoryMutationModalFrame } from "./mutationFlow";
+import { historyShowsDestination, type HistoryMutationModalFrame } from "./mutationFlow";
 import { planRevisionDestinationPanel } from "./revisionDestination";
 import { RevisionDestinationPanel } from "./RevisionDestinationPanel";
 import {
@@ -351,8 +355,15 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
       Math.max(0, actions.length - 1) * 3 <=
       width,
   );
+  // While the wheel has scrolled history, one row above the dock lines is reserved for the Into
+  // pin, so the dock keeps its height as the chosen target leaves or re-enters the view.
+  const intoCandidate =
+    !result && !tooSmall && frame.historyDetached && frame.highlighted ? frame.highlighted : null;
   const chromeRows =
-    (result ? 2 : 0) + actionRows.length + (destinationHint && !inlineHint ? 1 : 0);
+    (result ? 2 : 0) +
+    actionRows.length +
+    (destinationHint && !inlineHint ? 1 : 0) +
+    (intoCandidate ? 1 : 0);
   const refusal = flow.destinationRefusal(frame.highlighted);
   const outcome = result
     ? squashOutcomePresentation(
@@ -415,6 +426,14 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     actions,
     actionRows,
     rows: lines.length + chromeRows,
+    intoReserved: Boolean(intoCandidate),
+    /** The chosen Into target while it is out of view; read at paint time, after rows settle. */
+    get intoPin() {
+      return intoCandidate &&
+        !historyShowsDestination(frame, intoCandidate.revisionId, lines.length + chromeRows, false)
+        ? intoCandidate
+        : null;
+    },
     destinationHint,
     inlineHint,
     tooSmall,
@@ -423,6 +442,56 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     top,
     maxScroll,
   };
+}
+
+/**
+ * Paint Squash's Into target pin, `Into (not in view): <id> ⧉ · <subject>`, or keep its reserved
+ * row blank while the target is in view. Its copy acts only on the target the dock still pins.
+ */
+function SquashIntoPin({
+  flow,
+  frame,
+  pin,
+  width,
+}: {
+  flow: HistoryOperationViewFlow;
+  frame: HistoryMutationModalFrame;
+  pin: ExtensionVcsHistoryCommit | null;
+  width: number;
+}) {
+  if (!pin) return <box style={{ height: 1, flexShrink: 0 }} />;
+  const theme = frame.theme;
+  const s = flow.getSnapshot();
+  const label = "Into (not in view): ";
+  const id = formatHistoryRevisionId(pin.displayId);
+  const subjectWidth = Math.max(1, width - measureTextWidth(`${label}${id} ⧉ · `));
+  return (
+    <box style={{ height: 1, flexShrink: 0, flexDirection: "row" }}>
+      <text fg={theme.muted} style={{ height: 1, flexShrink: 0 }}>
+        {label}
+      </text>
+      <RevisionIdControl
+        displayRevision={id}
+        revisionColor={theme.text}
+        copyColor={theme.muted}
+        primaryMouseOnly
+        onCopy={() => {
+          const current = flow.getSnapshot();
+          if (
+            current.visit === s.visit &&
+            current.attempt === s.attempt &&
+            squashDockLayout(flow, frame).intoPin?.revisionId === pin.revisionId
+          ) {
+            const copy = revisionIdentityCopy(pin);
+            frame.copyRevision?.(copy.text, copy.shownId);
+          }
+        }}
+      />
+      <text fg={theme.text} style={{ height: 1, flexShrink: 1 }}>
+        {` · ${fitText(sanitizeTerminalLine(pin.subject), subjectWidth, "…")}`}
+      </text>
+    </box>
+  );
 }
 
 /** Keep destination header/actions in one row where they fit and reflow them at narrow widths. */
@@ -504,8 +573,10 @@ export function destinationLayout(
   }));
   let placementRows = tooSmall ? [] : layoutDialogActionRows(placements, width);
   const candidate = flow.destinationCandidate(frame.highlighted);
+  // The pin's lines are reserved once the wheel scrolls (or Find chooses), and painted only while
+  // the destination is out of view, so this dock keeps one height while the view is scrolled.
   const pinnedLines =
-    matchingRebase && s.foundDestination && candidate
+    matchingRebase && (frame.historyDetached || s.foundDestination) && candidate
       ? [
           fitText(
             `Destination (not in view): ${sanitizeTerminalLine(candidate.displayId)} · ${sanitizeTerminalLine(candidate.subject)}`,
@@ -543,7 +614,7 @@ export function destinationLayout(
   // Retain the complete native reason in Details while keeping pointer actions on screen.
   const contextBudget = availableContextRows();
   const contextOverflow = !tooSmall && allContextLines.length > contextBudget;
-  const contextLines = contextOverflow
+  let contextLines = contextOverflow
     ? requiredContextLines.length === contextBudget
       ? requiredContextLines
       : [
@@ -555,6 +626,12 @@ export function destinationLayout(
     tooSmall ? 2 : 4,
     contextLines.length + placementRows.length + actionRows.length,
   );
+  if (
+    pinnedLines.length &&
+    contextLines[0] === pinnedLines[0] &&
+    historyShowsDestination(frame, candidate!.revisionId, compactRows, Boolean(s.foundDestination))
+  )
+    contextLines = [...pinnedLines.map(() => ""), ...contextLines.slice(pinnedLines.length)];
   return {
     ...planRevisionDestinationPanel(
       s.operation ?? "rebase",
@@ -801,6 +878,9 @@ export function HistoryOperationView({
             );
         }}
       >
+        {"intoReserved" in layout && layout.intoReserved ? (
+          <SquashIntoPin flow={flow} frame={frame} pin={layout.intoPin} width={width} />
+        ) : null}
         {s.phase === "result" && s.operation !== "abandon" && !s.directRecovery ? (
           <>
             <text fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
@@ -913,7 +993,7 @@ export function HistoryOperationView({
           `Source: ${source.displayId} ${source.subject} · ${source.revisionId.slice(0, 8)}`,
         )}
         destination={sanitizeTerminalLine(
-          `Destination: ${!candidate || same ? "not chosen" : `${s.foundDestination ? "(not in view) " : ""}${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
+          `Destination: ${!candidate || same ? "not chosen" : `${!historyShowsDestination(frame, candidate.revisionId, layout.rows, Boolean(s.foundDestination)) ? "(not in view) " : ""}${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
         )}
         hint={
           s.operation !== "rebase"

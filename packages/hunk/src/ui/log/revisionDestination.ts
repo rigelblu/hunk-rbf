@@ -10,11 +10,12 @@ import { sanitizeTerminalLine } from "../../lib/terminalText";
 import type { ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
 import { layoutDialogActionRows } from "../lib/dialogActions";
 import { fitText, measureTextWidth } from "../lib/text";
-import type {
-  HistoryMutationFlow,
-  HistoryMutationModal,
-  HistoryMutationModalFrame,
-  HistoryMutationModalOwner,
+import {
+  historyShowsDestination,
+  type HistoryMutationFlow,
+  type HistoryMutationModal,
+  type HistoryMutationModalFrame,
+  type HistoryMutationModalOwner,
 } from "./mutationFlow";
 import {
   RevisionDestinationPanel,
@@ -284,7 +285,7 @@ export function openRevisionDestinationMode(
         layout,
         width: frame.terminalWidth,
         source: `Source: ${sources.map(describe).join(", ")}`,
-        destination: `Destination: ${value.candidate ? (found ? sanitizeTerminalLine(`${value.candidate.displayId} ${value.candidate.revisionId} · not in view ${value.candidate.subject}`) : describe(value.candidate)) : "not chosen"}`,
+        destination: `Destination: ${value.candidate ? (found || !historyShowsDestination(frame, value.candidate.revisionId, layout.rows, false) ? sanitizeTerminalLine(`${value.candidate.displayId} ${value.candidate.revisionId} · not in view ${value.candidate.subject}`) : describe(value.candidate)) : "not chosen"}`,
         hint: placements.length
           ? sanitizeTerminalLine(
               placements.find((placement) => placement.id === placementId)?.hint ?? "",
