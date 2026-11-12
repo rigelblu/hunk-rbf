@@ -84,6 +84,15 @@ import { HistoryCreationPicker, creationPickerLayout } from "./HistoryCreationPi
 
 const CHECKING_DELAY_MS = 400;
 
+/** Explain why Abandon cannot target this highlighted row, or return null when it can. */
+function abandonTargetRefusal(commit: ExtensionVcsHistoryCommit | null) {
+  return !commit
+    ? "No revision is highlighted."
+    : commit.isImmutable
+      ? "Cannot abandon immutable revision"
+      : null;
+}
+
 /**
  * Whether a finished run is known to have left history as it was: a `no-op` or `failed` verdict
  * whose read-back succeeded and lists no operation, revision or bookmark change, on a working
@@ -172,6 +181,11 @@ export class HistoryMutationFlowController
   private readonly ownedModal: HistoryMutationModal;
   private readonly stopController: () => void;
   private squashCandidate: string | null = null;
+  /**
+   * The revision a highlight-chosen Abandon targets: it moves with the highlight. Null when no
+   * target is captured yet or one marked revision chose it, which the highlight never moves.
+   */
+  private abandonCandidate: string | null = null;
   private rebaseCandidate: string | null = null;
   private rebaseTarget: string | null = null;
   private rebaseFrame: HistoryMutationModalFrame | null = null;
@@ -346,6 +360,7 @@ export class HistoryMutationFlowController
         this.publish({ foundDestination: null, reason: "" });
       this.scheduleSquashPreview();
       this.scheduleRebasePreview();
+      this.scheduleAbandonRetarget();
     });
   }
 
@@ -758,6 +773,8 @@ export class HistoryMutationFlowController
     });
     let entered = false;
     let launchEditor = false;
+    this.abandonCandidate = null;
+    let abandonFromHighlight = false;
     await this.track(async () => {
       try {
         await this.controller.settleNavigation();
@@ -916,6 +933,7 @@ export class HistoryMutationFlowController
           const commits = targets.revisionIds.map(
             (id) => rows.find((row) => row.commit.revisionId === id)?.commit,
           );
+          abandonFromHighlight = operation === "abandon" && targets.source === "highlight";
           if (operation === "abandon" && commits.length === 1 && commits[0])
             this.publish({ sources: [Object.freeze({ ...commits[0] })] });
           if (
@@ -1094,6 +1112,7 @@ export class HistoryMutationFlowController
             sources: [toHistoryMutationRevisionRef(captured[0]!)],
           };
           this.options = {};
+          if (abandonFromHighlight) this.abandonCandidate = captured[0]!.revisionId;
           this.publish({ sources: captured, request });
           await this.acceptPreparation(
             visit,
@@ -1390,6 +1409,93 @@ export class HistoryMutationFlowController
         ],
         destination: toHistoryMutationRevisionRef(live!),
       });
+    });
+  }
+  /**
+   * Enable Abandon only for a prepared preview of its current target: the marked revision, or the
+   * highlighted row when the highlight chose the target.
+   */
+  abandonTargetReady(): boolean {
+    const s = this.snapshot;
+    if (
+      s.operation !== "abandon" ||
+      s.phase !== "confirmation" ||
+      this.ending ||
+      this.closed ||
+      s.prepared?.request.kind !== "abandon"
+    )
+      return false;
+    if (this.abandonCandidate === null) return true;
+    const source = s.prepared.request.sources[0]?.revisionId;
+    return (
+      source === this.abandonCandidate &&
+      source === this.controller.getSelectedRow()?.commit.revisionId
+    );
+  }
+  /**
+   * Move a highlight-chosen Abandon target with the highlight, as Squash moves its destination:
+   * the label, strike-through and heading follow at once, and Enter waits for the new preview.
+   */
+  private scheduleAbandonRetarget() {
+    const s = this.snapshot;
+    if (
+      !s.visit ||
+      s.operation !== "abandon" ||
+      s.directRecovery ||
+      this.customVisit ||
+      this.abandonCandidate === null ||
+      this.ending ||
+      this.closed ||
+      !["preparing", "confirmation"].includes(s.phase)
+    )
+      return;
+    const highlighted = this.controller.getSelectedRow()?.commit ?? null;
+    const candidate = highlighted?.revisionId ?? "";
+    if (candidate === this.abandonCandidate) return;
+    this.abandonCandidate = candidate;
+    this.publish({
+      sources:
+        highlighted && !abandonTargetRefusal(highlighted)
+          ? [Object.freeze({ ...highlighted })]
+          : [],
+      checkingVisible: false,
+    });
+    this.enqueue(s.visit, async () => {
+      await this.work;
+      const stillCurrent = () =>
+        this.abandonCandidate === candidate &&
+        this.snapshot.visit === s.visit &&
+        !this.ending &&
+        !this.closed &&
+        ["preparing", "confirmation"].includes(this.snapshot.phase);
+      if (!stillCurrent()) return;
+      const prepared = this.snapshot.prepared;
+      if (
+        prepared?.request.kind === "abandon" &&
+        prepared.request.sources[0]?.revisionId === candidate
+      )
+        return;
+      if (prepared && !(await this.disposeHandle(prepared.handleId))) {
+        this.reopen(this.cleanupReason);
+        return;
+      }
+      if (!stillCurrent()) return;
+      const live = this.controller.getSelectedRow()?.commit ?? null;
+      if ((live?.revisionId ?? "") !== candidate) return;
+      const refusal = abandonTargetRefusal(live);
+      if (refusal) {
+        this.show({
+          phase: "confirmation",
+          prepared: null,
+          request: null,
+          sources: [],
+          reason: refusal,
+          providerText: "",
+        });
+        return;
+      }
+      this.publish({ sources: [Object.freeze({ ...live! })] });
+      this.start({ kind: "abandon", sources: [toHistoryMutationRevisionRef(live!)] });
     });
   }
   /** Admit only the exact current built-in choice, never a stale preparation or Find callback. */
@@ -1730,7 +1836,12 @@ export class HistoryMutationFlowController
     if (
       this.snapshot.refreshFailed ||
       (!["destination", "creation"].includes(this.snapshot.phase) &&
-        !(this.snapshot.operation === "squash" && this.snapshot.phase === "preparing"))
+        !(this.snapshot.operation === "squash" && this.snapshot.phase === "preparing") &&
+        !(
+          this.snapshot.operation === "abandon" &&
+          this.abandonCandidate !== null &&
+          ["preparing", "confirmation"].includes(this.snapshot.phase)
+        ))
     )
       return;
     if (this.undisposed.size) {
@@ -2043,7 +2154,8 @@ export class HistoryMutationFlowController
     if (
       !this.isCurrent(visit, attempt) ||
       !(
-        this.snapshot.phase === "confirmation" ||
+        (this.snapshot.phase === "confirmation" &&
+          (this.snapshot.operation !== "abandon" || this.abandonTargetReady())) ||
         this.squashDestinationReady() ||
         this.rebaseDestinationReady() ||
         (this.snapshot.operation === "describe-editor" && this.snapshot.phase === "preparing")

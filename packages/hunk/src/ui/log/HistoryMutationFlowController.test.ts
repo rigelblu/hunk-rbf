@@ -1553,6 +1553,101 @@ test("Abandon is ready inline; Enter dispatches once and Esc cancels without dis
   expect(f.applied).toHaveLength(1);
 });
 
+/** Hold each Abandon preparation until the test releases it, recording the requested source. */
+function gateAbandonPreparationTest(f: Awaited<ReturnType<typeof createTestFlow>>) {
+  const prepare = f.runtime.prepare;
+  const requested: string[] = [];
+  const gates: (() => void)[] = [];
+  f.runtime.prepare = async (request, signal) => {
+    if (request.kind === "abandon") {
+      requested.push(request.sources[0]!.revisionId);
+      await new Promise<void>((resolve) => gates.push(resolve));
+    }
+    return prepare(request, signal);
+  };
+  return { requested, release: () => gates.splice(0).forEach((open) => open()) };
+}
+
+test("Abandon moves its target with the highlight and offers Enter only for the prepared highlighted row", async () => {
+  const f = await createTestFlow();
+  const first = await confirmAbandonTest(f);
+  expect(first.request).toEqual({ kind: "abandon", sources: [{ revisionId: "A" }] });
+  const gate = gateAbandonPreparationTest(f);
+  await f.controller.move(1, 20);
+  // The label, strike-through and heading follow at once; A's ready preview no longer runs.
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["B"]);
+  expect(f.flow.abandonTargetReady()).toBe(false);
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual(["cancel"]);
+  const { visit, attempt } = f.flow.getSnapshot();
+  f.flow.apply(visit!, attempt);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  expect(gate.requested).toEqual(["B"]);
+  expect(f.disposed).toEqual([first.handleId]);
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual(["cancel"]);
+  gate.release();
+  await tickTestFlow();
+  await tickTestFlow();
+  const retargeted = f.flow.getSnapshot().prepared!;
+  expect(retargeted.request).toEqual({ kind: "abandon", sources: [{ revisionId: "B" }] });
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual([
+    "abandon",
+    "cancel",
+  ]);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([retargeted.handleId]);
+});
+
+test("Abandon keeps one marked target while the highlight moves", async () => {
+  const f = await createTestFlow();
+  f.controller.toggleMark(1);
+  const prepared = await confirmAbandonTest(f);
+  expect(prepared.request).toEqual({ kind: "abandon", sources: [{ revisionId: "B" }] });
+  const gate = gateAbandonPreparationTest(f);
+  await f.controller.move(2, 20);
+  await tickTestFlow();
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["B"]);
+  expect(gate.requested).toEqual([]);
+  expect(f.flow.abandonTargetReady()).toBe(true);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([prepared.handleId]);
+});
+
+test("Abandon refuses an immutable highlighted row in place and retargets when the highlight leaves it", async () => {
+  const f = await createTestFlow();
+  f.controller.getSnapshot().rows[1]!.commit.isImmutable = true;
+  const first = await confirmAbandonTest(f);
+  await f.controller.move(1, 20);
+  await tickTestFlow();
+  await tickTestFlow();
+  const refused = f.flow.getSnapshot();
+  expect(refused.visit).not.toBeNull();
+  expect(refused.sources).toEqual([]);
+  expect(refused.prepared).toBeNull();
+  expect(f.disposed).toEqual([first.handleId]);
+  const view = abandonDockLayout(f.flow, f.frame());
+  expect(view.lines).toEqual(["Cannot abandon immutable revision"]);
+  expect(view.actions.map((a) => a.id)).toEqual(["cancel"]);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  await f.controller.move(1, 20);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().prepared?.request).toEqual({
+    kind: "abandon",
+    sources: [{ revisionId: "C" }],
+  });
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual([
+    "abandon",
+    "cancel",
+  ]);
+});
+
 test("Abandon freezes explicit selection over a separate range before availability resolves", async () => {
   const f = await createTestFlow();
   f.controller.toggleMark(0);

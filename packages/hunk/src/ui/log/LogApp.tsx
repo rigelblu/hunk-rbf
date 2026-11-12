@@ -1923,7 +1923,7 @@ export function LogApp({
               rebase: rebasePresentation,
               operationLabel,
             });
-            // Preview removal on the captured exact source, independently of the moving highlight.
+            // Preview removal on the exact target: the highlighted row, or the one marked revision.
             const abandonPreview =
               capturedAbandonSource?.revisionId === row.commit.revisionId &&
               ["preparing", "confirmation", "applying"].includes(operation.phase);
