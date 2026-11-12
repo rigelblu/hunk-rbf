@@ -72,7 +72,7 @@ through history; `Ctrl-U` moves up half a page and `d` or `Ctrl-D` moves down ha
 `/` to search, `N` for the previous match, `t` to choose a theme, `Ctrl+R` to refresh, `y` to copy the focused commit's full id,
 `Enter` to open the selection in normal Hunk review, and `q` or `Ctrl-C` to quit. With a mouse, Shift-click a row to extend the
 selection when the terminal forwards modifiers, click a commit id to open it immediately, click the adjacent copy
-icon to copy its full immutable id, click elsewhere on a row to select it, or double-click a row to open it.
+icon to copy its full id (in JJ the change ID, or the commit ID of a divergent version), click elsewhere on a row to select it, or double-click a row to open it.
 Range selection is unavailable with `--all` or author, message, date, and path filters because those traversals
 can interleave unrelated commits or hide intermediate commits. Quitting the opened review returns to the retained history selection and viewport. The Commit menu's
 **Compare with first parent** and **Compare with parent…** actions compare the selected commit against

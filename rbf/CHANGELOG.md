@@ -152,6 +152,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
+- 2026-11-12 - fix (ux) | find on my clipboard what the copy notice names: `⧉` copies the change ID and says `Copied <change ID>`, while `y` and Copy commit ID copy the commit ID and say `Copied commit <id>` (#hk-123)
+
 - 2026-11-12 - fix (ux) | abandon the revision I highlight, even after moving to another row with the keys, a click or the wheel, instead of the one highlighted when I pressed `a` (#hk-118)
 
 - 2026-11-12 - fix (ux) | press Enter on a ready Undo, Redo, Squash, Rebase, Abandon or summary Save and have it run, even while Hunk is checking history for changes, instead of being refused as "Another history change is still running" (#hk-117)
