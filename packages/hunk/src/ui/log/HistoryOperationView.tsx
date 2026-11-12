@@ -282,7 +282,11 @@ export function abandonDockLayout(
   const result = s.phase === "result";
   const actual = result && s.result?.kind === "ran";
   const tooSmall = historyOperationTooSmall(frame, false, actual);
-  const ready = !tooSmall && s.phase === "confirmation" && s.prepared?.request.kind === "abandon";
+  const ready =
+    !tooSmall &&
+    s.phase === "confirmation" &&
+    s.prepared?.request.kind === "abandon" &&
+    (flow.abandonTargetReady?.() ?? true);
   const question = ready && s.sources[0] ? abandonQuestion(s.sources[0]) : null;
   const close = () =>
     result ? flow.closeResult(s.attempt) : void flow.cancelVisit(s.visit!, s.attempt);

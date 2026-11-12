@@ -86,6 +86,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
 
+- 2026-12-25 - fix (ux) | keep Abandon open on my row when I pass over a revision that can't be abandoned and come straight back — before, it could close with the other revision's reason (#hk-118)
+
+- 2026-12-25 - fix (ux) | remove the revision Abandon names after I move off its row and straight back — before, **Enter** could answer `This preview is no longer valid` (#hk-118)
+
 - 2026-12-25 - fix (ux) | open Rebase's scope with a click right after I change where the revision goes, while Hunk still checks the new place (#hk-168, #hk-149)
 
 - 2026-12-25 - fix (ux) | keep the message that a Rebase's result couldn't be read until I close it, also after history refreshes (#hk-165)
@@ -147,6 +151,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
 
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-11-12 - fix (ux) | abandon the revision I highlight, even after moving to another row with the keys, a click or the wheel, instead of the one highlighted when I pressed `a` (#hk-118)
 
 - 2026-11-12 - fix (ux) | press Enter on a ready Undo, Redo, Squash, Rebase, Abandon or summary Save and have it run, even while Hunk is checking history for changes, instead of being refused as "Another history change is still running" (#hk-117)
 

@@ -1703,6 +1703,101 @@ test("Abandon is ready inline; Enter dispatches once and Esc cancels without dis
   expect(f.applied).toHaveLength(1);
 });
 
+/** Hold each Abandon preparation until the test releases it, recording the requested source. */
+function gateAbandonPreparationTest(f: Awaited<ReturnType<typeof createTestFlow>>) {
+  const prepare = f.runtime.prepare;
+  const requested: string[] = [];
+  const gates: (() => void)[] = [];
+  f.runtime.prepare = async (request, signal) => {
+    if (request.kind === "abandon") {
+      requested.push(request.sources[0]!.revisionId);
+      await new Promise<void>((resolve) => gates.push(resolve));
+    }
+    return prepare(request, signal);
+  };
+  return { requested, release: () => gates.splice(0).forEach((open) => open()) };
+}
+
+test("Abandon moves its target with the highlight and offers Enter only for the prepared highlighted row", async () => {
+  const f = await createTestFlow();
+  const first = await confirmAbandonTest(f);
+  expect(first.request).toEqual({ kind: "abandon", sources: [{ revisionId: "A" }] });
+  const gate = gateAbandonPreparationTest(f);
+  await f.controller.move(1, 20);
+  // The label, strike-through and heading follow at once; A's ready preview no longer runs.
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["B"]);
+  expect(f.flow.abandonTargetReady()).toBe(false);
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual(["cancel"]);
+  const { visit, attempt } = f.flow.getSnapshot();
+  f.flow.apply(visit!, attempt);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  expect(gate.requested).toEqual(["B"]);
+  expect(f.disposed).toEqual([first.handleId]);
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual(["cancel"]);
+  gate.release();
+  await tickTestFlow();
+  await tickTestFlow();
+  const retargeted = f.flow.getSnapshot().prepared!;
+  expect(retargeted.request).toEqual({ kind: "abandon", sources: [{ revisionId: "B" }] });
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual([
+    "abandon",
+    "cancel",
+  ]);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([retargeted.handleId]);
+});
+
+test("Abandon keeps one marked target while the highlight moves", async () => {
+  const f = await createTestFlow();
+  f.controller.toggleMark(1);
+  const prepared = await confirmAbandonTest(f);
+  expect(prepared.request).toEqual({ kind: "abandon", sources: [{ revisionId: "B" }] });
+  const gate = gateAbandonPreparationTest(f);
+  await f.controller.move(2, 20);
+  await tickTestFlow();
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["B"]);
+  expect(gate.requested).toEqual([]);
+  expect(f.flow.abandonTargetReady()).toBe(true);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([prepared.handleId]);
+});
+
+test("Abandon refuses an immutable highlighted row in place and retargets when the highlight leaves it", async () => {
+  const f = await createTestFlow();
+  f.controller.getSnapshot().rows[1]!.commit.isImmutable = true;
+  const first = await confirmAbandonTest(f);
+  await f.controller.move(1, 20);
+  await tickTestFlow();
+  await tickTestFlow();
+  const refused = f.flow.getSnapshot();
+  expect(refused.visit).not.toBeNull();
+  expect(refused.sources).toEqual([]);
+  expect(refused.prepared).toBeNull();
+  expect(f.disposed).toEqual([first.handleId]);
+  const view = abandonDockLayout(f.flow, f.frame());
+  expect(view.lines).toEqual(["Cannot abandon immutable revision"]);
+  expect(view.actions.map((a) => a.id)).toEqual(["cancel"]);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  await f.controller.move(1, 20);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().prepared?.request).toEqual({
+    kind: "abandon",
+    sources: [{ revisionId: "C" }],
+  });
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual([
+    "abandon",
+    "cancel",
+  ]);
+});
+
 test("Abandon freezes explicit selection over a separate range before availability resolves", async () => {
   const f = await createTestFlow();
   f.controller.toggleMark(0);
@@ -1719,6 +1814,148 @@ test("Abandon freezes explicit selection over a separate range before availabili
     sources: [{ revisionId: "A" }],
   });
   expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["A"]);
+});
+
+test("Abandon refuses a prepared row that became immutable while the highlight was away", async () => {
+  const f = await createTestFlow();
+  const first = await confirmAbandonTest(f);
+  // The highlight leaves and returns before the row it passed is prepared.
+  const away = f.controller.move(1, 20);
+  f.controller.getSnapshot().rows[0]!.commit.isImmutable = true;
+  const back = f.controller.move(-1, 20);
+  await away;
+  await back;
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  const actions = () => abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id);
+  expect(actions()).toEqual(["cancel"]);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  expect(f.disposed).toEqual([first.handleId]);
+  expect(abandonDockLayout(f.flow, f.frame()).lines).toEqual(["Cannot abandon immutable revision"]);
+  expect(actions()).toEqual(["cancel"]);
+});
+
+test("Abandon prepares its row again when the highlight returns while that row's preview is discarded", async () => {
+  const f = await createTestFlow();
+  const first = await confirmAbandonTest(f);
+  const disposal = deferredTestFlow<void>();
+  const dispose = f.runtime.dispose;
+  f.runtime.dispose = async (id) => {
+    await dispose(id);
+    await disposal.promise;
+  };
+  await f.controller.move(1, 20);
+  await tickTestFlow();
+  expect(f.disposed).toEqual([first.handleId]);
+  await f.controller.move(-1, 20);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  // The discarded preview is for this row, but it can no longer run.
+  expect(f.flow.abandonTargetReady()).toBe(false);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  disposal.resolve();
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  const again = f.flow.getSnapshot().prepared!;
+  expect(again.request).toEqual({ kind: "abandon", sources: [{ revisionId: "A" }] });
+  expect(again.handleId).not.toBe(first.handleId);
+  expect(f.flow.abandonTargetReady()).toBe(true);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([again.handleId]);
+});
+
+test("Abandon stays open on its row when a passed row's late preview is refused", async () => {
+  const f = await createTestFlow();
+  await confirmAbandonTest(f);
+  const passed = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  const prepare = f.runtime.prepare;
+  const asked: string[] = [];
+  f.runtime.prepare = (request, signal) => {
+    if (request.kind !== "abandon") return prepare(request, signal);
+    asked.push(request.sources[0]!.revisionId);
+    return asked.length === 1 ? passed.promise : prepare(request, signal);
+  };
+  await f.controller.move(1, 20);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(asked).toEqual(["B"]);
+  await f.controller.move(-1, 20);
+  passed.resolve({ kind: "refused", reason: "B cannot be abandoned." });
+  for (let i = 0; i < 30 && !f.flow.abandonTargetReady(); i++) await tickTestFlow();
+  const state = f.flow.getSnapshot();
+  expect(state.reason).toBe("");
+  expect(state.phase).toBe("confirmation");
+  expect(state.prepared?.request).toEqual({ kind: "abandon", sources: [{ revisionId: "A" }] });
+  expect(asked).toEqual(["B", "A"]);
+  expect(f.flow.abandonTargetReady()).toBe(true);
+});
+
+test("Abandon stays open when the highlight leaves and returns during its first preview", async () => {
+  for (const late of ["ready", "refused", "cancelled", "thrown"] as const) {
+    const f = await createTestFlow();
+    f.runtime.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    const first = deferredTestFlow<void>();
+    const prepare = f.runtime.prepare;
+    let calls = 0;
+    f.runtime.prepare = async (request, signal) => {
+      if (++calls > 1) return prepare(request, signal);
+      await first.promise;
+      if (late === "refused") return { kind: "refused", reason: "A was refused too early." };
+      if (late === "thrown") throw new Error("The provider was stopped.");
+      return late === "cancelled" ? { kind: "cancelled" } : prepare(request, signal);
+    };
+    const entry = f.flow.beginSources("abandon");
+    await tickTestFlow();
+    await tickTestFlow();
+    await f.controller.move(1, 20);
+    await f.controller.move(-1, 20);
+    first.resolve();
+    expect(await entry, late).toBe(true);
+    for (let i = 0; i < 30 && !f.flow.abandonTargetReady(); i++) await tickTestFlow();
+    expect(f.flow.getSnapshot().reason, late).toBe("");
+    expect(f.flow.getSnapshot().prepared?.request, late).toEqual({
+      kind: "abandon",
+      sources: [{ revisionId: "A" }],
+    });
+    expect(f.flow.abandonTargetReady(), late).toBe(true);
+  }
+});
+
+test("Abandon closes with the reason when a left row's preview can't be discarded", async () => {
+  const f = await createTestFlow();
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  const first = deferredTestFlow<void>();
+  const prepare = f.runtime.prepare;
+  let calls = 0;
+  f.runtime.prepare = async (request, signal) => {
+    calls += 1;
+    await first.promise;
+    return prepare(request, signal);
+  };
+  f.runtime.dispose = async () => {
+    throw new Error("The provider kept its preview.");
+  };
+  const entry = f.flow.beginSources("abandon");
+  await tickTestFlow();
+  await tickTestFlow();
+  await f.controller.move(1, 20);
+  first.resolve();
+  await entry;
+  for (let i = 0; i < 30 && f.flow.getSnapshot().phase === "preparing"; i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).not.toBe("preparing");
+  expect(f.flow.getSnapshot().reason).not.toBe("");
+  expect(calls).toBe(1);
 });
 
 test("Abandon refuses plural marks and an unmarked review range before preparation", async () => {
