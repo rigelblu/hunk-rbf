@@ -218,12 +218,86 @@ describe("LogController", () => {
       expect(controller.getSnapshot().selected).toBe(3);
       await controller.page(-1, bodyHeight);
       expect(controller.getSnapshot().selected).toBe(2);
-      // The wheel moves the selection whenever the entry declines the scroll.
+      // The entry declines the scroll; the wheel then scrolls the view and never the selection.
       expect(controller.scrollEntry(3, bodyHeight)).toBe(false);
       expect(controller.scrollEntry(-3, bodyHeight)).toBe(false);
       expect(controller.getSnapshot().entryScroll).toBe(0);
+      controller.scrollView(3, bodyHeight);
+      controller.scrollView(3, bodyHeight);
+      expect(controller.getSnapshot().selected).toBe(2);
+      if (bodyHeight === 2) expect(controller.getSnapshot().detachedView).not.toBeNull();
+      controller.scrollView(-3, bodyHeight);
+      expect(controller.getSnapshot().selected).toBe(2);
       await controller.close();
     }
+  });
+
+  test("the wheel scrolls without moving the selection, loads more and stops at both ends", async () => {
+    const subjects = Array.from({ length: 12 }, (_, index) => `c${String(index).padStart(2, "0")}`);
+    const { runtime } = createTestRuntime(subjects);
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    await controller.loadMore();
+    controller.clampViewport(6);
+    const loaded = controller.getSnapshot().rows.length;
+    let moves = 0;
+    while (controller.scrollView(3, 6)) {
+      moves += 1;
+      await Bun.sleep(0);
+      expect(controller.getSnapshot().selected).toBe(0);
+      expect(moves).toBeLessThan(40);
+    }
+    // The view passed the first loaded page and stopped at the end of history.
+    expect(controller.getSnapshot().historyDone).toBe(true);
+    expect(controller.getSnapshot().rows.length).toBeGreaterThan(loaded);
+    const atEnd = controller.planViewport(6);
+    expect(atEnd.entries.at(-1)?.index).toBe(subjects.length - 1);
+    expect(atEnd.usedHeight).toBe(6);
+    const endSnapshot = controller.getSnapshot();
+    expect(controller.scrollView(3, 6)).toBe(false);
+    expect(controller.getSnapshot()).toBe(endSnapshot);
+    while (controller.scrollView(-3, 6)) expect(controller.getSnapshot().selected).toBe(0);
+    expect(controller.planViewport(6)).toMatchObject({ top: 0, topClip: 0 });
+    expect(controller.getSnapshot().selected).toBe(0);
+    // An arrow moves from where the selection is and brings it back into view.
+    for (let turn = 0; turn < 4; turn += 1) controller.scrollView(3, 6);
+    expect(controller.planViewport(6).selectedRowOffset).toBeNull();
+    await controller.move(1, 6);
+    expect(controller.getSnapshot()).toMatchObject({ selected: 1, detachedView: null });
+    expect(controller.planViewport(6).selectedRowOffset).not.toBeNull();
+    await controller.close();
+  });
+
+  test("a scrolled view keeps its top revision through refresh and resize, and follows the selection when that revision is gone", async () => {
+    const subjects = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const { runtime, setHistory } = createTestRuntime(subjects);
+    const controller = new LogController(runtime);
+    for (let page = 0; page < 4; page += 1) await controller.loadMore();
+    controller.clampViewport(6);
+    controller.scrollView(3, 6);
+    controller.scrollView(3, 6);
+    const scrolled = controller.getSnapshot().detachedView!;
+    expect(scrolled.revisionId).not.toBe("a");
+    expect(await controller.refresh()).toBe(true);
+    expect(controller.getSnapshot().detachedView).toEqual(scrolled);
+    expect(controller.getSnapshot().selected).toBe(0);
+    // A taller body keeps the view on its revision where it fits, and never leaves rows empty.
+    for (let turn = 0; turn < 40; turn += 1) {
+      if (!controller.scrollView(3, 6) && controller.getSnapshot().historyDone) break;
+      await Bun.sleep(0);
+    }
+    controller.clampViewport(12);
+    const resized = controller.planViewport(12);
+    expect(resized.usedHeight).toBe(12);
+    expect(controller.getSnapshot().detachedView?.revisionId).toBe(
+      controller.getSnapshot().rows[resized.top]!.commit.revisionId,
+    );
+    const top = controller.getSnapshot().detachedView!.revisionId;
+    setHistory(subjects.filter((subject) => subject !== top));
+    expect(await controller.refresh()).toBe(true);
+    expect(controller.getSnapshot().detachedView).toBeNull();
+    expect(controller.planViewport(12).selectedRowOffset).not.toBeNull();
+    await controller.close();
   });
 
   test("preserves rapid navigation targets while bounded continuation is loading", async () => {
@@ -1477,8 +1551,55 @@ test("HK-93 page and wheel scrolling reach every oversized cutoff while preservi
   expect(controller.getSnapshot().entryScroll).toBe(1);
   await controller.page(-1, 20);
   expect(controller.getSnapshot().entryScroll).toBe(0);
+  // The wheel reaches the same cutoff through `scrollView`, stops at both ends, and keeps the
+  // selection; one in-entry scroll owns the oversized entry, so no detached view appears.
+  expect(controller.scrollView(3, 20)).toBe(true);
+  expect(controller.scrollView(3, 20)).toBe(true);
+  expect(controller.getSnapshot().entryScroll).toBe(4);
+  expect(controller.scrollView(3, 20)).toBe(false);
+  expect(controller.getSnapshot()).toMatchObject({ entryScroll: 4, selected: 0 });
+  expect(controller.getSnapshot().detachedView ?? null).toBeNull();
+  expect(controller.scrollView(-3, 20)).toBe(true);
+  expect(controller.scrollView(-3, 20)).toBe(true);
+  expect(controller.scrollView(-3, 20)).toBe(false);
+  expect(controller.getSnapshot()).toMatchObject({ entryScroll: 0, selected: 0 });
   controller.clampViewport(30);
   expect(controller.getSnapshot().entryScroll).toBe(0);
+  await controller.close();
+});
+
+test("hk-105 a scrolled view that reaches the selected oversized entry hands its rows to the entry's scroll", async () => {
+  const { runtime } = createTestRuntime([]);
+  runtime.source = {
+    read: async () => ({
+      commits: [
+        {
+          revisionId: "top",
+          displayId: "top",
+          parentRevisionIds: [],
+          subject: "top",
+          authorName: "Test",
+          authoredAt: "2026-01-01",
+          decorations: [],
+        },
+        createTestCutoffCommit("cut"),
+      ],
+      done: true,
+    }),
+    async close() {},
+  };
+  const controller = new LogController(runtime);
+  await controller.loadMore();
+  controller.clampViewport(20);
+  await controller.select(1, 20);
+  // Scroll above the oversized selection into the row before it: the view detaches.
+  expect(controller.scrollView(-3, 20)).toBe(true);
+  expect(controller.getSnapshot().detachedView?.revisionId).toBe("top");
+  // Scrolling back reaches the selected entry: one in-entry scroll owns it from there.
+  expect(controller.scrollView(3, 20)).toBe(true);
+  expect(controller.scrollView(3, 20)).toBe(true);
+  expect(controller.getSnapshot()).toMatchObject({ detachedView: null, selected: 1 });
+  expect(controller.getSnapshot().entryScroll).toBeGreaterThan(0);
   await controller.close();
 });
 

@@ -57,6 +57,13 @@ export interface HistoryMutationModalFrame {
    * which the copy notice names.
    */
   copyRevision?: (text: string, shownId?: string) => void;
+  /** The wheel scrolled history away from the highlight (a detached view is set). */
+  historyDetached?: boolean;
+  /**
+   * Whether a row of `revisionId`'s first line is on screen in history beside a dock of
+   * `dockRows` rows. A pin reserves its rows first, so its own presence never changes the answer.
+   */
+  revisionInView?: (revisionId: string, dockRows: number) => boolean;
 }
 
 /** What a docked mode draws on one history row while it is open. */
@@ -128,4 +135,17 @@ export function toHistoryMutationRevisionRef(
   commit: ExtensionVcsHistoryCommit,
 ): ExtensionVcsMutationRevisionRef {
   return { revisionId: commit.revisionId, logicalId: commit.logicalId };
+}
+
+/**
+ * Whether history shows a chosen destination's first line beside a dock of `dockRows`. Without a
+ * mounted history to ask, a Find choice counts as out of view and any other choice as in view.
+ */
+export function historyShowsDestination(
+  frame: HistoryMutationModalFrame,
+  revisionId: string,
+  dockRows: number,
+  found: boolean,
+) {
+  return frame.revisionInView ? frame.revisionInView(revisionId, dockRows) : !found;
 }

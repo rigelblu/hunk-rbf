@@ -383,7 +383,7 @@ describe("interactive hunk log", () => {
       );
       await session.waitForText(/Copied [0-9a-f]{8}/, { timeout: 5_000 });
 
-      // Scrolling the history body dismisses an open dropdown before moving selection.
+      // Scrolling the history body dismisses an open dropdown before scrolling the view.
       await harness.pressAndWaitForText(session, "f10", /Open selection/, { timeout: 5_000 });
       session.writeRaw("\x1b[<65;50;5M");
       await harness.waitForSnapshot(session, (text) => !text.includes("Open selection"), 5_000);
@@ -3080,4 +3080,146 @@ describe("HK-19.1 on Git history", () => {
       session.close();
     }
   });
+});
+
+/** Build a linear Git history of `count` commits, `Wheel 001` oldest, in one fast import. */
+function createWheelHistoryTestRepo(count: number) {
+  const cwd = mkdtempSync(join(tmpdir(), "hunk-log-wheel-pty-"));
+  tempDirs.push(cwd);
+  git(cwd, ["init", "-q"]);
+  const lines: string[] = [];
+  for (let index = 1; index <= count; index += 1) {
+    const subject = `Wheel ${String(index).padStart(3, "0")}`;
+    const content = `${index}\n`;
+    lines.push(
+      "commit refs/heads/main",
+      `committer Wheel Tester <wheel@example.com> ${1_780_000_000 + index * 60} +0000`,
+      `data ${Buffer.byteLength(subject)}`,
+      subject,
+      `M 644 inline notes.txt`,
+      `data ${Buffer.byteLength(content)}`,
+      content.trimEnd(),
+      "",
+    );
+  }
+  const result = Bun.spawnSync(["git", "fast-import", "--quiet"], {
+    cwd,
+    stdin: Buffer.from(`${lines.join("\n")}\n`),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode) throw new Error(result.stderr.toString());
+  git(cwd, ["checkout", "-q", "main"]);
+  return cwd;
+}
+
+describe("hk-105 the wheel scrolls without moving the highlight", () => {
+  const theme = "nord";
+  /** Short IDs of rows painted with the highlight background. */
+  const highlightedTest = async (session: Session, background: string) => {
+    await session.waitIdle({ timeout: 300 });
+    const painted = await session.text({ only: { background }, immediate: true });
+    return [...painted.matchAll(/\b([0-9a-f]{8})\b/gu)].map((match) => match[1]!);
+  };
+  /** Each history row's short ID, top to bottom. */
+  const rowsTest = (text: string) =>
+    [...text.matchAll(/\b([0-9a-f]{8}) ⧉/gu)].map((match) => match[1]!);
+  /** Send `count` wheel events at once over the history body and let the frame settle. */
+  const wheelTest = async (session: Session, direction: "up" | "down", count: number) => {
+    const code = direction === "down" ? 65 : 64;
+    session.writeRaw(`\x1b[<${code};20;8M`.repeat(count));
+    await session.waitIdle({ timeout: 500 });
+  };
+
+  test("the wheel scrolls without moving the highlight, stops at both ends and reads past the first page", async () => {
+    const { resolveTheme } = await import("../../packages/hunk/src/ui/themes");
+    const background = resolveTheme(theme, null).selectedHunk;
+    const cwd = createWheelHistoryTestRepo(300);
+    const session = await harness.launchHunk({
+      args: ["log", "--color", "always", "--theme", theme, "--no-extensions"],
+      cwd,
+      cols: 90,
+      rows: 20,
+    });
+    try {
+      const first = await session.waitForText(/Wheel 300/, { timeout: 20_000 });
+      const newest = (await highlightedTest(session, background))[0]!;
+      expect(rowsTest(first)[0]).toBe(newest);
+      const status = first.split("\n").find((line) => line.includes("Git ·"));
+      expect(status, first).toBeDefined();
+
+      // One event moves the view three rows: the newest entry's title line leaves, its second
+      // line now opens the view, and the next entry's title sits right below it.
+      const titleLine = (screen: string, subject: string) =>
+        screen.split("\n").findIndex((line) => line.includes(subject));
+      const before = titleLine(first, "Wheel 299");
+      await wheelTest(session, "down", 1);
+      const once = await session.text();
+      expect(titleLine(once, "Wheel 299")).toBe(before - 3);
+      expect(titleLine(once, "Wheel 300")).toBe(-1);
+      // The clipped newest entry paints its last row, its author line, above Wheel 299.
+      const onceLines = once.split("\n");
+      expect(onceLines[titleLine(once, "Wheel 299") - 1]).toMatch(/│  wheel · /u);
+      expect(once).not.toContain("Commits on");
+      await wheelTest(session, "down", 9);
+      let text = await session.text();
+      expect(rowsTest(text)).not.toContain(newest);
+      expect(await highlightedTest(session, background)).toEqual([]);
+      expect(text).not.toContain("not in view");
+      expect(text.split("\n").find((line) => line.includes("Git ·"))).toBe(status);
+
+      // Up to the top: more wheel-ups change nothing.
+      await wheelTest(session, "up", 20);
+      const top = await session.text();
+      expect(rowsTest(top)[0]).toBe(newest);
+      await wheelTest(session, "up", 3);
+      expect(await session.text()).toBe(top);
+
+      // Down past the first loaded page to the very end: more wheel-downs change nothing.
+      let end = "";
+      for (let burst = 0; burst < 20 && !end.includes("Wheel 001"); burst += 1) {
+        await wheelTest(session, "down", 20);
+        await session.waitIdle({ timeout: 500 });
+        end = await session.text();
+      }
+      expect(end).toContain("Wheel 001");
+      await wheelTest(session, "down", 3);
+      expect(await session.text()).toBe(end);
+      expect(await highlightedTest(session, background)).toEqual([]);
+
+      // With the highlight off view, y copies it and Enter opens it.
+      const fullNewest = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd })
+        .stdout.toString()
+        .trim();
+      session.writeRaw("y");
+      await session.waitForText(new RegExp(`Copied commit ${newest}`), { timeout: 5_000 });
+      expect(session.getRawOutput()).toContain(Buffer.from(fullNewest).toString("base64"));
+      await session.press("enter");
+      await session.waitForText(/Wheel 300/, { timeout: 15_000 });
+      await returnToHistory(session);
+
+      // One ↓ moves one step from where the highlight is and brings it into view.
+      await wheelTest(session, "down", 10);
+      await session.press("down");
+      await harness.waitForSnapshot(session, (screen) => screen.includes("Wheel 299"), 10_000);
+      const second = (await highlightedTest(session, background))[0]!;
+      expect(rowsTest(await session.text())).toContain(second);
+      expect(second).not.toBe(newest);
+
+      // After scrolling away, a click selects a visible row and ↓ moves on from it.
+      await wheelTest(session, "down", 10);
+      const scrolled = rowsTest(await session.text());
+      const clicked = scrolled[2]!;
+      await session.click(clicked);
+      await session.waitForText(/notes\.txt/, { timeout: 15_000 });
+      await returnToHistory(session);
+      expect((await highlightedTest(session, background))[0]).toBe(clicked);
+      await session.press("down");
+      await session.waitIdle({ timeout: 500 });
+      const next = (await highlightedTest(session, background))[0]!;
+      expect(scrolled.indexOf(next)).toBe(3);
+    } finally {
+      session.close();
+    }
+  }, 120_000);
 });
