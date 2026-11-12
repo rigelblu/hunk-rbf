@@ -10,13 +10,17 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (SECURITY ux) | show a failed history_revset's error as plain text, so control sequences in the revset can't reach my terminal or clipboard (#hk-94)
 
+## 🟠⋯ 🚨 Breaking Changes for Technical Users
+
+- 2026-12-25 - change (BREAKING technical) | tell from `hunk.apiVersion` 38 that a `rebase` mutation request no longer carries `skipEmptied`: a revision the move empties stays, as in JJ (#hk-122, #hk-124)
+
 ## 🟠⋯ Added for End Users
 
 - 2026-11-11 - feat (ux) | copy a revision ID during a rebase and see `Copied <change ID>` on the Rebase line, while the destination I chose stays put (#hk-46.5)
 
 - 2026-11-11 - feat (ux) | read a rebase the way jjui shows it: `<< move >>` starts the source's line in every history view, and only the two revision IDs in the `<< onto >>` line are colored (#hk-46.3)
 
-- 2026-11-10 - feat (ux) | start a rebase straight from the revision I selected or highlighted, with no source step, and choose keep or drop only when the move would leave it empty (#hk-46.4)
+- 2026-11-10 - feat (ux) | start a rebase straight from the revision I selected or highlighted, with no source step and no question about a revision the move leaves empty: it stays, as in JJ, and I can abandon it with `a` (#hk-46.4, #hk-122)
 
 - 2026-11-02 - feat (ux) | run a ready rebase with Enter from history itself, with its destination and what will happen shown beside the graph, and no confirmation or result dialog (#hk-46, #hk-28.2)
 

@@ -15,7 +15,6 @@ import {
   rebaseOutcomePresentation,
   mutationSafeLines,
   rebasePreviewLines,
-  rebaseEmptySourceChoice,
   HISTORY_REFRESH_FAILURE,
 } from "./mutationPresentation";
 
@@ -48,15 +47,6 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
         }))
       : [];
   const placementRows = layoutDialogActionRows(placements, width, 0);
-  const emptyChoice = !result && !applying ? rebaseEmptySourceChoice(s.prepared) : null;
-  const emptyAction: ConfirmDialogAction | null = emptyChoice
-    ? {
-        id: "empty",
-        keyLabel: "e",
-        label: emptyChoice === "leave" ? "Let it leave history" : "Keep it in history",
-        run: () => flow.toggleRebaseEmpty?.(s.visit!, s.attempt),
-      }
-    : null;
   const ready = !result && !applying && Boolean(flow.rebaseDestinationReady?.());
   const retryable = !result && !applying && Boolean(flow.rebasePreviewRetryable?.());
   const close = () =>
@@ -141,9 +131,7 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
           0,
         ).length
       : actionRows.length;
-  const emptyReserve = !result && !applying ? 1 : 0;
-  const normalChrome =
-    placementRows.length + actionRowReserve + pinnedRows + emptyReserve + (applying ? 1 : 0);
+  const normalChrome = placementRows.length + actionRowReserve + pinnedRows + (applying ? 1 : 0);
   const tooSmall =
     width < 31 ||
     Boolean(pinned && measureTextWidth(pinnedId) + 2 > width) ||
@@ -151,7 +139,6 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
       Math.max(!result && !applying ? 5 : 1, normalChrome + Math.min(2, material.length));
   const compact = tooSmall && !applying;
   const visiblePlacements = compact ? [] : placementRows;
-  const emptyRows = compact || !emptyAction ? [] : layoutDialogActionRows([emptyAction], width, 0);
   if (compact)
     actionRows = layoutDialogActionRows(
       [{ id: "cancel", keyLabel: "Esc", label: result ? "Close" : "Cancel", run: close }],
@@ -160,16 +147,11 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     );
   const chromeRows =
     visiblePlacements.length +
-    emptyRows.length +
     (compact ? actionRows.length : actionRowReserve) +
     (applying ? 1 : 0) +
     (!compact ? pinnedRows : 0);
   const paintedChromeRows =
-    visiblePlacements.length +
-    emptyRows.length +
-    actionRows.length +
-    (applying ? 1 : 0) +
-    (!compact ? pinnedRows : 0);
+    visiblePlacements.length + actionRows.length + (applying ? 1 : 0) + (!compact ? pinnedRows : 0);
   const budget = Math.max(1, dockBudget - chromeRows);
   const all = compact ? ["Resize to continue."] : material;
   const overflow = all.length > budget;
@@ -192,7 +174,6 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     lines,
     actionRows,
     placementRows: visiblePlacements,
-    emptyRows,
     pinned: tooSmall ? null : pinned,
     splitPinned,
     tooSmall,
@@ -282,15 +263,6 @@ export function RebaseInlineView({
             line
           )}
         </text>
-      ))}
-      {layout.emptyRows.map((actions, i) => (
-        <DialogActionRow
-          key={`empty-${i}`}
-          actions={actions}
-          theme={theme}
-          primaryMouseOnly
-          compact
-        />
       ))}
       {layout.spacerRows > 0 ? <box style={{ height: layout.spacerRows, flexShrink: 0 }} /> : null}
       {layout.placementRows.map((actions, i) => (

@@ -408,11 +408,12 @@ jjTest(
       await beginInlineRebaseTest(session);
       await session.click("Inline destination");
       await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
-      session.resize({ cols: 33, rows: 14 });
+      // Without a reserved keep-or-drop row the dock still fits 14 rows; 13 is the guard.
+      session.resize({ cols: 33, rows: 13 });
       const bounded = await session.waitForText(/Resize to continue\./);
       expect(bounded).toContain("Esc Cancel");
       expect(bounded).not.toContain("Enter Rebase");
-      await captureInlineRebaseTest(session, "jj-33x14-resize-guard");
+      await captureInlineRebaseTest(session, "jj-33x13-resize-guard");
       await session.press("enter");
       expect(rebaseCount()).toBe(count);
       session.resize({ cols: 33, rows: 18 });
@@ -733,8 +734,8 @@ describe("hk-46.4 A12 single-source admission and plural selection refusal", () 
   });
 });
 
-describe("hk-46.4 A13 conditional keep-or-drop on empty source", () => {
-  jjTest("ordinary fixture does not show e keep-or-drop line and s is inert", async () => {
+describe("hk-122 A1 Rebase keeps an emptied source without asking", () => {
+  jjTest("ordinary fixture shows no keep-or-drop line, and s and e are inert", async () => {
     const f = createInlineRebaseTestRepo();
     const session = await launchInlineRebaseTest(f, 80);
     try {
@@ -759,79 +760,25 @@ describe("hk-46.4 A13 conditional keep-or-drop on empty source", () => {
     }
   });
 
-  jjTest("emptied fixture toggles keep-or-drop on click with leave warning", async () => {
-    const f = createInlineRebaseTestRepo("timeline", {
-      duplicateSource: true,
-      bookmarkOnDup: true,
-    });
-    const session = await launchInlineRebaseTest(f, 80);
-    try {
-      await session.click("Inline source");
-      session.writeRaw("R");
-      await session.waitForText(/This is the source\. Pick another revision as the destination\./);
-      await session.click("Inline destination");
-      await session.waitForText(/e Let it leave history/, { timeout: 20_000 });
-      expect(await session.text()).toContain("will become empty and will stay in history");
-      await session.click("Let it leave history");
-      const toggledOn = await session.waitForText(/e Keep it in history/, { timeout: 5_000 });
-      expect(toggledOn).toContain("will leave history in this rebase.");
-      await session.click("Keep it in history");
-      const toggledOff = await session.waitForText(/e Let it leave history/, { timeout: 5_000 });
-      expect(toggledOff).toContain("will become empty and will stay in history");
-      await session.press("escape");
-      await quitInlineRebaseTest(session);
-    } finally {
-      session.close();
-    }
-  });
-
-  jjTest("on emptied fixture B Before on destination shows no e row", async () => {
-    const f = createInlineRebaseTestRepo("timeline", {
-      duplicateSource: true,
-      bookmarkOnDup: true,
-    });
-    const session = await launchInlineRebaseTest(f, 80);
-    try {
-      await session.click("Inline source");
-      session.writeRaw("R");
-      await session.waitForText(/This is the source\. Pick another revision as the destination\./);
-      await session.click("Inline destination");
-      await session.waitForText(/e Let it leave history/, { timeout: 20_000 });
-      // Switch placement to Before: destination becomes empty under Before, not the source
-      session.writeRaw("B");
-      await session.waitForText(/<< before >> rebase revisions/, { timeout: 20_000 });
-      await session.waitForText(/B \[Before\]/, { timeout: 20_000 });
-      const ready = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
-      expect(ready).toContain("Enter Rebase");
-      expect(ready).not.toContain("Let it leave history");
-      expect(ready).not.toContain("Keep it in history");
-      await session.press("escape");
-      await quitInlineRebaseTest(session);
-    } finally {
-      session.close();
-    }
-  });
-
   jjTest(
-    "emptied fixture shows e toggle above placements, e toggles stay/leave, s inert, and --skip-emptied passed only when on",
+    "duplicate onto its twin offers no choice, e changes nothing, and JJ keeps the empty source",
     async () => {
       const f = createInlineRebaseTestRepo("timeline", {
         duplicateSource: true,
         bookmarkOnDup: true,
       });
       const realJj = Bun.which("jj")!;
-      const shimDir = join(f.cwd, "..", "rebase-empty-shim");
+      const shimDir = join(f.cwd, "..", "rebase-default-shim");
       mkdirSync(shimDir, { recursive: true });
-      const dispatches = join(shimDir, "dispatches.jsonl");
+      const invocations = join(shimDir, "rebase-args.jsonl");
+      writeFileSync(invocations, "");
       const shim = join(shimDir, "jj");
       writeFileSync(
         shim,
         `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
-if (args.includes("rebase") && !args.includes("--no-integrate-operation")) {
-  appendFileSync(${JSON.stringify(dispatches)}, JSON.stringify(args) + "\\n");
-}
+if (args.includes("rebase")) appendFileSync(${JSON.stringify(invocations)}, JSON.stringify(args) + "\\n");
 const child = Bun.spawn([${JSON.stringify(realJj)}, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
 process.exit(await child.exited);
 `,
@@ -841,141 +788,47 @@ process.exit(await child.exited);
         ...f,
         env: { ...f.env, PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}` },
       };
-
-      // First session: toggle on (e pressed), verify warning + bookmark note + --skip-emptied passed
       const session = await launchInlineRebaseTest(gatedFixture, 80);
       try {
-        await session.click("Inline source");
-        session.writeRaw("R");
-        await session.waitForText(
-          /This is the source\. Pick another revision as the destination\./,
-        );
-        await session.click("Inline destination");
-        let ready = await session.waitForText(/will become empty and will stay in history\./, {
-          timeout: 20_000,
-        });
-        expect(ready).toContain("e Let it leave history");
-        expect(ready).not.toContain("Keep it in history");
-
-        // Press s: does nothing
-        session.writeRaw("s");
-        await session.waitIdle();
-        await Bun.sleep(50);
-        expect(await session.text()).toContain("e Let it leave history");
-        expect(await session.text()).not.toContain("e Keep it in history");
-
-        // Press e: flips to leave warning and Keep it in history
-        session.writeRaw("e");
-        ready = await session.waitForText(/will leave history in this rebase\./, {
-          timeout: 20_000,
-        });
-        expect(ready).toContain("Bookmark dup-bookmark will move.");
-        expect(ready).toContain("e Keep it in history");
-
-        // Press e again: flips back
-        session.writeRaw("e");
-        ready = await session.waitForText(/will become empty and will stay in history\./, {
-          timeout: 20_000,
-        });
-        expect(ready).toContain("e Let it leave history");
-
-        // Flip back to on and dispatch
-        session.writeRaw("e");
-        await session.waitForText(/e Keep it in history/, { timeout: 20_000 });
-        await session.press("enter");
-        // Result notice for emptied/abandoned source
-        await session.waitForText(/abandoned|moved/, { timeout: 25_000 });
-
-        // Verify native invocation had --skip-emptied
-        const logged = readFileSync(dispatches, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as string[]);
-        expect(
-          logged.some((args) => args.includes("rebase") && args.includes("--skip-emptied")),
-        ).toBe(true);
-
-        await session.press("escape");
-        await quitInlineRebaseTest(session);
-
-        // Verify native effect via real jj readback: duplicated source is abandoned (not in history)
-        const byChangeId = f.raw(["log", "-r", `change_id(${f.source[1]})`, "-T", "description"]);
-        expect(byChangeId.stdout.toString().trim()).toBe("");
-
-        const byBookmark = f.raw(["log", "-r", "dup-bookmark", "-T", "description"]);
-        expect(byBookmark.stdout.toString()).not.toContain("Inline source");
-
-        const byDescription = f.raw(["log", "-r", "description('Inline source')"]);
-        expect(byDescription.stdout.toString().trim()).toBe("");
-      } finally {
-        session.close();
-      }
-    },
-  );
-
-  jjTest(
-    "emptied fixture with e toggle left off does NOT pass --skip-emptied and source stays empty",
-    async () => {
-      const f = createInlineRebaseTestRepo("timeline", {
-        duplicateSource: true,
-        bookmarkOnDup: true,
-      });
-      const realJj = Bun.which("jj")!;
-      const shimDir = join(f.cwd, "..", "rebase-empty-off-shim");
-      mkdirSync(shimDir, { recursive: true });
-      const dispatches = join(shimDir, "dispatches.jsonl");
-      const shim = join(shimDir, "jj");
-      writeFileSync(
-        shim,
-        `#!${process.execPath}
-import { appendFileSync } from "node:fs";
-const args = process.argv.slice(2);
-if (args.includes("rebase") && !args.includes("--no-integrate-operation")) {
-  appendFileSync(${JSON.stringify(dispatches)}, JSON.stringify(args) + "\\n");
-}
-const child = Bun.spawn([${JSON.stringify(realJj)}, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
-process.exit(await child.exited);
-`,
-      );
-      chmodSync(shim, 0o755);
-      const gatedFixture = {
-        ...f,
-        env: { ...f.env, PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}` },
-      };
-
-      const session = await launchInlineRebaseTest(gatedFixture, 80);
-      try {
-        await session.click("Inline source");
-        session.writeRaw("R");
-        await session.waitForText(
-          /This is the source\. Pick another revision as the destination\./,
-        );
+        await beginInlineRebaseTest(session);
         await session.click("Inline destination");
         await session.waitForText(/will become empty and will stay in history\./, {
           timeout: 20_000,
         });
-        expect(await session.text()).toContain("e Let it leave history");
-
-        // Leave e off (default), press enter to dispatch
+        await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        await session.waitIdle();
+        const ready = await session.text();
+        expect(ready).not.toMatch(/Let it leave history|Keep it in history|abandon if empty/);
+        expect(ready).not.toMatch(/(^|\s)e [A-Z]/m);
+        const before = f.operation();
+        session.writeRaw("e");
+        await session.waitIdle();
+        await Bun.sleep(100);
+        expect(await session.text()).toBe(ready);
         await session.press("enter");
         await session.waitForText(
           /empty commits, which were kept|Rebase · Result|1 revision rebased/,
-          { timeout: 25_000 },
+          {
+            timeout: 25_000,
+          },
         );
-
-        // Verify native invocation did NOT have --skip-emptied
-        const logged = readFileSync(dispatches, "utf8")
+        const logged = readFileSync(invocations, "utf8")
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line) as string[]);
-        expect(
-          logged.some((args) => args.includes("rebase") && args.includes("--skip-emptied")),
-        ).toBe(false);
-
+        // The preview's dry run and the applied rebase both ran, and neither asked JJ to drop it.
+        expect(logged.some((args) => args.includes("--no-integrate-operation"))).toBe(true);
+        expect(logged.some((args) => !args.includes("--no-integrate-operation"))).toBe(true);
+        expect(logged.some((args) => args.includes("--skip-emptied"))).toBe(false);
+        expect(f.operation()).not.toBe(before);
         await session.press("escape");
+        const closed = await harness.waitForSnapshot(
+          session,
+          (text) => !text.includes("Rebase · ") && text.includes("Inline"),
+          10_000,
+        );
+        expect(closed).not.toContain("Let it leave history");
         await quitInlineRebaseTest(session);
-
-        // Verify native effect via real jj readback: duplicated source is kept in history and marked empty
         const readback = f.raw([
           "log",
           "-r",
@@ -1147,94 +1000,91 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
     }
   });
 
-  jjTest(
-    "emptied source with a pinned destination keeps pin, keep-or-drop and preview on a row ⧉",
-    async () => {
-      const f = createInlineRebaseTestRepo("timeline", { duplicateSource: true });
-      const realJj = Bun.which("jj")!;
-      const shimDir = join(f.cwd, "..", "rebase-copy-shim");
-      mkdirSync(shimDir, { recursive: true });
-      const previews = join(shimDir, "previews.jsonl");
-      writeFileSync(previews, "");
-      const shim = join(shimDir, "jj");
-      writeFileSync(
-        shim,
-        `#!${process.execPath}
+  jjTest("emptied source with a pinned destination keeps pin and preview on a row ⧉", async () => {
+    const f = createInlineRebaseTestRepo("timeline", { duplicateSource: true });
+    const realJj = Bun.which("jj")!;
+    const shimDir = join(f.cwd, "..", "rebase-copy-shim");
+    mkdirSync(shimDir, { recursive: true });
+    const previews = join(shimDir, "previews.jsonl");
+    writeFileSync(previews, "");
+    const shim = join(shimDir, "jj");
+    writeFileSync(
+      shim,
+      `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args.includes("rebase")) appendFileSync(${JSON.stringify(previews)}, JSON.stringify(args) + "\\n");
 const child = Bun.spawn([${JSON.stringify(realJj)}, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
 process.exit(await child.exited);
 `,
-      );
-      chmodSync(shim, 0o755);
-      const before = f.operation();
-      const workingCopy = f
-        .jj(
-          "--ignore-working-copy",
-          "log",
-          "--no-graph",
-          "-r",
-          "@",
-          "-T",
-          'commit_id ++ " " ++ change_id',
-        )
-        .split(/\s+/) as [string, string];
-      const session = await harness.launchHunk({
-        args: [
-          "log",
-          `change_id(${f.source[1]}) | change_id(${workingCopy[1]})`,
-          "--vcs",
-          "jj",
-          "--color",
-          "always",
-          "--no-extensions",
-        ],
-        cwd: f.cwd,
-        env: { ...f.env, PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}` },
-        cols: 80,
-        rows: 30,
+    );
+    chmodSync(shim, 0o755);
+    const before = f.operation();
+    const workingCopy = f
+      .jj(
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        "@",
+        "-T",
+        'commit_id ++ " " ++ change_id',
+      )
+      .split(/\s+/) as [string, string];
+    const session = await harness.launchHunk({
+      args: [
+        "log",
+        `change_id(${f.source[1]}) | change_id(${workingCopy[1]})`,
+        "--vcs",
+        "jj",
+        "--color",
+        "always",
+        "--no-extensions",
+      ],
+      cwd: f.cwd,
+      env: { ...f.env, PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}` },
+      cols: 80,
+      rows: 30,
+    });
+    try {
+      await session.waitForText(/Inline working copy/, { timeout: 15_000 });
+      await beginInlineRebaseTest(session);
+      session.writeRaw("F");
+      await session.waitForText(/Find rebase destination/);
+      session.writeRaw("inline-target");
+      await session.press("enter");
+      await session.waitForText(/Enter Choose/, { timeout: 20_000 });
+      await session.press("enter");
+      await session.waitForText(/will become empty and will stay in history\./, {
+        timeout: 20_000,
       });
-      try {
-        await session.waitForText(/Inline working copy/, { timeout: 15_000 });
-        await beginInlineRebaseTest(session);
-        session.writeRaw("F");
-        await session.waitForText(/Find rebase destination/);
-        session.writeRaw("inline-target");
-        await session.press("enter");
-        await session.waitForText(/Enter Choose/, { timeout: 20_000 });
-        await session.press("enter");
-        await session.waitForText(/e Let it leave history/, { timeout: 20_000 });
-        session.writeRaw("e");
-        let text = await session.waitForText(/e Keep it in history/, { timeout: 20_000 });
-        text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
-        expect(text).toContain("not in view");
-        const preview = text.split("\n").filter((line) => line.includes("will leave history"));
-        expect(preview.length, text).toBeGreaterThan(0);
-        const dryRuns = readFileSync(previews, "utf8");
-        // The keep-or-drop preview ran, so an unchanged log can't be empty against empty.
-        expect(dryRuns).toContain("--skip-emptied");
-        await clickInlineCopyTest(session, workingCopy[1].slice(0, 8));
-        await waitForInlineCopyTest(session, workingCopy[1], 1);
-        text = await harness.waitForSnapshot(session, (frame) =>
-          frame.includes(`Scope: Revisions · Copied ${workingCopy[1].slice(0, 8)}`),
-        );
-        expect(text).toContain("not in view");
-        expect(text).toContain("e Keep it in history");
-        expect(text).toContain("Enter Rebase");
-        expect(text.split("\n").filter((line) => line.includes("will leave history"))).toEqual(
-          preview,
-        );
-        // Give a re-preparation time to start; none may.
-        await Bun.sleep(500);
-        expect(readFileSync(previews, "utf8")).toBe(dryRuns);
-        expect(await session.text()).toContain("e Keep it in history");
-        expect(f.operation()).toBe(before);
-        await session.press("escape");
-        await quitInlineRebaseTest(session);
-      } finally {
-        session.close();
-      }
-    },
-  );
+      let text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+      expect(text).toContain("not in view");
+      const preview = text.split("\n").filter((line) => line.includes("will become empty"));
+      expect(preview.length, text).toBeGreaterThan(0);
+      const dryRuns = readFileSync(previews, "utf8");
+      // The pinned preview's dry run ran, so an unchanged log can't be empty against empty.
+      expect(dryRuns).toContain("--no-integrate-operation");
+      expect(dryRuns).not.toContain("--skip-emptied");
+      await clickInlineCopyTest(session, workingCopy[1].slice(0, 8));
+      await waitForInlineCopyTest(session, workingCopy[1], 1);
+      text = await harness.waitForSnapshot(session, (frame) =>
+        frame.includes(`Scope: Revisions · Copied ${workingCopy[1].slice(0, 8)}`),
+      );
+      expect(text).toContain("not in view");
+      expect(text).toContain("Enter Rebase");
+      expect(text.split("\n").filter((line) => line.includes("will become empty"))).toEqual(
+        preview,
+      );
+      // Give a re-preparation time to start; none may.
+      await Bun.sleep(500);
+      expect(readFileSync(previews, "utf8")).toBe(dryRuns);
+      expect(await session.text()).toContain("will become empty and will stay in history.");
+      expect(f.operation()).toBe(before);
+      await session.press("escape");
+      await quitInlineRebaseTest(session);
+    } finally {
+      session.close();
+    }
+  });
 });
