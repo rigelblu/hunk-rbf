@@ -1484,7 +1484,7 @@ describe("HK-93 focused working history", () => {
       const initial = await session.waitForText(/Tall cutoff commit/, { timeout: 15_000 });
       expect(initial).toContain("~ older history hidden");
       const first = await harness.pressAndWaitForText(session, "y", /Copied/, { timeout: 5_000 });
-      const identity = first.match(/Copied ([a-z0-9]+)/)?.[1];
+      const identity = first.match(/Copied commit ([0-9a-f]{8})/)?.[1];
       expect(identity).toBeDefined();
       await session.press("pagedown");
       const tail = await harness.waitForSnapshot(
@@ -1494,12 +1494,12 @@ describe("HK-93 focused working history", () => {
       );
       expect(tail.split("\n").filter((line) => line.trim() === "~").length).toBeGreaterThan(15);
       await session.press("y");
-      expect(await session.text({ immediate: true })).toContain(`Copied ${identity}`);
+      expect(await session.text({ immediate: true })).toContain(`Copied commit ${identity}`);
       await session.scrollUp(1);
       await session.scrollUp(1);
       await harness.waitForSnapshot(session, (text) => text.includes("Tall cutoff commit"), 5_000);
       await session.press("y");
-      expect(await session.text({ immediate: true })).toContain(`Copied ${identity}`);
+      expect(await session.text({ immediate: true })).toContain(`Copied commit ${identity}`);
       await session.press("pagedown");
       await session.press("pagedown");
       await harness.waitForSnapshot(

@@ -25,6 +25,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { HistoryGraphRow } from "../../core/history/types";
 import { APP_COMMAND_NAMES } from "../../core/run/commandCatalog";
 import type { PersistedViewPreferences } from "../../core/run/config";
 import type {
@@ -112,10 +113,12 @@ import { HistorySummaryField } from "./HistorySummaryView";
 import { historyScopeText } from "../history/staticProjection";
 import { historyNoticeLifetimeMs } from "./noticeLifetime";
 import {
+  commitCopyLabel,
   fitRebaseCopyNoticeSuffix,
   historyCopyNotice,
   historyCopyOutcome,
   rebaseCopyNoticeSuffix,
+  revisionIdentityCopy,
 } from "./historyCopyNotice";
 
 /** Reserve the review-range rail and Rebase-only focus marker before revision rows. */
@@ -389,8 +392,7 @@ export function LogApp({
         );
       },
       highlighted: controller.getSelectedRow()?.commit ?? null,
-      copyRevision: (revisionId, shownId) =>
-        copyRevision(revisionId, shownId ?? revisionId.slice(0, 8)),
+      copyRevision: (text, shownId) => copyRevision(text, shownId ?? text.slice(0, 8)),
       reviewMarks: () => {
         if (operations.getSnapshot().visit === visit) setMarksDialogIndex(0);
       },
@@ -625,22 +627,28 @@ export function LogApp({
   });
 
   /**
-   * Copy one exact revision ID and name the ID the screen shows. During built-in Rebase the words
+   * Copy one revision identity and name the ID the screen shows. During built-in Rebase the words
    * go only to the Rebase line, so leaving Rebase never restores a stale footer notice.
    */
-  const copyRevision = (revisionId: string, shownId: string) => {
+  const copyRevision = (text: string, shownId: string) => {
     const copied =
       Boolean(renderer.isOsc52Supported?.()) && typeof renderer.copyToClipboardOSC52 === "function";
-    if (copied) renderer.copyToClipboardOSC52(revisionId);
+    if (copied) renderer.copyToClipboardOSC52(text);
     const outcome = historyCopyOutcome(copied, shownId);
     if (operations.hasBuiltInRebasePresentation())
       rebaseCopyNotice.show(rebaseCopyNoticeSuffix(outcome));
     else setTransientNotice(historyCopyNotice(outcome));
   };
   /** Copy the retained original identity even when its mark no longer resolves. */
-  const copyMark = (revisionId: string) => copyRevision(revisionId, revisionId.slice(0, 8));
+  const copyMark = (revisionId: string) => copyRevision(revisionId, commitCopyLabel(revisionId));
+  /** Copy the commit ID for `y` and Copy commit ID, and say it is a commit. */
   const copySelected = (row = controller.getSelectedRow()) => {
-    if (row) copyRevision(row.commit.revisionId, row.commit.displayId);
+    if (row) copyRevision(row.commit.revisionId, commitCopyLabel(row.commit.revisionId));
+  };
+  /** Copy what a row's `⧉` names, so the clipboard always matches the notice. */
+  const copyRowIdentity = (row: HistoryGraphRow) => {
+    const copy = revisionIdentityCopy(row.commit);
+    copyRevision(copy.text, copy.shownId);
   };
   const openSelected = async (parentRevisionId?: string, pending = false) => {
     if (reviewPending.current && !pending) return;
@@ -2111,8 +2119,8 @@ export function LogApp({
                     operations.highlightNamesDestination() ||
                     controller.getSelectedRow()?.commit.revisionId === row.commit.revisionId
                   )
-                    copySelected(row);
-                  else selectCapturedRow(() => copySelected(row));
+                    copyRowIdentity(row);
+                  else selectCapturedRow(() => copyRowIdentity(row));
                 }}
               />
             );

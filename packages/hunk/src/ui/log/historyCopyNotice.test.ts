@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  commitCopyLabel,
   fitRebaseCopyNoticeSuffix,
   historyCopyNotice,
   historyCopyOutcome,
@@ -54,4 +55,11 @@ test("the Rebase suffix shows only whole after the whole base", () => {
   expect(fitRebaseCopyNoticeSuffix(base, suffix, base.length + suffix.length)).toBe(suffix);
   expect(fitRebaseCopyNoticeSuffix(base, suffix, base.length + suffix.length - 1)).toBe("");
   expect(fitRebaseCopyNoticeSuffix(base, "", 200)).toBe("");
+});
+
+test("a commit copy names the commit by its short ID", () => {
+  const label = commitCopyLabel("98f668cfb9eca00aa5456f6e286f1a7a18a8ae4e");
+  expect(label).toBe("commit 98f668cf");
+  expect(historyCopyNotice(historyCopyOutcome(true, label))).toBe("Copied commit 98f668cf");
+  expect(rebaseCopyNoticeSuffix(historyCopyOutcome(true, label))).toBe(" · Copied commit 98f668cf");
 });

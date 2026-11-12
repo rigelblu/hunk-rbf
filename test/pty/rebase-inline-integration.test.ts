@@ -993,12 +993,15 @@ process.exit(await child.exited);
   );
 });
 
-/** Count how many times the terminal received an OSC 52 copy of one exact revision ID. */
+/**
+ * Count how many times the terminal received an OSC 52 copy of one exact text: a `⧉` click
+ * copies the full change ID, `y` the commit ID.
+ */
 function inlineCopyTestCount(session: Session, revisionId: string) {
   return session.getRawOutput().split(Buffer.from(revisionId).toString("base64")).length - 1;
 }
 
-/** Wait for one more OSC 52 copy of an exact revision ID; a dropped click stays a failure. */
+/** Wait for one more OSC 52 copy of an exact text; a dropped click stays a failure. */
 async function waitForInlineCopyTest(session: Session, revisionId: string, count: number) {
   const start = Date.now();
   while (inlineCopyTestCount(session, revisionId) < count) {
@@ -1044,7 +1047,7 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
         const caption = ready.split("\n").find((line) => line.includes("rebase revisions"));
         expect(caption, ready).toContain(`${source} onto ${destination}`);
         await clickInlineCopyTest(session, source);
-        await waitForInlineCopyTest(session, f.source[0], 1);
+        await waitForInlineCopyTest(session, f.source[1], 1);
         let text = await harness.waitForSnapshot(
           session,
           (frame) => rebaseLine(frame) === `${base} · Copied ${source}`,
@@ -1075,7 +1078,9 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
         await waitForInlineCopyTest(session, f.destination[0], 1);
         text = await harness.waitForSnapshot(
           session,
-          (frame) => rebaseLine(frame) === `${base} · Copied ${destination}`,
+          // `y` copies the commit ID and says so.
+          (frame) =>
+            rebaseLine(frame) === `${base} · Copied commit ${f.destination[0].slice(0, 8)}`,
         );
         expect(text.split("\n").find((line) => line.includes("rebase revisions"))).toBe(caption);
         // A Cancel click right after a copy restores ordinary history with no copy words. The
@@ -1111,7 +1116,7 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
       await session.press("enter");
       await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
       await clickInlineCopyTest(session, destination, "Destination (not in view):");
-      await waitForInlineCopyTest(session, f.destination[0], 1);
+      await waitForInlineCopyTest(session, f.destination[1], 1);
       let text = await harness.waitForSnapshot(session, (frame) =>
         frame.includes(`Scope: Revisions · Copied ${destination}`),
       );
@@ -1128,7 +1133,7 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
       const lines = text.replace(/^\n/, "").split("\n");
       const y = lines.findIndex((line) => line.includes("Destination (not in view):"));
       await session.clickAt(lines[y]!.indexOf(destination), y);
-      await waitForInlineCopyTest(session, f.destination[0], 2);
+      await waitForInlineCopyTest(session, f.destination[1], 2);
       text = await harness.waitForSnapshot(session, (frame) =>
         frame.includes(`Scope: Revisions · Copied ${destination}`),
       );
@@ -1210,7 +1215,7 @@ process.exit(await child.exited);
         // The keep-or-drop preview ran, so an unchanged log can't be empty against empty.
         expect(dryRuns).toContain("--skip-emptied");
         await clickInlineCopyTest(session, workingCopy[1].slice(0, 8));
-        await waitForInlineCopyTest(session, workingCopy[0], 1);
+        await waitForInlineCopyTest(session, workingCopy[1], 1);
         text = await harness.waitForSnapshot(session, (frame) =>
           frame.includes(`Scope: Revisions · Copied ${workingCopy[1].slice(0, 8)}`),
         );
