@@ -312,8 +312,8 @@ and retires the replaced instance at that explicit ownership boundary.
 
 ### `hunk.apiVersion`
 
-The API generation this Hunk speaks (currently `37`). Branch on it if you want
-one file to support several Hunk versions. Version 37 adds optional native-divergence history metadata. Version 32 adds provider-language expression history input behind the `acceptsExpression` capability flag, plus `source.expression`; version 31 adds optional history scope and direct cutoff-parent facts; version 30 adds optional `isEmpty` history metadata; version 29 adds optional history-watch hooks; version 28 adds host-owned syntax highlighting for
+The API generation this Hunk speaks (currently `38`). Branch on it if you want
+one file to support several Hunk versions. Version 38 removes `skipEmptied` from a `rebase` mutation request, so a revision the move empties stays in history, as in JJ. Version 37 adds optional native-divergence history metadata. Version 32 adds provider-language expression history input behind the `acceptsExpression` capability flag, plus `source.expression`; version 31 adds optional history scope and direct cutoff-parent facts; version 30 adds optional `isEmpty` history metadata; version 29 adds optional history-watch hooks; version 28 adds host-owned syntax highlighting for
 file-view code documents; version 27 adds `ctx.selection.files`, the visible files in review order;
 version 26 adds the status line (`ctx.statusLine` items and `ctx.prompts.line()` inline prompts);
 version 25 adds Promise-returning watch signatures and watch cancellation; version 24 adds review

@@ -238,7 +238,6 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
         { revision: request.sources[0] },
         request.placement === "onto" ? "-o" : request.placement === "after" ? "-A" : "-B",
         { revision: request.destination },
-        ...(request.skipEmptied ? ["--skip-emptied"] : []),
       ],
       preview: "dry-run",
       interactive: false,
@@ -284,17 +283,9 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
       effects.warnings.push(
         `This is the working-copy revision. Its unrecorded changes to ${countOf(facts.files.paths.length, "file")} move with it.`,
       );
-    // JJ's --skip-emptied abandons commits only when they newly empty, so sourceEnd "left" is never already-empty.
-    const emptiedSource: "stays" | "leaves" | undefined =
-      sourceEnd.kind === "moved" && sourceEnd.revision.isEmpty && !source.isEmpty
-        ? "stays"
-        : sourceEnd.kind === "left" && Boolean(request.skipEmptied)
-          ? "leaves"
-          : undefined;
     return {
       headline: `Move ${describeRevision(source)} ${request.placement} ${describeRevision(destination)}`,
       ...effects,
-      ...(emptiedSource ? { emptiedSource } : {}),
       named: [
         { label: "Source", revision: refOf(source) },
         { label: "Destination", revision: refOf(destination) },

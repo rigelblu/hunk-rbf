@@ -545,7 +545,7 @@ Press **R**, or choose **Commit → Rebase revision…**. Hunk takes the one rev
 - **Read what will happen** beside the graph: `<< move >>` marks the revision, and a line between the rows says where it goes. Conflicts, files JJ hasn't recorded yet and moved bookmarks show below. **PgUp/PgDn** scroll them
 - **Enter Rebase** runs it once, when the preview is ready. When your history or files changed since the preview, Hunk shows the new preview and waits for another Enter
 - **Esc Cancel** leaves everything as it was, and gives you back the view and the highlight you had
-- **e** appears only when the move would leave the revision empty. It chooses whether that revision stays in history
+- **A revision the move leaves empty stays in history,** as in JJ, and the preview says so. Press **a** later to abandon it
 
 **F Find** finds a destination by bookmark, tag or revision ID. Type, press **Enter Search**, choose a match with the arrows and press **Enter Choose**. It only chooses: nothing runs. A match outside the view says **not in view** and stays chosen until you move the highlight. **Esc Back** keeps the destination you had.
 
