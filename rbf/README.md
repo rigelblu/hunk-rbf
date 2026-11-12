@@ -549,7 +549,7 @@ Press **R**, or choose **Commit → Rebase revision…**. Hunk takes the one rev
 
 **F Find** finds a destination by bookmark, tag or revision ID. Type, press **Enter Search**, choose a match with the arrows and press **Enter Choose**. It only chooses: nothing runs. A match outside the view says **not in view** and stays chosen until you move the highlight. **Esc Back** keeps the destination you had.
 
-**Click a row's `⧉`** to copy its revision ID. The destination stays where it is, and the Rebase line says what was copied.
+**Click a row's `⧉`** to copy its full change ID (a divergent version's commit ID), or press **y** to copy the destination's commit ID. The destination stays where it is, and the Rebase line says what was copied.
 
 A clean Rebase ends with **Rebased.** and **Esc Dismiss**. Anything else stays on screen with what JJ said, **Esc Close**, and **r Retry refresh** when history couldn't be read again. Retry never runs the Rebase twice. **u** undoes a Rebase.
 

@@ -171,7 +171,9 @@ describe("PTY known-empty JJ history", () => {
           "self.commit_id()",
         ).trim();
         const beforeCopy = session.getRawOutput().length;
-        await harness.pressAndWaitForText(session, "y", /Copied [k-z]{8}/, { timeout: 5_000 });
+        await harness.pressAndWaitForText(session, "y", /Copied commit [0-9a-f]{8}/, {
+          timeout: 5_000,
+        });
         expect(session.getRawOutput().slice(beforeCopy)).toContain(
           Buffer.from(revisionId).toString("base64"),
         );

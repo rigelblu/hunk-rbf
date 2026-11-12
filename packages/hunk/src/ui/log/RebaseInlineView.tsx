@@ -10,6 +10,7 @@ import { sanitizeTerminalLine } from "../../lib/terminalText";
 import { resolveLogViewportBodyHeight } from "./responsiveLayout";
 import { resolveHistoryErrorColor } from "./colorPolicy";
 import { formatHistoryRevisionId } from "./formatting";
+import { revisionIdentityCopy } from "./historyCopyNotice";
 import {
   rebaseOutcomePresentation,
   mutationSafeLines,
@@ -254,8 +255,10 @@ export function RebaseInlineView({
                   current.visit === s.visit &&
                   current.attempt === s.attempt &&
                   rebaseDockLayout(flow, frame).pinned?.revisionId === pinned.revisionId
-                )
-                  frame.copyRevision?.(pinned.revisionId, pinned.displayId);
+                ) {
+                  const copy = revisionIdentityCopy(pinned);
+                  frame.copyRevision?.(copy.text, copy.shownId);
+                }
               }}
             />
           </box>
