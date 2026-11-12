@@ -183,7 +183,11 @@ export function abandonDockLayout(
   const result = s.phase === "result";
   const actual = result && s.result?.kind === "ran";
   const tooSmall = historyOperationTooSmall(frame, false, actual);
-  const ready = !tooSmall && s.phase === "confirmation" && s.prepared?.request.kind === "abandon";
+  const ready =
+    !tooSmall &&
+    s.phase === "confirmation" &&
+    s.prepared?.request.kind === "abandon" &&
+    (flow.abandonTargetReady?.() ?? true);
   const sourceCount =
     ready && s.prepared?.request.kind === "abandon" ? s.prepared.request.sources.length : 0;
   const close = () =>

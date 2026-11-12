@@ -21,8 +21,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-11-12 - fix (ux) | press Enter on a ready Rebase, Squash, Abandon or Describe and have it run, even while history is being checked for changes, instead of being refused as "Another history change is still running" (#hk-117)
+- 2026-11-12 - fix (ux) | abandon the revision I highlight, even after moving to another row with the keys, a click or the wheel, instead of the one highlighted when I pressed `a` (#hk-118)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-11-12 - fix (ux) | press Enter on a ready Rebase, Squash, Abandon or Describe and have it run, even while history is being checked for changes, instead of being refused as "Another history change is still running" (#hk-117)
 
 - 2026-11-11 - fix (ux) | see every row after a rebase moves a revision before another, instead of rows above it scrolled off with blank space below (#hk-46)
 

@@ -94,6 +94,7 @@ export interface HistoryOperationViewFlow {
   closeDestinationSearch(visit: symbol, attempt: number): void;
   previewDestination(visit: symbol, attempt?: number): void;
   squashDestinationReady(): boolean;
+  abandonTargetReady?(): boolean;
   rebaseDestinationReady?(): boolean;
   rebasePreviewRetryable?(): boolean;
   toggleRebaseEmpty?(visit: symbol, attempt: number): void;
