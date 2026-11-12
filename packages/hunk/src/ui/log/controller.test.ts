@@ -300,6 +300,75 @@ describe("LogController", () => {
     await controller.close();
   });
 
+  test("a wheel turn that moves the view reports user navigation once, and one at a bound reports nothing", async () => {
+    const { runtime } = createTestRuntime(["a", "b", "c", "d", "e", "f", "g", "h"]);
+    const controller = new LogController(runtime);
+    for (let page = 0; page < 4; page += 1) await controller.loadMore();
+    controller.clampViewport(6);
+    let reports = 0;
+    controller.userNavigationListener = () => {
+      reports += 1;
+    };
+    // At the top, a turn up scrolls nothing.
+    expect(controller.scrollView(-3, 6)).toBe(false);
+    expect(reports).toBe(0);
+    let moved = 0;
+    for (let turn = 0; turn < 40; turn += 1) {
+      if (!controller.scrollView(3, 6)) break;
+      moved += 1;
+      expect(reports).toBe(moved);
+    }
+    expect(moved).toBeGreaterThan(0);
+    expect(controller.getSnapshot().historyDone).toBe(true);
+    // At the bottom, more turns down scroll nothing and report nothing.
+    expect(controller.scrollView(3, 6)).toBe(false);
+    expect(controller.scrollView(3, 6)).toBe(false);
+    expect(reports).toBe(moved);
+    await controller.close();
+  });
+
+  test("a refresh keeps a scrolled view whose top revision was rewritten, without reading every page", async () => {
+    const entry = (name: string, revisionId = name) => ({
+      revisionId,
+      logicalId: `change-${name}`,
+    });
+    const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+    const { runtime, setHistory } = createTestRuntime(names.map((name) => entry(name)));
+    const reopen = runtime.reopenSource.bind(runtime);
+    let reads = 0;
+    runtime.reopenSource = async (signal) => {
+      const source = await reopen(signal);
+      const read = source.read.bind(source);
+      return { ...source, read: (options) => ((reads += 1), read(options)) };
+    };
+    const controller = new LogController(runtime);
+    for (let page = 0; page < 2; page += 1) await controller.loadMore();
+    controller.clampViewport(6);
+    controller.scrollView(3, 6);
+    controller.scrollView(3, 6);
+    const scrolled = controller.getSnapshot().detachedView!;
+    const top = names.find((name) => name === scrolled.revisionId)!;
+    expect(top).not.toBe("a");
+    expect(scrolled.logicalId).toBe(`change-${top}`);
+    // A describe rewrites the top revision: a new commit ID under the same change ID.
+    setHistory(
+      names.map((name) => (name === top ? entry(name, `${name}-rewritten`) : entry(name))),
+    );
+    expect(await controller.refresh()).toBe(true);
+    expect(controller.getSnapshot().detachedView).toEqual({
+      revisionId: `${top}-rewritten`,
+      logicalId: `change-${top}`,
+      offset: scrolled.offset,
+    });
+    expect(controller.getSnapshot().rows[controller.getSnapshot().top]!.commit.revisionId).toBe(
+      `${top}-rewritten`,
+    );
+    // Its change ID was on an early page, so the refresh stopped there.
+    expect(controller.getSnapshot().historyDone).toBe(false);
+    expect(reads).toBeLessThan(names.length / 2);
+    await controller.close();
+  });
+
   test("preserves rapid navigation targets while bounded continuation is loading", async () => {
     const { runtime } = createTestRuntime(["one", "two", "three", "four"]);
     const controller = new LogController(runtime);

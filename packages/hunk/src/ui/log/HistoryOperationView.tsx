@@ -6,7 +6,7 @@ import { formatHistoryRevisionId } from "./formatting";
 import { revisionIdentityCopy } from "./historyCopyNotice";
 import { resolveHistoryErrorColor } from "./colorPolicy";
 import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
-import { isHistoryRecoveryOperation } from "./historyOperationTypes";
+import { chosenDestination, isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import { historyShowsDestination, type HistoryMutationModalFrame } from "./mutationFlow";
 import { planRevisionDestinationPanel } from "./revisionDestination";
@@ -356,9 +356,12 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
       width,
   );
   // While the wheel has scrolled history, one row above the dock lines is reserved for the Into
-  // pin, so the dock keeps its height as the chosen target leaves or re-enters the view.
+  // pin of a chosen target, so the dock keeps its height as it leaves or re-enters the view.
+  // The row only narrows the message budget: readiness here depends on the terminal size alone.
   const intoCandidate =
-    !result && !tooSmall && frame.historyDetached && frame.highlighted ? frame.highlighted : null;
+    !result && !tooSmall && frame.historyDetached
+      ? chosenDestination(flow, frame.highlighted)
+      : null;
   const chromeRows =
     (result ? 2 : 0) +
     actionRows.length +
@@ -573,23 +576,7 @@ export function destinationLayout(
   }));
   let placementRows = tooSmall ? [] : layoutDialogActionRows(placements, width);
   const candidate = flow.destinationCandidate(frame.highlighted);
-  // The pin's lines are reserved once the wheel scrolls (or Find chooses), and painted only while
-  // the destination is out of view, so this dock keeps one height while the view is scrolled.
-  const pinnedLines =
-    matchingRebase && (frame.historyDetached || s.foundDestination) && candidate
-      ? [
-          fitText(
-            `Destination (not in view): ${sanitizeTerminalLine(candidate.displayId)} · ${sanitizeTerminalLine(candidate.subject)}`,
-            width,
-            "…",
-          ),
-          ...wrapText(
-            `<< ${s.placement} >> rebase revisions ${s.sources.map((source) => source.displayId).join(" ")} ${s.placement} ${candidate.displayId}`,
-            width,
-          ),
-        ]
-      : [];
-  const requiredContextLines = [...pinnedLines, ...wrapText(refusal ?? "", width).filter(Boolean)];
+  const chosen = chosenDestination(flow, candidate);
   const availableContextRows = () =>
     Math.max(
       1,
@@ -599,6 +586,24 @@ export function destinationLayout(
         placementRows.length -
         actionRows.length,
     );
+  // The pin's lines are reserved once the wheel scrolls (or Find chooses), and painted only while
+  // the destination is out of view, so this dock keeps one height while the view is scrolled.
+  // Only a chosen destination is pinned.
+  const pinnedLines =
+    matchingRebase && (frame.historyDetached || s.foundDestination) && chosen
+      ? [
+          fitText(
+            `Destination (not in view): ${sanitizeTerminalLine(chosen.displayId)} · ${sanitizeTerminalLine(chosen.subject)}`,
+            width,
+            "…",
+          ),
+          ...wrapText(
+            `<< ${s.placement} >> rebase revisions ${s.sources.map((source) => source.displayId).join(" ")} ${s.placement} ${chosen.displayId}`,
+            width,
+          ),
+        ]
+      : [];
+  const requiredContextLines = [...pinnedLines, ...wrapText(refusal ?? "", width).filter(Boolean)];
   // Keep exact target and scope complete; a diagnostic excerpt must never replace them.
   if (matchingRebase && !tooSmall && requiredContextLines.length > availableContextRows()) {
     tooSmall = true;
@@ -629,7 +634,7 @@ export function destinationLayout(
   if (
     pinnedLines.length &&
     contextLines[0] === pinnedLines[0] &&
-    historyShowsDestination(frame, candidate!.revisionId, compactRows, Boolean(s.foundDestination))
+    historyShowsDestination(frame, chosen!.revisionId, compactRows, Boolean(s.foundDestination))
   )
     contextLines = [...pinnedLines.map(() => ""), ...contextLines.slice(pinnedLines.length)];
   return {
@@ -983,8 +988,7 @@ export function HistoryOperationView({
         </box>
       );
     const source = s.sources[0]!;
-    const candidate = frame.highlighted;
-    const same = candidate?.revisionId === source.revisionId;
+    const candidate = chosenDestination(flow, frame.highlighted);
     return (
       <RevisionDestinationPanel
         layout={layout}
@@ -993,7 +997,7 @@ export function HistoryOperationView({
           `Source: ${source.displayId} ${source.subject} · ${source.revisionId.slice(0, 8)}`,
         )}
         destination={sanitizeTerminalLine(
-          `Destination: ${!candidate || same ? "not chosen" : `${!historyShowsDestination(frame, candidate.revisionId, layout.rows, Boolean(s.foundDestination)) ? "(not in view) " : ""}${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
+          `Destination: ${!candidate ? "not chosen" : `${!historyShowsDestination(frame, candidate.revisionId, layout.rows, Boolean(s.foundDestination)) ? "(not in view) " : ""}${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
         )}
         hint={
           s.operation !== "rebase"

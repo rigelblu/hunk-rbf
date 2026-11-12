@@ -29,6 +29,21 @@ export function isHistoryRecoveryOperation(
 ): operation is "undo" | "redo" {
   return operation === "undo" || operation === "redo";
 }
+
+/**
+ * Returns the destination or Into target a choosing step has chosen, or null when nothing is
+ * highlighted, the dock refuses the row (the operation's own source included), or the visit is
+ * still being admitted and its sources aren't known yet. Every off-view pin and the "not chosen"
+ * line read this one rule.
+ */
+export function chosenDestination(
+  flow: Pick<HistoryOperationViewFlow, "destinationRefusal" | "getSnapshot">,
+  candidate: ExtensionVcsHistoryCommit | null,
+) {
+  return candidate && flow.getSnapshot().sources.length && !flow.destinationRefusal(candidate)
+    ? candidate
+    : null;
+}
 export type HistoryOperationPhase =
   | "idle"
   | "creation"

@@ -27,9 +27,15 @@ import {
   planHistoryOperationOverlay,
   squashDockLayout,
   abandonDockLayout,
+  destinationLayout,
 } from "./HistoryOperationView";
 
-import { RebaseInlineView, rebaseDockLayout } from "./RebaseInlineView";
+import {
+  RebaseInlineView,
+  rebaseDockLayout,
+  rebaseWheelIgnored,
+  rebaseWheelPinFits,
+} from "./RebaseInlineView";
 
 const retained: Array<{
   flow: HistoryMutationFlowController;
@@ -673,7 +679,7 @@ test("tiny layout rejects keyboard and retained Rebase action; resize never queu
   await tickTestFlow();
   expect(f.applied).toHaveLength(1);
 });
-test("highlight names the destination while built-in Rebase chooses, re-prepares and applies", async () => {
+test("a copy click leaves the highlight alone while a built-in operation is open, not in history, a result or an extension mode", async () => {
   const f = await createTestFlow();
   const preparing: Array<{
     request: ExtensionVcsMutationRequest;
@@ -689,16 +695,16 @@ test("highlight names the destination while built-in Rebase chooses, re-prepares
     f.applied.push(id);
     return applying.promise;
   };
-  expect(f.flow.highlightNamesDestination()).toBe(false);
+  expect(f.flow.copyLeavesHighlight()).toBe(false);
   expect(await f.flow.beginSources("rebase")).toBe(true);
   expect(f.flow.getSnapshot().phase).toBe("destination");
-  expect(f.flow.highlightNamesDestination()).toBe(true);
+  expect(f.flow.copyLeavesHighlight()).toBe(true);
   // Moving the highlight starts a preparation the provider holds.
   await f.controller.select(1, 20);
   await settleTestProgress();
   expect(preparing).toHaveLength(1);
   expect(f.flow.getSnapshot().phase).toBe("preparing");
-  expect(f.flow.highlightNamesDestination()).toBe(true);
+  expect(f.flow.copyLeavesHighlight()).toBe(true);
   preparing[0]!.settle.resolve({ kind: "ready", prepared: f.prepareTest(preparing[0]!.request) });
   for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
   expect(f.flow.rebaseDestinationReady()).toBe(true);
@@ -706,25 +712,167 @@ test("highlight names the destination while built-in Rebase chooses, re-prepares
   f.flow.apply(s.visit!, s.attempt);
   await settleTestProgress();
   expect(f.flow.getSnapshot().phase).toBe("applying");
-  expect(f.flow.highlightNamesDestination()).toBe(true);
+  expect(f.flow.copyLeavesHighlight()).toBe(true);
   applying.resolve({ kind: "not-run", reason: "start-failed", text: "Test command did not start" });
   for (let i = 0; i < 30 && f.flow.getSnapshot().phase !== "result"; i++) await tickTestFlow();
   expect(f.flow.getSnapshot().phase).toBe("result");
-  expect(f.flow.highlightNamesDestination()).toBe(false);
+  expect(f.flow.copyLeavesHighlight()).toBe(false);
   f.flow.closeResult();
   f.runtime.prepare = async (request) => ({ kind: "ready", prepared: f.prepareTest(request) });
   await f.controller.select(0, 20);
+  // Squash's Into choice and Abandon's target follow the highlight too.
   await f.flow.beginSources("squash");
   expect(f.flow.getSnapshot().phase).toBe("destination");
-  expect(f.flow.highlightNamesDestination()).toBe(false);
+  expect(f.flow.copyLeavesHighlight()).toBe(true);
   await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
   await tickTestFlow();
-  // An extension-owned Rebase destination keeps its own select-then-copy.
+  expect(f.flow.copyLeavesHighlight()).toBe(false);
+  await confirmAbandonTest(f);
+  expect(f.flow.copyLeavesHighlight()).toBe(true);
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  await tickTestFlow();
   expect(await f.flow.beginSources("rebase")).toBe(true);
-  expect(f.flow.highlightNamesDestination()).toBe(true);
+  expect(f.flow.copyLeavesHighlight()).toBe(true);
+  // An extension's own mode keeps its select-then-copy.
   f.flow.openModal(testCustomModal());
   expect(f.flow.getSnapshot().phase).toBe("destination");
-  expect(f.flow.highlightNamesDestination()).toBe(false);
+  expect(f.flow.copyLeavesHighlight()).toBe(false);
+});
+
+test("the wheel's Rebase pin gate follows the body and focused entry heights, and a view it can't keep rejoins", async () => {
+  const f = await createTestFlow();
+  f.runtime.prepare = async (request) => {
+    const prepared = f.prepareTest(request);
+    prepared.projection.notes = ["Material note one", "Material note two"];
+    return { kind: "ready", prepared };
+  };
+  await f.readyRebase();
+  const frame = (historyBodyRows: number, historyEntryRows = 2) => ({
+    ...f.frame(80, 24),
+    historyBodyRows,
+    historyEntryRows,
+    historyDetached: true,
+    revisionInView: () => false,
+  });
+  // Placements, actions, the two-row pin and a two-line message budget need six dock rows
+  // beside the focused entry, so a taller focused entry moves the threshold with it.
+  expect([7, 8].map((body) => rebaseWheelPinFits(f.flow, frame(body)))).toEqual([false, true]);
+  expect([8, 9].map((body) => rebaseWheelPinFits(f.flow, frame(body, 3)))).toEqual([false, true]);
+  expect(rebaseWheelIgnored(f.flow, frame(8, 3))).toBe(true);
+  // Where the pin fits, the wheel works as before: rows reserved at once, the pin paints out of
+  // view, and Rebase stays ready.
+  expect(rebaseWheelIgnored(f.flow, frame(8))).toBe(false);
+  const roomy = rebaseDockLayout(f.flow, frame(8));
+  expect(roomy.pinnedRows).toBe(2);
+  expect(roomy.tooSmall).toBe(false);
+  expect(roomy.pinned?.revisionId).toBe("B");
+  expect(roomy.actionRows.flat().map((a) => a.id)).toContain("rebase");
+  // A view scrolled away while the pin fit can't stay once the gate says no: the layout pass
+  // rejoins it to the highlight, without counting as the user's navigation.
+  expect(f.controller.scrollView(3, 2)).toBe(true);
+  expect(f.controller.getSnapshot().detachedView).not.toBeNull();
+  let reports = 0;
+  f.controller.userNavigationListener = () => {
+    reports += 1;
+  };
+  expect(f.controller.rejoinSelection(2)).toBe(true);
+  expect(f.controller.getSnapshot().detachedView ?? null).toBeNull();
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("B");
+  expect(f.controller.planViewport(2).selectedRowOffset).not.toBeNull();
+  expect(reports).toBe(0);
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+  // Outside a Rebase destination step the view may always stay scrolled.
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  await tickTestFlow();
+  expect(rebaseWheelIgnored(f.flow, frame(7))).toBe(false);
+});
+
+test("at Squash's smallest size the Into reservation leaves readiness alone", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("squash");
+  await f.controller.select(1, 20);
+  for (let i = 0; i < 30 && !f.flow.squashDestinationReady(); i++) await tickTestFlow();
+  const frame = (historyDetached: boolean) => ({
+    ...f.frame(28, 14),
+    historyDetached,
+    revisionInView: () => false,
+  });
+  const following = squashDockLayout(f.flow, frame(false));
+  const scrolled = squashDockLayout(f.flow, frame(true));
+  expect(following.tooSmall).toBe(false);
+  expect(scrolled.intoReserved).toBe(true);
+  expect(scrolled.intoPin?.revisionId).toBe("B");
+  expect(scrolled.tooSmall).toBe(false);
+  expect(scrolled.actions.map((a) => a.id)).toEqual(following.actions.map((a) => a.id));
+  expect(scrolled.actions.map((a) => a.id)).toContain("squash");
+  // One row smaller is below Squash's floor whether or not history is scrolled.
+  expect(squashDockLayout(f.flow, { ...frame(true), terminalHeight: 13 }).tooSmall).toBe(true);
+});
+
+test("no pin shows while Rebase or Squash is still being admitted, before its sources are known", async () => {
+  const f = await createTestFlow();
+  const frame = () => ({ ...f.frame(), historyDetached: true, revisionInView: () => false });
+  for (const operation of ["rebase", "squash"] as const) {
+    const gate = deferredTestFlow<Awaited<ReturnType<HistoryMutationRuntime["availability"]>>>();
+    f.runtime.availability = () => gate.promise;
+    const entry = f.flow.beginSources(operation);
+    await tickTestFlow();
+    // R/S on an off-view highlight: the highlight is the source, not yet published as one.
+    expect(f.flow.getSnapshot().phase).toBe("preparing");
+    expect(f.flow.getSnapshot().sources).toEqual([]);
+    if (operation === "rebase") {
+      expect(rebaseDockLayout(f.flow, frame()).pinned).toBeNull();
+      expect(rebaseDockLayout(f.flow, frame()).pinnedRows).toBe(0);
+    } else {
+      expect(squashDockLayout(f.flow, frame()).intoReserved).toBe(false);
+      expect(squashDockLayout(f.flow, frame()).intoPin).toBeNull();
+    }
+    gate.resolve({ kind: "supported", kinds: [operation], providerVersion: "test" });
+    expect(await entry).toBe(true);
+    await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+    await tickTestFlow();
+  }
+});
+
+test("an off-view pin names only a chosen destination, never the source or a refused row", async () => {
+  const f = await createTestFlow();
+  const frame = () => ({ ...f.frame(), historyDetached: true, revisionInView: () => false });
+  await f.flow.beginSources("rebase");
+  // The highlight still sits on the source: Rebase pins nothing and reserves nothing.
+  expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe(
+    f.controller.getSelectedRow()?.commit.revisionId,
+  );
+  const onSource = rebaseDockLayout(f.flow, frame());
+  expect(onSource.pinned).toBeNull();
+  expect(onSource.pinnedRows).toBe(0);
+  expect(destinationLayout(f.flow, frame()).contextLines.join("\n")).not.toContain(
+    "Destination (not in view)",
+  );
+  await f.controller.select(1, 20);
+  for (let i = 0; i < 30 && !f.flow.getSnapshot().prepared; i++) await tickTestFlow();
+  expect(rebaseDockLayout(f.flow, frame()).pinned?.revisionId).toBe("B");
+  // A refused row that isn't the source (immutable, with Before placement) gets no pin either.
+  f.controller.getSnapshot().rows[2]!.commit.isImmutable = true;
+  const { visit, attempt } = f.flow.getSnapshot();
+  f.flow.choosePlacement(visit!, "before", attempt);
+  for (let i = 0; i < 30 && f.flow.getSnapshot().placement !== "before"; i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().placement).toBe("before");
+  await f.controller.select(2, 20);
+  await tickTestFlow();
+  expect(f.flow.destinationRefusal(f.controller.getSelectedRow()!.commit)).toContain("immutable");
+  expect(rebaseDockLayout(f.flow, frame()).pinned).toBeNull();
+  expect(rebaseDockLayout(f.flow, frame()).pinnedRows).toBe(0);
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  await tickTestFlow();
+  // Squash's Into pin follows the same rule.
+  await f.controller.select(0, 20);
+  await f.flow.beginSources("squash");
+  const intoSource = squashDockLayout(f.flow, frame());
+  expect(intoSource.intoReserved).toBe(false);
+  expect(intoSource.intoPin).toBeNull();
+  await f.controller.select(1, 20);
+  await tickTestFlow();
+  expect(squashDockLayout(f.flow, frame()).intoPin?.revisionId).toBe("B");
 });
 
 test("the pinned line splits by the ID it paints, tabs as spaces", async () => {
@@ -1648,6 +1796,76 @@ test("Abandon freezes explicit selection over a separate range before availabili
     sources: [{ revisionId: "A" }],
   });
   expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["A"]);
+});
+
+test("Abandon picks up a highlight move made while it was starting", async () => {
+  const f = await createTestFlow();
+  const gate = deferredTestFlow<Awaited<ReturnType<HistoryMutationRuntime["availability"]>>>();
+  f.runtime.availability = () => gate.promise;
+  const prepare = f.runtime.prepare;
+  const prepared: string[] = [];
+  f.runtime.prepare = (request, signal) => {
+    if (request.kind === "abandon") prepared.push(request.sources[0]!.revisionId);
+    return prepare(request, signal);
+  };
+  const entry = f.flow.beginSources("abandon");
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["A"]);
+  // ↓ while admission waits (since hk-117, up to 5 s for this Hunk's own reads): the label,
+  // strike-through and heading follow at once.
+  await f.controller.move(1, 20);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("B");
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["B"]);
+  gate.resolve({ kind: "supported", kinds: ["abandon"], providerVersion: "test" });
+  expect(await entry).toBe(true);
+  // Admission prepares the row the highlight is on; the row it left is never prepared.
+  expect(prepared).toEqual(["B"]);
+  expect(f.disposed).toEqual([]);
+  for (let i = 0; i < 30 && !f.flow.abandonTargetReady(); i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["B"]);
+  expect(f.flow.getSnapshot().prepared?.request).toEqual({
+    kind: "abandon",
+    sources: [{ revisionId: "B" }],
+  });
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual([
+    "abandon",
+    "cancel",
+  ]);
+});
+
+test("Abandon refuses in place when the highlight moves onto an immutable row while it was starting", async () => {
+  const f = await createTestFlow();
+  f.controller.getSnapshot().rows[1]!.commit.isImmutable = true;
+  const gate = deferredTestFlow<Awaited<ReturnType<HistoryMutationRuntime["availability"]>>>();
+  f.runtime.availability = () => gate.promise;
+  const prepare = f.runtime.prepare;
+  const prepared: string[] = [];
+  f.runtime.prepare = (request, signal) => {
+    if (request.kind === "abandon") prepared.push(request.sources[0]!.revisionId);
+    return prepare(request, signal);
+  };
+  const entry = f.flow.beginSources("abandon");
+  await tickTestFlow();
+  await f.controller.move(1, 20);
+  // The label leaves A at once and names nothing on the refused row.
+  expect(f.flow.getSnapshot().sources).toEqual([]);
+  // Later controller publishes while it waits change nothing, so nothing is republished.
+  let published = 0;
+  const stop = f.flow.subscribe(() => {
+    published += 1;
+  });
+  f.controller.setNotice("one");
+  f.controller.setNotice("two");
+  stop();
+  expect(published).toBe(0);
+  gate.resolve({ kind: "supported", kinds: ["abandon"], providerVersion: "test" });
+  expect(await entry).toBe(true);
+  const s = f.flow.getSnapshot();
+  expect(s.phase).toBe("confirmation");
+  expect(s.reason).toBe("Cannot abandon immutable revision");
+  expect(s.prepared).toBeNull();
+  expect(prepared).toEqual([]);
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toEqual(["cancel"]);
 });
 
 test("Abandon refuses plural marks and an unmarked review range before preparation", async () => {
