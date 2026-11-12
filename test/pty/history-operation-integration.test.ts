@@ -1096,7 +1096,7 @@ describe("real operation selection PTY", () => {
           snapshot.includes(`> ${f.recovery[8]!}`),
         );
         await harness.pressAndWaitForSnapshot(session, "y", (snapshot) =>
-          snapshot.includes(`Copied ${f.recovery[8]!.slice(0, 8)}`),
+          snapshot.includes(`Copied commit ${f.recovery[8]!.slice(0, 8)}`),
         );
         expect(session.getRawOutput()).toContain(Buffer.from(f.recovery[8]!).toString("base64"));
         await session.press("r");
@@ -2132,7 +2132,7 @@ jjTest("tiny Rebase keeps visible mouse Cancel and refuses hidden Rebase", async
   }
 });
 
-jjTest("inline Rebase copy uses full immutable ID without moving the destination", async () => {
+jjTest("inline Rebase ⧉ copies the full change ID without moving the destination", async () => {
   const f = createOperationPtyTestRepo();
   const session = await launchOperationPtyTest(f, 120, 28);
   try {
@@ -2161,7 +2161,9 @@ jjTest("inline Rebase copy uses full immutable ID without moving the destination
     expect(text.split("\n").find((line) => line.includes("A source"))).toContain(
       f.source[1].slice(0, 8),
     );
-    expect(session.getRawOutput()).toContain(Buffer.from(f.source[0]).toString("base64"));
+    // A `⧉` click copies the full change ID the notice names.
+    expect(session.getRawOutput()).toContain(Buffer.from(f.source[1]).toString("base64"));
+    expect(session.getRawOutput()).not.toContain(Buffer.from(f.source[0]).toString("base64"));
     await session.press("escape");
   } finally {
     session.close();
@@ -3240,6 +3242,22 @@ prompt_save_view_preferences = false
       );
 
       /** The ID and screen line of every row whose subject matches `pattern`. */
+      /** Read the change ID of the row `y` copied: the notice names its commit, which JJ maps back. */
+      const copiedChangeId = (f: { jj: (...args: string[]) => string }, text: string) => {
+        const commit = text.match(/Copied commit ([0-9a-f]{8})/u)?.[1];
+        if (!commit) throw new Error(`No commit copy notice:\n${text}`);
+        return f
+          .jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            commit,
+            "-T",
+            "change_id.short(8)",
+          )
+          .trim();
+      };
       const rowOf = (text: string, pattern: RegExp) => {
         const lines = text.replace(/^\n/u, "").split("\n");
         const y = lines.findIndex((line) => pattern.test(line));
@@ -3294,8 +3312,10 @@ prompt_save_view_preferences = false
               await t.settled();
               // Copying names the selected row: it is still the one the user browsed to.
               await session.press("y");
-              const copied = await session.waitForText(/Copied [a-z]+/u, { timeout: 5000 });
-              const copiedId = copied.match(/Copied ([a-z]+)/u)![1]!;
+              const copied = await session.waitForText(/Copied commit [0-9a-f]+/u, {
+                timeout: 5000,
+              });
+              const copiedId = copiedChangeId(t.f, copied);
               expect(
                 rowOf(copied, new RegExp(browsedSubject, "u"))?.id,
                 `${view}: ${typed ? "changed" : "unchanged"} hidden save moved the highlight`,
@@ -3333,8 +3353,8 @@ prompt_save_view_preferences = false
             ).toBe(target.y);
             // It is the selected row: copying names its ID.
             await session.press("y");
-            const copied = await session.waitForText(/Copied [a-z]+/u, { timeout: 5000 });
-            expect(copied).toContain(`Copied ${target.id}`);
+            const copied = await session.waitForText(/Copied commit [0-9a-f]+/u, { timeout: 5000 });
+            expect(copiedChangeId(t.f, copied)).toBe(target.id!);
           } finally {
             session.close();
           }
@@ -3413,11 +3433,11 @@ prompt_save_view_preferences = false
             await session.press("escape");
             await t.settled();
             await session.press("y");
-            const copied = await session.waitForText(/Copied [a-z]+/u, { timeout: 5000 });
+            const copied = await session.waitForText(/Copied commit [0-9a-f]+/u, { timeout: 5000 });
             expect(
               rowOf(copied, new RegExp(subject, "u"))?.id,
               `${view}: Esc after browsing moved the highlight back`,
-            ).toBe(copied.match(/Copied ([a-z]+)/u)![1]);
+            ).toBe(copiedChangeId(t.f, copied));
           } finally {
             session.close();
           }
