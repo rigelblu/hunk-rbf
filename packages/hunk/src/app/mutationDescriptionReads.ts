@@ -48,12 +48,23 @@ function hasSettlementProof(value: ExtensionVcsDescriptionReadSettlement, readId
   );
 }
 
+/**
+ * Lets a description read wait for this Hunk's own ordinary history reads (such as the
+ * auto-refresh signature check) instead of refusing while one is in flight.
+ */
+export interface HistoryDescriptionNativeReads {
+  pending(): boolean;
+  /** Resolves with why the read cannot start, or undefined once no ordinary read is pending. */
+  settle(signal?: AbortSignal): Promise<"cancelled" | string | undefined>;
+}
+
 /** Creates bounded attention for a read while retaining its unbounded underlying settlement obligation. */
 export function createHistoryDescriptionReads(
   provider: ExtensionVcsDescriptionReader,
   cwd: string,
   timeoutMs: number,
   busy: () => boolean,
+  nativeReads?: HistoryDescriptionNativeReads,
 ) {
   let closed = false;
   const retained = new Map<string, RetainedRead>();
@@ -74,18 +85,29 @@ export function createHistoryDescriptionReads(
         ...(source.logicalId === undefined ? {} : { logicalId: source.logicalId }),
       });
       const readId = crypto.randomUUID();
-      if (closed || busy() || hasPending())
-        return {
-          kind: "failed",
-          code: "busy",
-          reason: "Another history read or change is still settling.",
-          completion: {
-            readId,
-            commandStarted: false,
-            wasInterrupted: false,
-            settlement: { kind: "settled", readId, proof: { kind: "not-started" } },
-          },
-        };
+      const notStarted = {
+        readId,
+        commandStarted: false,
+        wasInterrupted: false,
+        settlement: { kind: "settled", readId, proof: { kind: "not-started" } },
+      } as const;
+      const refuse = (
+        reason = "Another history read or change is still settling.",
+      ): ExtensionVcsDescriptionReadResult => ({
+        kind: "failed",
+        code: "busy",
+        reason,
+        completion: notStarted,
+      });
+      if (closed || busy() || hasPending()) return refuse();
+      if (nativeReads?.pending()) {
+        // Ordinary reads are short; the read registers below, in the same turn the wait ends,
+        // so no new ordinary read can slip in between.
+        const settled = await nativeReads.settle(signal);
+        if (settled === "cancelled") return { kind: "cancelled", completion: notStarted };
+        if (settled !== undefined) return refuse(settled);
+        if (closed || busy() || hasPending()) return refuse();
+      }
       const work: RetainedRead = {
         abort: new AbortController(),
         done: false,

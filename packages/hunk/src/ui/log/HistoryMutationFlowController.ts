@@ -2066,6 +2066,12 @@ export class HistoryMutationFlowController
       let disposed = false;
       try {
         const actual = await this.runtime!.apply(prepared.handleId, abort.signal);
+        if (actual.kind === "not-run" && actual.reason === "busy") {
+          // Refused before the command started: nothing ran, so nothing needs a refresh or readback.
+          if (this.snapshot.visit === visit && !this.ending)
+            this.reopen(`${actual.text} Nothing ran.`);
+          return;
+        }
         const result =
           (prepared.request.kind === "squash" || inlineRebase) &&
           actual.kind === "ran" &&

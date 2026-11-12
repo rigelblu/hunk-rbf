@@ -11,6 +11,7 @@ import type {
 } from "../extension-api/types";
 import {
   HISTORY_MUTATION_BUSY_REASON,
+  HISTORY_MUTATION_READ_PENDING_REASON,
   HISTORY_MUTATION_TIMEOUT_REASON,
   createHistoryMutationCoordinator,
   runCapturedMutationCommand,
@@ -637,4 +638,169 @@ test("handed-over executor owns the human wait without the captured-command dead
   });
   expect(runs).toBe(1);
   expect(result).toMatchObject({ text: "editor returned" });
+});
+
+describe("this Hunk's own history reads", () => {
+  /** Model one admitted ordinary read (such as the auto-refresh check) that a test releases. */
+  function createTestHeldRead() {
+    let release!: () => void;
+    let pending = true;
+    const settled = new Promise<void>((resolve) => {
+      release = () => {
+        pending = false;
+        resolve();
+      };
+    });
+    return {
+      release,
+      options: {
+        nativeReadPending: () => pending,
+        nativeReadsSettled: () => settled,
+      },
+    };
+  }
+
+  test("availability and preparation wait for a held read instead of refusing", async () => {
+    const read = createTestHeldRead();
+    const calls: string[] = [];
+    const capability = createTestCapability({
+      availability: async () => {
+        calls.push("availability");
+        return { kind: "supported", kinds: ["abandon"], providerVersion: "0.46.0" };
+      },
+      prepare: async () => {
+        calls.push("prepare");
+        return { kind: "ready", prepared: createTestPrepared("h1") };
+      },
+    });
+    const coordinator = createHistoryMutationCoordinator({
+      capability,
+      cwd: "/repo",
+      ...read.options,
+    });
+
+    const available = coordinator.availability();
+    const preparing = coordinator.prepare(REQUEST);
+    await Bun.sleep(10);
+    expect(calls).toEqual([]);
+    read.release();
+
+    expect(await available).toMatchObject({ kind: "supported" });
+    expect(await preparing).toMatchObject({ kind: "ready" });
+    expect(calls).toEqual(["availability", "prepare"]);
+  });
+
+  test("Apply claims the session, waits for the held read, then runs once", async () => {
+    const read = createTestHeldRead();
+    const applied: string[] = [];
+    const capability = createTestCapability({
+      apply: async (handleId) => {
+        applied.push(handleId);
+        return { kind: "not-run", reason: "cancelled" };
+      },
+    });
+    const coordinator = createHistoryMutationCoordinator({
+      capability,
+      cwd: "/repo",
+      ...read.options,
+    });
+
+    const applying = coordinator.apply("h1", new AbortController().signal);
+    await Bun.sleep(10);
+    expect(applied).toEqual([]);
+    // The claim is what stops the history view from admitting a new read meanwhile.
+    expect(coordinator.hasUnsettledReads()).toBe(true);
+    read.release();
+
+    expect(await applying).toEqual({ kind: "not-run", reason: "cancelled" });
+    expect(applied).toEqual(["h1"]);
+    expect(coordinator.hasUnsettledReads()).toBe(false);
+  });
+
+  test("a second Apply while one is applying is refused as not run, and never throws", async () => {
+    let finish!: () => void;
+    const running = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const applied: string[] = [];
+    const capability = createTestCapability({
+      apply: async (handleId) => {
+        applied.push(handleId);
+        await running;
+        return { kind: "not-run", reason: "cancelled" };
+      },
+    });
+    const coordinator = createHistoryMutationCoordinator({ capability, cwd: "/repo" });
+
+    const first = coordinator.apply("h1", new AbortController().signal);
+    expect(await coordinator.apply("h2", new AbortController().signal)).toEqual({
+      kind: "not-run",
+      reason: "busy",
+      text: HISTORY_MUTATION_BUSY_REASON,
+    });
+    finish();
+    await first;
+    expect(applied).toEqual(["h1"]);
+  });
+
+  test("a read that never settles refuses at the bound, and the session recovers", async () => {
+    const read = createTestHeldRead();
+    const applied: string[] = [];
+    const capability = createTestCapability({
+      apply: async (handleId) => {
+        applied.push(handleId);
+        return { kind: "not-run", reason: "cancelled" };
+      },
+    });
+    const coordinator = createHistoryMutationCoordinator({
+      capability,
+      cwd: "/repo",
+      readWaitMs: 20,
+      ...read.options,
+    });
+
+    expect(await coordinator.apply("h1", new AbortController().signal)).toEqual({
+      kind: "not-run",
+      reason: "busy",
+      text: HISTORY_MUTATION_READ_PENDING_REASON,
+    });
+    expect(await coordinator.prepare(REQUEST)).toEqual({
+      kind: "refused",
+      reason: HISTORY_MUTATION_READ_PENDING_REASON,
+    });
+    expect(applied).toEqual([]);
+    expect(coordinator.hasUnsettledReads()).toBe(false);
+    read.release();
+    await coordinator.apply("h1", new AbortController().signal);
+    expect(applied).toEqual(["h1"]);
+  });
+
+  test("a cancel during the wait ends it as cancelled without running", async () => {
+    const read = createTestHeldRead();
+    const capability = createTestCapability({
+      apply: async () => {
+        throw new Error("must not run");
+      },
+      prepare: async () => {
+        throw new Error("must not prepare");
+      },
+    });
+    // Separate sessions: a waiting Apply has claimed its own, which refuses any preparation.
+    const applier = createHistoryMutationCoordinator({ capability, cwd: "/repo", ...read.options });
+    const preparer = createHistoryMutationCoordinator({
+      capability,
+      cwd: "/repo",
+      ...read.options,
+    });
+    const cancelApply = new AbortController();
+    const cancelPrepare = new AbortController();
+    const applying = applier.apply("h1", cancelApply.signal);
+    const preparing = preparer.prepare(REQUEST, cancelPrepare.signal);
+    await Bun.sleep(5);
+    cancelApply.abort();
+    cancelPrepare.abort();
+    expect(await applying).toEqual({ kind: "not-run", reason: "cancelled" });
+    expect(await preparing).toEqual({ kind: "cancelled" });
+    read.release();
+  });
 });

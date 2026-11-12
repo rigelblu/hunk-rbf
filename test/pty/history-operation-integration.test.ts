@@ -619,6 +619,75 @@ describe("real operation selection PTY", () => {
         }
       },
     );
+  jjTest(
+    "real Rebase Enter during an auto-refresh signature check runs once after the check settles",
+    async () => {
+      const f = createOperationPtyTestRepo();
+      // Put a `jj` on Hunk's PATH that parks every call while the hold file exists, so the
+      // auto-refresh check can be kept in flight at the moment Enter lands.
+      const realJj = Bun.which("jj")!;
+      const bin = join(f.cwd, "..", "held-jj-bin");
+      mkdirSync(bin);
+      const hold = join(f.cwd, "..", "hold-jj");
+      const seen = `${hold}.seen`;
+      writeFileSync(
+        join(bin, "jj"),
+        `#!/bin/sh\nif [ -f ${JSON.stringify(hold)} ]; then\n  printf '%s\\n' "$*" >> ${JSON.stringify(seen)}\n  while [ -f ${JSON.stringify(hold)} ]; do sleep 0.02; done\nfi\nexec ${JSON.stringify(realJj)} "$@"\n`,
+      );
+      chmodSync(join(bin, "jj"), 0o755);
+      const operations = () =>
+        f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-T", 'description ++ "\\n"');
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+        cwd: f.cwd,
+        env: {
+          ...f.env,
+          PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+          XDG_CONFIG_HOME: harness.createConfigHome("history_auto_refresh = true\n"),
+        },
+        cols: 80,
+        rows: 18,
+      });
+      try {
+        await session.waitForText(/A source/, { timeout: 15_000 });
+        await beginOperationPtyTest(session, "rebase");
+        await session.click("B destination");
+        await waitForReadyRebaseTest(session, "onto");
+        const before = operations();
+        writeFileSync(hold, "");
+        // Any operation-heads event wakes the watch; this file is not an operation head.
+        const poke = join(f.cwd, ".jj", "repo", "op_heads", "hunk-test-poke");
+        writeFileSync(poke, "");
+        rmSync(poke);
+        for (let i = 0; i < 300 && !existsSync(seen); i++) await Bun.sleep(50);
+        expect(readFileSync(seen, "utf8")).toContain("log --no-graph");
+        await session.press("enter");
+        await Bun.sleep(400);
+        let text = await session.text();
+        // Waiting, not refused: nothing has run and nothing claims a result yet.
+        expect(text).not.toContain("Error:");
+        expect(text).not.toContain("still running");
+        expect(operations()).toBe(before);
+        rmSync(hold);
+        text = await session.waitForText(/Rebased\./, { timeout: 25_000 });
+        expect(text).not.toContain("Error:");
+        expect(text).not.toContain("could not be read");
+        expect(text).not.toContain("may be out of date");
+        // Exactly one new operation, and it is the Rebase.
+        const after = operations();
+        expect(after.endsWith(before)).toBe(true);
+        expect(
+          after
+            .slice(0, after.length - before.length)
+            .trim()
+            .split("\n"),
+        ).toEqual([expect.stringMatching(/^rebase /)]);
+      } finally {
+        if (existsSync(hold)) rmSync(hold);
+        session.close();
+      }
+    },
+  );
   for (const cols of [80, 120])
     jjTest(
       `real Find keeps a narrowed query and prepares an off-view exact destination at ${cols} columns`,

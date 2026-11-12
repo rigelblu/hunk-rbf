@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HistoryCommandInput } from "../core/run/commandInputs";
 import type { VcsAdapter, VcsCatalog, VcsHistorySource } from "../core/vcs/types";
-import type { ExtensionVcsMutationCapability } from "../extension-api/types";
+import { utf8Receipt } from "@hunk/vcs/utf8";
+import type {
+  ExtensionVcsMutationCapability,
+  ExtensionVcsMutationPrepared,
+  ExtensionVcsMutationRequest,
+  ExtensionVcsMutationResult,
+} from "../extension-api/types";
 import { loadHistoryBootstrap } from "./historyBootstrap";
 import { getBundledVcsCatalog } from "./vcsCatalog";
 import * as extensionSessions from "../extensions/session";
@@ -849,6 +855,332 @@ describe("history Graph view configuration", () => {
     } finally {
       rmSync(cwd, { recursive: true, force: true });
       rmSync(configHome, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("history bootstrap auto-refresh probe and Apply", () => {
+  const source = { revisionId: "a".repeat(40), logicalId: "z".repeat(32) };
+  const destination = { revisionId: "b".repeat(40) };
+  const DESCRIPTION = "Probe summary\n";
+  const requests: Record<"rebase" | "squash" | "abandon", ExtensionVcsMutationRequest> = {
+    rebase: {
+      kind: "rebase",
+      sources: [source],
+      destination,
+      placement: "onto",
+      skipEmptied: false,
+    },
+    squash: { kind: "squash", sources: [source], destination },
+    abandon: { kind: "abandon", sources: [source] },
+  };
+  const ranResult = (): ExtensionVcsMutationResult => ({
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "",
+    },
+    change: { kind: "unread", reason: "probe test" },
+    verdict: { outcome: "completed", headline: "Done.", notes: [], warnings: [], named: [] },
+    isWorkingCopyStale: false,
+  });
+  const preparedFor = (request: ExtensionVcsMutationRequest): ExtensionVcsMutationPrepared => ({
+    handleId: request.kind,
+    request,
+    ...(request.kind === "describe"
+      ? { description: request.description, stdin: utf8Receipt(request.description) }
+      : {}),
+    facts: {
+      providerVersion: "test",
+      operationId: "before",
+      files: { kind: "clean" },
+      revisions: [],
+    },
+    projection: { headline: request.kind, notes: [], warnings: [], named: [] },
+    isInteractive: request.kind === "describe-editor",
+  });
+
+  /**
+   * Load a real bootstrap whose provider can hold its watch signature read open, and whose
+   * mutation calls record whether the held check had settled when they started.
+   */
+  async function loadProbeBootstrapTest(
+    kinds: readonly ExtensionVcsMutationRequest["kind"][],
+    overrides: (
+      record: (event: string) => void,
+    ) => Partial<ExtensionVcsMutationCapability> = () => ({}),
+  ) {
+    const cwd = mkdtempSync(join(tmpdir(), "hunk-probe-apply-bootstrap-"));
+    const configHome = mkdtempSync(join(tmpdir(), "hunk-probe-apply-config-"));
+    mkdirSync(join(configHome, "hunk"), { recursive: true });
+    writeFileSync(join(configHome, "hunk", "config.toml"), "history_auto_refresh = true\n");
+    let probe: { held: Promise<void>; release: () => void; settled: boolean } | undefined;
+    const events: string[] = [];
+    const record = (event: string) =>
+      events.push(`${event} probe-settled=${probe ? probe.settled : "none"}`);
+    const capability: ExtensionVcsMutationCapability = {
+      // Descriptions are what turn on native read admission, as the bundled JJ provider does.
+      descriptions: {
+        read: async () => {
+          throw new Error("This action reads no description.");
+        },
+        settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
+        dispose: () => undefined,
+      },
+      availability: async () => {
+        record("availability");
+        return { kind: "supported", kinds: [...kinds], providerVersion: "test" };
+      },
+      prepare: async (request) => {
+        record("prepare");
+        return { kind: "ready", prepared: preparedFor(request) };
+      },
+      apply: async (handleId) => {
+        record(`apply ${handleId}`);
+        return ranResult();
+      },
+      dispose: () => undefined,
+      ...overrides(record),
+    };
+    const adapter: VcsAdapter = {
+      id: "test",
+      name: "Test provider",
+      detect: () => ({ id: "test", repoRoot: cwd }),
+      operations: {},
+      mutations: capability,
+      history: {
+        async open() {
+          return { read: async () => ({ commits: [], done: true }), close: async () => {} };
+        },
+        async planReview(commit) {
+          return { kind: "revision-show", revisionId: commit.revisionId };
+        },
+        // The JJ provider's signature is a full `jj log` of the revset; under load it takes a while.
+        async watchSignature() {
+          const current = probe;
+          if (current && !current.settled) {
+            await current.held;
+            current.settled = true;
+          }
+          return "unchanged";
+        },
+        watchPlan: () => ({ coverage: "poll-only", targets: [] }),
+      },
+    };
+    const bootstrap = await loadHistoryBootstrap({
+      input,
+      interactive: true,
+      cwd,
+      env: { ...process.env, XDG_CONFIG_HOME: configHome },
+      baseVcsCatalog: {
+        adapters: [adapter],
+        defaultAdapterId: "test",
+        reservedIds: new Set(["test"]),
+      },
+    });
+    return {
+      bootstrap,
+      events,
+      /** Start the auto-refresh signature check, held in flight until `releaseProbe`. */
+      holdProbe() {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        probe = { held, release, settled: false };
+        return bootstrap.historyWatchSignature!();
+      },
+      releaseProbe: () => probe?.release(),
+      /** Run `start` while a held probe is in flight, release it shortly after, and await both. */
+      async duringProbe<T>(start: () => Promise<T>) {
+        const checking = this.holdProbe();
+        const started = start();
+        setTimeout(() => this.releaseProbe(), 20);
+        const result = await started;
+        await checking;
+        return result;
+      },
+      async dispose() {
+        probe?.release();
+        await bootstrap.close();
+        await bootstrap.extensionSession.shutdown();
+        rmSync(cwd, { recursive: true, force: true });
+        rmSync(configHome, { recursive: true, force: true });
+      },
+    };
+  }
+
+  for (const kind of ["rebase", "squash", "abandon"] as const)
+    test(`an auto-refresh signature probe in flight when Enter lands does not refuse the ${kind}`, async () => {
+      const f = await loadProbeBootstrapTest([kind]);
+      try {
+        expect((await f.bootstrap.mutations!.prepare(requests[kind])).kind).toBe("ready");
+        // Before HK-117 Apply threw "Another history change is still running in this Hunk." and
+        // nothing ran, although the only pending work was this Hunk's own read-only probe.
+        const result = await f.duringProbe(() =>
+          f.bootstrap.mutations!.apply(kind, new AbortController().signal),
+        );
+        expect(result).toMatchObject({ kind: "ran" });
+        expect(f.events.filter((event) => event.startsWith("apply"))).toEqual([
+          `apply ${kind} probe-settled=true`,
+        ]);
+      } finally {
+        await f.dispose();
+      }
+    });
+
+  test("opening and previewing an action during a probe start once the probe settles", async () => {
+    const f = await loadProbeBootstrapTest(["rebase"]);
+    try {
+      const [available, prepared] = await f.duringProbe(() =>
+        Promise.all([
+          f.bootstrap.mutations!.availability(),
+          f.bootstrap.mutations!.prepare(requests.rebase),
+        ]),
+      );
+      expect(available).toMatchObject({ kind: "supported" });
+      expect(prepared).toMatchObject({ kind: "ready" });
+      expect(f.events).toEqual(["availability probe-settled=true", "prepare probe-settled=true"]);
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  /** A provider reader that returns one exact observation of the source description. */
+  const descriptionReader = (
+    record: (event: string) => void,
+  ): NonNullable<ExtensionVcsMutationCapability["descriptions"]> => ({
+    read: async (revision, { readId }) => {
+      record("read description");
+      return {
+        kind: "read",
+        observation: {
+          observationId: "original",
+          providerVersion: "test",
+          profileId: "test",
+          operationId: "before",
+          revision: {
+            revisionId: revision.revisionId,
+            logicalId: revision.logicalId,
+            parents: [],
+            description: DESCRIPTION,
+            isEmpty: false,
+            hasConflict: false,
+            isDivergent: false,
+            isWorkingCopy: false,
+            isImmutable: false,
+            isRoot: false,
+            bookmarks: [],
+          },
+        },
+        completion: {
+          readId,
+          commandStarted: true,
+          wasInterrupted: false,
+          settlement: {
+            kind: "settled",
+            readId,
+            proof: {
+              kind: "closed",
+              children: "closed",
+              streams: "collected",
+              tasks: "joined",
+              callbacks: "revoked",
+            },
+          },
+        },
+      };
+    },
+    settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
+    dispose: () => undefined,
+  });
+
+  test("Describe inline reads, prepares and saves during probes once each probe settles", async () => {
+    const f = await loadProbeBootstrapTest(["describe"], (record) => ({
+      descriptions: descriptionReader(record),
+    }));
+    try {
+      const mutations = f.bootstrap.mutations!;
+      const read = await f.duringProbe(() => mutations.descriptions!.read(source));
+      // Before HK-117 this read failed with "Another history read or change is still settling."
+      expect(read).toMatchObject({ kind: "read" });
+      const request: ExtensionVcsMutationRequest = {
+        kind: "describe",
+        source,
+        originalObservationId: "original",
+        description: "Saved during a probe\n",
+      };
+      expect(await f.duringProbe(() => mutations.prepare(request))).toMatchObject({
+        kind: "ready",
+      });
+      expect(
+        await f.duringProbe(() => mutations.apply("describe", new AbortController().signal)),
+      ).toMatchObject({ kind: "ran" });
+      expect(f.events).toEqual([
+        "read description probe-settled=true",
+        "prepare probe-settled=true",
+        "apply describe probe-settled=true",
+      ]);
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  test("Describe in the editor reads, prepares and hands over during probes once each probe settles", async () => {
+    const f = await loadProbeBootstrapTest(["describe-editor", "undo"], (record) => ({
+      descriptions: descriptionReader(record),
+      apply: async (handleId, execution, context) => {
+        record(`apply ${handleId}`);
+        const process = await execution.run({
+          executable: "jj",
+          args: ["describe", "--editor"],
+          cwd: context.cwd,
+          terminal: "handed-over",
+        });
+        return { ...ranResult(), process } as ExtensionVcsMutationResult;
+      },
+    }));
+    try {
+      const mutations = f.bootstrap.mutations!;
+      const read = await f.duringProbe(() => mutations.descriptions!.read(source));
+      expect(read).toMatchObject({ kind: "read" });
+      const request: ExtensionVcsMutationRequest = {
+        kind: "describe-editor",
+        source,
+        originalObservationId: "original",
+      };
+      expect(await f.duringProbe(() => mutations.prepare(request))).toMatchObject({
+        kind: "ready",
+      });
+      const handedOver: string[] = [];
+      const result = await f.duringProbe(() =>
+        mutations.apply("describe-editor", new AbortController().signal, async (invocation) => {
+          handedOver.push(invocation.args.join(" "));
+          return {
+            started: true,
+            exitCode: 0,
+            signal: null,
+            wasInterrupted: false,
+            terminal: "handed-over",
+            terminalRestored: true,
+            text: "",
+          };
+        }),
+      );
+      expect(result).toMatchObject({ kind: "ran", process: { started: true } });
+      expect(handedOver).toEqual(["describe --editor"]);
+      expect(f.events).toEqual([
+        "read description probe-settled=true",
+        "prepare probe-settled=true",
+        "apply describe-editor probe-settled=true",
+      ]);
+    } finally {
+      await f.dispose();
     }
   });
 });
