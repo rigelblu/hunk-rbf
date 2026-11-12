@@ -1,6 +1,7 @@
 import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
 import type { HistoryQueryReplacement } from "../../core/history/queryReplacement";
 import type { HistoryMutationHandoffContext } from "../../core/session/mutationHandoff";
+import type { HistoryMutationApplyResult } from "../../core/session/mutationRefusal";
 import type {
   HistoryCommandInput,
   HistoryExpressionInput,
@@ -24,7 +25,6 @@ import type {
   ExtensionVcsMutationProcessOutcome,
   ExtensionVcsMutationPreparation,
   ExtensionVcsMutationRequest,
-  ExtensionVcsMutationResult,
   ExtensionVcsWatchPlan,
   NamedCustomThemeConfig,
 } from "../../extension-api/types";
@@ -62,7 +62,7 @@ export interface HistoryMutationRuntime {
       signal: AbortSignal,
       context: HistoryMutationHandoffContext,
     ) => Promise<ExtensionVcsMutationProcessOutcome>,
-  ): Promise<ExtensionVcsMutationResult>;
+  ): Promise<HistoryMutationApplyResult>;
   dispose(handleId: string): Promise<void>;
 }
 

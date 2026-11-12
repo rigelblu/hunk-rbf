@@ -15,6 +15,7 @@ import type {
 } from "../extension-api/types";
 import { createHistoryNativeAdmission } from "./historyNativeAdmission";
 import {
+  HISTORY_MUTATION_READ_PENDING_REASON,
   createHistoryMutationCoordinator,
   runCapturedMutationCommand,
 } from "./mutationCoordinator";
@@ -738,4 +739,53 @@ test("an empty handle starts neither a provider Apply nor native execution", asy
     reason: "stale-handle",
   });
   expect(applies).toBe(0);
+});
+
+describe("description reads and this Hunk's own history reads", () => {
+  test("a read that never settles refuses the description read at the bound; a cancel ends the wait", async () => {
+    let calls = 0;
+    const reader = createTestReader();
+    const read = reader.read;
+    reader.read = (...args) => {
+      calls++;
+      return read(...args);
+    };
+    const host = createHistoryMutationCoordinator({
+      capability: {
+        descriptions: reader,
+        availability: async () => ({
+          kind: "supported",
+          kinds: ["describe"],
+          providerVersion: "0.46.0",
+        }),
+        prepare: async () => {
+          throw new Error("must not start");
+        },
+        apply: async () => {
+          throw new Error("must not start");
+        },
+        dispose: () => undefined,
+      },
+      cwd: "/repo",
+      readWaitMs: 20,
+      nativeReadPending: () => true,
+      nativeReadsSettled: () => new Promise<void>(() => {}),
+    });
+    expect(await host.descriptions!.read(REQUEST.source)).toMatchObject({
+      kind: "failed",
+      code: "busy",
+      reason: HISTORY_MUTATION_READ_PENDING_REASON,
+      completion: { commandStarted: false },
+    });
+    const cancel = new AbortController();
+    const cancelled = host.descriptions!.read(REQUEST.source, cancel.signal);
+    await Bun.sleep(5);
+    cancel.abort();
+    expect(await cancelled).toMatchObject({
+      kind: "cancelled",
+      completion: { commandStarted: false },
+    });
+    expect(calls).toBe(0);
+    expect(host.hasUnsettledReads()).toBe(false);
+  });
 });
