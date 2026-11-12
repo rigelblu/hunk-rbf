@@ -13,11 +13,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-11 - feat (ux) | read a rebase the way jjui shows it: `<< move >>` starts the source's line in every history view, and only the two revision IDs in the `<< onto >>` caption are colored, with no `>` mark (#hk-46.3)
 
-- 2026-11-10 - feat (ux) | start a rebase straight from the revision I selected, with no source step, and see the keep-or-drop choice only when that revision would become empty (#hk-46.4)
-
-## 🟠⋯ Added for Technical Users
-
-- 2026-11-10 - feat (technical) | tell Hunk whether a rebase empties its source revision with the optional `emptiedSource` projection field (#hk-46.4)
+- 2026-11-10 - feat (ux) | start a rebase straight from the revision I selected, with no source step and no question about a revision the move leaves empty: it stays, as in JJ, and I can abandon it with `a` (#hk-46.4, #hk-122)
 
 ## 🟠⋯ Fixed for End Users
 

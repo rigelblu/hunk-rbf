@@ -264,10 +264,7 @@ export function buildHistoryHelpSections(
           : []),
         { keys: "Esc", description: "cancel this action" },
         ...(operation?.operation === "rebase"
-          ? [
-              { keys: "o / A / B", description: "choose onto, after or before" },
-              { keys: "e", description: "let an emptied source leave history, or keep it" },
-            ]
+          ? [{ keys: "o / A / B", description: "choose onto, after or before" }]
           : []),
       ],
     });

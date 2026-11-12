@@ -869,7 +869,6 @@ describe("history bootstrap auto-refresh probe and Apply", () => {
       sources: [source],
       destination,
       placement: "onto",
-      skipEmptied: false,
     },
     squash: { kind: "squash", sources: [source], destination },
     abandon: { kind: "abandon", sources: [source] },
