@@ -3108,17 +3108,17 @@ for (const [width, height, eligible] of [
             sources: [{ revisionId: f.originalIds[0]! }],
             destination: { revisionId: f.originalIds[1]! },
             placement: "onto",
-            skipEmptied: false,
           },
           {
             toggles: [
               {
-                id: "empty",
-                label: "Abandon the moved revision if this empties it",
-                shortLabel: "abandon if empty",
+                id: "early",
+                label: "Early option",
+                shortLabel: "early",
                 key: "s",
-                isOn: (r) => r.kind === "rebase" && r.skipEmptied,
-                apply: (r, on) => (r.kind === "rebase" ? { ...r, skipEmptied: on } : r),
+                isOn: (r) => r.kind === "rebase" && r.placement === "before",
+                apply: (r, on) =>
+                  r.kind === "rebase" ? { ...r, placement: on ? "before" : "onto" } : r,
               },
               {
                 id: "fixture",
@@ -3135,7 +3135,7 @@ for (const [width, height, eligible] of [
       });
       let frame = await f.frame();
       if (eligible) {
-        expect(frame).toContain("s abandon if empty: off");
+        expect(frame).toContain("s early: off");
         expect(frame).toContain("t fixture: off");
         for (const label of ["Cancel", "Apply", "Details"]) expect(frame).toContain(label);
         for (let step = 0; !frame.includes("Fixture option: off") && step < 100; step++)
@@ -3303,7 +3303,6 @@ for (const height of [18, 14])
               sources: [{ revisionId: f.originalIds[0]! }],
               destination: { revisionId: f.originalIds[1]! },
               placement: "onto",
-              skipEmptied: false,
             },
             {
               reopen: () => {
@@ -5454,7 +5453,7 @@ function createTestOffViewLookup(): InteractiveHistoryRuntime["destinationLookup
   };
 }
 
-test("Rebase pinned copy and a row ⧉ keep the found destination and keep-or-drop choice", async () => {
+test("Rebase pinned copy and a row ⧉ keep the found destination and its preview", async () => {
   const f = await createTestOperationHistory(80, 30, 4, false, 0, {
     destinationLookup: createTestOffViewLookup(),
   });
@@ -5462,16 +5461,7 @@ test("Rebase pinned copy and a row ⧉ keep the found destination and keep-or-dr
   let prepares = 0;
   f.runtime.mutations!.prepare = async (request, signal) => {
     prepares++;
-    const result = await prepare(request, signal);
-    if (result.kind !== "ready" || request.kind !== "rebase") return result;
-    const emptiedSource = request.skipEmptied ? ("leaves" as const) : ("stays" as const);
-    return {
-      ...result,
-      prepared: {
-        ...result.prepared,
-        projection: { ...result.prepared.projection, emptiedSource },
-      },
-    };
+    return prepare(request, signal);
   };
   try {
     await startTestRebaseDestination(f);
@@ -5495,9 +5485,6 @@ test("Rebase pinned copy and a row ⧉ keep the found destination and keep-or-dr
     frame = await f.click("Destination (not in view):", pinned.indexOf("found ⧉"));
     expect(f.copied).toEqual(["off-view-change", "off-view-change"]);
     expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied found");
-    frame = await f.key("e");
-    expect(frame).toContain("e Keep it in history");
-    expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
     const attempt = f.flow.getSnapshot().attempt;
     const preview = f.flow.getSnapshot().prepared;
     const preparesBefore = prepares;
@@ -5510,10 +5497,8 @@ test("Rebase pinned copy and a row ⧉ keep the found destination and keep-or-dr
     expect(f.copied).toEqual(["off-view-change", "off-view-change", f.changeIds[2]!]);
     expect(rebaseTestLine(frame)).toBe("Rebase · 1 source · Scope: Revisions · Copied 33333333");
     expect(frame).toContain("not in view");
-    expect(frame).toContain("e Keep it in history");
     expect(frame).toContain("Enter Rebase");
     expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("off-view");
-    expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
     expect(f.flow.getSnapshot().attempt).toBe(attempt);
     expect(f.flow.getSnapshot().prepared).toBe(preview);
     expect(f.controller.getSnapshot().selected).toBe(selected);
@@ -5887,6 +5872,41 @@ test("a ⧉ click copies the commit ID when the provider has no change ID", asyn
     });
     await f.frame();
     expect(f.copied).toEqual([commits[1]!.revisionId]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Rebase that empties its source offers no keep-or-drop choice, and e does nothing", async () => {
+  const f = await createTestOperationHistory(80, 30, 4);
+  const prepare = f.runtime.mutations!.prepare;
+  const requests: ExtensionVcsMutationRequest[] = [];
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    requests.push(request);
+    const result = await prepare(request, signal);
+    if (result.kind !== "ready") return result;
+    const note = "11111111 will become empty and will stay in history.";
+    return {
+      ...result,
+      prepared: {
+        ...result.prepared,
+        projection: { ...result.prepared.projection, notes: [note] },
+      },
+    };
+  };
+  try {
+    const ready = await startTestRebaseDestination(f);
+    expect(ready).toContain("will become empty and will stay in history.");
+    expect(ready).not.toMatch(/leave history|Keep it in history|\be (Let|Keep)/);
+    const attempt = f.flow.getSnapshot().attempt;
+    const frame = await f.key("e");
+    expect(f.flow.getSnapshot().attempt).toBe(attempt);
+    expect(frame).toBe(ready);
+    // A Cancel click right after `e` shows no summary refusal from ordinary history.
+    const restored = await f.click("Cancel");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(restored).not.toContain("Finish the current history action");
+    expect(requests.every((request) => !("skipEmptied" in request))).toBe(true);
   } finally {
     await f.close();
   }

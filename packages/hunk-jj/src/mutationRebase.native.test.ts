@@ -113,7 +113,6 @@ jjTest("native already-in-place Rebase explains its no-op and records no operati
       sources: [f.source],
       destination: f.base,
       placement: "onto",
-      skipEmptied: false,
     },
     { cwd: f.dir },
   );
@@ -124,71 +123,6 @@ jjTest("native already-in-place Rebase explains its no-op and records no operati
   expect(operation()).toBe(before);
   expect(f.commands).toEqual([]);
 });
-
-for (const placement of ["before", "after"] as const)
-  jjTest(
-    `native ${placement} skipped source excludes destination snapshot effects and children`,
-    async () => {
-      const f = createNativeRebaseTestRepo();
-      f.jj("new", "-r", f.base.revisionId, "-m", "D");
-      writeFileSync(join(f.dir, "a.txt"), "a\n");
-      f.jj("status");
-      const parent = f.ref("@");
-      f.jj("rebase", "-r", f.destination.revisionId, "-o", parent.revisionId);
-      const destination = f.ref(`change_id(${f.destination.logicalId})`);
-      f.jj("new", "-r", destination.revisionId, "-m", "X snapshot child");
-      writeFileSync(join(f.dir, "b.txt"), "child\n");
-      f.jj("status");
-      const child = f.ref("@");
-      f.jj("edit", "-r", destination.revisionId);
-      rmSync(join(f.dir, "b.txt"));
-      const request: ExtensionVcsMutationRequest = {
-        kind: "rebase",
-        sources: [f.source],
-        destination,
-        placement,
-        skipEmptied: true,
-      };
-      const preparation = await f.capability.prepare(request, { cwd: f.dir });
-      expect(preparation.kind).toBe("ready");
-      if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
-      const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
-        cwd: f.dir,
-      });
-      expect(result.kind).toBe("ran");
-      if (result.kind !== "ran") throw new Error(JSON.stringify(result));
-      expect(result.verdict.outcome).toBe("completed");
-      expect(preparation.prepared.projection.notes).toEqual([]);
-      expect(result.verdict.notes).toEqual([]);
-      expect(result.verdict.warnings).toEqual([]);
-      expect(result.change.kind).toBe("read");
-      if (result.change.kind !== "read") throw new Error(result.change.reason);
-      expect(
-        result.change.value.revisions.some(
-          (entry) =>
-            entry.before.some((r) => r.revisionId === f.source.revisionId) && !entry.after.length,
-        ),
-      ).toBe(true);
-      expect(
-        result.change.value.revisions.some(
-          (entry) => entry.logicalId === child.logicalId && entry.after.some((r) => r.hasConflict),
-        ),
-      ).toBe(true);
-      expect(
-        f.jj(
-          "--ignore-working-copy",
-          "log",
-          "--no-graph",
-          "-r",
-          `parents(change_id(${destination.logicalId}))`,
-          "-T",
-          "commit_id",
-        ),
-      ).toContain(parent.revisionId);
-      await f.capability.dispose(preparation.prepared.handleId);
-    },
-    60_000,
-  );
 
 for (const placement of ["onto", "after", "before"] as const)
   jjTest(
@@ -210,7 +144,6 @@ for (const placement of ["onto", "after", "before"] as const)
         sources: [f.source],
         destination: f.destination,
         placement,
-        skipEmptied: false,
       };
       const preparation = await f.capability.prepare(request, { cwd: f.dir });
       expect(preparation.kind).toBe("ready");
@@ -271,7 +204,6 @@ jjTest(
       sources: [source],
       destination: f.destination,
       placement: "onto",
-      skipEmptied: false,
     };
     const preparation = await f.capability.prepare(request, { cwd: f.dir });
     expect(preparation.kind).toBe("ready");
@@ -286,7 +218,6 @@ jjTest(
       [],
     );
     expect(result.verdict.notes.filter((line) => line.includes("empty"))).toEqual([]);
-    expect(preparation.prepared.projection.emptiedSource).toBeUndefined();
     expect(result.change.kind).toBe("read");
     if (result.change.kind !== "read") throw new Error(result.change.reason);
     expect(
@@ -319,7 +250,6 @@ jjTest(
       sources: [f.source],
       destination: f.destination,
       placement: "onto",
-      skipEmptied: false,
     };
     const onto = await f.capability.prepare(request, { cwd: f.dir });
     expect(onto.kind).toBe("ready");
@@ -345,7 +275,6 @@ jjTest(
         sources: [f.source],
         destination: f.base,
         placement: "onto",
-        skipEmptied: false,
       },
       { cwd: f.dir },
     );
@@ -359,10 +288,9 @@ jjTest(
 async function runNativeRebaseTest(
   f: ReturnType<typeof createNativeRebaseTestRepo>,
   placement: "onto" | "before" | "after" = "onto",
-  skipEmptied = false,
 ) {
   const preparation = await f.capability.prepare(
-    { kind: "rebase", sources: [f.source], destination: f.destination, placement, skipEmptied },
+    { kind: "rebase", sources: [f.source], destination: f.destination, placement },
     { cwd: f.dir },
   );
   if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
@@ -448,38 +376,40 @@ jjTest(
   60_000,
 );
 
-for (const skipEmptied of [false, true])
-  jjTest(
-    `native newly empty source ${skipEmptied ? "leaves" : "stays"} only as previewed`,
-    async () => {
-      const f = createNativeRebaseTestRepo();
-      f.jj("edit", "-r", f.destination.revisionId);
-      writeFileSync(join(f.dir, "a.txt"), "a\n");
-      f.jj("status");
-      f.destination = f.ref("@");
-      f.jj("new", "-r", f.base.revisionId, "-m", "W");
-      const { prepared, result } = await runNativeRebaseTest(f, "onto", skipEmptied);
-      if (skipEmptied) {
-        expect(
-          prepared.projection.warnings.some((line) => line.includes("will leave history")),
-        ).toBe(true);
-        expect(result.verdict.headline).toContain("left history as previewed");
-        expect(result.verdict.selectAfter?.logicalId).toBe(f.destination.logicalId);
-        expect(prepared.projection.emptiedSource).toBe("leaves");
-      } else {
-        expect(prepared.projection.notes.some((line) => line.includes("will become empty"))).toBe(
-          true,
-        );
-        expect(result.verdict.notes.some((line) => line.includes("became empty"))).toBe(true);
-        expect(result.verdict.selectAfter?.logicalId).toBe(f.source.logicalId);
-        expect(prepared.projection.emptiedSource).toBe("stays");
-      }
-    },
-    60_000,
-  );
+jjTest(
+  "native newly empty source stays in history as previewed",
+  async () => {
+    const f = createNativeRebaseTestRepo();
+    f.jj("edit", "-r", f.destination.revisionId);
+    writeFileSync(join(f.dir, "a.txt"), "a\n");
+    f.jj("status");
+    f.destination = f.ref("@");
+    f.jj("new", "-r", f.base.revisionId, "-m", "W");
+    const { prepared, result } = await runNativeRebaseTest(f, "onto");
+    expect(prepared.projection.notes.some((line) => line.includes("will become empty"))).toBe(true);
+    expect(prepared.projection.warnings.some((line) => line.includes("will leave history"))).toBe(
+      false,
+    );
+    expect(result.verdict.notes.some((line) => line.includes("became empty"))).toBe(true);
+    expect(result.verdict.selectAfter?.logicalId).toBe(f.source.logicalId);
+    // JJ's default keeps the emptied source: it is still in history, and empty.
+    expect(
+      f.jj(
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        `change_id(${f.source.logicalId})`,
+        "-T",
+        'if(empty, "empty", "nonempty")',
+      ),
+    ).toBe("empty");
+  },
+  60_000,
+);
 for (const placement of ["before", "after"] as const)
   jjTest(
-    `native skipped source ${placement} selects the specified surviving endpoint`,
+    `native emptied source ${placement} stays in history and stays selected`,
     async () => {
       const f = createNativeRebaseTestRepo();
       f.jj("new", "-r", f.base.revisionId, "-m", "P");
@@ -489,37 +419,12 @@ for (const placement of ["before", "after"] as const)
       f.jj("rebase", "-r", f.destination.revisionId, "-o", parent.revisionId);
       f.destination = f.ref(f.destination.logicalId!);
       f.jj("new", "-r", f.base.revisionId, "-m", "W");
-      const prepLeaves = await f.capability.prepare(
-        {
-          kind: "rebase",
-          sources: [f.source],
-          destination: f.destination,
-          placement,
-          skipEmptied: true,
-        },
-        { cwd: f.dir },
+      const { prepared, result } = await runNativeRebaseTest(f, placement);
+      expect(prepared.projection.notes.some((line) => line.includes("will become empty"))).toBe(
+        true,
       );
-      expect(prepLeaves.kind).toBe("ready");
-      if (prepLeaves.kind !== "ready") throw new Error(JSON.stringify(prepLeaves));
-      expect(prepLeaves.prepared.projection.emptiedSource).toBe("leaves");
-      const prepStays = await f.capability.prepare(
-        {
-          kind: "rebase",
-          sources: [f.source],
-          destination: f.destination,
-          placement,
-          skipEmptied: false,
-        },
-        { cwd: f.dir },
-      );
-      expect(prepStays.kind).toBe("ready");
-      if (prepStays.kind !== "ready") throw new Error(JSON.stringify(prepStays));
-      expect(prepStays.prepared.projection.emptiedSource).toBe("stays");
-      const { result } = await runNativeRebaseTest(f, placement, true);
-      expect(result.verdict.headline).toContain("left history as previewed");
-      expect(result.verdict.selectAfter?.logicalId).toBe(
-        placement === "before" ? parent.logicalId : f.destination.logicalId,
-      );
+      expect(result.verdict.headline).not.toContain("left history");
+      expect(result.verdict.selectAfter?.logicalId).toBe(f.source.logicalId);
     },
     60_000,
   );
@@ -550,31 +455,12 @@ jjTest(
     f.source = f.ref('description(substring:"first version")');
     f.jj("new", "-r", f.base.revisionId, "-m", "W");
 
-    // Preview with skipEmptied: true -> leaves
-    const leavesPrep = await f.capability.prepare(
-      {
-        kind: "rebase",
-        sources: [f.source],
-        destination: f.destination,
-        placement: "onto",
-        skipEmptied: true,
-      },
-      { cwd: f.dir },
-    );
-    expect(leavesPrep.kind).toBe("ready");
-    if (leavesPrep.kind === "ready") {
-      expect(leavesPrep.prepared.projection.emptiedSource).toBe("leaves");
-      await f.capability.dispose(leavesPrep.prepared.handleId);
-    }
-
-    // Preview & apply with skipEmptied: false -> stays
     const { prepared, result } = await runNativeRebaseTest(f);
     expect(
       prepared.projection.notes.some(
         (line) => line.includes("A first version") && line.includes("empty"),
       ),
     ).toBe(true);
-    expect(prepared.projection.emptiedSource).toBe("stays");
     expect(
       result.verdict.notes.some(
         (line) => line.includes("A first version") && line.includes("empty"),
@@ -585,7 +471,7 @@ jjTest(
 );
 
 jjTest(
-  "native destination emptied under Before leaves emptiedSource absent",
+  "native destination emptied under Before notes it stays in history",
   async () => {
     const f = createNativeRebaseTestRepo();
     f.jj("edit", "-r", f.destination.revisionId);
@@ -600,7 +486,6 @@ jjTest(
         sources: [f.source],
         destination: f.destination,
         placement: "before",
-        skipEmptied: false,
       },
       { cwd: f.dir },
     );
@@ -611,13 +496,12 @@ jjTest(
         n.includes("will become empty and will stay in history"),
       ),
     ).toBe(true);
-    expect(preparation.prepared.projection.emptiedSource).toBeUndefined();
   },
   60_000,
 );
 
 jjTest(
-  "native descendant emptied leaves emptiedSource absent on source",
+  "native descendant emptied notes it stays in history",
   async () => {
     const f = createNativeRebaseTestRepo();
     f.jj("new", "-r", f.source.revisionId, "-m", "D");
@@ -630,7 +514,6 @@ jjTest(
         sources: [f.source],
         destination: f.destination,
         placement: "onto",
-        skipEmptied: false,
       },
       { cwd: f.dir },
     );
@@ -641,34 +524,10 @@ jjTest(
         n.includes("will become empty and will stay in history"),
       ),
     ).toBe(true);
-    expect(preparation.prepared.projection.emptiedSource).toBeUndefined();
   },
   60_000,
 );
 
-jjTest(
-  "native already-empty source leaves emptiedSource absent",
-  async () => {
-    const f = createNativeRebaseTestRepo();
-    f.jj("new", "-r", f.base.revisionId, "-m", "Empty");
-    f.source = f.ref("@");
-    f.jj("new", "-r", f.base.revisionId, "-m", "W");
-    const preparation = await f.capability.prepare(
-      {
-        kind: "rebase",
-        sources: [f.source],
-        destination: f.destination,
-        placement: "onto",
-        skipEmptied: false,
-      },
-      { cwd: f.dir },
-    );
-    expect(preparation.kind).toBe("ready");
-    if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
-    expect(preparation.prepared.projection.emptiedSource).toBeUndefined();
-  },
-  60_000,
-);
 jjTest(
   "native new source conflict is not masked by an already-conflicted divergent sibling",
   async () => {
@@ -710,7 +569,7 @@ jjTest(
   60_000,
 );
 jjTest(
-  "native one divergent version onto its other version may leave with the toggle off",
+  "native one divergent version onto its other version may leave history without --skip-emptied",
   async () => {
     const f = createNativeRebaseTestRepo();
     f.jj("edit", "-r", f.source.revisionId);
@@ -733,8 +592,6 @@ jjTest(
     f.destination = f.ref('description(substring:"second version")');
     f.jj("new", "-r", f.base.revisionId, "-m", "W");
     const { prepared, result } = await runNativeRebaseTest(f);
-    expect(prepared.request.kind === "rebase" && prepared.request.skipEmptied).toBe(false);
-    expect(prepared.projection.emptiedSource).toBeUndefined();
     expect(result.verdict.headline).toContain("left history as previewed");
   },
   60_000,

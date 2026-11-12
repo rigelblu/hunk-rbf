@@ -185,10 +185,6 @@ export function mutationConfirmationLines(
       prepared.description || "(no description)",
     );
   if (toggleLines) lines.push(...toggleLines);
-  else if (prepared.request.kind === "rebase")
-    lines.push(
-      `Abandon the moved revision if this empties it: ${prepared.request.skipEmptied ? "on" : "off"}`,
-    );
   lines.push(MUTATION_OTHER_TOOLS_NOTICE);
   if (prepared.isInteractive)
     lines.push("JJ opens your editor when a combined description is needed.");
@@ -622,15 +618,4 @@ export function mutationResultLines(
   if (full || result.verdict.outcome === "failed" || result.verdict.outcome === "unexpected")
     lines.push("Provider output:", result.process.text || "(no output)");
   return mutationSafeLines(lines);
-}
-
-/** Determine whether a rebase preview offers leaving an emptied source or keeping it in history. */
-export function rebaseEmptySourceChoice(
-  prepared: ExtensionVcsMutationPrepared | null,
-): "keep" | "leave" | null {
-  if (!prepared || prepared.request.kind !== "rebase") return null;
-  const emptied = prepared.projection.emptiedSource;
-  if (emptied === "stays") return "leave";
-  if (emptied === "leaves") return "keep";
-  return null;
 }

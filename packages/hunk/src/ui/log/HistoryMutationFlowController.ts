@@ -59,7 +59,6 @@ import {
   MUTATION_STALE_NOTICE,
   abandonStaleRefusalText,
   inlineRebaseRefusalText,
-  rebaseEmptySourceChoice,
 } from "./mutationPresentation";
 
 import { HistorySummaryView, historySummaryLayout, type SummaryAction } from "./HistorySummaryView";
@@ -127,15 +126,6 @@ function removedSourceIds(
     .map((source) => source.revisionId);
 }
 
-const REBASE_EMPTY_TOGGLE: HistoryMutationToggle = {
-  id: "skipEmptied",
-  label: "Abandon the moved revision if this empties it",
-  shortLabel: "abandon if empty",
-  key: "s",
-  isOn: (request) => request.kind === "rebase" && request.skipEmptied,
-  apply: (request, on) => (request.kind === "rebase" ? { ...request, skipEmptied: on } : request),
-};
-
 /** Retain one operation visit even when its log surface unmounts for inspection. */
 export class HistoryMutationFlowController
   implements HistoryMutationFlow, HistoryOperationViewFlow
@@ -187,7 +177,6 @@ export class HistoryMutationFlowController
    */
   private abandonCandidate: string | null = null;
   private rebaseCandidate: string | null = null;
-  private rebaseTarget: string | null = null;
   private rebaseFrame: HistoryMutationModalFrame | null = null;
   private highlightRevisionId: string | null = null;
   private highlightGeneration = 0;
@@ -1129,11 +1118,9 @@ export class HistoryMutationFlowController
             this.controller.highlightLoadedRevision(source.revisionId);
           }
           this.rebaseCandidate = null;
-          this.rebaseTarget = null;
           this.show({
             phase: "destination",
             sources: captured,
-            rebaseSkipEmptied: false,
             placement: "onto",
             reason: "",
           });
@@ -1516,7 +1503,6 @@ export class HistoryMutationFlowController
       request.destination.revisionId === current?.revisionId &&
       request.sources[0]?.revisionId === s.sources[0]?.revisionId &&
       request.placement === s.placement &&
-      request.skipEmptied === Boolean(s.rebaseSkipEmptied) &&
       !this.destinationRefusal(current)
     );
   }
@@ -1537,7 +1523,6 @@ export class HistoryMutationFlowController
       request?.kind === "rebase" &&
       request.destination.revisionId === candidate?.revisionId &&
       request.placement === s.placement &&
-      request.skipEmptied === Boolean(s.rebaseSkipEmptied) &&
       !this.destinationRefusal(candidate)
     );
   }
@@ -1556,12 +1541,12 @@ export class HistoryMutationFlowController
     )
       return;
     const destination = this.destinationCandidate(this.controller.getSelectedRow()?.commit ?? null);
-    const target = JSON.stringify([s.sources[0]!.revisionId, destination?.revisionId, s.placement]);
-    const changed = this.rebaseTarget !== target;
-    const skipEmptied = changed ? false : Boolean(s.rebaseSkipEmptied);
-    const candidate = JSON.stringify([target, skipEmptied]);
+    const candidate = JSON.stringify([
+      s.sources[0]!.revisionId,
+      destination?.revisionId,
+      s.placement,
+    ]);
     if (!force && this.rebaseCandidate === candidate) return;
-    this.rebaseTarget = target;
     this.rebaseCandidate = candidate;
     const prepared = s.prepared;
     const previousWork = this.work;
@@ -1572,7 +1557,6 @@ export class HistoryMutationFlowController
       attempt,
       prepared: null,
       request: null,
-      rebaseSkipEmptied: skipEmptied,
       reason: "",
       providerText: "",
       scroll: 0,
@@ -1604,24 +1588,8 @@ export class HistoryMutationFlowController
         sources: [toHistoryMutationRevisionRef(this.snapshot.sources[0]!)],
         destination: toHistoryMutationRevisionRef(live!),
         placement: this.snapshot.placement,
-        skipEmptied,
       });
     });
-  }
-  /** Reprepare this same choice with its explicit source-only empty policy. */
-  toggleRebaseEmpty(visit: symbol, attempt: number) {
-    if (
-      !this.isCurrent(visit, attempt) ||
-      !this.hasBuiltInRebasePresentation() ||
-      (this.rebaseFrame && rebaseDockLayout(this, this.rebaseFrame).tooSmall) ||
-      this.snapshot.find ||
-      this.snapshot.rebaseScopeOpen ||
-      !["destination", "preparing"].includes(this.snapshot.phase) ||
-      rebaseEmptySourceChoice(this.snapshot.prepared) === null
-    )
-      return;
-    this.publish({ rebaseSkipEmptied: !this.snapshot.rebaseSkipEmptied });
-    this.scheduleRebasePreview(true);
   }
   /** Queue placement changes with destination progression under the rendered visit. */
   choosePlacement(
@@ -1825,7 +1793,7 @@ export class HistoryMutationFlowController
       const request: ExtensionVcsMutationRequest =
         this.snapshot.operation === "squash"
           ? { kind: "squash", ...common }
-          : { kind: "rebase", ...common, placement: this.snapshot.placement, skipEmptied: false };
+          : { kind: "rebase", ...common, placement: this.snapshot.placement };
       this.start(request);
     });
   }
@@ -2096,10 +2064,7 @@ export class HistoryMutationFlowController
   /** Adapt the existing confirmation transaction to the kind owner's private descriptors. */
   confirmationToggles(): readonly HistoryMutationToggle[] {
     if (this.snapshot.phase !== "confirmation" || !this.snapshot.prepared) return [];
-    return (
-      this.options.toggles ??
-      (this.snapshot.prepared.request.kind === "rebase" ? [REBASE_EMPTY_TOGGLE] : [])
-    );
+    return this.options.toggles ?? [];
   }
   /** Dispose and reprepare a changed descriptor as one tracked provider settlement. */
   async toggleConfirmation(id: string, visit: symbol, attempt: number) {
@@ -3692,11 +3657,9 @@ export class HistoryMutationFlowController
         return true;
       }
       if (["enter", "return"].includes(key.name)) this.previewDestination(s.visit!, s.attempt);
-      else if (key.name === "e" && !key.shift) {
-        if (rebaseEmptySourceChoice(s.prepared) !== null) {
-          this.toggleRebaseEmpty(s.visit!, s.attempt);
-        }
-      } else if (key.sequence === "F" || (key.shift && key.name === "f"))
+      // `e` edits a summary in ordinary history; during Rebase it does nothing, with no refusal.
+      else if (key.name === "e" && !key.shift) return true;
+      else if (key.sequence === "F" || (key.shift && key.name === "f"))
         this.openDestinationSearch(s.visit!, s.attempt);
       else if (
         key.name === "o" ||

@@ -30,7 +30,6 @@ import {
 } from "./HistoryOperationView";
 
 import { RebaseInlineView, rebaseDockLayout } from "./RebaseInlineView";
-import { rebaseEmptySourceChoice } from "./mutationPresentation";
 
 const retained: Array<{
   flow: HistoryMutationFlowController;
@@ -59,16 +58,15 @@ const testCustomRequest = (): ExtensionVcsMutationRequest => ({
   sources: [{ revisionId: "A" }],
   destination: { revisionId: "B" },
   placement: "onto",
-  skipEmptied: false,
 });
 const testCustomToggles: readonly HistoryMutationToggle[] = [
   {
-    id: "empty",
-    label: "Abandon the moved revision if this empties it",
-    shortLabel: "abandon if empty",
+    id: "early",
+    label: "Early option",
+    shortLabel: "early",
     key: "s",
-    isOn: (r) => r.kind === "rebase" && r.skipEmptied,
-    apply: (r, on) => (r.kind === "rebase" ? { ...r, skipEmptied: on } : r),
+    isOn: (r) => r.kind === "rebase" && r.placement === "before",
+    apply: (r, on) => (r.kind === "rebase" ? { ...r, placement: on ? "before" : "onto" } : r),
   },
   {
     id: "fixture",
@@ -152,44 +150,35 @@ async function createTestFlow(
                     bookmarks: [],
                   },
                 ],
-                after:
-                  options?.emptied && i === 0 && request.skipEmptied
-                    ? []
-                    : [
-                        {
-                          revisionId: `after-${commit.revisionId}`,
-                          logicalId: commit.logicalId,
-                          parents: [],
-                          description: commit.subject,
-                          isEmpty: Boolean(options?.emptied && i === 0),
-                          hasConflict: false,
-                          isDivergent: false,
-                          isWorkingCopy: false,
-                          isImmutable: false,
-                          isRoot: false,
-                          bookmarks: [],
-                        },
-                      ],
+                after: [
+                  {
+                    revisionId: `after-${commit.revisionId}`,
+                    logicalId: commit.logicalId,
+                    parents: [],
+                    description: commit.subject,
+                    isEmpty: Boolean(options?.emptied && i === 0),
+                    hasConflict: false,
+                    isDivergent: false,
+                    isWorkingCopy: false,
+                    isImmutable: false,
+                    isRoot: false,
+                    bookmarks: [],
+                  },
+                ],
               })),
           }
         : undefined,
     projection: {
       headline: "Preview this action",
       notes:
-        options?.emptied && request.kind === "rebase" && !request.skipEmptied
+        options?.emptied && request.kind === "rebase"
           ? ["A will become empty and will stay in history."]
           : [],
-      warnings:
-        options?.emptied && request.kind === "rebase" && request.skipEmptied
-          ? ["A will leave history in this rebase."]
-          : [],
+      warnings: [],
       named: [
         { label: "Source", revision: { revisionId: "A" } },
         { label: "Destination", revision: { revisionId: "B" } },
       ],
-      ...(options?.emptied && request.kind === "rebase"
-        ? { emptiedSource: request.skipEmptied ? "leaves" : "stays" }
-        : {}),
     },
     isInteractive: false,
   });
@@ -543,46 +532,41 @@ test("mixed marks and range refuse naming M and Esc", async () => {
   expect(f.applied).toEqual([]);
 });
 
-test("e on ordinary preview is consumed, does nothing, and toggleRebaseEmpty guard holds", async () => {
-  const f = await createTestFlow();
-  await f.readyRebase();
-  const s = f.flow.getSnapshot();
-  expect(rebaseEmptySourceChoice(s.prepared)).toBeNull();
-  expect(f.flow.handleKey({ name: "e" } as KeyEvent, f.frame())).toBe(true);
-  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(false);
-  f.flow.toggleRebaseEmpty(s.visit!, s.attempt);
-  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(false);
-});
-
-test("in destination step, s key does nothing and e toggles toggleRebaseEmpty when source empties", async () => {
-  const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
-  await f.readyRebase();
-  const before = f.flow.getSnapshot();
-  expect(before.rebaseSkipEmptied).toBe(false);
-  f.flow.handleKey({ name: "s" } as KeyEvent, f.frame());
-  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(false);
-  expect(f.flow.getSnapshot().attempt).toBe(before.attempt);
-  f.flow.handleKey({ name: "e" } as KeyEvent, f.frame());
-  await tickTestFlow();
-  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
-  expect(f.flow.getSnapshot().attempt).not.toBe(before.attempt);
-});
-
-test("native --skip-emptied is passed only when keep-or-drop toggle is on", async () => {
-  const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
-  await f.readyRebase();
-  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
-    kind: "rebase",
-    skipEmptied: false,
+for (const emptied of [false, true])
+  test(`e and s do nothing during Rebase${emptied ? ", even when the source empties," : ""} and Enter passes no --skip-emptied`, async () => {
+    const f = await createTestFlow(undefined, undefined, undefined, { emptied });
+    await f.readyRebase();
+    const before = f.flow.getSnapshot();
+    const lines = () => {
+      const layout = rebaseDockLayout(f.flow, f.frame());
+      return [
+        ...layout.lines,
+        ...[...layout.actionRows, ...layout.placementRows].flat().map((a) => a.label),
+      ].join("\n");
+    };
+    expect(lines()).not.toMatch(/leave history|Keep it in history|abandon if empty/);
+    if (emptied) expect(lines()).toContain("A will become empty and will stay in history.");
+    // `e` is consumed so ordinary history's summary refusal can't fire; `s` is not a Rebase key.
+    expect(f.flow.handleKey({ name: "e" } as KeyEvent, f.frame())).toBe(true);
+    for (const name of ["e", "s"]) {
+      f.flow.handleKey({ name } as KeyEvent, f.frame());
+      await tickTestFlow();
+      expect(f.flow.getSnapshot().attempt).toBe(before.attempt);
+      expect(f.flow.getSnapshot().prepared).toBe(before.prepared);
+    }
+    // The request names only the move: no empty policy reaches JJ.
+    expect(Object.keys(before.prepared!.request).sort()).toEqual([
+      "destination",
+      "kind",
+      "placement",
+      "sources",
+    ]);
+    f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+    await tickTestFlow();
+    await tickTestFlow();
+    expect(f.applied).toEqual([before.prepared!.handleId]);
   });
-  f.flow.handleKey({ name: "e" } as KeyEvent, f.frame());
-  await tickTestFlow();
-  await tickTestFlow();
-  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
-    kind: "rebase",
-    skipEmptied: true,
-  });
-});
+
 test("custom confirmation cancel retains sources and tracked disposal blocks shutdown", async () => {
   const f = await createTestFlow();
   await f.confirmCustom();
@@ -991,14 +975,14 @@ test("rejected preview disposal reports recovery, never sticks or leaks an unhan
   expect(f.flow.getSnapshot().refreshFailed).toBe(false);
   expect(await f.flow.beginSources("squash")).toBe(true);
 });
-test("rejected toggle disposal retains the same sources with a visible reason", async () => {
-  const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
+test("rejected re-prepare disposal retains the same sources with a visible reason", async () => {
+  const f = await createTestFlow();
   await f.readyRebase();
   const s = f.flow.getSnapshot();
   f.runtime.dispose = async () => {
     throw new Error("Test cleanup failure");
   };
-  f.flow.toggleRebaseEmpty(s.visit!, s.attempt);
+  f.flow.choosePlacement(s.visit!, "after", s.attempt);
   await tickTestFlow();
   expect(f.flow.getSnapshot().phase).toBe("destination");
   expect(f.flow.getSnapshot().reason).toContain("Could not discard");
@@ -3757,7 +3741,6 @@ test("built-in Rebase prepares on destination navigation and Enter executes with
     kind: "rebase",
     destination: { revisionId: "B" },
     placement: "onto",
-    skipEmptied: false,
   });
   expect(ready.phase).toBe("destination");
   expect(ready.modal?.presentation).toBe("docked");
@@ -3789,84 +3772,28 @@ test("busy Rebase Enter is consumed and never dispatches when its preview become
   expect(f.applied).toHaveLength(0);
 });
 
-for (const edit of ["destination", "placement", "empty"] as const)
+for (const edit of ["destination", "placement"] as const)
   test(`built-in ready callbacks reject ${edit} replacement and dispose the old handle`, async () => {
-    const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
+    const f = await createTestFlow();
     await f.readyRebase();
     const before = f.flow.getSnapshot();
     const layout = rebaseDockLayout(f.flow, f.frame());
     const oldRebase = layout.actionRows.flat().find((a) => a.id === "rebase")!;
-    const oldEmpty = (layout.emptyRows.flat().find((a) => a.id === "empty") ??
-      layout.placementRows.flat().find((a) => a.id === "empty"))!;
     const oldBefore = layout.placementRows.flat().find((a) => a.id === "before")!;
     if (edit === "destination") await f.controller.select(2, 20);
-    else if (edit === "placement") f.flow.choosePlacement(before.visit!, "after", before.attempt);
-    else f.flow.toggleRebaseEmpty(before.visit!, before.attempt);
+    else f.flow.choosePlacement(before.visit!, "after", before.attempt);
     await tickTestFlow();
     await tickTestFlow();
     const current = f.flow.getSnapshot();
     expect(current.attempt).not.toBe(before.attempt);
     expect(f.disposed).toContain(before.prepared!.handleId);
     oldRebase.run();
-    oldEmpty.run();
     oldBefore.run();
     await tickTestFlow();
     expect(f.applied).toHaveLength(0);
     expect(f.flow.getSnapshot().request).toEqual(current.request);
     expect(f.flow.getSnapshot().prepared?.handleId).toBe(current.prepared?.handleId);
     expect(f.flow.rebaseDestinationReady()).toBe(true);
-  });
-
-for (const chosen of ["B", "C"] as const)
-  test(`Find ${chosen === "B" ? "same" : "different"} destination ${chosen === "B" ? "retains" : "resets"} the source-only empty policy`, async () => {
-    const f = await createTestFlow(
-      undefined,
-      {
-        expressions: (text) => ({ names: text }),
-        query: {
-          open: async () => ({
-            read: async () => ({
-              commits: [
-                f.controller.getSnapshot().rows.find((r) => r.commit.revisionId === chosen)!.commit,
-              ],
-              done: true,
-            }),
-            close: async () => {},
-          }),
-          accept: async () => {
-            throw Error("Find must not accept history");
-          },
-        },
-      },
-      undefined,
-      { emptied: true },
-    );
-    await f.readyRebase();
-    let state = f.flow.getSnapshot();
-    f.flow.toggleRebaseEmpty(state.visit!, state.attempt);
-    await tickTestFlow();
-    await tickTestFlow();
-    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({ skipEmptied: true });
-    state = f.flow.getSnapshot();
-    f.flow.openDestinationSearch(state.visit!, state.attempt);
-    await tickTestFlow();
-    f.flow.closeDestinationSearch(state.visit!, state.attempt);
-    await tickTestFlow();
-    expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
-    state = f.flow.getSnapshot();
-    f.flow.openDestinationSearch(state.visit!, state.attempt);
-    await tickTestFlow();
-    f.flow.editDestinationSearch(state.visit!, state.attempt, chosen);
-    f.flow.submitDestinationSearch(state.visit!, state.attempt);
-    await tickTestFlow();
-    f.flow.chooseDestinationSearch(state.visit!, state.attempt);
-    await tickTestFlow();
-    await tickTestFlow();
-    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
-      destination: { revisionId: chosen },
-      skipEmptied: chosen === "B",
-    });
-    expect(f.applied).toHaveLength(0);
   });
 
 test("inline material preview scroll exposes every pending path while history keeps navigation ownership", async () => {
@@ -3985,17 +3912,17 @@ test("inline Rebase preserves held history navigation and consumes repeated exec
   expect(f.applied).toHaveLength(0);
 });
 
-test("refused inline preview retries only its read and preserves empty policy until a fresh Enter", async () => {
-  const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
+test("refused inline preview retries only its read and keeps its placement until a fresh Enter", async () => {
+  const f = await createTestFlow();
   await f.readyRebase();
   f.runtime.prepare = async () => ({
     kind: "refused",
     reason: "Temporary native preview read failed",
   });
-  f.flow.toggleRebaseEmpty(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  f.flow.choosePlacement(f.flow.getSnapshot().visit!, "after", f.flow.getSnapshot().attempt);
   await tickTestFlow();
   await tickTestFlow();
-  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
+  expect(f.flow.getSnapshot().placement).toBe("after");
   expect(f.flow.rebasePreviewRetryable()).toBe(true);
   expect(
     rebaseDockLayout(f.flow, f.frame())
@@ -4009,7 +3936,7 @@ test("refused inline preview retries only its read and preserves empty policy un
   expect(f.flow.rebaseDestinationReady()).toBe(true);
   expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
     kind: "rebase",
-    skipEmptied: true,
+    placement: "after",
   });
   expect(f.applied).toHaveLength(0);
   f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
@@ -5255,7 +5182,7 @@ test("failed Rebase of divergent source where sibling working copy rewrites drop
   expect(f.controller.getSnapshot().marks).toEqual([]);
 });
 
-test("divergent Rebase with skip-emptied drops the mark when the source leaves history", async () => {
+test("divergent Rebase drops the mark when the source leaves history", async () => {
   const row = (revisionId: string, logicalId: string): ExtensionVcsHistoryCommit => ({
     revisionId,
     logicalId,
@@ -5271,9 +5198,6 @@ test("divergent Rebase with skip-emptied drops the mark when the source leaves h
   f.controller.toggleMark(0);
   expect(f.controller.getSnapshot().marks[0]?.mark.revisionId).toBe("A");
   await f.readyRebase();
-  f.flow.handleKey({ name: "e" } as KeyEvent, f.frame());
-  await tickTestFlow();
-  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
   const mockResult: ExtensionVcsMutationResult = {
     kind: "ran",
     process: {
