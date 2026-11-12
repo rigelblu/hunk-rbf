@@ -52,7 +52,7 @@ function createNativeGraphTestRepo(remap = false) {
       '[keybindings]\n"hunk.history.toggleNativeGraph" = "ctrl+n"\n',
     );
   }
-  return { cwd, env };
+  return { cwd, env, jj };
 }
 
 /** Open View through its real mouse hit target and wait for the graph choices. */
@@ -160,8 +160,20 @@ describe("native JJ graph terminal interactions", () => {
         session.sendKey(["ctrl", "g"]);
         await waitNativeTestStyle(session, true);
         await session.press("y");
-        const copied = await session.waitForText(/Copied [a-z0-9]+/, { timeout: 5000 });
-        const identity = copied.match(/Copied ([a-z0-9]+)/)![1];
+        const copied = await session.waitForText(/Copied commit [0-9a-f]{8}/, { timeout: 5000 });
+        const commit = copied.match(/Copied commit ([0-9a-f]{8})/)![1]!;
+        // `y` names the commit it copied; the row shows the change ID JJ maps it to.
+        const identity = f
+          .jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            commit,
+            "-T",
+            "change_id.short(8)",
+          )
+          .trim();
         session.resize({ cols: 80, rows: 5 });
         await harness.waitForSnapshot(
           session,
@@ -182,7 +194,7 @@ describe("native JJ graph terminal interactions", () => {
         await waitNativeTestStyle(session, true);
         // Five rows leave no notice line; copy after restoring space to observe the selected ID.
         await harness.pressAndWaitForSnapshot(session, "y", (text) =>
-          text.includes(`Copied ${identity}`),
+          text.includes(`Copied commit ${commit}`),
         );
         await session.press("enter");
         await session.waitForText(/merge.ts/, { timeout: 15000 });
