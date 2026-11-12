@@ -2,6 +2,7 @@ import { JjMetadataRow } from "./JjMetadataRow";
 import { useSessionActivity } from "../session/useSessionActivity";
 import type { LogRebasePresentation, RebaseCaptionLine } from "./rebasePresentation";
 import { HistoryResultNotice, historyResultNoticeLayout } from "./HistoryOperationView";
+import { rebaseViewMustRejoin, rebaseWheelIgnored } from "./RebaseInlineView";
 import {
   MouseButton,
   TextAttributes,
@@ -1440,8 +1441,14 @@ export function LogApp({
     return () => clearInterval(timer);
   }, []);
   useLayoutEffect(() => () => controller.clearRebasePresentation(), [controller]);
+  // During a Rebase destination step a chosen destination is never scrolled away where its pin
+  // can't fit. Read on every render, so whatever takes the room away (a resize, a placement, a
+  // refresh, an arrow, a preview's messages) re-runs the layout pass below, which rejoins the view.
+  const mustRejoin = rebaseViewMustRejoin(operations, operationFrame());
   useLayoutEffect(() => {
     controller.setViewport(rowProjectionWidth, viewportBodyHeight, desiredRebasePresentation);
+    if (rebaseViewMustRejoin(operations, operationFrame()))
+      controller.rejoinSelection(viewportBodyHeight);
     const geometry = controller.planViewport(viewportBodyHeight, rowProjectionWidth);
     if (
       geometry.entries.at(-1)?.index !== undefined &&
@@ -1459,6 +1466,9 @@ export function LogApp({
     snapshot.rows,
     snapshot.selected,
     snapshot.top,
+    snapshot.detachedView,
+    operation,
+    mustRejoin,
     viewportBodyHeight,
   ]);
 
@@ -1757,10 +1767,12 @@ export function LogApp({
       priority: -1,
     });
   }
-  /** Scroll history from its rows or breathing space in very short terminals. */
   /**
    * Scroll the history view with the wheel in every history state. It never moves the highlight
    * or a chosen destination, so it ends no operation and never asks to leave a summary draft.
+   * During a Rebase destination step with no room for the destination's pin (the terminal size
+   * and the focused entry's height decide), it does nothing at all; the layout pass rejoins a view
+   * scrolled away earlier, so no destination is ever scrolled away without its pin.
    */
   const scrollHistory = (event: TuiMouseEvent) => {
     if (!activity.active) {
@@ -1768,7 +1780,10 @@ export function LogApp({
       return;
     }
     const current = operations.getSnapshot();
-    if (current.operation === "describe" && current.modal?.presentation === "overlay") {
+    if (
+      (current.operation === "describe" && current.modal?.presentation === "overlay") ||
+      rebaseWheelIgnored(operations, operationFrame())
+    ) {
       event.stopPropagation();
       return;
     }
@@ -2142,9 +2157,9 @@ export function LogApp({
                 onCopy={() => {
                   if (!activity.active || operations.getSnapshot().find) return;
                   clearTransientNotice();
-                  // While the highlight names the Rebase destination, copy only.
+                  // While an operation is open, the highlight names its target: copy only.
                   if (
-                    operations.highlightNamesDestination() ||
+                    operations.copyLeavesHighlight() ||
                     controller.getSelectedRow()?.commit.revisionId === row.commit.revisionId
                   )
                     copyRowIdentity(row);

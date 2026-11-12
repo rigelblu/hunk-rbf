@@ -84,11 +84,41 @@ export type LogQueryRequest = { kind: "apply"; expression: string } | { kind: "r
 
 /**
  * A view the wheel scrolled independently of the selection: the revision of its top visible entry
- * and the rows of that entry scrolled off above the view. Kept by identity across reloads.
+ * and the rows of that entry scrolled off above the view. Kept by identity across reloads: the
+ * exact revision, then its one logical (change) ID when that revision was rewritten.
  */
 export interface LogDetachedView {
   revisionId: string;
+  logicalId?: string;
   offset: number;
+}
+
+/** Describe a scrolled view whose top visible entry is `row`, `offset` rows into it. */
+function detachedViewAt(row: HistoryGraphRow, offset: number): LogDetachedView {
+  return {
+    revisionId: row.commit.revisionId,
+    ...(row.commit.logicalId ? { logicalId: row.commit.logicalId } : {}),
+    offset,
+  };
+}
+
+/**
+ * Settle a scrolled view's top identity once its exact revision or a revision with its logical ID
+ * is loaded, so a rewritten top never makes a refresh read every page.
+ */
+function isDetachedViewSettled(
+  rows: readonly HistoryGraphRow[],
+  view: LogDetachedView,
+  historyDone: boolean,
+) {
+  return (
+    historyDone ||
+    rows.some(
+      (row) =>
+        row.commit.revisionId === view.revisionId ||
+        (view.logicalId !== undefined && row.commit.logicalId === view.logicalId),
+    )
+  );
 }
 
 export interface LogSnapshot {
@@ -501,10 +531,7 @@ export class LogController {
     // A resize or dock change keeps a scrolled view on its revision, re-clamped inside history.
     const detachedView =
       detached && (geometry.top !== detached.index || geometry.topClip !== detached.offset)
-        ? {
-            revisionId: this.snapshot.rows[geometry.top]!.commit.revisionId,
-            offset: geometry.topClip,
-          }
+        ? detachedViewAt(this.snapshot.rows[geometry.top]!, geometry.topClip)
         : (this.snapshot.detachedView ?? null);
     const selectionAnchor =
       this.snapshot.selectionAnchor === null
@@ -540,10 +567,17 @@ export class LogController {
     return index < 0 ? null : { index, offset: view.offset };
   }
 
-  /** Keep a scrolled view across replaced rows while its top revision is still among them. */
+  /**
+   * Keep a scrolled view across replaced rows while its top revision is still among them, by
+   * commit ID and then by one unambiguous logical ID, as the following view keeps its top.
+   */
   private keptDetachedView(rows: readonly HistoryGraphRow[], snapshot: LogSnapshot) {
     const view = snapshot.detachedView;
-    return view && rows.some((row) => row.commit.revisionId === view.revisionId) ? view : null;
+    const index = view ? findHistoryRowIndex(rows, view) : -1;
+    if (!view || index < 0) return null;
+    return rows[index]!.commit.revisionId === view.revisionId
+      ? view
+      : detachedViewAt(rows[index]!, view.offset);
   }
 
   /** Read more history once the given row and the rows after it reach the end of what is loaded. */
@@ -554,12 +588,16 @@ export class LogController {
 
   /**
    * Scroll the view by wheel rows without moving the selection: inside the selected entry while it
-   * is taller than the body and the view follows it, otherwise by moving the detached view.
+   * is taller than the body and the view follows it, otherwise by moving the detached view. A turn
+   * that moved the view reports user navigation once; a turn at a bound reports nothing.
    */
   scrollView(delta: number, viewportBodyHeight: number) {
     if (!this.admissionOpen || !delta) return false;
-    if (!this.snapshot.detachedView && this.scrollEntry(delta, viewportBodyHeight)) return true;
-    return this.shiftDetachedView(delta, viewportBodyHeight);
+    const moved =
+      (!this.snapshot.detachedView && this.shiftEntryScroll(delta, viewportBodyHeight)) ||
+      this.shiftDetachedView(delta, viewportBodyHeight);
+    if (moved) this.userNavigationListener?.();
+    return moved;
   }
 
   /**
@@ -568,7 +606,6 @@ export class LogController {
    * one in-entry scroll. Like any navigation it clears the reading anchor.
    */
   private shiftDetachedView(delta: number, viewportBodyHeight: number) {
-    this.userNavigationListener?.();
     const bodyHeight = Math.max(1, viewportBodyHeight);
     this.viewportBodyHeight = bodyHeight;
     const rows = this.snapshot.rows;
@@ -636,10 +673,24 @@ export class LogController {
       return true;
     }
     this.publish({
-      detachedView: { revisionId: rows[planned.top]!.commit.revisionId, offset: planned.topClip },
+      detachedView: detachedViewAt(rows[planned.top]!, planned.topClip),
       top: planned.top,
       entryScroll: 0,
     });
+    return true;
+  }
+
+  /**
+   * Hands a scrolled view back to the selection, revealing the highlighted row, when the current
+   * layout can't keep it (a Rebase destination step with no room for its pin). This isn't the
+   * user's navigation: no listener fires and the selection stays, so an operation's opening view
+   * still restores on Esc. Returns whether a scrolled view was rejoined.
+   */
+  rejoinSelection(viewportBodyHeight: number) {
+    if (!this.snapshot.detachedView) return false;
+    this.viewportAnchorOffset = null;
+    this.publish({ detachedView: null, entryScroll: 0 });
+    this.clampViewport(viewportBodyHeight);
     return true;
   }
 
@@ -1057,10 +1108,15 @@ export class LogController {
     );
   }
 
-  /** Scroll an oversized entry through existing wheel/page controls without selecting its stubs. */
+  /** Scroll an oversized entry through the page keys without selecting its stubs. */
   scrollEntry(delta: number, viewportBodyHeight: number) {
     if (!this.admissionOpen) return false;
     this.userNavigationListener?.();
+    return this.shiftEntryScroll(delta, viewportBodyHeight);
+  }
+
+  /** Move the selected oversized entry's in-entry scroll; returns whether it moved. */
+  private shiftEntryScroll(delta: number, viewportBodyHeight: number) {
     const row = this.snapshot.rows[this.snapshot.selected];
     // Native connectors remain scrollable when the viewport clips the three detail rows.
     if (!row || (viewportBodyHeight < LOG_ENTRY_HEIGHT && !row.commit.nativeGraph)) return false;
@@ -1370,8 +1426,7 @@ export class LogController {
           (mark) => mark.kind === "resolved" && indexOf(mark.revisionId) < 0,
         );
         const missingDetachedView = Boolean(
-          current.detachedView &&
-          !rows.some((row) => row.commit.revisionId === current.detachedView!.revisionId),
+          current.detachedView && !isDetachedViewSettled(rows, current.detachedView, done),
         );
         needsPage = !done && (missingSelection || missingMarks || missingDetachedView);
         if (needsPage) continue;
@@ -1642,19 +1697,17 @@ export class LogController {
             : current.rows[current.selectionAnchor]?.commit;
         const markGeneration = this.markGeneration;
         const markIntents = current.marks.map((entry) => entry.mark);
+        const identities = [selectedIdentity, anchorIdentity, ...markIntents].filter(
+          (identity): identity is NonNullable<typeof identity> => Boolean(identity),
+        );
         // A scrolled view's top revision is read too, so the view can stay on it.
-        const detachedIdentity = current.detachedView
-          ? { revisionId: current.detachedView.revisionId }
-          : undefined;
-        const identities = [
-          selectedIdentity,
-          anchorIdentity,
-          detachedIdentity,
-          ...markIntents,
-        ].filter((identity): identity is NonNullable<typeof identity> => Boolean(identity));
         needsPage =
           !historyDone &&
-          identities.some((identity) => !isHistoryIdentitySettled(rows, identity, historyDone));
+          (identities.some((identity) => !isHistoryIdentitySettled(rows, identity, historyDone)) ||
+            Boolean(
+              current.detachedView &&
+              !isDetachedViewSettled(rows, current.detachedView, historyDone),
+            ));
         if (needsPage) continue;
         // A completed mutation may attest one exact successor even among divergent peers.
         // Apply it in the accepted publication, never through logical fallback or new intent.
