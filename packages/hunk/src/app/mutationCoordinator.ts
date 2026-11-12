@@ -5,6 +5,8 @@
  * runs it. This module sits between the two: it gives the provider the
  * repository to work in, runs the provider's command when Apply is confirmed,
  * and refuses a second mutation while one is still running in this process.
+ * This Hunk's own ordinary history reads (startup, load-more, the auto-refresh
+ * signature check) are short work it waits for, never a reason to refuse.
  * It also bounds how long a preparation may read the repository.
  *
  * The provider owns what the command is and what its result means. The history
@@ -16,13 +18,16 @@ import { isValidUtf16 } from "@hunk/vcs/utf8";
 import { captureNativeEnvironment } from "@hunk/vcs/native-environment";
 import type { HistoryMutationHandoffContext } from "../core/session/mutationHandoff";
 import type {
+  HistoryMutationApplyResult,
+  HistoryMutationBusyResult,
+} from "../core/session/mutationRefusal";
+import type {
   ExtensionVcsMutationCapability,
   ExtensionVcsMutationInvocation,
   ExtensionVcsMutationPreparation,
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationProcessOutcome,
   ExtensionVcsMutationRequest,
-  ExtensionVcsMutationResult,
 } from "../extension-api/types";
 import { settleMutationProcessGroup } from "./mutationProcessGroup";
 import {
@@ -43,6 +48,10 @@ export const HISTORY_MUTATION_APPLY_TIMEOUT_MS = 300_000;
 const TERMINATION_GRACE_MS = 250;
 
 export const HISTORY_MUTATION_BUSY_REASON = "Another history change is still running in this Hunk.";
+/** How long an action waits for this Hunk's own history reads before it refuses. */
+export const HISTORY_MUTATION_READ_WAIT_MS = 5_000;
+export const HISTORY_MUTATION_READ_PENDING_REASON =
+  "Hunk is still reading history. Try again in a moment.";
 export const HISTORY_MUTATION_TIMEOUT_REASON =
   "Reading the repository took longer than 30 seconds.";
 
@@ -54,6 +63,13 @@ export interface HistoryMutationCoordinatorOptions {
   applyTimeoutMs?: number;
   /** Ordinary history reads already admitted by this session. */
   nativeReadPending?: () => boolean;
+  /**
+   * Resolves once the ordinary reads admitted so far have settled. Without it, a pending read
+   * refuses the action instead of being waited for.
+   */
+  nativeReadsSettled?: () => Promise<void>;
+  /** Bounds that wait; a read still pending after it refuses the action. */
+  readWaitMs?: number;
   /** Runs a captured command. Tests replace it; the default starts a real process. */
   runCaptured?: (
     invocation: ExtensionVcsMutationInvocation,
@@ -82,7 +98,7 @@ export interface HistoryMutationCoordinator {
       signal: AbortSignal,
       context: HistoryMutationHandoffContext,
     ) => Promise<ExtensionVcsMutationProcessOutcome>,
-  ): Promise<ExtensionVcsMutationResult>;
+  ): Promise<HistoryMutationApplyResult>;
   dispose(handleId: string): Promise<void>;
   /** Retains cleanup ownership when shutdown cannot yet be confirmed. */
   close(): Promise<void>;
@@ -339,6 +355,8 @@ export function createHistoryMutationCoordinator({
   applyTimeoutMs = HISTORY_MUTATION_APPLY_TIMEOUT_MS,
   runCaptured,
   nativeReadPending = () => false,
+  nativeReadsSettled,
+  readWaitMs = HISTORY_MUTATION_READ_WAIT_MS,
 }: HistoryMutationCoordinatorOptions): HistoryMutationCoordinator {
   /** True from the start of an Apply until its result is in. */
   let isApplying = false;
@@ -384,12 +402,18 @@ export function createHistoryMutationCoordinator({
         prepareTimeoutMs,
         () =>
           closed ||
-          nativeReadPending() ||
           isApplying ||
           describePreparations > 0 ||
           executionUnsettled ||
           terminalQuarantined ||
           nativeCleanup.size > 0,
+        {
+          pending: nativeReadPending,
+          async settle(signal) {
+            const settled = await settleNativeReads(signal);
+            return settled === "pending" ? HISTORY_MUTATION_READ_PENDING_REASON : settled;
+          },
+        },
       )
     : undefined;
   const hasUnsettledReads = () =>
@@ -400,18 +424,74 @@ export function createHistoryMutationCoordinator({
     terminalQuarantined ||
     nativeCleanup.size > 0 ||
     reads?.hasPending() === true;
-  const isBusy = () => nativeReadPending() || hasUnsettledReads();
+  /**
+   * Waits, within `readWaitMs`, until no ordinary read is pending. Reads admitted meanwhile are
+   * waited for too, unless the caller has already claimed the session (Apply), which stops new
+   * admissions. Returns why the action cannot start, or undefined when it can.
+   */
+  const settleNativeReads = async (
+    signal?: AbortSignal,
+  ): Promise<"cancelled" | "pending" | undefined> => {
+    if (!nativeReadPending()) return undefined;
+    if (!nativeReadsSettled) return "pending";
+    const deadline = Date.now() + readWaitMs;
+    while (nativeReadPending()) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return "pending";
+      if (signal?.aborted) return "cancelled";
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+      await Promise.race([
+        nativeReadsSettled(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, remaining);
+          onAbort = resolve;
+          signal?.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+    }
+    return signal?.aborted ? "cancelled" : undefined;
+  };
+  type ActionRefusal =
+    | "cancelled"
+    | typeof HISTORY_MUTATION_BUSY_REASON
+    | typeof HISTORY_MUTATION_READ_PENDING_REASON;
+  /**
+   * Names the refusal an unclaimed action meets, waiting for ordinary reads first. Stays
+   * synchronous when no read is pending, so an idle session starts the provider call at once.
+   */
+  const admitAction = (
+    signal?: AbortSignal,
+  ): ActionRefusal | undefined | Promise<ActionRefusal | undefined> => {
+    if (hasUnsettledReads()) return HISTORY_MUTATION_BUSY_REASON;
+    return nativeReadPending() ? waitThenAdmit(signal) : undefined;
+  };
+  /** Waits for ordinary reads, then rechecks that no mutation claimed the session meanwhile. */
+  const waitThenAdmit = async (signal?: AbortSignal): Promise<ActionRefusal | undefined> => {
+    const settled = await settleNativeReads(signal);
+    if (settled === "cancelled") return "cancelled";
+    if (settled === "pending") return HISTORY_MUTATION_READ_PENDING_REASON;
+    return hasUnsettledReads() ? HISTORY_MUTATION_BUSY_REASON : undefined;
+  };
+  /** Reports an Apply refused before its command started; the history view shows that nothing ran. */
+  const busyResult = (text: string): HistoryMutationBusyResult => ({
+    kind: "not-run",
+    reason: "busy",
+    text,
+  });
 
   return {
     ...(reads ? { descriptions: reads.reader } : {}),
     hasUnsettledReads,
     settlePending,
-    availability(signal) {
-      if (isBusy())
-        return Promise.resolve({
-          kind: "unsupported" as const,
-          reason: HISTORY_MUTATION_BUSY_REASON,
-        });
+    async availability(signal) {
+      const admitted = admitAction(signal);
+      const refusal = admitted instanceof Promise ? await admitted : admitted;
+      if (refusal === "cancelled") signal?.throwIfAborted();
+      if (refusal && refusal !== "cancelled")
+        return { kind: "unsupported" as const, reason: refusal };
       return capability.availability({ cwd, signal });
     },
 
@@ -419,7 +499,10 @@ export function createHistoryMutationCoordinator({
       request: ExtensionVcsMutationRequest,
       signal?: AbortSignal,
     ): Promise<ExtensionVcsMutationPreparation> {
-      if (isBusy()) return { kind: "refused", reason: HISTORY_MUTATION_BUSY_REASON };
+      const admitted = admitAction(signal);
+      const refusal = admitted instanceof Promise ? await admitted : admitted;
+      if (refusal === "cancelled") return { kind: "cancelled" };
+      if (refusal) return { kind: "refused", reason: refusal };
       const describes = request.kind === "describe" || request.kind === "describe-editor";
       const intent = describes ? captureDescribeIntent(request) : undefined;
       if (describes && (!intent || !reads))
@@ -513,13 +596,22 @@ export function createHistoryMutationCoordinator({
       }
     },
 
-    async apply(handleId, signal, runHandedOver): Promise<ExtensionVcsMutationResult> {
+    async apply(handleId, signal, runHandedOver): Promise<HistoryMutationApplyResult> {
       if (typeof handleId !== "string" || handleId.trim().length === 0)
         return { kind: "not-run", reason: "stale-handle" };
       if (seenDescribeHandles.has(handleId) && !bindings.has(handleId))
         return { kind: "not-run", reason: "stale-handle" };
-      if (isBusy()) throw new Error(HISTORY_MUTATION_BUSY_REASON);
+      if (hasUnsettledReads()) return busyResult(HISTORY_MUTATION_BUSY_REASON);
+      // Claim the session first so no new ordinary read is admitted, then let the reads already
+      // in flight (such as an auto-refresh signature check) finish before the command starts.
       isApplying = true;
+      const settled = nativeReadPending() ? await settleNativeReads(signal) : undefined;
+      if (settled || closed) {
+        isApplying = false;
+        return settled === "pending"
+          ? busyResult(HISTORY_MUTATION_READ_PENDING_REASON)
+          : { kind: "not-run", reason: "cancelled" };
+      }
       let hasRun = false;
       let active = true;
       const binding = bindings.get(handleId);

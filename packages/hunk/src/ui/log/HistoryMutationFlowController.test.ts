@@ -5262,3 +5262,42 @@ test("divergent Rebase with skip-emptied drops the mark when the source leaves h
   await tickTestFlow();
   expect(f.controller.getSnapshot().marks).toEqual([]);
 });
+
+describe("a refusal before the command starts reads as nothing ran", () => {
+  const BUSY_TEXT = "Another history change is still running in this Hunk.";
+  /** Assert the dock and snapshot say nothing ran and never claim a result or a stale history. */
+  function expectNothingRanTest(f: Awaited<ReturnType<typeof createTestFlow>>, dock: string) {
+    const snapshot = f.flow.getSnapshot();
+    expect(snapshot.reason).toBe(`${BUSY_TEXT} Nothing ran.`);
+    expect(snapshot.refreshFailed).toBe(false);
+    expect(snapshot.result).toBeNull();
+    expect(dock).toContain("Nothing ran.");
+    for (const claim of ["could not be read", "may be out of date", "Retry refresh"])
+      expect(dock).not.toContain(claim);
+  }
+
+  test("a busy Rebase returns to its destination dock", async () => {
+    const f = await createTestFlow();
+    await readyInlineRebaseTest(f);
+    const applied: string[] = [];
+    f.runtime.apply = async (handleId) => {
+      applied.push(handleId);
+      return { kind: "not-run", reason: "busy", text: BUSY_TEXT };
+    };
+    f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+    for (let i = 0; i < 10; i++) await tickTestFlow();
+    expect(applied).toHaveLength(1);
+    expect(f.flow.getSnapshot().phase).toBe("destination");
+    expectNothingRanTest(f, rebaseDockLayout(f.flow, f.frame()).lines.join("\n"));
+  });
+
+  test("a busy Abandon shows that it did not run", async () => {
+    const f = await createTestFlow();
+    await confirmAbandonTest(f);
+    f.runtime.apply = async () => ({ kind: "not-run", reason: "busy", text: BUSY_TEXT });
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    for (let i = 0; i < 10; i++) await tickTestFlow();
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expectNothingRanTest(f, abandonDockLayout(f.flow, f.frame()).lines.join("\n"));
+  });
+});
