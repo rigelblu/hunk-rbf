@@ -74,19 +74,37 @@ describe("history in a terminal shorter than one entry", () => {
     }
   });
 
-  test("the wheel moves the selection on every step", async () => {
+  test("the wheel scrolls the view and never moves the selection", async () => {
     const session = await launchShortTestHistory(createShortTerminalTestRepo(8));
     try {
+      // A body shorter than one entry has nothing to scroll; the selection stays on Commit 01.
       await session.scrollDown(1);
       await session.scrollDown(1);
       session.resize({ cols: 80, rows: 14 });
       const grown = await harness.waitForSnapshot(
         session,
-        (text) => text.includes("Commit 07"),
+        (text) => text.includes("Commit 01") && text.includes("Commit 03"),
         10_000,
       );
       expect(grown).not.toContain("> ");
-      expect(await session.text({ only: { background: "#404040" } })).toContain("Commit 07");
+      expect(await session.text({ only: { background: "#404040" } })).toContain("Commit 01");
+      // With room to scroll, the view moves and the highlight stays on Commit 01, off view.
+      await session.scrollDown(1);
+      await session.scrollDown(1);
+      const scrolled = await harness.waitForSnapshot(
+        session,
+        (text) => !text.includes("Commit 01") && text.includes("Commit 06"),
+        10_000,
+      );
+      expect(scrolled).not.toContain("not in view");
+      await session.press("down");
+      const moved = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Commit 02"),
+        10_000,
+      );
+      expect(moved).toContain("Commit 02");
+      expect(await session.text({ only: { background: "#404040" } })).toContain("Commit 02");
     } finally {
       session.close();
     }

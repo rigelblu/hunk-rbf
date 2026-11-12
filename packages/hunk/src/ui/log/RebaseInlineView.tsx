@@ -1,6 +1,6 @@
 /** Keep the built-in Rebase preview and actual attention beside ordinary history. */
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
-import type { HistoryMutationModalFrame } from "./mutationFlow";
+import { historyShowsDestination, type HistoryMutationModalFrame } from "./mutationFlow";
 import { DialogActionRow, type ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
 import { RevisionIdControl } from "../components/RevisionIdControl";
 import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
@@ -25,11 +25,16 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
   const result = s.phase === "result";
   const applying = s.phase === "applying";
   const destination = flow.destinationCandidate(frame.highlighted);
-  const pinned = !result && !applying && Boolean(s.foundDestination) ? destination : null;
+  // The pin's rows are reserved from the first wheel turn (or a Find choice) on, so history's
+  // height never changes as the chosen destination leaves or re-enters the view.
+  const pinCandidate =
+    !result && !applying && (frame.historyDetached || Boolean(s.foundDestination))
+      ? destination
+      : null;
   // Measure the pinned ID as its line paints it.
-  const pinnedId = pinned ? formatHistoryRevisionId(pinned.displayId) : "";
-  const splitPinned = Boolean(pinned && measureTextWidth(pinnedId) + 29 > width);
-  const pinnedRows = pinned ? (splitPinned ? 3 : 2) : 0;
+  const pinnedId = pinCandidate ? formatHistoryRevisionId(pinCandidate.displayId) : "";
+  const splitPinned = Boolean(pinCandidate && measureTextWidth(pinnedId) + 29 > width);
+  const pinnedRows = pinCandidate ? (splitPinned ? 3 : 2) : 0;
   const expected = { visit: s.visit, attempt: s.attempt, phase: s.phase };
   const placements: ConfirmDialogAction[] =
     !result && !applying
@@ -134,7 +139,7 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
   const normalChrome = placementRows.length + actionRowReserve + pinnedRows + (applying ? 1 : 0);
   const tooSmall =
     width < 31 ||
-    Boolean(pinned && measureTextWidth(pinnedId) + 2 > width) ||
+    Boolean(pinCandidate && measureTextWidth(pinnedId) + 2 > width) ||
     dockBudget <
       Math.max(!result && !applying ? 5 : 1, normalChrome + Math.min(2, material.length));
   const compact = tooSmall && !applying;
@@ -150,8 +155,8 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     (compact ? actionRows.length : actionRowReserve) +
     (applying ? 1 : 0) +
     (!compact ? pinnedRows : 0);
-  const paintedChromeRows =
-    visiblePlacements.length + actionRows.length + (applying ? 1 : 0) + (!compact ? pinnedRows : 0);
+  // A reserved pin that is not painted leaves its rows to the spacer.
+  const paintedChromeRows = visiblePlacements.length + actionRows.length + (applying ? 1 : 0);
   const budget = Math.max(1, dockBudget - chromeRows);
   const all = compact ? ["Resize to continue."] : material;
   const overflow = all.length > budget;
@@ -168,13 +173,23 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
       ),
     );
   const rows = Math.max(tooSmall || result || applying ? 1 : 5, lines.length + chromeRows);
+  /** The chosen destination, while it is out of view; read at paint time, after rows settle. */
+  const pinned = () =>
+    !tooSmall &&
+    pinCandidate &&
+    !historyShowsDestination(frame, pinCandidate.revisionId, rows, Boolean(s.foundDestination))
+      ? pinCandidate
+      : null;
   return {
     rows,
+    pinnedRows: !compact ? pinnedRows : 0,
     spacerRows: rows - lines.length - paintedChromeRows,
     lines,
     actionRows,
     placementRows: visiblePlacements,
-    pinned: tooSmall ? null : pinned,
+    get pinned() {
+      return pinned();
+    },
     splitPinned,
     tooSmall,
     bodyRows,
@@ -197,6 +212,9 @@ export function RebaseInlineView({
 }) {
   const s = flow.getSnapshot();
   const layout = rebaseDockLayout(flow, frame);
+  const pinned = layout.pinned;
+  // The reserved pin rows hold either the pin or blank space.
+  const spacerRows = layout.spacerRows - (pinned ? layout.pinnedRows : 0);
   if (s.find && !layout.tooSmall)
     return <HistoryDestinationSearchPanel flow={flow} frame={frame} rows={layout.rows} />;
   const theme = frame.theme;
@@ -211,7 +229,7 @@ export function RebaseInlineView({
         backgroundColor: theme.background,
       }}
     >
-      {layout.pinned ? (
+      {pinned ? (
         <>
           <box
             style={{
@@ -224,13 +242,12 @@ export function RebaseInlineView({
               Destination (not in view):{" "}
             </text>
             <RevisionIdControl
-              displayRevision={formatHistoryRevisionId(layout.pinned.displayId)}
+              displayRevision={formatHistoryRevisionId(pinned.displayId)}
               revisionColor={theme.text}
               copyColor={theme.muted}
               primaryMouseOnly
               onCopy={() => {
                 const current = flow.getSnapshot();
-                const pinned = layout.pinned!;
                 // Copy only the identity this visit still pins, whatever pinned it.
                 if (
                   current.visit === s.visit &&
@@ -245,7 +262,7 @@ export function RebaseInlineView({
           </box>
           <text fg={theme.text} style={{ height: 1 }}>
             {fitText(
-              sanitizeTerminalLine(layout.pinned.subject),
+              sanitizeTerminalLine(pinned.subject),
               Math.max(1, frame.terminalWidth - 2),
               "…",
             )}
@@ -264,7 +281,7 @@ export function RebaseInlineView({
           )}
         </text>
       ))}
-      {layout.spacerRows > 0 ? <box style={{ height: layout.spacerRows, flexShrink: 0 }} /> : null}
+      {spacerRows > 0 ? <box style={{ height: spacerRows, flexShrink: 0 }} /> : null}
       {layout.placementRows.map((actions, i) => (
         <DialogActionRow
           key={`placement-${i}`}

@@ -16,6 +16,8 @@ export interface LogViewportEntry {
 
 export interface LogViewportGeometry {
   top: number;
+  /** Rows of the first entry scrolled off above the view; nonzero only for a detached view. */
+  topClip: number;
   entries: LogViewportEntry[];
   usedHeight: number;
   selectedRowOffset: number | null;
@@ -50,39 +52,24 @@ export function commitEntryHeight(
 }
 
 /**
- * Plan commit entries and day headers, retaining the nearest requested physical selection row.
- * Preserve requested reading anchors before EOF backfill; explicit navigation fills normally.
+ * Measure entries the way the viewport plans them: a commit's own rows, plus a day heading when it
+ * starts a day or opens the view (`top`). A detached view passes `top` 0 for one continuous list.
  */
-export function planLogViewportGeometry({
+export function measureLogEntries({
   rows,
-  selected,
-  requestedTop,
-  bodyHeight,
   groupByDay,
-  requestedSelectedRowOffset,
+  bodyHeight,
   width,
   presentation,
   rebase,
 }: {
   rows: readonly HistoryGraphRow[];
-  selected: number;
-  requestedTop: number;
-  bodyHeight: number;
   groupByDay: boolean;
-  requestedSelectedRowOffset?: number | null;
+  bodyHeight: number;
   width?: number;
   presentation?: LogPresentation;
   rebase?: LogRebasePresentation | null;
-}): LogViewportGeometry {
-  if (
-    rows.length === 0 ||
-    bodyHeight <= 0 ||
-    (bodyHeight < LOG_ENTRY_HEIGHT &&
-      !rows[Math.max(0, Math.min(rows.length - 1, selected))]?.commit.nativeGraph)
-  ) {
-    return { top: 0, entries: [], usedHeight: 0, selectedRowOffset: null, backfilled: false };
-  }
-
+}) {
   const measured = new Map<number, number>();
   const commitHeight = (index: number) => {
     let height = measured.get(index);
@@ -101,6 +88,88 @@ export function planLogViewportGeometry({
           historyDayKey(rows[index - 1]!.commit.authoredAt));
     return commitHeight(index) + (startsDay ? LOG_DAY_HEADER_HEIGHT : 0);
   };
+  return { commitHeight, entryHeight };
+}
+
+/**
+ * Report whether entry `index`'s first commit line is inside the planned view. `leadRows` counts
+ * rows an entry paints above that line besides a day heading, such as a Rebase caption.
+ */
+export function viewportShowsFirstLine(geometry: LogViewportGeometry, index: number, leadRows = 0) {
+  let start = 0;
+  for (const entry of geometry.entries) {
+    const clipped = entry.index === geometry.top ? geometry.topClip : 0;
+    if (entry.index === index) {
+      const line = start - clipped + (entry.showDayHeader ? LOG_DAY_HEADER_HEIGHT : 0) + leadRows;
+      return line >= start && line < start + entry.height;
+    }
+    start += entry.height;
+  }
+  return false;
+}
+
+/**
+ * Where a scrolled view starts: the top visible entry's row index and the rows of it scrolled off
+ * above the view. The controller keeps it by revision id and resolves the index per plan.
+ */
+export interface LogDetachedViewPosition {
+  index: number;
+  offset: number;
+}
+
+/**
+ * Plan commit entries and day headers, retaining the nearest requested physical selection row.
+ * Preserve requested reading anchors before EOF backfill; explicit navigation fills normally.
+ * A detached view (the wheel scrolled away) sets the top itself, independently of the selection,
+ * and stays inside history.
+ */
+export function planLogViewportGeometry({
+  rows,
+  selected,
+  requestedTop,
+  bodyHeight,
+  groupByDay,
+  requestedSelectedRowOffset,
+  width,
+  presentation,
+  rebase,
+  detachedView,
+}: {
+  rows: readonly HistoryGraphRow[];
+  selected: number;
+  requestedTop: number;
+  bodyHeight: number;
+  groupByDay: boolean;
+  requestedSelectedRowOffset?: number | null;
+  width?: number;
+  presentation?: LogPresentation;
+  rebase?: LogRebasePresentation | null;
+  detachedView?: LogDetachedViewPosition | null;
+}): LogViewportGeometry {
+  if (
+    rows.length === 0 ||
+    bodyHeight <= 0 ||
+    (bodyHeight < LOG_ENTRY_HEIGHT &&
+      !rows[Math.max(0, Math.min(rows.length - 1, selected))]?.commit.nativeGraph)
+  ) {
+    return {
+      top: 0,
+      topClip: 0,
+      entries: [],
+      usedHeight: 0,
+      selectedRowOffset: null,
+      backfilled: false,
+    };
+  }
+
+  const { commitHeight, entryHeight } = measureLogEntries({
+    rows,
+    groupByDay,
+    bodyHeight,
+    width,
+    presentation,
+    rebase,
+  });
   const selectionFits = (top: number, selected: number) => {
     let height = 0;
     for (let index = top; index <= selected; index += 1) {
@@ -110,6 +179,44 @@ export function planLogViewportGeometry({
     return true;
   };
   const safeSelected = Math.max(0, Math.min(rows.length - 1, selected));
+  if (detachedView) {
+    // A scrolled view lays rows out as one continuous list: a day header shows where a day starts,
+    // not because its entry happens to be on top, so each wheel row moves the content one row.
+    const height = (index: number) => entryHeight(index, 0);
+    let top = Math.max(0, Math.min(rows.length - 1, detachedView.index));
+    let clip = Math.max(0, Math.min(height(top) - 1, detachedView.offset));
+    // Stay inside history: never leave rows empty below the last loaded entry.
+    let below = height(top) - clip;
+    for (let index = top + 1; index < rows.length && below < bodyHeight; index += 1)
+      below += height(index);
+    let deficit = Math.max(0, bodyHeight - below);
+    while (deficit > 0 && (top > 0 || clip > 0)) {
+      if (clip > 0) {
+        const step = Math.min(clip, deficit);
+        clip -= step;
+        deficit -= step;
+      } else {
+        top -= 1;
+        clip = height(top);
+      }
+    }
+    const entries: LogViewportEntry[] = [];
+    let usedHeight = 0;
+    let selectedRowOffset: number | null = null;
+    for (let index = top; index < rows.length && usedHeight < bodyHeight; index += 1) {
+      const full = height(index);
+      const hidden = index === top ? clip : 0;
+      const visibleHeight = Math.min(full - hidden, bodyHeight - usedHeight);
+      const showDayHeader = full > commitHeight(index);
+      if (index === safeSelected) {
+        const firstLine = usedHeight - hidden + (showDayHeader ? LOG_DAY_HEADER_HEIGHT : 0);
+        if (firstLine >= 0 && firstLine < bodyHeight) selectedRowOffset = firstLine;
+      }
+      entries.push({ index, row: rows[index]!, showDayHeader, height: visibleHeight });
+      usedHeight += visibleHeight;
+    }
+    return { top, topClip: clip, entries, usedHeight, selectedRowOffset, backfilled: false };
+  }
   const minimumTop = Math.max(0, Math.min(safeSelected, requestedTop));
   let top = safeSelected;
   // Walk backward only through entries that can share the viewport with the selection. Starting
@@ -167,5 +274,12 @@ export function planLogViewportGeometry({
     entries.push({ index, row: rows[index]!, showDayHeader, height: visibleHeight });
     usedHeight += visibleHeight;
   }
-  return { top, entries, usedHeight, selectedRowOffset, backfilled: top < preservedTop };
+  return {
+    top,
+    topClip: 0,
+    entries,
+    usedHeight,
+    selectedRowOffset,
+    backfilled: top < preservedTop,
+  };
 }

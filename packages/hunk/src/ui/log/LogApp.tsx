@@ -87,7 +87,7 @@ import {
 import { splitHistoryTitle, planHistoryTitlePrefix } from "../history/title";
 import { resolveHistoryTitlePalette } from "../history/titlePalette";
 import { formatHistoryDay } from "./formatting";
-import { LOG_DAY_HEADER_HEIGHT } from "./geometry";
+import { LOG_DAY_HEADER_HEIGHT, viewportShowsFirstLine } from "./geometry";
 import { projectResponsiveLogRow, resolveLogViewportBodyHeight } from "./responsiveLayout";
 import { historyQueryViewRows, planHistoryQueryView } from "./historyQueryView";
 import { RevsetEditorDialog, type FieldHandle } from "./RevsetEditorDialog";
@@ -392,6 +392,37 @@ export function LogApp({
         );
       },
       highlighted: controller.getSelectedRow()?.commit ?? null,
+      historyDetached: Boolean(controller.getSnapshot().detachedView),
+      revisionInView: (revisionId, dockRows) => {
+        const index = controller
+          .getSnapshot()
+          .rows.findIndex((row) => row.commit.revisionId === revisionId);
+        if (index < 0) return false;
+        // The same body height history gets beside a dock of `dockRows` (see viewportBodyHeight).
+        const bodyHeight = resolveLogViewportBodyHeight(
+          terminal.height -
+            scopeLines.length -
+            queryRows -
+            dockRows -
+            resultNoticeRows -
+            (selectionFooter?.actionRows.length ?? 0) -
+            historyContextLines.length +
+            (replacesStatus || selectionFooter ? 1 : 0),
+        );
+        // A Rebase caption above the row is not its first line; the commit's own line is.
+        const leadRows =
+          projectResponsiveLogRow({
+            row: controller.getSnapshot().rows[index]!,
+            presentation: controller.getSnapshot().presentation,
+            width: terminal.width,
+            rebase: controller.getRebasePresentation(),
+          }).rebase?.annotationBefore.length ?? 0;
+        return viewportShowsFirstLine(
+          controller.planViewport(bodyHeight, terminal.width),
+          index,
+          leadRows,
+        );
+      },
       copyRevision: (text, shownId) => copyRevision(text, shownId ?? text.slice(0, 8)),
       reviewMarks: () => {
         if (operations.getSnapshot().visit === visit) setMarksDialogIndex(0);
@@ -1726,28 +1757,24 @@ export function LogApp({
     });
   }
   /** Scroll history from its rows or breathing space in very short terminals. */
+  /**
+   * Scroll the history view with the wheel in every history state. It never moves the highlight
+   * or a chosen destination, so it ends no operation and never asks to leave a summary draft.
+   */
   const scrollHistory = (event: TuiMouseEvent) => {
-    if (!activity.active || operations.getSnapshot().find) {
+    if (!activity.active) {
+      event.stopPropagation();
+      return;
+    }
+    const current = operations.getSnapshot();
+    if (current.operation === "describe" && current.modal?.presentation === "overlay") {
       event.stopPropagation();
       return;
     }
     menu.closeMenu();
     const direction = event.scroll?.direction;
     const delta = direction === "up" ? -3 : direction === "down" ? 3 : 0;
-    const navigate = (openBodyHeight?: number) => {
-      const height = openBodyHeight ?? viewportBodyHeight;
-      if (delta && !controller.scrollEntry(delta, height)) void controller.move(delta, height);
-    };
-    const current = operations.getSnapshot();
-    if (current.operation === "describe" && current.modal?.presentation === "overlay") {
-      event.stopPropagation();
-      return;
-    }
-    if (delta && operations.requestSummaryClose(navigate, true)) {
-      event.stopPropagation();
-      return;
-    }
-    navigate();
+    if (delta) controller.scrollView(delta, viewportBodyHeight);
   };
   return (
     <box
@@ -2138,7 +2165,10 @@ export function LogApp({
                 <box
                   style={{
                     position: "absolute",
-                    top: index === snapshot.selected ? -snapshot.entryScroll : 0,
+                    // The selected tall entry scrolls inside itself; a scrolled view clips its top entry.
+                    top:
+                      (index === snapshot.selected ? -snapshot.entryScroll : 0) -
+                      (index === viewportGeometry.top ? viewportGeometry.topClip : 0),
                     width: "100%",
                     height: projected.commitHeight + (showDayHeader ? LOG_DAY_HEADER_HEIGHT : 0),
                     flexDirection: "column",

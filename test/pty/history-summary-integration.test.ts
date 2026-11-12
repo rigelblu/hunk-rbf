@@ -301,7 +301,7 @@ nativeTest(
 );
 
 nativeTest(
-  "field mouse caret and selection stay local; history wheel asks before leaving a dirty draft",
+  "field mouse caret and selection stay local; the history wheel scrolls without leaving a dirty draft",
   async () => {
     const { repo, session, original } = await openSummaryTest(80);
     const head = repo.operation();
@@ -327,13 +327,17 @@ nativeTest(
     session.writeRaw("\x1b[1;2C");
     await session.type("Z");
     await session.waitForText("XZlpha beta");
+    // The wheel only scrolls history: no prompt, and the draft stays open and unchanged.
     await session.scrollDown(1, x, y);
-    await session.waitForText("Keep editing");
-    await session.press("enter");
-    await session.waitForText("XZlpha beta");
+    await session.waitIdle({ timeout: 1000 });
+    const wheeled = await session.text();
+    expect(wheeled).not.toContain("Keep editing");
+    expect(wheeled).toContain("XZlpha beta");
+    expect(wheeled).toContain("Enter Save");
     expect(rawTestDescription(repo)).toBe(original);
     expect(repo.operation()).toBe(head);
-    await session.scrollDown(1, x, y);
+    // Leaving the draft by a row click still asks first, and Discard leaves it.
+    await session.click("ancestor context");
     await session.waitForText("Keep editing");
     await session.click(/d Discard/);
     await harness.waitForSnapshot(
@@ -344,6 +348,61 @@ nativeTest(
     expect(rawTestDescription(repo)).toBe(original);
     expect(repo.operation()).toBe(head);
     await session.press("q");
+  },
+);
+
+nativeTest(
+  "the wheel ends no summary edit: it scrolls history with a clean or dirty draft",
+  async () => {
+    const repo = createJjRecoveryTestRepo();
+    repos.push(repo);
+    for (let index = 0; index < 12; index += 1) repo.run(["new", "-m", `wheel filler ${index}`]);
+    repo.run(["new", "-m", "wheel summary"]);
+    const original = rawTestDescription(repo);
+    const head = repo.operation();
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--no-extensions", "--color", "never"],
+      cwd: repo.dir,
+      env: repo.env,
+      cols: 80,
+      rows: 24,
+    });
+    try {
+      await session.waitForText("wheel summary", { timeout: 20_000 });
+      await session.press("e");
+      await session.waitForText("Enter Save", { timeout: 20_000 });
+      const rows = (await session.text()).replace(/^\n/u, "").split("\n");
+      const y = rows.findIndex((row) => row.includes("wheel filler 8"));
+      expect(y, rows.join("\n")).toBeGreaterThan(0);
+      // Clean draft: the history scrolls and the editor stays open.
+      const fillerLine = (text: string) =>
+        text
+          .replace(/^\n/u, "")
+          .split("\n")
+          .findIndex((row) => row.includes("wheel filler 8"));
+      await session.scrollDown(1, 20, y);
+      // One wheel event moves the view three rows.
+      const clean = await harness.waitForSnapshot(
+        session,
+        (text) => fillerLine(text) === y - 3,
+        10_000,
+      );
+      expect(clean).toContain("Edit summary");
+      expect(clean).not.toContain("Keep editing");
+      // Dirty draft: still no prompt, and the draft is kept as typed.
+      await session.type(" draft");
+      await session.scrollUp(1, 20, y - 3);
+      await harness.waitForSnapshot(session, (text) => fillerLine(text) === y, 10_000);
+      await session.waitIdle({ timeout: 1000 });
+      const dirty = await session.text();
+      expect(dirty).not.toContain("Keep editing");
+      expect(dirty).toContain("wheel summary draft");
+      expect(dirty).toContain("Enter Save");
+      expect(rawTestDescription(repo)).toBe(original);
+      expect(repo.operation()).toBe(head);
+    } finally {
+      session.close();
+    }
   },
 );
 

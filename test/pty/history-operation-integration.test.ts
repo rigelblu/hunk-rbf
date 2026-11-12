@@ -3669,3 +3669,656 @@ describe("a Before rebase result keeps every row in view", () => {
       90_000,
     );
 });
+
+/* ------------------------------------------------------------------------ */
+/* hk-105: the wheel only scrolls history                                    */
+/* ------------------------------------------------------------------------ */
+
+const WHEEL_THEME = resolveTheme("nord", null);
+const WHEEL_TEST_ORDER = [
+  "w",
+  "src",
+  "n5",
+  "n4",
+  "n3",
+  "n2",
+  "n1",
+  "tgt",
+  "o4",
+  "o3",
+  "o2",
+  "o1",
+  "base",
+];
+
+/**
+ * Build siblings of one base so the timeline lists them newest first:
+ * W, src, n5…n1, tgt, o4…o1, base. Thirteen two-row entries overflow a 24-row terminal, so the
+ * view can scroll the rows above tgt away and scroll tgt itself out of sight.
+ */
+function createWheelTestRepo() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-wheel-pty-")));
+  roots.push(root);
+  const config = join(root, "jj.toml");
+  writeFileSync(
+    config,
+    '[user]\nname = "Wheel Tester"\nemail = "wheel@example.com"\n[signing]\nbehavior = "drop"\n[revset-aliases]\n"immutable_heads()" = "none()"\n',
+  );
+  const profile = join(root, "profile");
+  mkdirSync(join(profile, "hunk"), { recursive: true });
+  writeFileSync(
+    join(profile, "hunk", "config.toml"),
+    'history_view = "timeline"\nhistory_auto_refresh = false\nprompt_save_view_preferences = false\n',
+  );
+  const env = {
+    JJ_CONFIG: config,
+    JJ_EDITOR: undefined,
+    EDITOR: undefined,
+    VISUAL: undefined,
+    XDG_CONFIG_HOME: profile,
+  };
+  const cwd = join(root, "repo");
+  const run = (dir: string, args: string[]) => {
+    const result = Bun.spawnSync(["jj", "--no-pager", "--color", "never", ...args], {
+      cwd: dir,
+      env: { ...process.env, ...env },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (result.exitCode) throw new Error(result.stderr.toString());
+    return result.stdout.toString();
+  };
+  run(root, ["git", "init", cwd]);
+  const jj = (...args: string[]) => run(cwd, args);
+  const identity = () =>
+    jj(
+      "--ignore-working-copy",
+      "log",
+      "--no-graph",
+      "-r",
+      "@",
+      "-T",
+      'commit_id ++ " " ++ change_id',
+    )
+      .trim()
+      .split(" ") as [string, string];
+  writeFileSync(join(cwd, "base.ts"), "export const base = true;\n");
+  jj("describe", "-m", "base — shared parent");
+  jj("status");
+  const base = identity();
+  const ids: Record<string, [string, string]> = { base };
+  const add = (name: string, subject: string) => {
+    jj("new", "-r", base[0], "-m", subject);
+    writeFileSync(join(cwd, `${name}.ts`), `export const ${name} = true;\n`);
+    jj("status");
+    ids[name] = identity();
+  };
+  for (const index of [1, 2, 3, 4]) add(`o${index}`, `o${index} — older filler`);
+  add("tgt", "tgt — chosen destination");
+  for (const index of [1, 2, 3, 4, 5]) add(`n${index}`, `n${index} — newer filler`);
+  add("src", "src — revision to move");
+  add("w", "W — working copy");
+  /** Short change ID, as history paints it. */
+  const short = (name: string) => ids[name]![1].slice(0, 8);
+  const operation = () =>
+    jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+  const parents = (name: string) =>
+    jj(
+      "--ignore-working-copy",
+      "log",
+      "--no-graph",
+      "-r",
+      `parents(change_id(${ids[name]![1]}))`,
+      "-T",
+      'change_id ++ "\\n"',
+    )
+      .split(/\s+/)
+      .filter(Boolean);
+  return { cwd, env, jj, ids, short, operation, parents };
+}
+
+/** Launch the wheel fixture's timeline with colour on, so the highlight's cells can be read. */
+async function launchWheelTest(f: ReturnType<typeof createWheelTestRepo>, cols = 80, rows = 24) {
+  const session = await harness.launchHunk({
+    args: [
+      "log",
+      "--vcs",
+      "jj",
+      "--all",
+      "--color",
+      "always",
+      "--theme",
+      "nord",
+      "--no-extensions",
+    ],
+    cwd: f.cwd,
+    env: f.env,
+    cols,
+    rows,
+  });
+  await session.waitForText(/W — working copy/, { timeout: 15_000 });
+  return session;
+}
+
+/** Screen lines of a settled frame, without Tuistory's leading newline. */
+async function wheelTestLines(session: Session) {
+  return (await session.text()).replace(/^\n/u, "").split("\n");
+}
+
+/** Short change IDs of rows painted with the highlight background, top to bottom. */
+async function wheelTestHighlighted(session: Session) {
+  await session.waitIdle({ timeout: 300 });
+  const painted = await session.text({
+    only: { background: WHEEL_THEME.selectedHunk },
+    immediate: true,
+  });
+  return [...painted.matchAll(/\b([k-z]{8})\b/gu)].map((match) => match[1]!);
+}
+
+/** Short change IDs of history rows on screen, top to bottom (each row's ID line carries `⧉`). */
+function wheelTestRows(lines: readonly string[]) {
+  return lines.flatMap((line) => {
+    if (/not in view/u.test(line)) return [];
+    const id = line.match(/\b([k-z]{8}) ⧉/u)?.[1];
+    return id ? [id] : [];
+  });
+}
+
+/** Send `count` SGR wheel events over a history row, waiting for each frame to settle. */
+async function wheelTest(session: Session, direction: "up" | "down", count: number) {
+  for (let turn = 0; turn < count; turn += 1) {
+    const lines = await wheelTestLines(session);
+    const y = lines.findIndex((line) => /\b[k-z]{8} ⧉/u.test(line) && !/not in view/u.test(line));
+    if (y < 0) throw new Error(`No history row under the wheel:\n${lines.join("\n")}`);
+    session.writeRaw(`\x1b[<${direction === "down" ? 65 : 64};12;${y + 1}M`);
+    await session.waitIdle({ timeout: 300 });
+  }
+}
+
+/** Wait until the highlight background sits on `id`'s row. */
+async function waitForWheelTestHighlight(session: Session, id: string) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if ((await wheelTestHighlighted(session))[0] === id) return;
+    await session.waitIdle({ timeout: 50 });
+  }
+  throw new Error(`The highlight never reached ${id}:\n${await session.text()}`);
+}
+
+/** Move the highlight with ↓/↑ from W to `name`, by the fixture's row order. */
+async function highlightWheelTest(
+  session: Session,
+  f: ReturnType<typeof createWheelTestRepo>,
+  name: string,
+) {
+  const order = WHEEL_TEST_ORDER;
+  const current = (await wheelTestHighlighted(session))[0];
+  let from = order.findIndex((entry) => f.short(entry) === current);
+  const to = order.indexOf(name);
+  while (from !== to) {
+    await session.press(from < to ? "down" : "up");
+    from += from < to ? 1 : -1;
+    await waitForWheelTestHighlight(session, f.short(order[from]!));
+  }
+}
+
+/** Each on-screen history row's screen line, by short change ID. */
+function wheelTestRowLines(lines: readonly string[]) {
+  const rows: Record<string, number> = {};
+  for (const [y, line] of lines.entries()) {
+    if (/not in view/u.test(line)) continue;
+    const id = line.match(/\b([k-z]{8}) ⧉/u)?.[1];
+    if (id) rows[id] = y;
+  }
+  return rows;
+}
+
+/** The Rebase dock from its placement row down: placements, the ready action and Find. */
+function wheelTestRebaseDock(lines: readonly string[]) {
+  const y = lines.findIndex((line) => /^ o \[?Onto\]? · A/u.test(line));
+  return y < 0 ? [] : lines.slice(y).filter((line) => line.trim());
+}
+
+/** Open Rebase on src and choose tgt with ↓ until Enter Rebase is offered. */
+async function readyWheelTestRebase(session: Session, f: ReturnType<typeof createWheelTestRepo>) {
+  await waitForWheelTestHighlight(session, f.short("w"));
+  await highlightWheelTest(session, f, "src");
+  session.writeRaw("R");
+  await session.waitForText(/Pick another revision as the destination/, { timeout: 15_000 });
+  await highlightWheelTest(session, f, "tgt");
+  return session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+}
+
+/** Read whether tgt is still the choice: its own row is highlighted, or the pin names it. */
+async function expectWheelTestDestination(
+  session: Session,
+  f: ReturnType<typeof createWheelTestRepo>,
+  name = "tgt",
+) {
+  const lines = await wheelTestLines(session);
+  const highlighted = await wheelTestHighlighted(session);
+  const pin = lines.find((line) => line.includes("Destination (not in view):"));
+  if (wheelTestRows(lines).includes(f.short(name))) {
+    expect(highlighted[0], lines.join("\n")).toBe(f.short(name));
+    // A choice whose own line is on screen has no pin, even when its caption scrolled away.
+    expect(pin, lines.join("\n")).toBeUndefined();
+  } else {
+    expect(highlighted, lines.join("\n")).toEqual([]);
+    expect(pin, lines.join("\n")).toContain(`${f.short(name)} ⧉`);
+  }
+  return lines;
+}
+
+describe("hk-105 the wheel only scrolls history", () => {
+  jjTest("the wheel keeps destination, its preview and readiness", async () => {
+    const f = createWheelTestRepo();
+    // At 22 rows the end of history leaves tgt's title on screen with its caption scrolled away.
+    const session = await launchWheelTest(f, 80, 22);
+    try {
+      await readyWheelTestRebase(session, f);
+      const before = await expectWheelTestDestination(session, f);
+      const dock = wheelTestRebaseDock(before);
+      const operation = f.operation();
+      expect(dock.join("\n")).toContain("Enter Rebase");
+      for (const direction of ["down", "up"] as const) {
+        const start = wheelTestRows(await wheelTestLines(session));
+        await wheelTest(session, direction, 10);
+        const after = await expectWheelTestDestination(session, f);
+        // The view moved: a row that was on screen is gone.
+        const now = wheelTestRows(after);
+        expect(
+          start.some((id) => !now.includes(id)),
+          after.join("\n"),
+        ).toBe(true);
+        expect(wheelTestRebaseDock(after)).toEqual(dock);
+        expect(f.operation()).toBe(operation);
+        if (direction === "down") {
+          expect(wheelTestRows(after)).toContain(f.short("tgt"));
+          expect(after.join("\n")).not.toContain("<< onto >>");
+        }
+      }
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest(
+    "the wheel pins destination without changing history's height, and Enter runs it",
+    async () => {
+      const f = createWheelTestRepo();
+      const session = await launchWheelTest(f);
+      try {
+        await readyWheelTestRebase(session, f);
+        const dockTop = (lines: readonly string[]) =>
+          lines.findIndex((line) => /^ o \[?Onto\]? · A/u.test(line));
+        await wheelTest(session, "up", 1);
+        // From the first turn on, the placement row (the dock's fixed rows) holds one screen line.
+        const reserved = dockTop(await wheelTestLines(session));
+        let pinned: string[] | null = null;
+        for (let turn = 0; turn < 10 && !pinned; turn += 1) {
+          const lines = await wheelTestLines(session);
+          expect(dockTop(lines), lines.join("\n")).toBe(reserved);
+          if (lines.some((line) => line.includes("Destination (not in view):"))) pinned = lines;
+          else await wheelTest(session, "up", 1);
+        }
+        expect(pinned, "tgt left the view").not.toBeNull();
+        const pinY = pinned!.findIndex((line) => line.includes("Destination (not in view):"));
+        expect(pinned![pinY]).toBe(` Destination (not in view): ${f.short("tgt")} ⧉`);
+        expect(pinned![pinY + 1]!.trim()).toBe("tgt — chosen destination");
+        expect(wheelTestRows(pinned!)).not.toContain(f.short("tgt"));
+        // One more turn up and then back down until tgt shows again: the dock never moves.
+        await wheelTest(session, "up", 1);
+        expect(dockTop(await wheelTestLines(session))).toBe(reserved);
+        for (let turn = 0; turn < 10; turn += 1) {
+          await wheelTest(session, "down", 1);
+          const lines = await wheelTestLines(session);
+          expect(dockTop(lines), lines.join("\n")).toBe(reserved);
+          if (!lines.some((line) => line.includes("not in view"))) break;
+        }
+        const back = await wheelTestLines(session);
+        expect(back.join("\n")).not.toContain("not in view");
+        expect(wheelTestRows(back)).toContain(f.short("tgt"));
+        await wheelTest(session, "up", 4);
+        await session.waitForText(/Destination \(not in view\)/);
+        await session.press("enter");
+        await session.waitForText(/Rebased\./u, { timeout: 30_000 });
+        expect(f.parents("src")).toEqual([f.ids.tgt![1]]);
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  jjTest("arrows bring destination back from where it is", async () => {
+    const f = createWheelTestRepo();
+    const session = await launchWheelTest(f);
+    try {
+      await readyWheelTestRebase(session, f);
+      await wheelTest(session, "up", 6);
+      await session.waitForText(/Destination \(not in view\)/);
+      await session.press("up");
+      await waitForWheelTestHighlight(session, f.short("n1"));
+      let lines = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Rebase") && !text.includes("not in view"),
+        15_000,
+      );
+      expect(lines).toContain(
+        `<< onto >> rebase revisions ${f.short("src")} onto ${f.short("n1")}`,
+      );
+      // Scroll n1 away again, then PageDown moves the destination a page from n1.
+      for (let turn = 0; turn < 10; turn += 1) {
+        if ((await session.text()).includes("not in view")) break;
+        await wheelTest(session, "up", 1);
+      }
+      await session.waitForText(new RegExp(`Destination \\(not in view\\): ${f.short("n1")} ⧉`));
+      await session.press("pagedown");
+      lines = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Rebase") && !text.includes("not in view"),
+        15_000,
+      );
+      const highlighted = (await wheelTestHighlighted(session))[0]!;
+      const order = WHEEL_TEST_ORDER.map((name) => f.short(name));
+      // A page from n1, never a page from where the view was scrolled to.
+      expect(order.indexOf(highlighted)).toBeGreaterThan(order.indexOf(f.short("n1")));
+      expect(order.indexOf(highlighted)).toBeLessThan(order.indexOf(f.short("base")));
+      expect(wheelTestRows(lines.replace(/^\n/u, "").split("\n"))).toContain(highlighted);
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("the wheel keeps squash target and pins it", async () => {
+    const f = createWheelTestRepo();
+    const session = await launchWheelTest(f);
+    try {
+      await waitForWheelTestHighlight(session, f.short("w"));
+      await highlightWheelTest(session, f, "src");
+      session.writeRaw("S");
+      await session.waitForText(/Pick another revision as the destination/, { timeout: 15_000 });
+      await highlightWheelTest(session, f, "tgt");
+      await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+      const operation = f.operation();
+      const start = wheelTestRows(await wheelTestLines(session));
+      let pinned: string[] | null = null;
+      for (let turn = 0; turn < 10 && !pinned; turn += 1) {
+        await wheelTest(session, "up", 1);
+        const lines = await wheelTestLines(session);
+        if (lines.some((line) => line.includes("Into (not in view):"))) pinned = lines;
+        else expect((await wheelTestHighlighted(session))[0]).toBe(f.short("tgt"));
+      }
+      expect(pinned, "tgt left the view").not.toBeNull();
+      const now = wheelTestRows(pinned!);
+      expect(start.some((id) => !now.includes(id))).toBe(true);
+      expect(now).not.toContain(f.short("tgt"));
+      const pinY = pinned!.findIndex((line) => line.includes("Into (not in view):"));
+      expect(pinned![pinY]).toBe(
+        ` Into (not in view): ${f.short("tgt")} ⧉ · tgt — chosen destination`,
+      );
+      // The pin sits directly above Squash's own lines, which still offer Enter Squash.
+      expect(pinned!.slice(pinY + 1).join("\n")).toContain("Enter Squash");
+      expect(await wheelTestHighlighted(session)).toEqual([]);
+      expect(f.operation()).toBe(operation);
+      await session.press("up");
+      await waitForWheelTestHighlight(session, f.short("n1"));
+      const back = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Squash") && !text.includes("not in view"),
+        15_000,
+      );
+      expect(back).toContain("Into n1 — newer filler");
+      await session.press("escape");
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("the Squash Into pin's ⧉ copies the change ID it names", async () => {
+    const f = createWheelTestRepo();
+    const session = await launchWheelTest(f);
+    try {
+      await waitForWheelTestHighlight(session, f.short("w"));
+      await highlightWheelTest(session, f, "src");
+      session.writeRaw("S");
+      await session.waitForText(/Pick another revision as the destination/, { timeout: 15_000 });
+      await highlightWheelTest(session, f, "tgt");
+      await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+      for (let turn = 0; turn < 10; turn += 1) {
+        if ((await session.text()).includes("Into (not in view):")) break;
+        await wheelTest(session, "up", 1);
+      }
+      await harness.waitForSnapshot(
+        session,
+        (frame) => frame.includes("Into (not in view):") && frame.includes("Enter Squash"),
+        10_000,
+      );
+      const lines = await wheelTestLines(session);
+      const y = lines.findIndex((line) => line.includes("Into (not in view):"));
+      const changeId = Buffer.from(f.ids.tgt![1]).toString("base64");
+      const commitId = Buffer.from(f.ids.tgt![0]).toString("base64");
+      const before = session.getRawOutput().split(changeId).length - 1;
+      await session.clickAt(lines[y]!.indexOf("⧉"), y);
+      const deadline = Date.now() + 10_000;
+      while (session.getRawOutput().split(changeId).length - 1 === before && Date.now() < deadline)
+        await Bun.sleep(50);
+      expect(session.getRawOutput().split(changeId).length - 1).toBe(before + 1);
+      expect(session.getRawOutput()).not.toContain(commitId);
+      expect(await session.text()).toContain("Enter Squash");
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("captures the Squash Into pin at 73 columns", async () => {
+    const f = createWheelTestRepo();
+    const session = await launchWheelTest(f, 73, 24);
+    try {
+      await waitForWheelTestHighlight(session, f.short("w"));
+      await highlightWheelTest(session, f, "src");
+      session.writeRaw("S");
+      await session.waitForText(/Pick another revision as the destination/, { timeout: 15_000 });
+      await highlightWheelTest(session, f, "tgt");
+      await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+      for (let turn = 0; turn < 10; turn += 1) {
+        if ((await session.text()).includes("Into (not in view):")) break;
+        await wheelTest(session, "up", 1);
+      }
+      const text = await harness.waitForSnapshot(
+        session,
+        (frame) => frame.includes("Into (not in view):") && frame.includes("Enter Squash"),
+        10_000,
+      );
+      const pin = text.split("\n").find((line) => line.includes("Into (not in view):"))!;
+      expect(pin).toBe(` Into (not in view): ${f.short("tgt")} ⧉ · tgt — chosen destination`);
+      const directory = process.env.HK105_RENDER_DIR;
+      if (directory) {
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(join(directory, "squash-into-pin-73.txt"), text.replace(/^\n/u, ""));
+      }
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("a wheel-made pin's ⧉ copies the destination and keeps it chosen", async () => {
+    const f = createWheelTestRepo();
+    const session = await launchWheelTest(f);
+    try {
+      await readyWheelTestRebase(session, f);
+      await wheelTest(session, "up", 6);
+      const lines = await wheelTestLines(session);
+      const y = lines.findIndex((line) => line.includes("Destination (not in view):"));
+      expect(y, lines.join("\n")).toBeGreaterThan(0);
+      // The pin's `⧉` copies the full change ID the notice names, never the commit ID.
+      const copies = () =>
+        session.getRawOutput().split(Buffer.from(f.ids.tgt![1]).toString("base64")).length - 1;
+      const before = copies();
+      await session.clickAt(lines[y]!.indexOf("⧉"), y);
+      const copied = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes(`Scope: Revisions · Copied ${f.short("tgt")}`),
+        10_000,
+      );
+      expect(copies()).toBe(before + 1);
+      expect(session.getRawOutput()).not.toContain(Buffer.from(f.ids.tgt![0]).toString("base64"));
+      expect(copied).toContain(`Destination (not in view): ${f.short("tgt")} ⧉`);
+      expect(copied).toContain("Enter Rebase");
+      expect(await wheelTestHighlighted(session)).toEqual([]);
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("found destination in view has no pin until the wheel scrolls it away", async () => {
+    const f = createWheelTestRepo();
+    const session = await launchWheelTest(f);
+    try {
+      await readyWheelTestRebase(session, f);
+      session.writeRaw("F");
+      await session.waitForText(/Find rebase destination/);
+      session.writeRaw(f.short("n3"));
+      await session.press("enter");
+      await session.waitForText(/Enter Choose/, { timeout: 20_000 });
+      await session.press("enter");
+      const chosen = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Rebase") && text.includes(`onto ${f.short("n3")}`),
+        20_000,
+      );
+      expect(wheelTestRows(chosen.replace(/^\n/u, "").split("\n"))).toContain(f.short("n3"));
+      expect(chosen).not.toContain("not in view");
+      await wheelTest(session, "down", 6);
+      await session.waitForText(new RegExp(`Destination \\(not in view\\): ${f.short("n3")} ⧉`));
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest(
+    "the wheel scrolls without moving the highlight: R, S, a and e act on it off view",
+    async () => {
+      const f = createWheelTestRepo();
+      const session = await launchWheelTest(f);
+      try {
+        await waitForWheelTestHighlight(session, f.short("w"));
+        await highlightWheelTest(session, f, "src");
+        await wheelTest(session, "down", 4);
+        const offView = wheelTestRowLines(await wheelTestLines(session));
+        expect(Object.keys(offView)).not.toContain(f.short("src"));
+        expect(await wheelTestHighlighted(session)).toEqual([]);
+        const opens: [string, RegExp][] = [
+          ["R", /Pick another revision as the destination/],
+          ["S", /Pick another revision as the destination/],
+          ["a", /Enter Abandon/],
+          ["e", /Enter Save/],
+        ];
+        for (const [key, opened] of opens) {
+          session.writeRaw(key);
+          const text = await session.waitForText(opened, { timeout: 20_000 });
+          // Each operation names src, the off-view highlight, never a row the view shows.
+          if (key === "a") expect(text).toContain(`Abandon · ${f.short("src")}`);
+          if (key === "R") expect(text).toContain("Rebase · 1 source");
+          await session.press("escape");
+          await harness.waitForSnapshot(
+            session,
+            (screen) => !/Esc Cancel|Enter Save/u.test(screen),
+            15_000,
+          );
+          expect(wheelTestRowLines(await wheelTestLines(session))).toEqual(offView);
+        }
+        expect(f.parents("src")).toEqual([f.ids.base![1]]);
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  jjTest("the wheel scrolls history while Find is open and leaves its match chosen", async () => {
+    const f = createWheelTestRepo();
+    const session = await launchWheelTest(f);
+    try {
+      await readyWheelTestRebase(session, f);
+      session.writeRaw("F");
+      await session.waitForText(/Find rebase destination/);
+      session.writeRaw(f.short("o2"));
+      await session.press("enter");
+      const found = await session.waitForText(/Enter Choose/, { timeout: 20_000 });
+      const before = wheelTestRows(found.replace(/^\n/u, "").split("\n"));
+      const panel = found.slice(found.indexOf("Find rebase destination"));
+      await wheelTest(session, "up", 3);
+      const after = await session.text();
+      expect(wheelTestRows(after.replace(/^\n/u, "").split("\n"))).not.toEqual(before);
+      expect(after.slice(after.indexOf("Find rebase destination"))).toBe(panel);
+      expect((await wheelTestHighlighted(session))[0] ?? f.short("tgt")).toBe(f.short("tgt"));
+      await session.press("enter");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Rebase") && text.includes(`${f.short("o2")} ⧉`),
+        20_000,
+      );
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("the wheel ends no operation, and Esc restores the opening view", async () => {
+    const f = createWheelTestRepo();
+    const session = await launchWheelTest(f);
+    try {
+      // Rebase's destination step: five turns, then Esc puts every row back on its line.
+      await waitForWheelTestHighlight(session, f.short("w"));
+      await highlightWheelTest(session, f, "src");
+      const opening = wheelTestRowLines(await wheelTestLines(session));
+      session.writeRaw("R");
+      await session.waitForText(/Pick another revision as the destination/, { timeout: 15_000 });
+      await wheelTest(session, "down", 5);
+      expect(await session.text()).toContain("Esc Cancel");
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !text.includes("Esc Cancel"), 15_000);
+      expect(wheelTestRowLines(await wheelTestLines(session))).toEqual(opening);
+
+      // R on a highlight scrolled off view keeps the view; Esc puts every row back.
+      await highlightWheelTest(session, f, "w");
+      await wheelTest(session, "down", 3);
+      const offView = wheelTestRowLines(await wheelTestLines(session));
+      expect(Object.keys(offView)).not.toContain(f.short("w"));
+      session.writeRaw("R");
+      await session.waitForText(/Pick another revision as the destination/, { timeout: 15_000 });
+      const during = wheelTestRowLines(await wheelTestLines(session));
+      for (const [id, y] of Object.entries(during)) expect(y).toBe(offView[id]!);
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !text.includes("Esc Cancel"), 15_000);
+      expect(wheelTestRowLines(await wheelTestLines(session))).toEqual(offView);
+
+      // A docked result stays docked through the wheel; closing it keeps the scrolled view.
+      // ↓ moves one step from the off-view highlight (W) and brings it into view.
+      await session.press("down");
+      await waitForWheelTestHighlight(session, f.short("src"));
+      await highlightWheelTest(session, f, "n5");
+      session.writeRaw("a");
+      await session.waitForText(/Enter Abandon/, { timeout: 20_000 });
+      await session.press("enter");
+      await session.waitForText(/1 revision was abandoned\./, { timeout: 30_000 });
+      // One turn up leaves the view clear of history's end, so a taller body needs no re-clamp.
+      await wheelTest(session, "up", 1);
+      const scrolled = await wheelTestLines(session);
+      expect(scrolled.join("\n")).toContain("1 revision was abandoned.");
+      const scrolledRows = wheelTestRowLines(scrolled);
+      await session.press("escape");
+      await harness.waitForSnapshot(
+        session,
+        (text) => !text.includes("1 revision was abandoned."),
+        15_000,
+      );
+      const closed = wheelTestRowLines(await wheelTestLines(session));
+      for (const [id, y] of Object.entries(closed))
+        if (id in scrolledRows) expect(y).toBe(scrolledRows[id]!);
+      expect(Object.keys(closed)[0]).toBe(Object.keys(scrolledRows)[0]);
+      expect(Object.keys(closed).length).toBeGreaterThanOrEqual(Object.keys(scrolledRows).length);
+    } finally {
+      session.close();
+    }
+  });
+});
