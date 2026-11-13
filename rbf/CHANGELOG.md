@@ -8,8 +8,27 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Improved for End Users
 
-- 2026-11-11 - feat (ux) | copy a revision ID during a rebase and see `Copied <change ID>` on the Rebase line, while the destination I chose stays put (#hk-46.5)
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+## 🟠⋯ Fixed for Technical Users
+
+- 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+# 🔵⋯ v0.21.1 (2026-11-13)
+
+Local release of HK-46.3–HK-46.5 and HK-108, with fixes HK-105, HK-117, HK-118, HK-122 and HK-123. Rebase starts from the highlighted revision and reads the way jjui shows it. The history view holds still through Rebase, Squash and Abandon. The mouse wheel only scrolls. Copy notices name what was copied. Abandon acts on the highlighted row. A ready change runs while history is being checked for changes. Also includes HK-47's 2026-11-02 Squash readback fix, covered by its unit test and the full suite but not by a scenario of its own. No configuration migration is required. Remote integration and publication remain separate.
+
+## 🟠⋯ 🚨 Breaking Changes for Technical Users
+
+- 2026-11-13 - fix (technical) | expect no `skipEmptied` on a `rebase` mutation request: the field is gone while extension API stays 37, so a provider that still reads it gets `undefined`, and a revision the move empties stays in history as JJ's default (#hk-122)
+
+## 🟠⋯ Improved for End Users
+
+- 2026-11-11 - feat (ux) | copy a revision ID during a rebase and see `Copied <change ID>` on the Rebase line, while the destination I chose stays put (#hk-46.5)
 
 - 2026-11-11 - feat (ux) | read a rebase the way jjui shows it: `<< move >>` starts the source's line in every history view, and only the two revision IDs in the `<< onto >>` caption are colored, with no `>` mark (#hk-46.3)
 
@@ -18,7 +37,6 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 ## 🟠⋯ Fixed for End Users
 
 - 2026-11-12 - fix (ux) | scroll history with the mouse wheel without moving my highlight, my Rebase destination or Squash's Into target; a choice I scroll out of view stays pinned under history and Enter still acts on it (#hk-105)
-- 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
 - 2026-11-12 - fix (ux) | abandon the revision I highlight, even after moving to another row with the keys or a click, instead of the one highlighted when I pressed `a` (#hk-118)
 
@@ -37,10 +55,6 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-11-02 - fix (ux) | keep the chosen history layout through Rebase and execute the ready move inline without confirmation or result dialogs (#hk-46)
 
 - 2026-11-02 - fix (ux) | retain native Squash failure details when repository readback also fails (#hk-47)
-
-## 🟠⋯ Fixed for Technical Users
-
-- 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
 
 # 🔵⋯ v0.21.0 (2026-11-01)
 
