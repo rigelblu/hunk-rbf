@@ -3195,7 +3195,14 @@ describe("hk-105 the wheel scrolls without moving the highlight", () => {
       await session.waitForText(new RegExp(`Copied commit ${newest}`), { timeout: 5_000 });
       expect(session.getRawOutput()).toContain(Buffer.from(fullNewest).toString("base64"));
       await session.press("enter");
-      await session.waitForText(/Wheel 300/, { timeout: 15_000 });
+      // Wait past the "Opening commit · Wheel 300 / Preparing review…" frame, which still shows
+      // history's chrome, for the opened commit's diff.
+      await harness.waitForSnapshot(
+        session,
+        (text) =>
+          text.includes("Wheel 300") && text.includes("notes.txt") && !text.includes("Git history"),
+        15_000,
+      );
       await returnToHistory(session);
 
       // One ↓ moves one step from where the highlight is and brings it into view.

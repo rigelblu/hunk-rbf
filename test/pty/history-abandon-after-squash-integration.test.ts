@@ -417,4 +417,49 @@ process.exit(await child.exited);
       session.close();
     }
   });
+
+  jjTest("the root highlighted row refuses in place, and leaving it retargets", async () => {
+    const f = createAbandonAfterSquashTestRepo();
+    const session = await launchAbandonTest(f);
+    try {
+      // The launch revset leaves root out; all() shows it as the last row.
+      session.writeRaw("L");
+      await session.waitForText(/Edit revset/, { timeout: 5_000 });
+      session.sendKey(["ctrl", "u"]);
+      await session.type("all()");
+      session.sendKey("f2");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Custom revset") && !text.includes("Edit revset"),
+        15_000,
+      );
+      await waitForTestHighlight(session, f.ids.w);
+      const root = "zzzzzzzz";
+      expect(await session.text()).toContain(`${root} ⧉`);
+      await beginAbandonOnTest(session, f, f.ids.y);
+      expect(await abandonLabelledTestId(session)).toBe(f.ids.y);
+      await session.press("end");
+      await waitForTestHighlight(session, root);
+      const refused = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Cannot abandon"),
+        15_000,
+      );
+      expect(refused).not.toContain("Enter Abandon");
+      expect(refused).not.toMatch(/Abandon [k-z]{8} ⧉/u);
+      const before = f.lastOperation();
+      await session.press("enter");
+      await session.waitIdle({ timeout: 1000 });
+      expect(f.lastOperation()).toBe(before);
+      await session.press("up");
+      await waitForTestHighlight(session, f.ids.base);
+      await session.waitForText(/Enter Abandon/, { timeout: 30_000 });
+      expect(await abandonLabelledTestId(session)).toBe(f.ids.base);
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !/Esc Cancel/u.test(text), 15_000);
+      for (const id of Object.values(f.ids)) expect(f.visible(id)).toBe(true);
+    } finally {
+      session.close();
+    }
+  });
 });

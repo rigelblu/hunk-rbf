@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { isValidElement } from "react";
 import type {
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationResult,
@@ -12,8 +11,7 @@ import {
   rebasePreviewLines,
   rebaseOutcomePresentation,
 } from "./mutationPresentation";
-import { RebaseInlineView, rebaseDockLayout } from "./RebaseInlineView";
-import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
+import { rebaseDockLayout } from "./RebaseInlineView";
 
 /** Supply independently authored exact before/after source facts and a successful native outcome. */
 function createTestRebase() {
