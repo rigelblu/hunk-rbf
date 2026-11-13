@@ -3880,6 +3880,18 @@ function wheelTestRebaseDock(lines: readonly string[]) {
   return y < 0 ? [] : lines.slice(y).filter((line) => line.trim());
 }
 
+/** The Rebase dock's preview text: lines between history and the placement row, minus the pin. */
+function wheelTestRebasePreview(lines: readonly string[]) {
+  const y = lines.findIndex((line) => /^ o \[?Onto\]? · A/u.test(line));
+  let top = y;
+  while (top > 0 && !/[│○]/u.test(lines[top - 1]!)) top -= 1;
+  const dock = lines.slice(top, y);
+  const pin = dock.findIndex((line) => line.includes("Destination (not in view):"));
+  // The pin is its ID line and the subject line under it.
+  if (pin >= 0) dock.splice(pin, 2);
+  return dock.filter((line) => line.trim());
+}
+
 /** Open Rebase on src and choose tgt with ↓ until Enter Rebase is offered. */
 async function readyWheelTestRebase(session: Session, f: ReturnType<typeof createWheelTestRepo>) {
   await waitForWheelTestHighlight(session, f.short("w"));
@@ -3919,11 +3931,24 @@ describe("hk-105 the wheel only scrolls history", () => {
       await readyWheelTestRebase(session, f);
       const before = await expectWheelTestDestination(session, f);
       const dock = wheelTestRebaseDock(before);
+      const preview = wheelTestRebasePreview(before);
+      const caption = `<< onto >> rebase revisions ${f.short("src")} onto ${f.short("tgt")}`;
       const operation = f.operation();
       expect(dock.join("\n")).toContain("Enter Rebase");
       for (const direction of ["down", "up"] as const) {
         const start = wheelTestRows(await wheelTestLines(session));
-        await wheelTest(session, direction, 10);
+        // Up turns re-read tgt's caption each time its row is on screen below another history line.
+        let captioned = 0;
+        for (let turn = 0; turn < 10; turn += 1) {
+          await wheelTest(session, direction, 1);
+          if (direction === "down") continue;
+          const lines = await wheelTestLines(session);
+          const y = wheelTestRowLines(lines)[f.short("tgt")];
+          if (y === undefined || !/│/u.test(lines[y - 1]!)) continue;
+          expect(lines[y - 1], lines.join("\n")).toContain(caption);
+          captioned += 1;
+        }
+        if (direction === "up") expect(captioned, "tgt's caption came back").toBeGreaterThan(0);
         const after = await expectWheelTestDestination(session, f);
         // The view moved: a row that was on screen is gone.
         const now = wheelTestRows(after);
@@ -3932,6 +3957,7 @@ describe("hk-105 the wheel only scrolls history", () => {
           after.join("\n"),
         ).toBe(true);
         expect(wheelTestRebaseDock(after)).toEqual(dock);
+        expect(wheelTestRebasePreview(after), after.join("\n")).toEqual(preview);
         expect(f.operation()).toBe(operation);
         if (direction === "down") {
           expect(wheelTestRows(after)).toContain(f.short("tgt"));
@@ -4306,6 +4332,24 @@ describe("hk-105 the wheel only scrolls history", () => {
           // Each operation names src, the off-view highlight, never a row the view shows.
           if (key === "a") expect(text).toContain(`Abandon · ${f.short("src")}`);
           if (key === "R") expect(text).toContain("Rebase · 1 source");
+          if (key !== "a") {
+            // Scroll src back into view to read the row the operation marks.
+            await wheelTest(session, "up", 4);
+            if (key === "e") await session.type("zz");
+            const marked: Record<string, RegExp> = {
+              R: /<< move >> src — revision to move/u,
+              S: /From src — revision to move/u,
+              e: /src — revision to movezz/u,
+            };
+            const screen = await session.waitForText(marked[key]!, { timeout: 10_000 });
+            const named = screen.split("\n").filter((line) => marked[key]!.test(line));
+            expect(named, screen).toEqual([expect.stringContaining(`${f.short("src")} ⧉`)]);
+            if (key === "e") {
+              await session.press("backspace");
+              await session.press("backspace");
+              await session.waitForText(/src — revision to move +[k-z]{8} ⧉/u);
+            }
+          }
           await session.press("escape");
           await harness.waitForSnapshot(
             session,
@@ -4413,6 +4457,35 @@ describe("hk-105 the wheel only scrolls history", () => {
       expect(Object.keys(closed)[0]).toBe(Object.keys(scrolledRows)[0]);
       expect(Object.keys(closed).length).toBeGreaterThanOrEqual(Object.keys(scrolledRows).length);
       expect(f.operation()).toBe(before);
+
+      // A finished Rebase result stays docked through the wheel too; closing it keeps the
+      // scrolled view and restores nothing.
+      await waitForWheelTestHighlight(session, f.short("n4"));
+      session.writeRaw("m");
+      await highlightWheelTest(session, f, "n5");
+      session.writeRaw("m");
+      await highlightWheelTest(session, f, "src");
+      session.writeRaw("R");
+      await session.waitForText(/Pick another revision as the destination/, { timeout: 15_000 });
+      await highlightWheelTest(session, f, "tgt");
+      await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+      await session.press("enter");
+      const rebased = await session.waitForText(/Rebased\./u, { timeout: 30_000 });
+      expect(f.parents("src")).toEqual([f.ids.tgt![1]]);
+      const resultRows = wheelTestRowLines(rebased.replace(/^\n/u, "").split("\n"));
+      await wheelTest(session, "down", 1);
+      const resultScrolled = await wheelTestLines(session);
+      expect(resultScrolled.join("\n")).toContain("Rebased.");
+      const resultScrolledRows = wheelTestRowLines(resultScrolled);
+      expect(resultScrolledRows).not.toEqual(resultRows);
+      const rebaseOperation = f.operation();
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !text.includes("Rebased."), 15_000);
+      const dismissed = wheelTestRowLines(await wheelTestLines(session));
+      for (const [id, y] of Object.entries(dismissed))
+        if (id in resultScrolledRows) expect(y).toBe(resultScrolledRows[id]!);
+      expect(Object.keys(dismissed)[0]).toBe(Object.keys(resultScrolledRows)[0]);
+      expect(f.operation()).toBe(rebaseOperation);
     } finally {
       session.close();
     }
