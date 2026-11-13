@@ -591,7 +591,7 @@ jjTest(
     f.source = f.ref('description(substring:"first version")');
     f.destination = f.ref('description(substring:"second version")');
     f.jj("new", "-r", f.base.revisionId, "-m", "W");
-    const { prepared, result } = await runNativeRebaseTest(f);
+    const { result } = await runNativeRebaseTest(f);
     expect(result.verdict.headline).toContain("left history as previewed");
   },
   60_000,

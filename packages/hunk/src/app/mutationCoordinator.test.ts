@@ -759,15 +759,25 @@ describe("this Hunk's own history reads", () => {
       ...read.options,
     });
 
-    expect(await coordinator.apply("h1", new AbortController().signal)).toEqual({
+    const refusedApply = await coordinator.apply("h1", new AbortController().signal);
+    expect(refusedApply).toEqual({
       kind: "not-run",
       reason: "busy",
       text: HISTORY_MUTATION_READ_PENDING_REASON,
     });
-    expect(await coordinator.prepare(REQUEST)).toEqual({
+    const refusedPrepare = await coordinator.prepare(REQUEST);
+    expect(refusedPrepare).toEqual({
       kind: "refused",
       reason: HISTORY_MUTATION_READ_PENDING_REASON,
     });
+    // A pending read says so in its own words, never as another history change.
+    for (const text of [
+      "text" in refusedApply ? refusedApply.text : "",
+      refusedPrepare.kind === "refused" ? refusedPrepare.reason : "",
+    ]) {
+      expect(text).toBe("Hunk is still reading history. Try again in a moment.");
+      expect(text.toLowerCase()).not.toContain("another history change");
+    }
     expect(applied).toEqual([]);
     expect(coordinator.hasUnsettledReads()).toBe(false);
     read.release();
