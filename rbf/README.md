@@ -4,7 +4,17 @@ title: hunk-rbf
 
 Fork-specific product guidance for Hunk. The upstream project README remains at the repository root.
 
-# 🔵⋯ Squash selected JJ revisions — local release 0.21.0
+# 🔵⋯ Rebase from the highlighted revision — local release 0.21.1
+
+In `hunk log`, highlight a revision and press `R`. Rebase starts from it, with no separate source step. Its line starts with `<< move >>`, and the `<< onto >>` caption names the source and the destination. A revision the move leaves empty stays in history, as in JJ; abandon it with `a` if you don't want it.
+
+The history view holds still while you rebase, squash or abandon: rows keep their layout when an operation starts or ends, and cancelling returns the exact view you started from. The mouse wheel only scrolls history. It never moves the highlight, the Rebase destination or Squash's Into target. A choice scrolled out of view stays pinned under the history with its own `⧉`, and Enter still acts on it.
+
+`⧉` copies the full change ID and says `Copied <change ID>`. `y` and **Copy commit ID** copy the commit ID and say `Copied commit <id>`. During Abandon, moving the highlight moves the target, so Enter abandons the highlighted row. A ready Rebase, Squash, Abandon or Describe runs even while Hunk checks history for changes.
+
+No configuration migration is required.
+
+# 🔵⋯ Squash selected JJ revisions — included from 0.21.0
 
 In `hunk log`, highlight a revision or mark the revisions to squash, then press `S` or choose **Commit → Squash revision…**. Choose **Into**, check the effective sources, then confirm. If the destination is selected, it stays out of the sources. JJ’s configured editor opens the combined description. Save and exit to finish; Esc cancels before execution.
 
@@ -62,11 +72,11 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 # 🔵⋯ Versions
 
-The prepared 0.21.0 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
+The prepared 0.21.1 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.21.0)
+hunk 0.23.0 (Hunk RBF 0.21.1)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
