@@ -28,7 +28,7 @@ export function planHistoryTitlePrefix(commit: Pick<TitleCommit, "isEmpty" | "is
   };
 }
 
-/** Split an already fitted title into surviving metadata spans without changing its text or width. */
+/** Split a fitted title into marker, undescribed and text spans without changing its text or width. */
 export function splitHistoryTitle(commit: TitleCommit, title: string): HistoryTitleSpan[] {
   const spans: HistoryTitleSpan[] = [];
   let offset = 0;
