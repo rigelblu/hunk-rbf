@@ -37,6 +37,8 @@ jjTest(
     const operation = runDivergenceTestJj(cwd, "op", "log", "--no-graph", "-n", "1", "-T", "id");
     runDivergenceTestJj(cwd, "describe", "-m", "Fork A");
     runDivergenceTestJj(cwd, "--at-op", operation, "describe", "-m", "Fork B");
+    // Move `@` off both forks: the provider reports no emptiness for a working copy.
+    runDivergenceTestJj(cwd, "new");
     const oracle = runDivergenceTestJj(
       cwd,
       "log",

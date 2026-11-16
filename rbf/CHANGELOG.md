@@ -6,12 +6,17 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ 🚨 Breaking Changes for Technical Users
+
+- 2026-11-16 - fix (technical) | expect no `isEmpty` on a working-copy commit from the JJ provider: detect the field by presence and read `undefined` as unknown (#hk-91.2)
+
 ## 🟠⋯ Improved for End Users
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-11-16 - fix (ux) | trust `(empty)` while an agent edits: committed revisions with no changes keep it, and working copies — mine and every other workspace's `@` — no longer show it, because history can't see their unrecorded edits (#hk-91.2)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
 ## 🟠⋯ Fixed for Technical Users
