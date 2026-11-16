@@ -400,14 +400,7 @@ export function projectHistoryRecord(row: HistoryGraphRow, options: HistoryProje
   );
   if (convergence) plainLines.push(convergence);
   plainLines.push(prefix(continuation).trimEnd());
-  // Generated title markers reserve their cells before whole-line grapheme fitting.
-  const fitted = plainLines.map((line, index) =>
-    planHistoryTitlePrefix(row.commit).width > 0 &&
-    index === 4 &&
-    (options.width === undefined || options.width >= measureTextWidth(titlePrefix))
-      ? line
-      : clampLine(line, options.width),
-  );
+  const fitted = plainLines.map((line) => clampLine(line, options.width));
   if (!options.color) return [...fitted, ...projectHistoryCutoffs(row, options, "medium")];
   return fitted
     .map((line, index) => {
