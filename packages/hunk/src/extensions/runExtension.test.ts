@@ -1535,15 +1535,12 @@ describe("toInternalVcsAdapter history boundary", () => {
 
     expect(getterReads).toBe(1);
     expect(result.commits).toHaveLength(3);
-    // Known empty
     expect(result.commits[0]!.isEmpty).toBe(true);
     expect(result.commits[0]!.subject).toBe("Empty revision");
     expect(result.commits[0]!.body).toBe("Semantic body.");
     expect(result.commits[0]!.logicalId).toBe("change-1");
-    // Known nonempty
     expect(result.commits[1]!.isEmpty).toBe(false);
     expect(result.commits[1]!.subject).toBe("Empty revision");
-    // Legacy omission remains undefined
     expect(result.commits[2]!.isEmpty).toBeUndefined();
     expect("isEmpty" in result.commits[2]!).toBe(false);
   });
@@ -1663,15 +1660,12 @@ describe("toInternalVcsAdapter history boundary", () => {
 
       expect(getterReads).toBe(1);
       expect(result.commits).toHaveLength(3);
-      // Known empty
       expect(result.commits[0]!.isDivergent).toBe(true);
       expect(result.commits[0]!.subject).toBe("Empty revision");
       expect(result.commits[0]!.body).toBe("Semantic body.");
       expect(result.commits[0]!.logicalId).toBe("change-1");
-      // Known nonempty
       expect(result.commits[1]!.isDivergent).toBe(false);
       expect(result.commits[1]!.subject).toBe("Empty revision");
-      // Legacy omission remains undefined
       expect(result.commits[2]!.isDivergent).toBeUndefined();
       expect("isDivergent" in result.commits[2]!).toBe(false);
     });

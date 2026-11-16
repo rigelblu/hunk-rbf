@@ -19,7 +19,7 @@ interface ChildExit {
   signal: NodeJS.Signals | null;
 }
 
-/** Reserve a launch-owned broker port so lifecycle checks do not contact a user's daemon. */
+/** Reserve a free loopback port for the launched Hunk's broker, away from a user's daemon. */
 async function reserveTestBrokerPort() {
   const listener = createServer();
   await new Promise<void>((resolve, reject) => {
