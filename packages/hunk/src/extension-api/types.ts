@@ -829,10 +829,12 @@ export interface ExtensionVcsHistoryCommit {
   /**
    * Whether the provider reports this revision as contributing no changes.
    *
-   * `true` indicates a known-empty revision, `false` indicates a known-nonempty
-   * revision, and `undefined` indicates that the provider does not report
-   * revision emptiness. The provider owns the comparison semantics; this fact
-   * never changes the semantic subject or body. Added in API 30.
+   * Detect it by presence, not by API version: `true` indicates a known-empty
+   * revision, `false` a known-nonempty revision, and `undefined` unknown
+   * emptiness. Providers omit it for a working copy whose edits they can't
+   * know; the bundled JJ provider omits it for every workspace's `@`. The
+   * provider owns the comparison semantics; this fact never changes the
+   * semantic subject or body. Added in API 30.
    */
   isEmpty?: boolean;
   /** Native versions share this logical change. Omit when unknown; this display fact never changes write identity. Added in API 37. */
