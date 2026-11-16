@@ -289,6 +289,15 @@ nativeTest(
   },
 );
 
+/**
+ * Report whether history shows `expected` as a title and, unless `expected` is `edited`, no longer
+ * shows `edited`'s title.
+ */
+function showsDescriptionTest(text: string, expected: string, edited: string) {
+  const title = (description: string) => description.split("\n")[0] || "(no description set)";
+  return text.includes(title(expected)) && (expected === edited || !text.includes(title(edited)));
+}
+
 /** Exercise editor handoff and recovery defaults in the same retained native history session. */
 nativeTest(
   "full editor save composes with quiet u/r recovery and another editor visit",
@@ -330,9 +339,11 @@ nativeTest(
         await Bun.sleep(40);
       }
       // Native head readback can precede history refresh; observe the new row before another key.
-      await session.waitForText(`(empty) ${expected.split("\n")[0]}`, {
-        timeout: Math.max(1, deadline - Date.now()),
-      });
+      await harness.waitForSnapshot(
+        session,
+        (text) => showsDescriptionTest(text, expected, edited),
+        Math.max(1, deadline - Date.now()),
+      );
       await session.waitIdle();
       const frame = await session.text();
       expect(frame).not.toContain("Undo repository operation");
@@ -439,11 +450,10 @@ nativeTest(
           throw new Error("Selected checkout recovery did not restore its full description");
         await Bun.sleep(50);
       }
-      await session.waitForText(
-        expected ? expected.split("\n")[0]! : "(empty) (no description set)",
-        {
-          timeout: Math.max(1, recoveryDeadline - Date.now()),
-        },
+      await harness.waitForSnapshot(
+        session,
+        (text) => showsDescriptionTest(text, expected, edited),
+        Math.max(1, recoveryDeadline - Date.now()),
       );
       await session.waitIdle();
       expect(description(alpha)).toBe(expected);

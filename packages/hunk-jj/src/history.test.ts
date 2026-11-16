@@ -76,12 +76,13 @@ describe("Jujutsu history production", () => {
       jj(repo, "commit", "-m", "Right");
       jj(repo, "bookmark", "create", "right", "-r", "@-");
       jj(repo, "new", "left", "right", "-m", "Empty merge");
-      expect(jj(repo, "log", "--no-graph", "-r", "@", "-T", 'if(empty, "true", "false")')).toBe(
+      jj(repo, "new");
+      expect(jj(repo, "log", "--no-graph", "-r", "@-", "-T", 'if(empty, "true", "false")')).toBe(
         "true",
       );
-      expect(jj(repo, "diff", "--summary", "--from", "left", "--to", "@")).toContain("right.txt");
+      expect(jj(repo, "diff", "--summary", "--from", "left", "--to", "@-")).toContain("right.txt");
       for (const firstParent of [false, true]) {
-        const source = await openJjHistory({ revision: "@", firstParent }, { cwd: repo });
+        const source = await openJjHistory({ revision: "@-", firstParent }, { cwd: repo });
         try {
           const page = await source.read({ limit: 1 });
           expect(page.commits[0]).toMatchObject({ subject: "Empty merge", isEmpty: true });
@@ -89,7 +90,7 @@ describe("Jujutsu history production", () => {
           await source.close();
         }
       }
-      const direct = await loadJjReviewCommits("@", { cwd: repo });
+      const direct = await loadJjReviewCommits("@-", { cwd: repo });
       expect(direct[0]).toMatchObject({ subject: "Empty merge", isEmpty: true });
     },
   );
@@ -238,12 +239,16 @@ describe("Jujutsu history production", () => {
         label: "@zeta",
         workspaceName: "zeta",
       });
-      const withoutWorkspaceNames = (commits: typeof before) =>
-        commits.map((commit) => ({
+      // Moving a workspace's `@` moves its name and which commit withholds `isEmpty`.
+      expect(before.find((commit) => commit.revisionId === ancestorId)!.isEmpty).toBe(false);
+      expect("isEmpty" in after.find((commit) => commit.revisionId === ancestorId)!).toBe(false);
+      expect("isEmpty" in after.find((commit) => commit.revisionId === currentId)!).toBe(false);
+      const withoutWorkspaceFacts = (commits: typeof before) =>
+        commits.map(({ isEmpty: _isEmpty, ...commit }) => ({
           ...commit,
           decorations: commit.decorations.filter((ref) => ref.kind !== "ref"),
         }));
-      expect(withoutWorkspaceNames(after)).toEqual(withoutWorkspaceNames(before));
+      expect(withoutWorkspaceFacts(after)).toEqual(withoutWorkspaceFacts(before));
       jj(repo, "workspace", "forget", "alpha", "zeta");
       expect(
         (await load()).flatMap((commit) => commit.decorations).filter((ref) => ref.kind === "ref"),
@@ -354,7 +359,6 @@ describe("Jujutsu history production", () => {
           { kind: "tag", label: "v1.0.0" },
           { kind: "tag", label: "v1.0.0@origin" },
         ],
-        isEmpty: false,
         isImmutable: false,
         isDivergent: false,
       },
@@ -454,6 +458,85 @@ describe("Jujutsu history production", () => {
       );
     }
   });
+
+  test("omits isEmpty for every workspace's working copy and keeps validating field 13", () => {
+    const makeRaw = (currentWorkingCopy: string, workspaceNames: string, emptyValue: string) =>
+      [
+        "a".repeat(40),
+        "aaaaaaaa",
+        "k".repeat(32),
+        "b".repeat(40),
+        "Ada",
+        "",
+        "2026-01-01T00:00:00+00:00",
+        "Commit\n",
+        currentWorkingCopy,
+        "",
+        "",
+        "",
+        "",
+        emptyValue,
+        workspaceNames,
+        "false",
+        "false",
+      ].join("\0");
+
+    for (const emptyValue of ["true", "false"]) {
+      expect("isEmpty" in parseJjHistory(makeRaw("1", "", emptyValue))[0]!).toBe(false);
+      expect("isEmpty" in parseJjHistory(makeRaw("0", '"agent"', emptyValue))[0]!).toBe(false);
+      expect(parseJjHistory(makeRaw("0", '""', emptyValue))[0]!.isEmpty).toBe(
+        emptyValue === "true",
+      );
+      expect(parseJjHistory(makeRaw("0", "", emptyValue))[0]!.isEmpty).toBe(emptyValue === "true");
+    }
+    expect(() => parseJjHistory(makeRaw("1", '"default"', "maybe"))).toThrow(
+      "Jujutsu returned an invalid history record.",
+    );
+  });
+
+  jjTest(
+    "omits isEmpty for working copies with unrecorded edits in every workspace",
+    async () => {
+      const repo = createJjOnlyTestRepo();
+      writeFileSync(join(repo, "base.txt"), "base\n");
+      jj(repo, "commit", "-m", "Changed revision");
+      jj(repo, "describe", "-m", "Old empty revision");
+      jj(repo, "new");
+      const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wc-peer-")));
+      tempDirs.push(peerRoot);
+      const peer = join(peerRoot, "agent");
+      jj(repo, "workspace", "add", "--name", "agent", peer);
+      writeFileSync(join(repo, "default-edit.txt"), "edit\n");
+      writeFileSync(join(peer, "agent-edit.txt"), "edit\n");
+      expect(
+        jj(
+          repo,
+          "--ignore-working-copy",
+          "log",
+          "--no-graph",
+          "-r",
+          "default@ | agent@",
+          "-T",
+          'if(empty, "true", "false") ++ "\n"',
+        ),
+      ).toBe("true\ntrue\n");
+
+      const source = await openJjHistory({ all: true }, { cwd: repo });
+      try {
+        const page = await source.read({ limit: 10 });
+        const bySubject = (subject: string) =>
+          page.commits.filter((commit) => commit.subject === subject);
+        const workingCopies = bySubject("(no description set)");
+        expect(workingCopies).toHaveLength(2);
+        for (const commit of workingCopies) expect("isEmpty" in commit).toBe(false);
+        expect(bySubject("Old empty revision")[0]!.isEmpty).toBe(true);
+        expect(bySubject("Changed revision")[0]!.isEmpty).toBe(false);
+      } finally {
+        await source.close();
+      }
+    },
+    20_000,
+  );
 
   test("rejects truncated history records missing expected fields", () => {
     const fields = [
@@ -585,7 +668,7 @@ printf 'se\\0\\0true\\0false\\0'
         "Second commit",
         "First commit",
       ]);
-      expect(commits.map((commit) => commit.isEmpty)).toEqual([true, false, false]);
+      expect(commits.map((commit) => commit.isEmpty)).toEqual([undefined, false, false]);
       expect(commits[1]!.body).toBe("Detailed body.");
       expect(commits[1]!.displayId).toMatch(/^[k-z]{8}$/);
       expect(commits[1]!.logicalId).toMatch(/^[k-z]{32}$/);
