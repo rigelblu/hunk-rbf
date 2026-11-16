@@ -517,7 +517,8 @@ export function parseJjHistory(
     const decorations: ExtensionVcsHistoryDecoration[] = [];
     if (currentWorkingCopy === "1") decorations.push({ kind: "head", label: "@" });
     // JJ suppresses this field in singleton repositories; no inventory query is needed.
-    for (const name of decodeWorkspaceNames(workspaceNames)) {
+    const workingCopyNames = decodeWorkspaceNames(workspaceNames);
+    for (const name of workingCopyNames) {
       decorations.push({ kind: "ref", label: `@${name}`, workspaceName: name });
     }
     appendDecorations(decorations, localBookmarks, "local-branch", decodeEscapedJson);
@@ -537,7 +538,12 @@ export function parseJjHistory(
       authoredAt,
       decorations,
       logicalId,
-      isEmpty: emptyField === "true",
+      // Omit emptiness for every workspace's `@`: history reads with --ignore-working-copy, and no
+      // command here can record another workspace's edits, so field 13 can be stale for any `@`.
+      // Check field 8 too: it alone marks `@` in a single-workspace repository.
+      ...(currentWorkingCopy === "1" || workingCopyNames.length > 0
+        ? {}
+        : { isEmpty: emptyField === "true" }),
       isImmutable: immutableField === "true",
       isDivergent: divergentField === "true",
     });
