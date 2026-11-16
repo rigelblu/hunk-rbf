@@ -57,7 +57,12 @@ afterEach(async () => {
 describe("PTY known-empty JJ history", () => {
   jjTest("renders yellow labels on selected and ordinary rows and honors color never", async () => {
     const cwd = createEmptyHistoryTestRepo();
-    const theme = resolveTheme("github-dark-default", "dark");
+    // A light theme raises yellow differently on the selected background; a dark one doesn't.
+    const theme = resolveTheme("github-light", "light");
+    const selected = resolveHistoryTitlePalette(theme, theme.selectedHunk);
+    const ordinary = resolveHistoryTitlePalette(theme);
+    expect(selected.undescribed).not.toBe(ordinary.undescribed);
+    expect(selected.empty).not.toBe(ordinary.empty);
     for (const color of ["always", "never"]) {
       const session = await harness.launchHunk({
         args: [
@@ -79,24 +84,27 @@ describe("PTY known-empty JJ history", () => {
         await harness.waitForSnapshot(
           session,
           (text) =>
-            text.includes("(empty) Empty revision") && text.includes("(no description set)"),
+            text.includes("(empty) Empty revision") &&
+            text.includes("(empty) (no description set)"),
           15_000,
         );
         if (color === "always") {
-          const selected = resolveHistoryTitlePalette(theme, theme.selectedHunk);
-          const ordinary = resolveHistoryTitlePalette(theme);
-          expect(await session.text({ only: { foreground: selected.empty } })).toContain("(empty)");
-          expect(await session.text({ only: { foreground: ordinary.undescribed } })).toContain(
-            "(no description set)",
-          );
-          expect(await session.text({ only: { foreground: selected.empty } })).not.toContain(
-            "Empty revision",
-          );
-          await session.press("down");
-          await session.waitIdle();
+          // `@` opens selected; prove the selected row is the undescribed one before reading it.
+          const selectedRow = await session.text({ only: { background: theme.selectedHunk } });
+          expect(selectedRow).toContain("(no description set)");
+          expect(selectedRow).not.toContain("Empty revision");
           expect(await session.text({ only: { foreground: selected.undescribed } })).toContain(
             "(no description set)",
           );
+          expect(await session.text({ only: { foreground: ordinary.empty } })).toContain("(empty)");
+          await session.press("down");
+          await session.waitIdle();
+          const nextSelectedRow = await session.text({ only: { background: theme.selectedHunk } });
+          expect(nextSelectedRow).toContain("Empty revision");
+          expect(nextSelectedRow).not.toContain("(no description set)");
+          const selectedEmpty = await session.text({ only: { foreground: selected.empty } });
+          expect(selectedEmpty).toContain("(empty)");
+          expect(selectedEmpty).not.toContain("Empty revision");
         } else {
           const screen = await session.text({ only: { foreground: "#ffffff" } });
           expect(screen).toContain("(empty) Empty revision");
