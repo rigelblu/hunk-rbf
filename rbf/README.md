@@ -523,6 +523,8 @@ Hunk composites partial alpha over the actual ordinary or moved diff row, then a
 
 Since Hunk RBF 0.10.0, Hunk shows `(empty)` before a JJ revision's description in interactive, compact, and medium history. JJ reports whether the whole revision contributes changes against its auto-merged parents. A described revision can be empty; an undescribed revision can contain changes. Ref, graph, and ASCII controls leave the empty label visible.
 
+Both `(empty)` and `(no description set)` are yellow, readable on the selected row, and plain with color off. A working copy, meaning any workspace's `@`, never shows `(empty)`: history reads without recording working-copy edits, so Hunk can't know whether a working copy is empty.
+
 Git reporting remains unknown in this slice. Hunk RBF product work covers JJ and Git; Sapling is out of scope.
 
 # 🔵⋯ Identify workspace heads in JJ history
