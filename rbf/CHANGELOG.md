@@ -6,22 +6,29 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
-## 🟠⋯ 🚨 Breaking Changes for Technical Users
-
-- 2026-11-16 - fix (technical) | expect no `isEmpty` on a working-copy commit from the JJ provider: detect the field by presence and read `undefined` as unknown (#hk-91.2)
-
 ## 🟠⋯ Improved for End Users
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
 ## 🟠⋯ Fixed for End Users
 
-- 2026-11-16 - fix (ux) | trust `(empty)` while an agent edits: committed revisions with no changes keep it, and working copies — mine and every other workspace's `@` — no longer show it, because history can't see their unrecorded edits (#hk-91.2)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+# 🔵⋯ v0.21.2 (2026-11-16)
+
+Local release of HK-91.2. No working copy, in any workspace, shows `(empty)` any more: history reads without recording working-copy edits, so the label could be false while an agent edits. Committed revisions with no changes keep their yellow `(empty)`. The bundled JJ provider now omits `isEmpty` on working copies. No configuration migration is required. Remote integration and publication remain separate.
+
+## 🟠⋯ 🚨 Breaking Changes for Technical Users
+
+- 2026-11-16 - fix (technical) | expect no `isEmpty` on a working-copy commit from the JJ provider: detect the field by presence and read `undefined` as unknown (#hk-91.2)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-11-16 - fix (ux) | trust `(empty)` while an agent edits: committed revisions with no changes keep it, and working copies — mine and every other workspace's `@` — no longer show it, because history can't see their unrecorded edits (#hk-91.2)
 
 # 🔵⋯ v0.21.1 (2026-11-13)
 
