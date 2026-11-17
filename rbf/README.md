@@ -4,7 +4,15 @@ title: hunk-rbf
 
 Fork-specific product guidance for Hunk. The upstream project README remains at the repository root.
 
-# 🔵⋯ Rebase from the highlighted revision — local release 0.21.1
+# 🔵⋯ Trust `(empty)` while an agent edits — local release 0.21.2
+
+In `hunk log`, a working copy, meaning any workspace's `@`, no longer shows `(empty)`. History reads without recording working-copy edits, so Hunk can't tell whether a working copy is empty while you or an agent edit it. Committed revisions with no changes keep their yellow `(empty)`. See _Empty JJ revisions_ below.
+
+For extension authors: the bundled JJ provider omits `isEmpty` for working copies. Detect the field by presence, and read `undefined` as unknown.
+
+No configuration migration is required.
+
+# 🔵⋯ Rebase from the highlighted revision — included from 0.21.1
 
 In `hunk log`, highlight a revision and press `R`. Rebase starts from it, with no separate source step. Its line starts with `<< move >>`, and the `<< onto >>` caption names the source and the destination. A revision the move leaves empty stays in history, as in JJ; abandon it with `a` if you don't want it.
 
@@ -72,11 +80,11 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 # 🔵⋯ Versions
 
-The prepared 0.21.1 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
+The prepared 0.21.2 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.21.1)
+hunk 0.23.0 (Hunk RBF 0.21.2)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
