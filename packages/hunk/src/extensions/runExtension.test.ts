@@ -1706,7 +1706,6 @@ describe("toInternalVcsAdapter history boundary", () => {
   });
 });
 
-/** Exercise the real extension boundary with controlled optional metadata. */
 function createHk93TestAdapter(source: unknown) {
   return toInternalVcsAdapter({
     id: "hk93-test",
