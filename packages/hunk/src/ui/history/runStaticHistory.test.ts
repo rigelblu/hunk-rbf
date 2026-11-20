@@ -5,6 +5,7 @@ import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import { createTestExtensionSession } from "../../../../../test/helpers/extension-session";
 import type { HistoryRuntime } from "./types";
 import { runStaticHistory } from "./runStaticHistory";
+import { foreground, resolveHistoryTheme } from "./staticProjection";
 
 /** Create a page-backed runtime and expose whether cleanup ran. */
 function runtime(commits: HistoryCommit[], maxCount?: number, closeFailure?: Error) {
@@ -304,4 +305,46 @@ test("HK-93 failed initial fallback reads never claim visible history and still 
     expect(stderr).toBe("");
     expect(history.closed()).toBe(1);
   }
+});
+
+test("HK-93 clamps and mutes the cutoff legend on a narrow colored TTY", async () => {
+  const history = runtime([
+    { ...commits[0]!, parentRevisionIds: ["hidden"], graphCutoffParentRevisionIds: ["hidden"] },
+  ]);
+  history.value.input.format = "compact";
+  history.value.input.color = "always";
+  history.value.source = {
+    ...history.value.source,
+    scope: { kind: "bounded", boundaryRevisionId: "a" },
+  };
+  let stdout = "";
+  await runStaticHistory(history.value, {
+    stdout: { isTTY: true, columns: 10, rows: 24, write: (value) => ((stdout += value), true) },
+    stderr: { write: () => true },
+    env: { TERM: "xterm-256color" },
+    pageText: async () => {},
+  });
+  const theme = resolveHistoryTheme(undefined);
+  const lines = stdout.trimEnd().split("\n");
+  expect(lines.at(-1)).toBe(`${foreground(theme.muted)}~ older h…\x1b[0m`);
+
+  let piped = "";
+  const pipedHistory = runtime([
+    { ...commits[0]!, parentRevisionIds: ["hidden"], graphCutoffParentRevisionIds: ["hidden"] },
+  ]);
+  pipedHistory.value.input.format = "compact";
+  pipedHistory.value.input.color = "always";
+  pipedHistory.value.source = {
+    ...pipedHistory.value.source,
+    scope: { kind: "bounded", boundaryRevisionId: "a" },
+  };
+  await runStaticHistory(pipedHistory.value, {
+    stdout: { isTTY: false, columns: 80, rows: 24, write: (value) => ((piped += value), true) },
+    stderr: { write: () => true },
+    env: {},
+    pageText: async () => {},
+  });
+  expect(piped.trimEnd().split("\n").at(-1)).toBe(
+    `${foreground(theme.muted)}~ older history hidden\x1b[0m`,
+  );
 });

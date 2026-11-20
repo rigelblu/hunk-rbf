@@ -10,14 +10,30 @@ export function createHistoryLaneCheckpoint(): HistoryLaneCheckpoint {
   return { lanes: [] };
 }
 
-/** Return unique graph parent ids in the provider's declared order. */
-function orderedUniqueParents(commit: HistoryCommit) {
+function planOutgoingEdges(commit: HistoryCommit) {
+  const cutoffs = new Set(commit.graphCutoffParentRevisionIds);
+  const allowedOrdinary = new Set(commit.graphParentRevisionIds ?? commit.parentRevisionIds);
   const seen = new Set<string>();
-  return (commit.graphParentRevisionIds ?? commit.parentRevisionIds).filter((parent) => {
-    if (seen.has(parent) || commit.graphCutoffParentRevisionIds?.includes(parent)) return false;
+  const parents: string[] = [];
+  const placeholders: symbol[] = [];
+  const outgoing: Array<string | symbol> = [];
+  for (const parent of [
+    ...commit.parentRevisionIds,
+    ...(commit.graphParentRevisionIds ?? []),
+    ...(commit.graphCutoffParentRevisionIds ?? []),
+  ]) {
+    if (seen.has(parent)) continue;
     seen.add(parent);
-    return true;
-  });
+    if (cutoffs.has(parent)) {
+      const placeholder = Symbol();
+      placeholders.push(placeholder);
+      outgoing.push(placeholder);
+    } else if (allowedOrdinary.has(parent)) {
+      parents.push(parent);
+      outgoing.push(parent);
+    }
+  }
+  return { parents, placeholders, outgoing };
 }
 
 /** Plan one newest-first page while preserving enough lane state for continuation. */
@@ -44,28 +60,31 @@ export function planHistoryPage(
     }
 
     const lanesBefore = [...lanes];
-    const parents = orderedUniqueParents(commit);
+    const { parents, placeholders, outgoing } = planOutgoingEdges(commit);
     const existingParents = parents.filter((parent) => {
       const index = lanesBefore.indexOf(parent);
       return index >= 0 && index !== lane;
     });
-    lanes.splice(lane, 1, ...parents);
+    const transient: Array<string | symbol> = [...lanesBefore];
+    transient.splice(lane, 1, ...outgoing);
 
     // A merge parent can already be active through another child. Keep its leftmost lane and
     // collapse duplicates so topology state stays bounded by the active frontier.
-    const deduplicated: string[] = [];
-    for (const revisionId of lanes) {
-      if (!deduplicated.includes(revisionId)) deduplicated.push(revisionId);
-    }
-    lanes.splice(0, lanes.length, ...deduplicated);
+    const frontier = [...new Set(transient)];
+    lanes.splice(
+      0,
+      lanes.length,
+      ...frontier.filter((entry): entry is string => typeof entry === "string"),
+    );
 
+    const parentLanes = outgoing.map((id) => frontier.indexOf(id));
     const convergences = lanesBefore.flatMap((revisionId, from) => {
       if (from === lane) return [];
-      const to = lanes.indexOf(revisionId);
+      const to = frontier.indexOf(revisionId);
       return to >= 0 && to !== from ? [{ from, to }] : [];
     });
     for (const parent of existingParents) {
-      const to = lanes.indexOf(parent);
+      const to = frontier.indexOf(parent);
       if (
         to >= 0 &&
         lane !== to &&
@@ -74,39 +93,14 @@ export function planHistoryPage(
         convergences.push({ from: lane, to });
       }
     }
-    const cuts = commit.graphCutoffParentRevisionIds ?? [];
-    const cutoffLanes: number[] = [];
-    let continuationLanes: number[] | undefined;
-    let cutoffConvergences: Array<{ from: number; to: number }> | undefined;
-    let parentLanes = parents.map((parent) => lanes.indexOf(parent));
-    let width = Math.max(lanesBefore.length, lanes.length, lane + 1);
-    if (cuts.length) {
-      // Local placeholders retain the child lane until its attested edges end. Numeric geometry
-      // carries that frontier to surfaces; hidden identities never enter the ordinary checkpoint.
-      const placeholders = cuts.map(() => Symbol());
-      const outgoing: Array<string | symbol> = [...parents, ...placeholders];
-      const transient: Array<string | symbol> = [...lanesBefore];
-      transient.splice(lane, 1, ...outgoing);
-      const frontier = [...new Set(transient)];
-      continuationLanes = lanes.map((id) => frontier.indexOf(id));
-      cutoffLanes.push(...placeholders.map((id) => frontier.indexOf(id)));
-      parentLanes = outgoing.map((id) => frontier.indexOf(id));
-      convergences.length = 0;
-      for (const [from, id] of lanesBefore.entries()) {
-        if (from === lane) continue;
-        const to = frontier.indexOf(id);
-        if (to >= 0 && to !== from) convergences.push({ from, to });
-      }
-      for (const parent of existingParents) {
-        const to = frontier.indexOf(parent);
-        if (to !== lane && !convergences.some((edge) => edge.from === lane && edge.to === to))
-          convergences.push({ from: lane, to });
-      }
-      cutoffConvergences = continuationLanes.flatMap((from, to) =>
-        from === to ? [] : [{ from, to }],
-      );
-      width = Math.max(width, frontier.length);
-    }
+    const cutoffLanes = placeholders.map((id) => frontier.indexOf(id));
+    const continuationLanes = placeholders.length
+      ? lanes.map((id) => frontier.indexOf(id))
+      : undefined;
+    const cutoffConvergences = continuationLanes?.flatMap((from, to) =>
+      from === to ? [] : [{ from, to }],
+    );
+    const width = Math.max(lanesBefore.length, frontier.length, lane + 1);
     const cells: HistoryGraphCell[] = Array.from({ length: width }, (_, index) => ({
       kind: index === lane ? "node" : index < lanesBefore.length ? "vertical" : "empty",
     }));

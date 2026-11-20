@@ -124,3 +124,21 @@ test("HK-93 cutoff topology stays local across every page partition and repeated
   }
   expect(whole.rows[0]!.commit.parentRevisionIds).toEqual(["hidden-a", "hidden-b"]);
 });
+
+test("HK-93 cutoff-first merge preserves declared parent order", () => {
+  const planned = planHistoryPage([
+    {
+      ...commit("merge", ["hidden-0", "visible-1"]),
+      graphCutoffParentRevisionIds: ["hidden-0"],
+    },
+    commit("visible-1"),
+  ]);
+
+  expect(planned.rows[0]!.parentLanes).toEqual([0, 1]);
+  expect(planned.rows[0]!.cutoffLanes).toEqual([0]);
+  expect(planned.rows[0]!.continuationLanes).toEqual([1]);
+  expect(planned.rows[0]!.cutoffConvergences).toEqual([{ from: 1, to: 0 }]);
+  expect(planned.rows[0]!.lanesAfter).toEqual(["visible-1"]);
+  expect(planned.rows[1]!.lane).toBe(0);
+  expect(planned.checkpoint.lanes).toEqual([]);
+});
