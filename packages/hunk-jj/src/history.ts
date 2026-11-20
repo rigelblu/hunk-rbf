@@ -137,12 +137,13 @@ function composeJjHistoryRevset(
       ? "visible_heads()"
       : "@";
   const traversal = input.firstParent ? `first_ancestors(${start})` : `ancestors(${start})`;
+  const hasExplicitScope = Boolean(input.revision) || Boolean(input.all);
   const selection =
-    scope?.kind === "bounded"
+    !hasExplicitScope && scope?.kind === "bounded"
       ? input.firstParent
         ? `((first_ancestors(visible_heads()) ~ ancestors(${boundary})) | ${boundary})`
         : `((${boundary}..visible_heads()) | ${boundary})`
-      : scope?.kind === "fallback"
+      : !hasExplicitScope && scope?.kind === "fallback"
         ? `${input.firstParent ? "first_ancestors" : "ancestors"}(visible_heads())`
         : traversal;
   const filters = [`(${selection} ~ root())`];
@@ -265,7 +266,6 @@ export function buildJjHistoryArgs(
   return args;
 }
 
-/** One immutable operation and boundary shared by selection and cutoff classification. */
 export interface PreparedJjHistory {
   operationId: string;
   configFingerprint: string;
@@ -336,7 +336,7 @@ export async function prepareJjHistory(
     ],
     options,
   );
-  const boundaries = output.trim() ? output.trim().split("\n") : [];
+  const boundaries = output.trim() ? output.trim().split(/\r?\n/) : [];
   if (boundaries.some((id) => !FULL_COMMIT_ID_PATTERN.test(id)))
     throw new Error("Jujutsu returned an invalid mainline identity.");
   if (boundaries.length !== 1 || ROOT_COMMIT_ID_PATTERN.test(boundaries[0]!)) {

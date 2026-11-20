@@ -20,6 +20,7 @@ import {
 
 const tempDirs: string[] = [];
 const initialConfigHome = process.env.XDG_CONFIG_HOME;
+const initialJjConfig = process.env.JJ_CONFIG;
 const jjTest = Bun.which("jj") ? test : test.skip;
 const unixTest = process.platform === "win32" ? test.skip : test;
 
@@ -56,6 +57,8 @@ function jj(repo: string, ...args: string[]) {
 afterEach(() => {
   if (initialConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
   else process.env.XDG_CONFIG_HOME = initialConfigHome;
+  if (initialJjConfig === undefined) delete process.env.JJ_CONFIG;
+  else process.env.JJ_CONFIG = initialJjConfig;
   for (const repo of tempDirs.splice(0)) rmSync(repo, { recursive: true, force: true });
 });
 
@@ -714,11 +717,11 @@ printf 'se\\0\\0true\\0false\\0'
   );
 });
 
-/** Create old-based and protected independent work around a configured mainline. */
 function createHk93TestRepo() {
   const configHome = mkdtempSync(join(tmpdir(), "hunk-hk93-jj-config-"));
   tempDirs.push(configHome);
   process.env.XDG_CONFIG_HOME = configHome;
+  delete process.env.JJ_CONFIG;
   const repo = createJjOnlyTestRepo();
   jj(repo, "config", "set", "--repo", 'revset-aliases."trunk()"', "none()");
   const add = (label: string, ...parents: string[]) => {
@@ -741,7 +744,6 @@ function createHk93TestRepo() {
   return { repo, olda, oldb, main, feature, sibling, other, merge };
 }
 
-/** Drain the actual provider through arbitrary bounded reads and retain its facts. */
 async function readHk93TestHistory(
   repo: string,
   input: Parameters<typeof openJjHistory>[0] = {},
@@ -838,6 +840,57 @@ describe("HK-93 focused JJ history", () => {
       await expect(openJjHistory({}, { cwd: f.repo, signal: abort.signal })).rejects.toThrow(
         "preparation cancelled",
       );
+    },
+  );
+
+  test("honors explicit revision and all selectors even when a scope argument is passed", () => {
+    const boundedScope = { kind: "bounded" as const, boundaryRevisionId: "a".repeat(40) };
+    const fallbackScope = { kind: "fallback" as const, reason: "unavailable" as const };
+    for (const scope of [boundedScope, fallbackScope]) {
+      expect(buildJjHistoryRevset({ revision: "main..@" }, scope)).toBe(
+        "(ancestors((main..@)) ~ root())",
+      );
+      expect(buildJjHistoryRevset({ revision: "main..@", firstParent: true }, scope)).toBe(
+        "(first_ancestors((main..@)) ~ root())",
+      );
+      expect(buildJjHistoryRevset({ all: true }, scope)).toBe(
+        "(ancestors(visible_heads()) ~ root())",
+      );
+      expect(buildJjHistoryRevset({ all: true, firstParent: true }, scope)).toBe(
+        "(first_ancestors(visible_heads()) ~ root())",
+      );
+      expect(() => buildJjHistoryRevset({ revision: "--at-operation=@" }, scope)).toThrow(
+        "Refused Jujutsu history revision",
+      );
+    }
+  });
+
+  unixTest(
+    "splits CRLF present(trunk()) output cleanly into ambiguous fallback scope",
+    async () => {
+      const temp = mkdtempSync(join(tmpdir(), "hunk-jj-crlf-trunk-"));
+      tempDirs.push(temp);
+      const executable = join(temp, "crlf-jj");
+      const firstBoundary = "a".repeat(40);
+      const secondBoundary = "b".repeat(40);
+      writeFileSync(
+        executable,
+        `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes("op")) {
+  process.stdout.write("${"0".repeat(128)}\\r\\n");
+  process.exit(0);
+}
+if (args.includes("config")) {
+  process.stdout.write("fixture=true\\r\\n");
+  process.exit(0);
+}
+process.stdout.write("${firstBoundary}\\r\\n${secondBoundary}\\r\\n");
+`,
+      );
+      chmodSync(executable, 0o755);
+      const prepared = await prepareJjHistory({}, { cwd: temp, jjExecutable: executable });
+      expect(prepared.scope).toEqual({ kind: "fallback", reason: "ambiguous" });
     },
   );
 });
