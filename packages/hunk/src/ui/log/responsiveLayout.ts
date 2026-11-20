@@ -324,7 +324,12 @@ export function projectResponsiveLogRow({
   const textRowCount = nativeGraph || refLine || hasConvergence ? 3 : 2;
   const cutoffCount = row.commit.nativeGraph ? 0 : (row.cutoffLanes?.length ?? 0);
   const compactionCount =
-    presentation.graph && !row.commit.nativeGraph && row.cutoffConvergences?.length ? 1 : 0;
+    presentation.graph &&
+    graphWidth > 0 &&
+    !row.commit.nativeGraph &&
+    row.cutoffConvergences?.length
+      ? 1
+      : 0;
   const { author: fittedAuthor, relativeTime: fittedRelativeTime } = splitFittedMetadata(
     metadata,
     author,
@@ -444,9 +449,10 @@ export function projectResponsiveLogRow({
     cutoffs:
       !row.commit.nativeGraph && (row.cutoffLanes ?? []).length
         ? presentation.graph
-          ? renderHistoryCutoffs(row, !presentation.unicode).map((line) =>
-              graphContentWidth > 0 && measureTextWidth(line) <= graphContentWidth ? line : "~",
-            )
+          ? renderHistoryCutoffs(row, !presentation.unicode).map((line) => {
+              const fitted = graphContentWidth > 0 ? fitText(line, graphContentWidth, "…") : "";
+              return fitted.includes("~") ? fitted : "~";
+            })
           : (row.cutoffLanes ?? []).map(() => "~")
         : [],
     leftWidth: metadataHeader ? textWidth : leftWidth,

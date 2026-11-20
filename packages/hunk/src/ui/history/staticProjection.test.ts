@@ -8,6 +8,7 @@ import {
   foreground,
   getHistoryCommitIdBounds,
   historyScopeText,
+  projectHistoryCutoffs,
   projectHistoryRecord,
   projectHistoryRow,
   renderHistoryContinuation,
@@ -395,10 +396,27 @@ test("HK-93 preserves the node when a cutoff shares a merge lane beside an alrea
     },
     { ...commit, revisionId: "main", parentRevisionIds: [], decorations: [] },
   ]);
-  expect(renderHistoryGraph(planned.rows[1]!, true)).toBe("+-*");
-  expect(renderHistoryGraph(planned.rows[1]!, false)).toBe("┴─●");
+  expect(renderHistoryGraph(planned.rows[1]!, true)).toBe("| *");
+  expect(renderHistoryGraph(planned.rows[1]!, false)).toBe("│ ●");
+  expect(renderHistoryConvergence(planned.rows[1]!, true)).toBe("|/|");
+  expect(renderHistoryConvergence(planned.rows[1]!, false)).toBe("│╯│");
   expect(renderHistoryCutoffs(planned.rows[1]!, true)).toEqual(["| ~"]);
   expect(planned.checkpoint.lanes).toEqual([]);
+
+  const cutoffFirst = planHistoryPage([
+    { ...commit, revisionId: "tip", parentRevisionIds: ["main", "merge"], decorations: [] },
+    {
+      ...commit,
+      revisionId: "merge",
+      parentRevisionIds: ["hidden", "main"],
+      graphCutoffParentRevisionIds: ["hidden"],
+      decorations: [],
+    },
+    { ...commit, revisionId: "main", parentRevisionIds: [], decorations: [] },
+  ]);
+  expect(renderHistoryGraph(cutoffFirst.rows[1]!, true)).toBe("+-*");
+  expect(renderHistoryGraph(cutoffFirst.rows[1]!, false)).toBe("┴─●");
+  expect(renderHistoryCutoffs(cutoffFirst.rows[1]!, true)).toEqual(["| ~"]);
 });
 
 test("historyScopeText handles bounded and fallback scopes for default and native styles", () => {
@@ -422,4 +440,102 @@ test("historyScopeText handles bounded and fallback scopes for default and nativ
   expect(historyScopeText({ kind: "fallback", reason: "unavailable" }, false, "default")).toBe(
     "Mainline unavailable; showing visible history.",
   );
+});
+
+test("HK-93 projectHistoryCutoffs preserves visible surviving lanes when ~ fits and collapses only when ~ is beyond width", () => {
+  const leftCut = planHistoryPage([
+    {
+      ...commit,
+      revisionId: "tip",
+      parentRevisionIds: ["cut", "b1", "b2", "b3", "b4"],
+      decorations: [],
+    },
+    {
+      ...commit,
+      revisionId: "cut",
+      parentRevisionIds: ["hidden"],
+      graphCutoffParentRevisionIds: ["hidden"],
+      decorations: [],
+    },
+  ]).rows[1]!;
+  expect(projectHistoryCutoffs(leftCut, { ascii: false, color: false, width: 6 })[0]).toBe(
+    "~ │ │…",
+  );
+  const divergentLeftCut = { ...leftCut, commit: { ...leftCut.commit, isDivergent: true } };
+  expect(
+    projectHistoryCutoffs(divergentLeftCut, { ascii: false, color: false, width: 42 })[0],
+  ).toBe("~ │ │…");
+
+  const farCut = planHistoryPage([
+    {
+      ...commit,
+      revisionId: "tip",
+      parentRevisionIds: ["b1", "b2", "b3", "b4", "cut"],
+      decorations: [],
+    },
+    {
+      ...commit,
+      revisionId: "cut",
+      parentRevisionIds: ["hidden"],
+      graphCutoffParentRevisionIds: ["hidden"],
+      decorations: [],
+    },
+  ]).rows[1]!;
+  expect(projectHistoryCutoffs(farCut, { ascii: false, color: false, width: 6 })).toEqual(["~"]);
+  const divergentFarCut = { ...farCut, commit: { ...farCut.commit, isDivergent: true } };
+  expect(projectHistoryCutoffs(divergentFarCut, { ascii: false, color: false, width: 42 })).toEqual(
+    ["~"],
+  );
+  const narrowDivergentCut = { ...leftCut, commit: { ...leftCut.commit, isDivergent: true } };
+  expect(
+    projectHistoryCutoffs(narrowDivergentCut, { ascii: false, color: false, width: 10 }, "medium"),
+  ).toEqual(["~"]);
+});
+
+test("HK-93 medium projectHistoryRecord emits cutoffs before a post-cutoff compacted separator line", () => {
+  const theme = resolveHistoryTheme("github-dark-default");
+  const rows = planHistoryPage([
+    {
+      ...commit,
+      revisionId: "branch",
+      parentRevisionIds: ["later"],
+      body: undefined,
+      decorations: [],
+    },
+    {
+      ...commit,
+      revisionId: "cut",
+      parentRevisionIds: ["hidden"],
+      graphCutoffParentRevisionIds: ["hidden"],
+      subject: "Cutoff commit",
+      body: undefined,
+      decorations: [],
+    },
+    { ...commit, revisionId: "later", parentRevisionIds: [], body: undefined, decorations: [] },
+  ]).rows;
+
+  const plain = projectHistoryRecord(rows[1]!, { ascii: false, color: false });
+  expect(plain.slice(4)).toEqual(["│ │      Cutoff commit", "~ │", "│╯", "│"]);
+
+  const colored = projectHistoryRecord(rows[1]!, { ascii: false, color: true, theme });
+  expect(colored.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""))).toEqual(plain);
+  expect(colored.at(-1)).toBe(`${foreground(theme.accent)}│\x1b[0m`);
+
+  const soleCut = planHistoryPage([
+    {
+      ...commit,
+      revisionId: "solo",
+      parentRevisionIds: ["hidden"],
+      graphCutoffParentRevisionIds: ["hidden"],
+      subject: "Solo cutoff",
+      body: undefined,
+      decorations: [],
+    },
+  ]).rows[0]!;
+  expect(projectHistoryRecord(soleCut, { ascii: false, color: false }).slice(4)).toEqual([
+    "│      Solo cutoff",
+    "~",
+    "",
+  ]);
+  expect(projectHistoryRecord(soleCut, { ascii: false, color: true, theme }).at(-1)).toBe("");
 });
