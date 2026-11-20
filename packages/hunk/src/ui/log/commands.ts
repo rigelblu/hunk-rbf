@@ -77,22 +77,26 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
   if (id === "hunk.history.editRevset") return snapshot.query?.editable === true;
   if (id === "hunk.history.clearSelection")
     return snapshot.selectionAnchor !== null || snapshot.visualSelectionActive;
+  if (id === "hunk.history.previousCommit" || id === "hunk.history.extendPrevious")
+    return snapshot.selected > 0;
   if (
-    id === "hunk.history.previousCommit" ||
-    id === "hunk.history.extendPrevious" ||
     id === "hunk.history.pageUp" ||
     id === "hunk.history.halfPageUp" ||
     id === "hunk.history.jumpToFirst"
   )
-    return snapshot.selected > 0;
+    return snapshot.selected > 0 || snapshot.entryScroll > 0;
   if (
     id === "hunk.history.nextCommit" ||
     id === "hunk.history.extendNext" ||
-    id === "hunk.history.pageDown" ||
-    id === "hunk.history.halfPageDown" ||
     id === "hunk.history.jumpToLast"
   )
     return !(snapshot.historyDone && snapshot.selected >= snapshot.rows.length - 1);
+  if (id === "hunk.history.pageDown" || id === "hunk.history.halfPageDown")
+    return (
+      !(snapshot.historyDone && snapshot.selected >= snapshot.rows.length - 1) ||
+      Boolean(selected?.cutoffLanes?.length) ||
+      Boolean(selected?.commit.nativeGraph)
+    );
   if (id === "hunk.history.nextMatch" || id === "hunk.history.previousMatch")
     return Boolean(snapshot.search);
   if (id === "hunk.history.openFirstParent")
