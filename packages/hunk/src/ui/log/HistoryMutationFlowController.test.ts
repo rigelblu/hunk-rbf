@@ -4435,11 +4435,11 @@ test("cancelling the admission wait frees the keyboard at once, before the navig
 function longTestRows(skip?: string): ExtensionVcsHistoryCommit[] {
   return Array.from({ length: 12 }, (_, index) => `R${index}`)
     .filter((id) => id !== skip)
-    .map((revisionId) => ({
+    .map((revisionId, index, list) => ({
       revisionId,
       displayId: revisionId,
       subject: revisionId,
-      parentRevisionIds: [],
+      parentRevisionIds: index + 1 < list.length ? [list[index + 1]!] : [],
       authorName: "Test",
       authoredAt: "2026-10-14T00:00:00Z",
       decorations: [],

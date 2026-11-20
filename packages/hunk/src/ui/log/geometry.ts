@@ -185,6 +185,8 @@ export function planLogViewportGeometry({
     const height = (index: number) => entryHeight(index, 0);
     let top = Math.max(0, Math.min(rows.length - 1, detachedView.index));
     let clip = Math.max(0, Math.min(height(top) - 1, detachedView.offset));
+    const initialTop = top;
+    const initialClip = clip;
     // Stay inside history: never leave rows empty below the last loaded entry.
     let below = height(top) - clip;
     for (let index = top + 1; index < rows.length && below < bodyHeight; index += 1)
@@ -215,7 +217,14 @@ export function planLogViewportGeometry({
       entries.push({ index, row: rows[index]!, showDayHeader, height: visibleHeight });
       usedHeight += visibleHeight;
     }
-    return { top, topClip: clip, entries, usedHeight, selectedRowOffset, backfilled: false };
+    return {
+      top,
+      topClip: clip,
+      entries,
+      usedHeight,
+      selectedRowOffset,
+      backfilled: top < initialTop || clip < initialClip,
+    };
   }
   const minimumTop = Math.max(0, Math.min(safeSelected, requestedTop));
   let top = safeSelected;
