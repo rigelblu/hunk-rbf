@@ -32,6 +32,7 @@ import type {
   ExtensionVcsHistoryGraphStyle,
   ExtensionVcsHistoryInput,
   ExtensionVcsHistoryRangeSelection,
+  ExtensionVcsHistoryScope,
   ExtensionVcsMutationCapability,
   ExtensionVcsHistoryReviewAction,
   ExtensionVcsHistorySource,
@@ -203,19 +204,15 @@ function snapshotArray(value: unknown[], maximum = Number.MAX_SAFE_INTEGER) {
   return snapshot;
 }
 
-/** Copy terminal-safe identity without trusting extension accessors twice. */
 function safeHistoryRevision(value: unknown, label: string) {
   const text = assertNonEmptyString(value, `${label} must be a non-empty string.`);
-  if (!text.trim() || text.includes("\t") || sanitizeTerminalLine(text) !== text) {
+  if (text.includes("\t") || sanitizeTerminalLine(text) !== text) {
     throw new Error(`${label} must be a terminal-safe immutable revision id.`);
   }
   return text;
 }
 
-/** Snapshot an optional provider scope before accepting any pages from its source. */
-function normalizeHistoryScope(
-  value: unknown,
-): import("../extension-api/types").ExtensionVcsHistoryScope | undefined {
+function normalizeHistoryScope(value: unknown): ExtensionVcsHistoryScope | undefined {
   if (value === undefined) return undefined;
   if (!isPlainObject(value)) throw new Error("VCS history scope must be an object.");
   const fields = snapshotProperties(value, ["kind", "boundaryRevisionId", "reason"]);
@@ -597,21 +594,17 @@ function normalizeHistoryReviewAction(value: unknown): ExtensionVcsHistoryReview
     "fromRevisionId",
     "toRevisionId",
   ]);
-  const revision = (candidate: unknown, label: string) => {
-    const text = assertNonEmptyString(candidate, `${label} must be a non-empty string.`);
-    if (text.includes("\t") || sanitizeTerminalLine(text) !== text) {
-      throw new Error(`${label} must be a terminal-safe immutable revision id.`);
-    }
-    return text;
-  };
   if (fields.kind === "revision-show") {
-    return { kind: "revision-show", revisionId: revision(fields.revisionId, "revisionId") };
+    return {
+      kind: "revision-show",
+      revisionId: safeHistoryRevision(fields.revisionId, "revisionId"),
+    };
   }
   if (fields.kind === "revision-range") {
     return {
       kind: "revision-range",
-      fromRevisionId: revision(fields.fromRevisionId, "fromRevisionId"),
-      toRevisionId: revision(fields.toRevisionId, "toRevisionId"),
+      fromRevisionId: safeHistoryRevision(fields.fromRevisionId, "fromRevisionId"),
+      toRevisionId: safeHistoryRevision(fields.toRevisionId, "toRevisionId"),
     };
   }
   throw new Error("VCS history planReview() returned an unsupported action kind.");
@@ -731,9 +724,7 @@ async function toInternalHistorySource(
   } catch (error) {
     try {
       await close();
-    } catch {
-      /* Keep the invalid scope or echo as the primary failure. */
-    }
+    } catch {}
     throw error;
   }
 
