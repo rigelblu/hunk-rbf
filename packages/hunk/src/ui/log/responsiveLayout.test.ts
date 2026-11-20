@@ -359,6 +359,50 @@ test("HK-93 cutoff topology reserves one nonselectable row per edge in every pre
       now,
     }).cutoffs,
   ).toEqual(["~", "~"]);
+
+  const besideSix = planHistoryPage([
+    {
+      ...commit,
+      revisionId: "tip",
+      parentRevisionIds: ["cut", "b1", "b2", "b3", "b4", "b5", "b6"],
+      decorations: [],
+    },
+    {
+      ...commit,
+      revisionId: "cut",
+      parentRevisionIds: ["hidden"],
+      graphCutoffParentRevisionIds: ["hidden"],
+      decorations: [],
+    },
+  ]).rows[1]!;
+  const fitted = projectResponsiveLogRow({
+    row: besideSix,
+    width: 40,
+    presentation,
+    now,
+  });
+  expect(fitted.cutoffs).toEqual(["~ │ │ │ │…"]);
+  expect(measureTextWidth(fitted.cutoffs[0]!)).toBeLessThanOrEqual(fitted.graphWidth - 2);
+
+  const compacting = planHistoryPage([
+    { ...commit, revisionId: "branch", parentRevisionIds: ["later"], decorations: [] },
+    {
+      ...commit,
+      revisionId: "cut",
+      parentRevisionIds: ["hidden"],
+      graphCutoffParentRevisionIds: ["hidden"],
+      decorations: [],
+    },
+  ]).rows[1]!;
+  const narrow = projectResponsiveLogRow({
+    row: compacting,
+    width: 20,
+    presentation,
+    now,
+  });
+  expect(narrow.graphWidth).toBe(0);
+  expect(narrow.cutoffConvergence).toBe("");
+  expect(narrow.commitHeight).toBe(narrow.textRowCount + narrow.cutoffs.length);
 });
 
 test("workspace visibility filters explicit membership, preserving generic refs and geometry", () => {
