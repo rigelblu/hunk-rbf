@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadHistoryBootstrap } from "../../packages/hunk/src/app/historyBootstrap";
 import { getBundledVcsCatalog } from "../../packages/hunk/src/app/vcsCatalog";
+import { createWatchObserver } from "../../packages/hunk/src/core/watch/observer";
 import { LogController } from "../../packages/hunk/src/ui/log/controller";
 
-/** Run fixture commands and preserve a failed command's diagnostic. */
 function runTestCommand(cwd: string, args: string[], stdin?: string) {
   const result = Bun.spawnSync(args, {
     cwd,
+    env: { ...process.env },
     stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
     stdout: "pipe",
     stderr: "pipe",
@@ -169,6 +170,98 @@ jjTest(
     } finally {
       await controller?.close();
       await shutdown?.();
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(configHome, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);
+
+jjTest(
+  "JJ history watchPlan refreshes after first jj config set --repo and fires on config.toml and repeat edits",
+  async () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-watch-cfg-")));
+    const configHome = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-watch-xdg-")));
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    const previousJjConfig = process.env.JJ_CONFIG;
+    process.env.XDG_CONFIG_HOME = configHome;
+    delete process.env.JJ_CONFIG;
+    let observer: ReturnType<typeof createWatchObserver> | undefined;
+    let controller: LogController | undefined;
+    let shutdown: (() => Promise<void>) | undefined;
+    try {
+      runTestCommand(cwd, ["jj", "git", "init", "--no-colocate", "."]);
+      const runtime = await loadHistoryBootstrap({
+        input: {
+          kind: "history",
+          color: "never",
+          format: "compact",
+          ascii: false,
+          static: false,
+          vcs: "jj",
+          extensionsEnabled: false,
+          extensionPaths: [],
+        },
+        cwd,
+        env: { ...process.env, XDG_CONFIG_HOME: configHome },
+        baseVcsCatalog: getBundledVcsCatalog(),
+      });
+      shutdown = () => runtime.extensionSession.shutdown();
+      controller = new LogController(runtime);
+      expect(await controller.loadMore()).toBeTrue();
+      expect(runtime.historyWatchPlan?.targets).toHaveLength(2);
+
+      let events = 0;
+      const errors: unknown[] = [];
+      const startObserver = (plan: NonNullable<typeof runtime.historyWatchPlan>) =>
+        createWatchObserver(plan, {
+          onEvent: () => {
+            events += 1;
+          },
+          onError: (error) => {
+            errors.push(error);
+          },
+        });
+      const waitForEvent = async (before: number) => {
+        const deadline = Date.now() + 5_000;
+        while (events <= before && Date.now() < deadline) {
+          await Bun.sleep(25);
+        }
+        return events;
+      };
+
+      observer = startObserver(runtime.historyWatchPlan!);
+      await observer.ready;
+
+      const beforeFirstConfigSet = events;
+      runTestCommand(cwd, ["jj", "config", "set", "--repo", 'revset-aliases."trunk()"', "none()"]);
+      expect(await waitForEvent(beforeFirstConfigSet)).toBeGreaterThan(beforeFirstConfigSet);
+
+      expect(await controller.refresh()).toBeTrue();
+      expect(runtime.historyWatchPlan?.targets).toHaveLength(3);
+      await observer.close();
+      observer = startObserver(runtime.historyWatchPlan!);
+      await observer.ready;
+
+      const beforeLocalWrite = events;
+      writeFileSync(
+        join(cwd, ".jj", "repo", "config.toml"),
+        '[revset-aliases]\n"trunk()" = "none()"\n',
+      );
+      expect(await waitForEvent(beforeLocalWrite)).toBeGreaterThan(beforeLocalWrite);
+
+      const beforeRepeatConfigSet = events;
+      runTestCommand(cwd, ["jj", "config", "set", "--repo", 'revset-aliases."trunk()"', "root()"]);
+      expect(await waitForEvent(beforeRepeatConfigSet)).toBeGreaterThan(beforeRepeatConfigSet);
+      expect(errors).toEqual([]);
+    } finally {
+      await observer?.close();
+      await controller?.close();
+      await shutdown?.();
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
+      if (previousJjConfig === undefined) delete process.env.JJ_CONFIG;
+      else process.env.JJ_CONFIG = previousJjConfig;
       rmSync(cwd, { recursive: true, force: true });
       rmSync(configHome, { recursive: true, force: true });
     }

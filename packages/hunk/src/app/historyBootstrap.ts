@@ -355,6 +355,17 @@ export async function loadHistoryBootstrap({
     ...configuredOptions,
     theme: resolvedTheme,
   });
+  const refreshHistoryWatchPlan = () => {
+    try {
+      historyWatchPlan = getVcsHistoryWatchPlan(adapter, acceptedHistoryInput, {
+        cwd: repoRoot,
+      });
+    } catch {
+      historyWatchPlan = adapter.history?.watchSignature
+        ? { coverage: "poll-only", targets: [] }
+        : undefined;
+    }
+  };
   let closing: Promise<void> | undefined;
   let cleanupComplete = false;
   const queryReplacement: HistoryQueryReplacement | undefined = adapter.history?.acceptsExpression
@@ -380,16 +391,7 @@ export async function loadHistoryBootstrap({
           const previous = source;
           source = guardSource(replacement);
           acceptedHistoryInput = historyInputFor(target);
-          try {
-            historyWatchPlan = getVcsHistoryWatchPlan(adapter, acceptedHistoryInput, {
-              cwd: repoRoot,
-            });
-          } catch {
-            // Polling still follows the accepted query when the event plan cannot be built.
-            historyWatchPlan = adapter.history?.watchSignature
-              ? { coverage: "poll-only", targets: [] }
-              : undefined;
-          }
+          refreshHistoryWatchPlan();
           await previous.close();
         },
       }
@@ -491,6 +493,7 @@ export async function loadHistoryBootstrap({
       }
       const previous = source;
       source = guardSource(replacement);
+      refreshHistoryWatchPlan();
       await previous.close();
     },
     async close() {

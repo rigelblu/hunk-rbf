@@ -50,6 +50,7 @@ function jj(cwd: string, ...cmd: string[]) {
     ],
     {
       cwd,
+      env: { ...process.env },
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",
@@ -99,7 +100,23 @@ describe("JjVcsAdapter", () => {
       const after = await JjVcsAdapter.history!.watchSignature!({}, { cwd: repo });
 
       expect(plan.coverage).toBe("hybrid");
-      expect(plan.targets[0]?.directory).toBe(join(repo, ".jj", "repo", "op_heads"));
+      expect(plan.targets).toEqual([
+        {
+          kind: "directory-tree",
+          directory: join(repo, ".jj", "repo", "op_heads"),
+          ignoredRoots: [],
+          sources: ["vcs-metadata"],
+        },
+        {
+          kind: "directory-entries",
+          directory: join(repo, ".jj", "repo"),
+          entries: [
+            join(repo, ".jj", "repo", "config.toml"),
+            join(repo, ".jj", "repo", "config-id"),
+          ],
+          sources: ["vcs-metadata"],
+        },
+      ]);
       expect(afterRefOnlyChange).not.toBe(before);
       expect(after).not.toBe(before);
     },
@@ -118,12 +135,57 @@ describe("JjVcsAdapter", () => {
 
       const plan = JjVcsAdapter.history!.watchPlan!({}, { cwd: secondary });
       const directory = plan.targets[0]?.directory ?? "";
+      const repoStoreDirectory = plan.targets[1]?.directory ?? "";
 
       expect(plan.coverage).toBe("hybrid");
       expect(normalizeComparablePath(directory)).toBe(
         normalizeComparablePath(join(repo, ".jj", "repo", "op_heads")),
       );
       expect(statSync(directory).isDirectory()).toBe(true);
+      expect(plan.targets[1]).toEqual({
+        kind: "directory-entries",
+        directory: repoStoreDirectory,
+        entries: [join(repoStoreDirectory, "config.toml"), join(repoStoreDirectory, "config-id")],
+        sources: ["vcs-metadata"],
+      });
+      expect(normalizeComparablePath(repoStoreDirectory)).toBe(
+        normalizeComparablePath(join(repo, ".jj", "repo")),
+      );
+      expect(statSync(repoStoreDirectory).isDirectory()).toBe(true);
+    },
+    JjAdapterIntegrationTestTimeoutMs,
+  );
+
+  jjTest(
+    "watches JJ 0.46 external repo config directory when config-id points to one",
+    () => {
+      const repo = createTempJjRepo("hunk-jj-history-watch-ext-cfg-");
+      const xdg = createTempDir("hunk-jj-history-watch-xdg-");
+      const previousXdg = process.env.XDG_CONFIG_HOME;
+      const previousJjConfig = process.env.JJ_CONFIG;
+      process.env.XDG_CONFIG_HOME = xdg;
+      delete process.env.JJ_CONFIG;
+      try {
+        jj(repo, "config", "set", "--repo", 'revset-aliases."trunk()"', "none()");
+        const plan = JjVcsAdapter.history!.watchPlan!({}, { cwd: repo });
+        expect(plan.targets).toHaveLength(3);
+        const externalTarget = plan.targets[2];
+        expect(externalTarget?.kind).toBe("directory-entries");
+        if (externalTarget?.kind === "directory-entries") {
+          expect(
+            normalizeComparablePath(externalTarget.directory).startsWith(
+              normalizeComparablePath(join(xdg, "jj", "repos")),
+            ),
+          ).toBe(true);
+          expect(externalTarget.entries).toEqual([join(externalTarget.directory, "config.toml")]);
+          expect(externalTarget.sources).toEqual(["vcs-metadata"]);
+        }
+      } finally {
+        if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+        else process.env.XDG_CONFIG_HOME = previousXdg;
+        if (previousJjConfig === undefined) delete process.env.JJ_CONFIG;
+        else process.env.JJ_CONFIG = previousJjConfig;
+      }
     },
     JjAdapterIntegrationTestTimeoutMs,
   );

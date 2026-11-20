@@ -45,6 +45,33 @@ import {
  * do not extend the public registration API or third-party provider discovery.
  */
 
+function resolveJjExternalRepoConfigDirectory(repoStoreDirectory: string): string | undefined {
+  let configId: string;
+  try {
+    configId = fs.readFileSync(join(repoStoreDirectory, "config-id"), "utf8").trim();
+  } catch {
+    return undefined;
+  }
+  if (!/^[a-zA-Z0-9_-]+$/.test(configId)) return undefined;
+  const roots = [
+    process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, "jj") : undefined,
+    process.platform === "win32" && process.env.APPDATA
+      ? join(process.env.APPDATA, "jj")
+      : undefined,
+    process.env.HOME ? join(process.env.HOME, ".config", "jj") : undefined,
+    process.platform === "darwin" && process.env.HOME
+      ? join(process.env.HOME, "Library", "Application Support", "jj")
+      : undefined,
+  ].filter((root): root is string => Boolean(root));
+  for (const root of roots) {
+    const directory = join(root, "repos", configId);
+    try {
+      if (fs.statSync(directory).isDirectory()) return directory;
+    } catch {}
+  }
+  return undefined;
+}
+
 /** Return the last path segment for review titles. */
 function basename(path: string) {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -192,17 +219,36 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
         return getJjHistoryWatchSignature(input, { cwd, jjExecutable, signal });
       },
       watchPlan(_input, { cwd }) {
-        // A secondary workspace shares the initial workspace's store, where operations land.
-        const opHeads = join(resolveJjRepoStoreDirectory(cwd), "op_heads");
+        const repoStoreDirectory = resolveJjRepoStoreDirectory(cwd);
+        const externalRepoConfigDir = resolveJjExternalRepoConfigDirectory(repoStoreDirectory);
         return {
           coverage: "hybrid" as const,
           targets: [
             {
               kind: "directory-tree" as const,
-              directory: opHeads,
+              directory: join(repoStoreDirectory, "op_heads"),
               ignoredRoots: [],
               sources: ["vcs-metadata" as const],
             },
+            {
+              kind: "directory-entries" as const,
+              directory: repoStoreDirectory,
+              entries: [
+                join(repoStoreDirectory, "config.toml"),
+                join(repoStoreDirectory, "config-id"),
+              ],
+              sources: ["vcs-metadata" as const],
+            },
+            ...(externalRepoConfigDir
+              ? [
+                  {
+                    kind: "directory-entries" as const,
+                    directory: externalRepoConfigDir,
+                    entries: [join(externalRepoConfigDir, "config.toml")],
+                    sources: ["vcs-metadata" as const],
+                  },
+                ]
+              : []),
           ],
         };
       },
