@@ -593,8 +593,8 @@ export function LogApp({
       );
     selectionStatusLines.push(...visible);
   }
-  if (resultNotice || (operationDocked && operation.operation === "describe")) {
-    // Yield repeated launch context before required actions or the complete focused entry.
+  if (scopeLines.length > 0) {
+    const reservedRows = resultNotice ? 5 : 5 - (replacesStatus || selectionFooter ? 1 : 0);
     const scopeBudget = Math.max(
       0,
       terminal.height -
@@ -604,9 +604,16 @@ export function LogApp({
         (selectionFooter?.actionRows.length ?? 0) -
         selectionStatusLines.length -
         historyContextLines.length -
-        5,
+        reservedRows,
     );
-    scopeLines = scopeLines.slice(0, scopeBudget);
+    const visibleScope = scopeLines.slice(0, scopeBudget);
+    if (visibleScope.length && scopeLines.length > visibleScope.length)
+      visibleScope[visibleScope.length - 1] = fitText(
+        scopeLines.slice(visibleScope.length - 1).join(" "),
+        Math.max(1, terminal.width - 2),
+        "…",
+      );
+    scopeLines = visibleScope;
   }
   const markColumnWidth = LOG_FOCUS_CELLS_WIDTH;
   const rowProjectionWidth = terminal.width;
@@ -788,6 +795,8 @@ export function LogApp({
   // The revset editor. Its state lives here while it is open; applying goes through the controller.
   const queryGeneration = snapshot.query?.generation ?? 0;
   const watchedQueryGeneration = useRef(queryGeneration);
+  const watchPlanKey = runtime.historyWatchPlan ? JSON.stringify(runtime.historyWatchPlan) : "";
+  const watchedPlanKey = useRef(watchPlanKey);
   const [editor, setEditor] = useState<RevsetEditorState | null>(null);
   // Keys in one stdin chunk read the draft the previous key wrote without waiting for a render.
   // Opening and closing commit synchronously so those keys reach the correct native field.
@@ -1297,10 +1306,10 @@ export function LogApp({
   interactionActive.current = activeInteraction;
 
   useEffect(() => {
-    // Consume the restart flag even while auto-refresh is off, so a later enable is not mistaken
-    // for a restart caused by an Apply.
     const queryRestart = watchedQueryGeneration.current !== queryGeneration;
     watchedQueryGeneration.current = queryGeneration;
+    const planRestart = watchedPlanKey.current !== watchPlanKey;
+    watchedPlanKey.current = watchPlanKey;
     if (!activity.active || !autoRefreshEnabled) return;
     if (!runtime.historyWatchPlan || !runtime.historyWatchSignature) {
       controller.setNotice("This VCS provider supports manual history refresh only.");
@@ -1355,8 +1364,7 @@ export function LogApp({
           baseline = { error };
         }
         if (closed) return;
-        // A new accepted query restarts the watch without a refresh: Apply already read it.
-        const returnedFromReview = refreshOnMountGeneration > 0 && !queryRestart;
+        const returnedFromReview = refreshOnMountGeneration > 0 && !queryRestart && !planRestart;
         const refreshedOnReturn = returnedFromReview ? await refreshWhenIdle() : true;
         if ("error" in baseline) throw baseline.error;
         const initialSignature = refreshedOnReturn ? baseline.signature : undefined;
@@ -1407,6 +1415,7 @@ export function LogApp({
     onAutoRefreshEnabledChange,
     refreshOnMountGeneration,
     queryGeneration,
+    watchPlanKey,
     runtime,
   ]);
 

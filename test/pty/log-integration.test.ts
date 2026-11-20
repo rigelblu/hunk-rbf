@@ -1087,7 +1087,6 @@ describe("interactive hunk log", () => {
   });
 });
 
-/** Quote generated fixture paths as literal shell arguments. */
 function quoteTestShellArgument(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
@@ -1231,11 +1230,14 @@ refreshRaceTest(
   },
 );
 
-/** Create JJ work on mainline and old bases with a configured protected boundary. */
 function createHk93PtyTestRepo() {
   const cwd = mkdtempSync(join(tmpdir(), "hunk-hk93-pty-"));
   const configHome = mkdtempSync(join(tmpdir(), "hunk-hk93-pty-config-"));
-  const env = { ...process.env, XDG_CONFIG_HOME: configHome };
+  const env: NodeJS.ProcessEnv & { XDG_CONFIG_HOME: string } = {
+    ...process.env,
+    XDG_CONFIG_HOME: configHome,
+  };
+  delete env.JJ_CONFIG;
   tempDirs.push(cwd, configHome);
   const jj = (...args: string[]) => {
     const result = Bun.spawnSync(
@@ -1322,8 +1324,11 @@ describe("HK-93 focused working history", () => {
         session.writeRaw("v");
         await session.waitForText(/Review range: 1/, { timeout: 5_000 });
         session.writeRaw("j");
-        await session.waitForText(/Review range: 2/, { timeout: 5_000 });
-        await session.press("escape");
+        const refusedRange = await session.waitForText(
+          /Multi-commit selection is unavailable[\s\S]*interleave commits\./,
+          { timeout: 5_000 },
+        );
+        expect(refusedRange).not.toContain("Review range:");
         await session.press("f10");
         await session.press("right");
         await session.press("down");
@@ -1456,6 +1461,46 @@ describe("HK-93 focused working history", () => {
       }
     },
   );
+
+  (Bun.which("jj") ? test : test.skip)(
+    "HK-93 allows visual range along one parent chain and refuses extending onto an interleaved branch",
+    async () => {
+      const { cwd, jj, env } = createHk93PtyTestRepo();
+      jj("new", "feature");
+      writeFileSync(join(cwd, "followup.ts"), "export const followup = true;\n");
+      jj("describe", "-m", "Feature follow-up");
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
+        cwd,
+        env,
+        cols: 80,
+        rows: 30,
+      });
+      try {
+        await session.waitForText(/Feature follow-up/, { timeout: 15_000 });
+        session.writeRaw("v");
+        await session.waitForText(/Review range: 1/, { timeout: 5_000 });
+        session.writeRaw("j");
+        await session.waitForText(/Review range: 2/, { timeout: 5_000 });
+        session.writeRaw("j");
+        const refused = await session.waitForText(
+          /Multi-commit selection is unavailable[\s\S]*interleave commits\./,
+          { timeout: 5_000 },
+        );
+        expect(refused).toContain("Review range: 2");
+        const review = await harness.pressAndWaitForText(
+          session,
+          "enter",
+          /export const followup = true/,
+          { timeout: 15_000 },
+        );
+        expect(review).toContain("export const feature = true");
+        expect(review).not.toContain("export const protected = true");
+      } finally {
+        session.close();
+      }
+    },
+  );
 });
 
 (Bun.which("jj") ? test : test.skip)(
@@ -1495,6 +1540,14 @@ describe("HK-93 focused working history", () => {
       expect(tail.split("\n").filter((line) => line.trim() === "~").length).toBeGreaterThan(15);
       await session.press("y");
       expect(await session.text({ immediate: true })).toContain(`Copied commit ${identity}`);
+      await session.press("pageup");
+      await harness.waitForSnapshot(session, (text) => text.includes("Tall cutoff commit"), 5_000);
+      await session.press("pagedown");
+      await harness.waitForSnapshot(
+        session,
+        (text) => !text.includes("Tall cutoff commit") && text.includes("~ older history hidden"),
+        5_000,
+      );
       await session.scrollUp(1);
       await session.scrollUp(1);
       await harness.waitForSnapshot(session, (text) => text.includes("Tall cutoff commit"), 5_000);
@@ -1506,6 +1559,16 @@ describe("HK-93 focused working history", () => {
         session,
         (text) => text.includes("Tall mainline boundary"),
         5_000,
+      );
+      await session.press("pagedown");
+      const boundaryTail = await harness.waitForSnapshot(
+        session,
+        (text) =>
+          !text.includes("Tall mainline boundary") && text.includes("~ older history hidden"),
+        5_000,
+      );
+      expect(boundaryTail.split("\n").filter((line) => line.trim() === "~").length).toBeGreaterThan(
+        15,
       );
     } finally {
       session.close();
@@ -2919,7 +2982,10 @@ describe("HK-19.1 revset editor", () => {
   (Bun.which("jj") ? test : test.skip)(
     "Escape closes the editor before it clears an active selection, and a custom revset refuses a range",
     async () => {
-      const { cwd, env } = createHk19PtyTestRepo();
+      const { cwd, jj, env } = createHk19PtyTestRepo();
+      jj("new", "merge-work");
+      writeFileSync(join(cwd, "followup.ts"), "export const followup = true;\n");
+      jj("describe", "-m", "Merge follow-up");
       const session = await harness.launchHunk({ args: HK19_ARGS, cwd, env, cols: 120, rows: 32 });
       try {
         await session.waitForText(/Launch policy · Limit: 100/, { timeout: 15_000 });
