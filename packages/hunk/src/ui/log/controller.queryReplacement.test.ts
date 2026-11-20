@@ -35,10 +35,10 @@ interface TestQuery {
   ignoreMax?: boolean;
 }
 
-const LAUNCH_ENTRIES: TestEntry[] = ["l1", "l2", "l3"].map((revisionId) => ({
+const LAUNCH_ENTRIES: TestEntry[] = ["l1", "l2", "l3"].map((revisionId, index, list) => ({
   revisionId,
   logicalId: `change-${revisionId}`,
-  parents: [],
+  parents: index + 1 < list.length ? [list[index + 1]!] : [],
 }));
 
 function toCommit(entry: TestEntry): ExtensionVcsHistoryCommit {

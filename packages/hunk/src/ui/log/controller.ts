@@ -37,7 +37,6 @@ import type { LogPresentation } from "./presentation";
 import { historyNoticeLifetimeMs } from "./noticeLifetime";
 export type { LogPresentation } from "./presentation";
 
-/** Return whether traversal filters can omit commits between adjacent displayed rows. */
 export function historyFiltersCanHideIntermediateCommits(input: HistoryRuntime["input"]) {
   return Boolean(
     input.all ||
@@ -47,6 +46,25 @@ export function historyFiltersCanHideIntermediateCommits(input: HistoryRuntime["
     input.until !== undefined ||
     Boolean(input.pathspecs?.length),
   );
+}
+
+const MULTI_COMMIT_SELECTION_REFUSAL_NOTICE =
+  "Multi-commit selection is unavailable when history traversal can hide or interleave commits.";
+
+export function rowsFormParentChain(
+  rows: readonly HistoryGraphRow[],
+  firstIndex: number,
+  secondIndex: number,
+) {
+  const newest = Math.min(firstIndex, secondIndex);
+  const oldest = Math.max(firstIndex, secondIndex);
+  if (newest < 0 || oldest >= rows.length) return false;
+  for (let index = newest; index < oldest; index += 1) {
+    const child = rows[index]!.commit;
+    const parent = rows[index + 1]!.commit;
+    if (!child.parentRevisionIds.includes(parent.revisionId)) return false;
+  }
+  return true;
 }
 
 /**
@@ -701,21 +719,35 @@ export class LogController {
     this.clearNotice();
     this.viewportAnchorOffset = null;
     if (extend && historyInputCanHideIntermediateCommits(this.acceptedInput)) {
-      this.setNotice(
-        "Multi-commit selection is unavailable when history traversal can hide or interleave commits.",
-      );
+      this.setNotice(MULTI_COMMIT_SELECTION_REFUSAL_NOTICE);
       return Promise.resolve();
     }
     this.viewportBodyHeight = Math.max(1, viewportBodyHeight);
     const target = Math.max(0, index);
     const anchor = extend ? (this.snapshot.selectionAnchor ?? this.snapshot.selected) : null;
+    if (extend && anchor !== null && this.snapshot.rows.length > 0) {
+      const loadedTarget = Math.max(0, Math.min(this.snapshot.rows.length - 1, target));
+      if (!rowsFormParentChain(this.snapshot.rows, anchor, loadedTarget)) {
+        if (
+          this.snapshot.selectionAnchor === null ||
+          this.snapshot.selectionAnchor === this.snapshot.selected
+        ) {
+          this.publish({ selectionAnchor: null, visualSelectionActive: false });
+        }
+        this.setNotice(MULTI_COMMIT_SELECTION_REFUSAL_NOTICE);
+        return Promise.resolve();
+      }
+    }
     const requestGeneration = ++this.selectionGeneration;
-    this.publish({
-      entryScroll: 0,
-      detachedView: null,
-      selectionAnchor: anchor,
-      ...(!extend ? { visualSelectionActive: false } : {}),
-    });
+    const deferExtendPublish = extend && target >= this.snapshot.rows.length;
+    if (!deferExtendPublish) {
+      this.publish({
+        entryScroll: 0,
+        detachedView: null,
+        selectionAnchor: anchor,
+        ...(!extend ? { visualSelectionActive: false } : {}),
+      });
+    }
     this.navigationTarget = target;
     const navigation = (async () => {
       while (
@@ -730,7 +762,24 @@ export class LogController {
       if (this.closed || !this.admissionOpen || requestGeneration !== this.selectionGeneration)
         return;
       const selected = Math.max(0, Math.min(this.snapshot.rows.length - 1, target));
+      if (
+        extend &&
+        anchor !== null &&
+        this.snapshot.rows.length > 0 &&
+        !rowsFormParentChain(this.snapshot.rows, anchor, selected)
+      ) {
+        if (
+          this.snapshot.selectionAnchor === null ||
+          this.snapshot.selectionAnchor === this.snapshot.selected
+        ) {
+          this.publish({ selectionAnchor: null, visualSelectionActive: false });
+        }
+        this.setNotice(MULTI_COMMIT_SELECTION_REFUSAL_NOTICE);
+        if (this.navigationTarget === target) this.navigationTarget = null;
+        return;
+      }
       this.publish({
+        ...(deferExtendPublish ? { entryScroll: 0, detachedView: null } : {}),
         selected,
         selectionAnchor:
           anchor === selected && !this.snapshot.visualSelectionActive ? null : anchor,
@@ -868,9 +917,7 @@ export class LogController {
     if (!this.admissionOpen) return;
     this.clearNotice();
     if (historyInputCanHideIntermediateCommits(this.acceptedInput)) {
-      this.setNotice(
-        "Multi-commit selection is unavailable when history traversal can hide or interleave commits.",
-      );
+      this.setNotice(MULTI_COMMIT_SELECTION_REFUSAL_NOTICE);
       return;
     }
     const hasSelectedRow = Boolean(this.snapshot.rows[this.snapshot.selected]);
@@ -1071,7 +1118,6 @@ export class LogController {
     return true;
   }
 
-  /** Wake settlement waiters whenever the latest request completes or is superseded. */
   private setNavigationPromise(navigation: Promise<void> | null) {
     this.navigationPromise = navigation;
     for (const wake of this.navigationWaiters) wake();
@@ -1083,7 +1129,6 @@ export class LogController {
     return this.navigationPromise !== null;
   }
 
-  /** Wait for the latest selection, rechecking immediately when an older request is canceled. */
   async settleNavigation() {
     while (this.navigationPromise) {
       const navigation = this.navigationPromise;
@@ -1147,6 +1192,14 @@ export class LogController {
       )
     )
       return Promise.resolve();
+    if (
+      !this.snapshot.detachedView &&
+      ((delta > 0 &&
+        this.snapshot.historyDone &&
+        this.snapshot.selected >= this.snapshot.rows.length - 1) ||
+        (delta < 0 && this.snapshot.selected <= 0))
+    )
+      return Promise.resolve();
     const visibleCount = planLogViewportGeometry({
       ...this.entryDimensions(),
       rows: this.snapshot.rows,
@@ -1167,7 +1220,6 @@ export class LogController {
     return this.select(0, viewportBodyHeight);
   }
 
-  /** Resolve the last row only while this remains the latest navigation request. */
   last(viewportBodyHeight: number) {
     if (!this.admissionOpen) return Promise.resolve();
     const requestGeneration = ++this.selectionGeneration;
@@ -1200,7 +1252,6 @@ export class LogController {
     await this.findMatch(direction, viewportHeight);
   }
 
-  /** Resolve the submitted match only while its navigation request remains current. */
   findMatch(direction: 1 | -1, viewportHeight = this.viewportBodyHeight) {
     if (!this.admissionOpen) return Promise.resolve();
     this.viewportAnchorOffset = null;
@@ -1456,15 +1507,16 @@ export class LogController {
         const bodyHeight = this.viewportBodyHeight;
         const nextSelected = Math.max(0, selected);
         const width = this.viewportWidth;
-        const { geometry, entryScroll, previousSelectedRowOffset } = this.planReplacementViewport(
-          current,
-          rows,
-          nextSelected,
-          bodyHeight,
-          selected >= 0,
-          request.graph,
-        );
-        if (!done && geometry.entries.length > 0 && geometry.backfilled) {
+        const { geometry, entryScroll, previousSelectedRowOffset, needsMoreBelow } =
+          this.planReplacementViewport(
+            current,
+            rows,
+            nextSelected,
+            bodyHeight,
+            selected >= 0,
+            request.graph,
+          );
+        if (!done && geometry.entries.length > 0 && (geometry.backfilled || needsMoreBelow)) {
           needsPage = true;
           continue;
         }
@@ -1617,7 +1669,6 @@ export class LogController {
     return this.refresh(shouldApply, removedRevisionIds, noticePolicy, markReplacement);
   }
 
-  /** Close an unaccepted candidate once, including when quit races its read. */
   private discardCandidate(candidate: HistoryRefreshCandidate) {
     if (candidate.accepted) return Promise.resolve();
     candidate.abort.abort();
@@ -1754,7 +1805,10 @@ export class LogController {
           : selectedIndex >= 0
             ? selectedIndex
             : Math.max(0, anchorIndex);
-        const anchor = selectedIndex >= 0 && anchorIndex >= 0 ? anchorIndex : null;
+        const anchor =
+          selectedIndex >= 0 && anchorIndex >= 0 && rowsFormParentChain(rows, anchorIndex, selected)
+            ? anchorIndex
+            : null;
         const hasSelection = Boolean(rows[selected]);
         const visualSelectionActive =
           hasSelection && current.visualSelectionActive && (!anchorIdentity || anchor !== null);
@@ -1762,15 +1816,13 @@ export class LogController {
           anchor ?? (visualSelectionActive && !anchorIdentity ? selected : null);
         const bodyHeight = this.viewportBodyHeight;
         const width = this.viewportWidth;
-        const { geometry, entryScroll, previousSelectedRowOffset } = this.planReplacementViewport(
-          current,
-          rows,
-          selected,
-          bodyHeight,
-          selectedIndex >= 0,
-        );
-        // A partial candidate must not trigger the planner's EOF backfill over the reading position.
-        if (!historyDone && geometry.entries.length > 0 && geometry.backfilled) {
+        const { geometry, entryScroll, previousSelectedRowOffset, needsMoreBelow } =
+          this.planReplacementViewport(current, rows, selected, bodyHeight, selectedIndex >= 0);
+        if (
+          !historyDone &&
+          geometry.entries.length > 0 &&
+          (geometry.backfilled || needsMoreBelow)
+        ) {
           needsPage = true;
           continue;
         }
@@ -1920,7 +1972,36 @@ export class LogController {
           )
         : 0,
     );
-    return { geometry, entryScroll, previousSelectedRowOffset: currentGeometry.selectedRowOffset };
+    const detached = this.keptDetachedView(rows, current);
+    const detachedIndex = detached
+      ? rows.findIndex((row) => row.commit.revisionId === detached.revisionId)
+      : -1;
+    const detachedGeometry =
+      detached && detachedIndex >= 0
+        ? planLogViewportGeometry({
+            width,
+            presentation: { ...current.presentation, graph },
+            rebase: this.rebasePresentation,
+            rows,
+            selected,
+            requestedTop: detachedIndex,
+            bodyHeight,
+            groupByDay: !graph,
+            detachedView: { index: detachedIndex, offset: detached.offset },
+          })
+        : null;
+    const activeGeometry = detachedGeometry ?? geometry;
+    const reachedLoadedEnd =
+      rows.length === 0 || (activeGeometry.entries.at(-1)?.index ?? -1) >= rows.length - 1;
+    const needsMoreBelow =
+      (reachedLoadedEnd && activeGeometry.usedHeight < bodyHeight) ||
+      Boolean(detachedGeometry?.backfilled);
+    return {
+      geometry,
+      entryScroll,
+      previousSelectedRowOffset: currentGeometry.selectedRowOffset,
+      needsMoreBelow,
+    };
   }
 
   /**
