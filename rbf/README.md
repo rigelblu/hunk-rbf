@@ -165,6 +165,8 @@ Each deliberately omitted direct parent ends with a nonselectable `~` row. The e
 mode preserves the connection; the ordinary timeline shows the same markers. If an entry
 is taller than the window, use Page Up/Down or the mouse wheel to scroll its cutoff rows.
 Arrow keys still select real commits, and Enter compares the selected commit with its real parent.
+Multi-commit visual and range selection stays on one contiguous parent chain and refuses extending
+across interleaved branches.
 
 When `trunk()` has no usable revision or resolves to several revisions, Hunk shows visible
 history and keeps an unavailable or ambiguous explanation above the status line. Static
@@ -174,7 +176,7 @@ rows and their explanation.
 
 Use `hunk log --vcs jj --all` for full visible ancestry, or pass a revision/revset explicitly
 to inspect its ancestry. Those explicit requests keep their previous behavior. Git and
-Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 release; installation and remote publication remain pending.
+Sapling history are unchanged.
 
 # 🔵⋯ Recognize divergent JJ versions (local release 0.20.1)
 
