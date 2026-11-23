@@ -223,3 +223,120 @@ for (const cols of [40, 80, 120])
       await session.press("q");
     },
   );
+
+/** Launch the actual CLI after `setup` has shaped the repository, then wait for `ready` in history. */
+async function launchSnapshotTest(
+  setup: (repo: ReturnType<typeof createJjRecoveryTestRepo>) => void,
+  ready: string,
+) {
+  const repo = createJjRecoveryTestRepo();
+  repos.push(repo);
+  setup(repo);
+  const head = repo.operation();
+  const session = await harness.launchHunk({
+    args: ["log", "--vcs", "jj", "--no-extensions", "--color", "never"],
+    cwd: repo.dir,
+    env: repo.env,
+    cols: 120,
+    rows: 24,
+  });
+  await session.waitForText(ready, { timeout: 15_000 });
+  expect(repo.operation()).toBe(head);
+  return { repo, session, head };
+}
+
+/** Assert the inline refusal appeared above Esc Close, then close it without leaving the review. */
+async function expectUndoRefusedTest(
+  session: Awaited<ReturnType<typeof launchSnapshotTest>>["session"],
+  message: string,
+  alsoShown: RegExp[] = [],
+) {
+  await session.waitForText(message, { timeout: 15_000 });
+  const visible = await session.text();
+  expect(visible).toContain(message);
+  for (const pattern of alsoShown) expect(visible).toMatch(pattern);
+  expect(visible).toContain("Esc Close");
+  expect(visible).not.toContain("Details");
+  await session.press("escape");
+  await session.waitIdle();
+}
+
+nativeTest("u after a recorded snapshot refuses and keeps the edits", async () => {
+  const { repo, session, head } = await launchSnapshotTest((r) => {
+    r.run(["describe", "-m", "described"]);
+    writeFileSync(join(r.dir, "note.txt"), "edited by an agent\n");
+    r.run(["st"]);
+  }, "described");
+  await session.press("u");
+  await expectUndoRefusedTest(session, "Error: Nothing to undo");
+  expect(repo.operation()).toBe(head);
+  expect(repo.description()).toBe("described");
+  expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("edited by an agent\n");
+  await session.press("q");
+});
+
+nativeTest("ordinary undo still runs at once and redo brings it back", async () => {
+  const { repo, session } = await launchSnapshotTest((r) => {
+    r.run(["describe", "-m", "described"]);
+  }, "described");
+  await session.press("u");
+  await waitForRecoveryTestDescription(repo, "third");
+  await session.waitForText("third", { timeout: 15_000 });
+  await session.waitIdle();
+  const visible = await session.text();
+  expect(visible).not.toContain("Error:");
+  expect(visible).not.toContain("Esc Close");
+  await session.press("r");
+  await waitForRecoveryTestDescription(repo, "described");
+  await session.press("q");
+});
+
+nativeTest("unrecorded edits still refuse Undo and stay on disk", async () => {
+  const { repo, session, head } = await launchSnapshotTest((r) => {
+    r.run(["undo"]);
+    writeFileSync(join(r.dir, "note.txt"), "pending work\n");
+  }, "second");
+  await session.press("u");
+  await expectUndoRefusedTest(session, "Error: Nothing to undo");
+  expect(repo.operation()).toBe(head);
+  expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("pending work\n");
+  await session.press("q");
+});
+
+nativeTest("another workspace's snapshot is still refused by jj itself", async () => {
+  let agentDir = "";
+  const { repo, session, head } = await launchSnapshotTest((r) => {
+    agentDir = join(r.root, "agent");
+    r.run(["workspace", "add", "--name", "agent", agentDir]);
+    writeFileSync(join(agentDir, "note.txt"), "agent edit\n");
+    r.run(["st"], agentDir);
+  }, "third");
+  await session.press("u");
+  await expectUndoRefusedTest(
+    session,
+    "Undo is unavailable. JJ could not provide a verified next operation.",
+    [/Refusing to undo operation/, /performed in\s+workspace\s+agent/],
+  );
+  expect(repo.operation()).toBe(head);
+  expect(readFileSync(join(agentDir, "note.txt"), "utf8")).toBe("agent edit\n");
+  await session.press("q");
+});
+
+nativeTest("second undo stops at the snapshot jj's undo stack reaches", async () => {
+  const { repo, session } = await launchSnapshotTest((r) => {
+    writeFileSync(join(r.dir, "note.txt"), "edited by an agent\n");
+    r.run(["describe", "-m", "described"]);
+  }, "described");
+  await session.press("u");
+  await waitForRecoveryTestDescription(repo, "third");
+  // Wait for the refreshed history before the second key, or it lands mid-Undo and is dropped.
+  await session.waitForText("third", { timeout: 15_000 });
+  await session.waitIdle();
+  expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("edited by an agent\n");
+  const afterFirst = repo.operation();
+  await session.press("u");
+  await expectUndoRefusedTest(session, "Error: Nothing to undo");
+  expect(repo.operation()).toBe(afterFirst);
+  expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("edited by an agent\n");
+  await session.press("q");
+});

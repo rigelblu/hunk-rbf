@@ -80,7 +80,8 @@ an ordered provider-owned parent; they do not navigate the history selection to 
 
 Commit → **Undo** (`u`) and **Redo** (`r`) recover the provider’s next eligible repository operation
 directly, without a highlighted revision or confirmation. Verified clean recovery refreshes history
-quietly. Problems appear inline; pending or unreadable files refuse before native recovery.
+quietly. Problems appear inline; pending or unreadable files refuse before native recovery, and Undo
+also refuses when the operation it would undo is a snapshot of working-copy edits.
 
 With a provider that accepts revset expressions (Jujutsu), `L` or **View → Edit revset…** opens an editor for the
 complete active revset: `F2` or `Enter` applies it, `F3` restores the launch policy, `Esc` or `Ctrl-C` cancels (neither quits Hunk from the editor), and

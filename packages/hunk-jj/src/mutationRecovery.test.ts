@@ -1,10 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync, writeFileSync, unlinkSync, chmodSync, readdirSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  unlinkSync,
+  chmodSync,
+  readdirSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { ExtensionVcsMutationCapability } from "hunkdiff/extension";
 import { createJjRecoveryTestRepo } from "../../../test/helpers/jjRecoveryTestRepo";
 import { createJjMutationCapability } from "./mutationRunner";
-import { recoveryEffectKey, undoKind } from "./mutationRecovery";
+import { recoveryEffectKey, redoKind, undoKind } from "./mutationRecovery";
 
 const nativeTest = Bun.which("jj") ? test : test.skip;
 const repos: ReturnType<typeof createJjRecoveryTestRepo>[] = [];
@@ -159,13 +166,103 @@ nativeTest(
     expect(repo.operation()).toBe(head);
     writeFileSync(join(repo.dir, "note.txt"), "next snapshot\n");
     repo.run(["status"]);
+    // The restore, not the snapshot above, is what Undo targets; it changes the file on disk.
+    repo.run(["restore", "note.txt"]);
+    // The working copy's parent is the root commit, which has no note.txt, so the restore deletes it.
+    const note = join(repo.dir, "note.txt");
+    expect(existsSync(note)).toBe(false);
     const undo = await prepareTestRecovery(repo, cap, "undo");
-    expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("next snapshot\n");
+    expect(existsSync(note)).toBe(false);
     expect((await cap.apply(undo.handleId, repo.execution, { cwd: repo.dir })).kind).toBe("ran");
-    expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("recorded\n");
+    expect(readFileSync(note, "utf8")).toBe("next snapshot\n");
     const redo = await prepareTestRecovery(repo, cap, "redo");
     expect((await cap.apply(redo.handleId, repo.execution, { cwd: repo.dir })).kind).toBe("ran");
+    expect(existsSync(note)).toBe(false);
+  },
+  60_000,
+);
+
+nativeTest(
+  "recovery snapshot: Undo of a recorded working-copy snapshot refuses and leaves head and disk",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    // Ready while the newest operation is a describe.
+    await prepareTestRecovery(repo, cap, "undo");
+    writeFileSync(join(repo.dir, "note.txt"), "next snapshot\n");
+    repo.run(["status"]);
+    const head = repo.operation();
+    const p = await cap.prepare({ kind: "undo" }, { cwd: repo.dir });
+    expect(p).toMatchObject({ kind: "refused", reason: "Error: Nothing to undo" });
+    expect(repo.operation()).toBe(head);
+    expect(repo.calls).toHaveLength(0);
     expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("next snapshot\n");
+  },
+  60_000,
+);
+
+nativeTest(
+  "recovery snapshot: after edits and jj describe, Undo undoes the describe, then refuses the snapshot",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    writeFileSync(join(repo.dir, "note.txt"), "next snapshot\n");
+    repo.run(["describe", "-m", "fourth"]);
+    const first = await prepareTestRecovery(repo, cap, "undo");
+    const result = await cap.apply(first.handleId, repo.execution, { cwd: repo.dir });
+    expect(result.kind === "ran" && result.verdict.outcome).toBe("completed");
+    expect(repo.description()).toBe("third");
+    expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("next snapshot\n");
+    const head = repo.operation();
+    const callsBefore = repo.calls.length;
+    const second = await cap.prepare({ kind: "undo" }, { cwd: repo.dir });
+    expect(second).toMatchObject({ kind: "refused", reason: "Error: Nothing to undo" });
+    expect(repo.operation()).toBe(head);
+    expect(repo.calls).toHaveLength(callsBefore);
+    expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("next snapshot\n");
+  },
+  60_000,
+);
+
+nativeTest(
+  "recovery snapshot: a later snapshot refuses even with an earlier one below a describe",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    writeFileSync(join(repo.dir, "note.txt"), "one\n");
+    repo.run(["status"]);
+    repo.run(["describe", "-m", "fourth"]);
+    writeFileSync(join(repo.dir, "note.txt"), "two\n");
+    repo.run(["status"]);
+    const head = repo.operation();
+    expect(await cap.prepare({ kind: "undo" }, { cwd: repo.dir })).toMatchObject({
+      kind: "refused",
+      reason: "Error: Nothing to undo",
+    });
+    expect(repo.operation()).toBe(head);
+    expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("two\n");
+  },
+  60_000,
+);
+
+nativeTest(
+  "snapshot during preparation stops Undo as not run, and the next try refuses",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const p = await prepareTestRecovery(repo, cap, "undo");
+    writeFileSync(join(repo.dir, "note.txt"), "landed later\n");
+    repo.run(["status"]);
+    const head = repo.operation();
+    const result = await cap.apply(p.handleId, repo.execution, { cwd: repo.dir });
+    expect(result).toMatchObject({
+      kind: "not-run",
+      reason: "changed",
+      refreshed: { kind: "refused", reason: "Error: Nothing to undo" },
+    });
+    expect(repo.calls).toHaveLength(0);
+    expect(repo.operation()).toBe(head);
+    expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("landed later\n");
   },
   60_000,
 );
@@ -209,7 +306,12 @@ for (const fault of ["exit", "interrupt", "unreadable-target", "other-writer"] a
   );
 
 const wrappedNativeTest = Bun.which("jj") && process.platform !== "win32" ? test : test.skip;
-for (const fault of ["duplicate", "unknown-id", "pending-unreadable"] as const)
+for (const fault of [
+  "duplicate",
+  "unknown-id",
+  "pending-unreadable",
+  "snapshot-flag-not-boolean",
+] as const)
   wrappedNativeTest(
     `preparation refuses ${fault} evidence and preserves the current operation`,
     async () => {
@@ -218,13 +320,15 @@ for (const fault of ["duplicate", "unknown-id", "pending-unreadable"] as const)
       // Executable shebang wrappers are Unix-only; the native tests above run on every JJ platform.
       writeFileSync(
         wrapper,
-        `#!${process.execPath}\nconst args = process.argv.slice(2);\nconst fault = ${JSON.stringify(fault)};\nif (fault === "pending-unreadable" && args.includes("status")) { process.stderr.write("Unreadable pending file inventory\\n"); process.exit(1); }\nconst p = Bun.spawnSync([${JSON.stringify(Bun.which("jj"))}, ...args], {env:process.env,stdout:"pipe",stderr:"pipe",stdin:"ignore"});\nlet text=p.stderr.toString();\nif (args.includes("--no-integrate-operation") && args.includes("undo")) {\n if(fault==="duplicate") text += text.split("\\n").filter(line=>line.startsWith("Undid operation:")).join("\\n")+"\\n";\n if(fault==="unknown-id") text=text.replace(/(Undid operation: )[0-9a-f]+/,"$1deadbeefdead");\n}\nprocess.stdout.write(p.stdout);process.stderr.write(text);process.exit(p.exitCode);\n`,
+        `#!${process.execPath}\nconst args = process.argv.slice(2);\nconst fault = ${JSON.stringify(fault)};\nif (fault === "pending-unreadable" && args.includes("status")) { process.stderr.write("Unreadable pending file inventory\\n"); process.exit(1); }\nconst p = Bun.spawnSync([${JSON.stringify(Bun.which("jj"))}, ...args], {env:process.env,stdout:"pipe",stderr:"pipe",stdin:"ignore"});\nlet text=p.stderr.toString();\nif (args.includes("--no-integrate-operation") && args.includes("undo")) {\n if(fault==="duplicate") text += text.split("\\n").filter(line=>line.startsWith("Undid operation:")).join("\\n")+"\\n";\n if(fault==="unknown-id") text=text.replace(/(Undid operation: )[0-9a-f]+/,"$1deadbeefdead");\n}\nlet out=p.stdout.toString();\nif (fault==="snapshot-flag-not-boolean" && args.includes("--at-op") && args[args.indexOf("-n")+1]==="1") out=out.replace(/"s":(true|false)/,'"s":"no"');\nprocess.stdout.write(out);process.stderr.write(text);process.exit(p.exitCode);\n`,
       );
       chmodSync(wrapper, 0o755);
       const cap = createJjMutationCapability({ env: repo.env, jjExecutable: wrapper });
       const head = repo.operation();
       const result = await cap.prepare({ kind: "undo" }, { cwd: repo.dir });
       expect(result.kind).toBe("refused");
+      if (fault === "snapshot-flag-not-boolean" && result.kind === "refused")
+        expect(result.reason).toContain("JJ's recovery operation could not be verified.");
       expect(repo.operation()).toBe(head);
       expect(repo.calls).toHaveLength(0);
       expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("recorded\n");
@@ -359,6 +463,7 @@ function projectRecoveryTestVersions(before: string[], after: string[]) {
         targetOperationId: "a".repeat(128),
         restoredOperationId: "b".repeat(128),
         targetDescription: "describe commit",
+        targetIsSnapshot: false,
       },
       change: {
         operations: [],
@@ -402,4 +507,47 @@ test("recovery summaries use first lines and encode terminal controls as inert t
   expect(notes).not.toContain("full body");
   expect(notes).not.toContain("\u001b");
   expect(notes).toContain("\\u001b[31m");
+});
+
+/** Project a hand-authored dry run whose recovery proof carries the given snapshot flag. */
+function projectRecoveryTestSnapshot(kind: "undo" | "redo", snapshot: boolean) {
+  const input = {
+    facts: {
+      providerVersion: "test",
+      operationId: "f".repeat(128),
+      revisions: [],
+      files: { kind: "clean" as const },
+    },
+    plan: { args: [kind], preview: "dry-run" as const, interactive: false },
+    dryRun: {
+      kind: "change" as const,
+      text: "",
+      recovery: {
+        targetOperationId: "a".repeat(128),
+        restoredOperationId: "b".repeat(128),
+        targetDescription: "snapshot working copy",
+        targetIsSnapshot: snapshot,
+      },
+      change: { operations: [], bookmarks: [], revisions: [] },
+    },
+  };
+  return kind === "undo"
+    ? undoKind.project({ ...input, request: { kind: "undo" } })
+    : redoKind.project({ ...input, request: { kind: "redo" } });
+}
+
+test("recovery snapshot: project refuses an Undo whose target is a snapshot, and only that", () => {
+  expect(projectRecoveryTestSnapshot("undo", true)).toEqual({
+    refused: "Error: Nothing to undo",
+  });
+  expect(projectRecoveryTestSnapshot("undo", false)).toMatchObject({
+    headline: expect.stringContaining("Undo aaaaaaaaaaaa"),
+  });
+  expect(projectRecoveryTestSnapshot("redo", false)).toMatchObject({
+    headline: expect.stringContaining("Redo aaaaaaaaaaaa"),
+  });
+  // Redo never refuses on the flag, even if a proof carried it.
+  expect(projectRecoveryTestSnapshot("redo", true)).toMatchObject({
+    headline: expect.stringContaining("Redo aaaaaaaaaaaa"),
+  });
 });
