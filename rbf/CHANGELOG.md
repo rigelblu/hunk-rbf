@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.21.3 (2026-11-22)
+
+Local release of HK-43.4, HK-85.4 and HK-93.2. `e` and `E` work again on jj 0.47.1, which Describe now requires. Auto-refresh keeps working in a new Git repository and in a secondary jj workspace, and each Git history check stays light. In history, a multi-commit range refuses to take in revisions from other branches, and paging, short terminals and the cutoff graph behave.
+
 ## 🟠⋯ 🚨 Breaking Changes for End Users
 
 - 2026-11-22 - fix (BREAKING) | know that `e` and `E` now need jj 0.47.1, and stay off on jj 0.46.0 (#hk-43.4)

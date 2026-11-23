@@ -4,7 +4,17 @@ title: hunk-rbf
 
 Fork-specific product guidance for Hunk. The upstream project README remains at the repository root.
 
-# 🔵⋯ Trust `(empty)` while an agent edits — local release 0.21.2
+# 🔵⋯ Describe again on jj 0.47.1, with steadier history — local release 0.21.3
+
+`e` and `E` work again on jj 0.47.1. Describe runs only on the jj version its native tests have measured, and 0.47.1 now passes them. On jj 0.46.0, `e` and `E` stay off: upgrade jj to use them.
+
+Automatic history refresh keeps working in a new Git repository, where your first commit appears without a manual refresh, and in a secondary jj workspace, where it now watches the shared operation log. Each Git history check reads only hashes and refs, so large repositories stay light.
+
+In `hunk log`, extending a selection with `v` refuses to take in a revision from another branch, so a range review always covers exactly the rows you selected. PageUp, Home and PageDown work at the first and last rows, short terminals keep the status line, the cutoff graph keeps lanes in parent order, and changing `trunk()` with `jj config set --repo` refreshes history.
+
+No configuration migration is required.
+
+# 🔵⋯ Trust `(empty)` while an agent edits — included from 0.21.2
 
 In `hunk log`, a working copy, meaning any workspace's `@`, no longer shows `(empty)`. History reads without recording working-copy edits, so Hunk can't tell whether a working copy is empty while you or an agent edit it. Committed revisions with no changes keep their yellow `(empty)`. See _Empty JJ revisions_ below.
 
@@ -80,11 +90,11 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 # 🔵⋯ Versions
 
-The prepared 0.21.2 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
+The prepared 0.21.3 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.21.2)
+hunk 0.23.0 (Hunk RBF 0.21.3)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
