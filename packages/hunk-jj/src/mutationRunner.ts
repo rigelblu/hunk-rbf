@@ -1160,6 +1160,7 @@ async function readRecoveryOperation(session: JjSession, prefix: string) {
     !/^[0-9a-f]{128}$/.test(record.o) ||
     !record.o.startsWith(prefix) ||
     typeof record.d !== "string" ||
+    typeof record.s !== "boolean" ||
     !Array.isArray(record.p) ||
     !record.p.every((id) => /^[0-9a-f]{128}$/.test(id))
   )
@@ -1189,7 +1190,12 @@ async function readRecoveryProof(
     (kind === "undo" && (target.p.length !== 1 || target.p[0] !== state.o))
   )
     throw new JjReadError("JJ's recorded recovery does not match its target.", text);
-  return { targetOperationId: target.o, restoredOperationId: state.o, targetDescription: target.d };
+  return {
+    targetOperationId: target.o,
+    restoredOperationId: state.o,
+    targetDescription: target.d,
+    targetIsSnapshot: kind === "undo" && target.s,
+  };
 }
 
 /** Runs the plan with `--no-integrate-operation` and reads what it would change. */

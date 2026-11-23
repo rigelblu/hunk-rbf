@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Fixed for End Users
+
+- 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
+
 # 🔵⋯ v0.21.3 (2026-11-22)
 
 Local release of HK-43.4, HK-85.4 and HK-93.2. `e` and `E` work again on jj 0.47.1, which Describe now requires. Auto-refresh keeps working in a new Git repository and in a secondary jj workspace, and each Git history check stays light. In history, a multi-commit range refuses to take in revisions from other branches, and paging, short terminals and the cutoff graph behave.

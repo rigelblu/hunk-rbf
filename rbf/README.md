@@ -380,7 +380,9 @@ than every change already in that revision. Hunk preserves the current operation
 during preparation/refusal; it does not stash, discard or repair them. Handle pending files
 before retrying, bearing in mind that recording new work may make Redo unavailable. Pending-file
 refusal reads **Error: Nothing to undo** or **Error: Nothing to redo**, matching jjUI’s wording;
-unreadable file state keeps its distinct diagnostic. A stale
+unreadable file state keeps its distinct diagnostic. Undo also refuses, with the same message, when
+the operation it would undo is JJ's recording of working-copy edits, so it doesn't put recorded
+edits back; `jj undo` in a terminal still can. A stale
 workspace, multiple operation heads, unavailable native recovery or another workspace's native
 restriction produces a refusal. Hunk never skips or overrides those guards.
 
