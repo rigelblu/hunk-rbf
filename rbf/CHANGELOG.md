@@ -10,6 +10,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (SECURITY ux) | show a failed history_revset's error as plain text, so control sequences in the revset can't reach my terminal or clipboard (#hk-94)
 
+## 🟠⋯ 🚨 Breaking Changes for End Users
+
+- 2026-11-22 - fix (BREAKING) | know that `e` and `E` now need jj 0.47.1, and stay off on jj 0.46.0 (#hk-43.4)
+
 ## 🟠⋯ Improved for End Users
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
@@ -24,6 +28,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-21 - fix (ux) | trust focused JJ history when branches interleave, terminals shrink, or repo `trunk()` changes: range selection stays on one parent chain, oversized first and last commits page cleanly with the keyboard, merge cutoffs render once in parent order, short viewports keep the focused commit and status bar visible, and repo-local `trunk()` edits auto-refresh (#hk-93.2)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+- 2026-11-22 - fix (ux) | describe my JJ revisions with `e` and `E` again on jj 0.47.1 (#hk-43.4)
 
 ## 🟠⋯ Fixed for Technical Users
 

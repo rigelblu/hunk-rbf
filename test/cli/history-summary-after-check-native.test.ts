@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { createJjRecoveryTestRepo } from "../helpers/jjRecoveryTestRepo";
 import { createJjMutationCapability } from "../../packages/hunk-jj/src/mutationRunner";
+import { JJ_DESCRIBE_VERSION } from "../../packages/hunk-jj/src/mutationDescribeProfile";
 import {
   createHistoryMutationCoordinator,
   runCapturedMutationCommand,
@@ -79,7 +80,7 @@ for (const divergent of [false, true])
       let host: ReturnType<typeof createHistoryMutationCoordinator> | undefined;
       try {
         const nativeVersion = repo.run(["--version"]);
-        expect(nativeVersion).toBe("jj 0.46.0");
+        expect(nativeVersion).toBe(`jj ${JJ_DESCRIBE_VERSION}`);
         repo.run(["describe", "-m", originalRaw]);
         let initialHeads = heads();
         expect(initialHeads).toHaveLength(1);

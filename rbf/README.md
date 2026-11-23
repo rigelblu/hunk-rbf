@@ -200,7 +200,7 @@ or unresolved marks do not change the edit target. Leave any active review range
 During inline editing, the edited row carries
 the active highlight and keeps any explicit **Selected** marker. The marker also stays in place while `e` or `E` starts, so the summary does not shift sideways. Type directly in its first-line field. The existing separator
 and every remaining character of the description are retained. A failed description read never
-opens a blank writable field. This qualified description-editing profile requires macOS and JJ 0.46.0.
+opens a blank writable field. Before RBF 0.21.3, this qualified description-editing profile required macOS and JJ 0.46.0. From 0.21.3 it requires macOS and JJ 0.47.1.
 
 **Enter Save** becomes available only after the exact draft and its effects have been checked.
 Typing stays quiet, with fixed shortcut positions. Native effects and raw readback are checked
@@ -261,7 +261,7 @@ interruption, pending-file snapshots and uncertain results stay inline. Close di
 Refresh rereads history and never launches the editor again. Commit-menu Undo/Redo uses JJ's native
 operation history. Unconfirmed terminal cleanup blocks further input until the original owner settles.
 
-This initial profile requires macOS and JJ 0.46.0. It refuses configurations whose content, identity
+Before RBF 0.21.3, this profile required macOS and JJ 0.46.0. From 0.21.3 it requires macOS and JJ 0.47.1. It refuses configurations whose content, identity
 or signing effects cannot be verified before opening the editor. SSH signing requires standard
 `ssh-keygen`, an absolute configured key or public key, and an absolute allowed-signers file with
 exact principal/public-key rows. Signing profiles with unsupported verifier options, patterns,

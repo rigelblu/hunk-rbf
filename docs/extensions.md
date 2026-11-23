@@ -822,7 +822,7 @@ cannot carry this input. `process.stdin` reports expected/written bytes, write a
 close outcomes, interruption and safe error codes independently from native exit.
 Pre-spawn input refusal, command-start failure and a started command are distinct.
 
-The bundled Describe profile currently requires JJ 0.46.0 on macOS with Unix process-group
+The bundled Describe profile currently requires JJ 0.47.1 on macOS with Unix process-group
 ownership. Other platforms are refused until their native profiles are qualified. It attests complete resolved file/symlink inventories, executable bits,
 native object identities, affected descendants and ordered parent content at the
 original, nonintegrating preview and actual operation pins. Unknown/incomplete
@@ -832,7 +832,7 @@ these produce refusal, never partial equality. Actual target text and content co
 from the same pinned result and jointly determine the verdict. Native success or
 matching text alone cannot prove completion. Actual dispatch preserves the user's
 JJ configuration; read/preview signing remains disabled. Only the measured macOS
-JJ 0.46.0 profile has local native proof; other Unix configurations remain unproved.
+JJ 0.47.1 profile has local native proof; other Unix configurations remain unproved.
 
 This shared capability does not enable the inline editor or select the distinct
 configured full-editor contract. It adds no saved result browser or mutation broker.
