@@ -10,6 +10,16 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (SECURITY ux) | show a failed history_revset's error as plain text, so control sequences in the revset can't reach my terminal or clipboard (#hk-94)
 
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-06 - fix (ux) | switch between my paired light and dark themes when tmux changes theme and macOS appearance is unavailable (#hk-94)
+
+- 2026-12-06 - fix (ux) | keep automatic history refresh running after I close a menu or the revset editor while a held-back refresh is still finishing (#hk-94)
+
+- 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
+
+- 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
+
 # 🔵⋯ v0.21.3 (2026-11-22)
 
 Local release of HK-43.4, HK-85.4 and HK-93.2. `e` and `E` work again on jj 0.47.1, which Describe now requires. Auto-refresh keeps working in a new Git repository and in a secondary jj workspace, and each Git history check stays light. In history, a multi-commit range refuses to take in revisions from other branches, and paging, short terminals and the cutoff graph behave.
@@ -23,12 +33,6 @@ Local release of HK-43.4, HK-85.4 and HK-93.2. `e` and `E` work again on jj 0.47
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
 ## 🟠⋯ Fixed for End Users
-
-- 2026-12-06 - fix (ux) | switch between my paired light and dark themes when tmux changes theme and macOS appearance is unavailable (#hk-94)
-
-- 2026-12-06 - fix (ux) | keep automatic history refresh running after I close a menu or the revset editor while a held-back refresh is still finishing (#hk-94)
-
-- 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
 - 2026-11-21 - fix (ux) | trust focused JJ history when branches interleave, terminals shrink, or repo `trunk()` changes: range selection stays on one parent chain, oversized first and last commits page cleanly with the keyboard, merge cutoffs render once in parent order, short viewports keep the focused commit and status bar visible, and repo-local `trunk()` edits auto-refresh (#hk-93.2)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)

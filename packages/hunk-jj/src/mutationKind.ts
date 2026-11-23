@@ -71,6 +71,8 @@ export interface JjRecoveryProof {
   targetOperationId: string;
   restoredOperationId: string;
   targetDescription: string;
+  /** True when Undo's target only recorded working-copy edits; Redo's proof is always false. */
+  targetIsSnapshot: boolean;
 }
 
 /** What the dry run gave. `text` is jj's own output in every case. */
