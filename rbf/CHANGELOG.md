@@ -6,6 +6,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ 🚨 Breaking Changes for End Users
+
 ## 🟠⋯ Added for End Users
 
 ## 🟠⋯ Added for Technical Users
@@ -22,6 +24,18 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
+
+# 🔵⋯ v0.13.0 (2026-10-16)
+
+Local HK-99 release records; publication remains pending.
+
+## 🟠⋯ 🚨 Breaking Changes for End Users
+
+- 2026-10-15 - feat (BREAKING) | search for a literal leading `!` with `\!` after `!` becomes the exclusion operator (#hk-99)
+
+## 🟠⋯ Added for End Users
+
+- 2026-10-15 - feat | exclude matching files from a review with `!text` in the Tab filter (#hk-99)
 
 # 🔵⋯ v0.12.0 (2026-10-14)
 
