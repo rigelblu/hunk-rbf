@@ -53,6 +53,26 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
 
+# 🔵⋯ v0.15.0 (2026-10-22)
+
+Local HK-98 release records; remote integration and publication remain pending. Includes the previously cut HK-19.1; installation follows staged binary verification.
+
+## 🟠⋯ Fixed for Builders
+
+- 2026-10-22 - fix (technical) | avoid false terminal-test failures after signal termination or partial startup output (#hk-98)
+
+## 🟠⋯ Improved for End Users
+
+- 2026-10-14 - improve (ux) | identify the JJ presentation choice in View as “Graph view (jj style)”; keep Ctrl+G and the remembered style preference (#hk-98)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-10-22 - fix (ux) | check only the active graph style in View and select Hunk's graph with Graph view (#hk-98)
+
+## 🟠⋯ Fixed for Technical Users
+
+- 2026-10-22 - fix (technical) | restore native history parser budget coverage and wait for accepted history state in terminal tests (#hk-98)
+
 # 🔵⋯ v0.14.0 (2026-10-22)
 
 Local HK-19.1 release records; remote integration and publication remain pending. This metadata cut is not separately installed; the combined successor is installed once.
