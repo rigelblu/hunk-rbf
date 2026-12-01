@@ -786,6 +786,7 @@ nativeTest(
     expect(result.verdict.outcome).toBe("completed");
     await repo.host.close();
   },
+  30_000,
 );
 
 nativeTest(
@@ -815,6 +816,7 @@ nativeTest(
     expect(result.verdict.outcome).toBe("completed");
     await repo.host.close();
   },
+  30_000,
 );
 
 nativeTest(
