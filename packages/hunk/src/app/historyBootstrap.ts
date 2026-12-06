@@ -235,8 +235,8 @@ export async function loadHistoryBootstrap({
         openingConfiguredGraph = true;
         source = await previous.openGraph(targetStyle);
         openedSource = source;
-        await previous.close();
         openingConfiguredGraph = false;
+        await previous.close().catch(() => {});
       } else if ((previous.graphStyle ?? "default") !== targetStyle) {
         const requested = initialHistoryView;
         initialHistoryView = targetStyle === "native" ? "graph" : "jj";
