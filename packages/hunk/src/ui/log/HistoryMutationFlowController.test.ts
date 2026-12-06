@@ -3668,7 +3668,6 @@ test("quiet Rebase preparation retains a working mouse Cancel before Checking", 
     return pending.promise;
   };
   await f.flow.beginSources("rebase");
-  const visit = f.flow.getSnapshot().visit!;
   await f.controller.select(1, 20);
   await tickTestFlow();
   expect(f.flow.getSnapshot().checkingVisible).toBe(false);
