@@ -986,13 +986,18 @@ export function LogApp({
     const refreshWhenIdle = () => {
       if (closed) return Promise.resolve(false);
       if (!interactionActive.current) {
-        let deferred = false;
+        let deferred: Promise<boolean> | undefined;
         return controller
           .refreshAfterMutation(
             () => {
               if (closed) return false;
               if (!interactionActive.current) return true;
-              deferred = true;
+              // Queue the resolver in the same step that sets `deferredAutoRefresh`: the resume
+              // effect below can drain the queue while this candidate is still closing, and a
+              // resolver queued after that is never resolved.
+              deferred ??= new Promise<boolean>((resolve) =>
+                deferredRefreshResolvers.current.push(resolve),
+              );
               deferredAutoRefresh.current = true;
               controller.setNotice(
                 "History changed; refresh will run when the current interaction ends.",
@@ -1002,11 +1007,7 @@ export function LogApp({
             [],
             abort.signal,
           )
-          .then((applied) =>
-            !closed && deferred
-              ? new Promise<boolean>((resolve) => deferredRefreshResolvers.current.push(resolve))
-              : applied,
-          );
+          .then((applied) => (!closed && deferred ? deferred : applied));
       }
       deferredAutoRefresh.current = true;
       controller.setNotice("History changed; refresh will run when the current interaction ends.");
