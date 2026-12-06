@@ -76,6 +76,7 @@ async function createTestEditorHistory({
     signatureGate?: Promise<void>;
     /** Hold a page after its rows and afterRead hook have been pinned. */
     readGate?: Promise<void>;
+    closeGate?: Promise<void>;
   };
 } = {}) {
   const launchNames = ["aaa", "bbb", "ccc"];
@@ -88,7 +89,9 @@ async function createTestEditorHistory({
       if (history?.readGate) await history.readGate;
       return page;
     },
-    close: async () => {},
+    close: async () => {
+      await history?.closeGate;
+    },
   });
   const preferences = persistedViewPreferencesFromOptions({});
   let acceptedKey = "launch";
@@ -786,6 +789,66 @@ test("disabling auto-refresh during the baseline probe cancels the return refres
     await fixture.close();
   }
 });
+
+test("a return refresh deferred by the editor still starts watching when the editor closes during cleanup", async () => {
+  let releaseRead!: () => void;
+  let releaseClose!: () => void;
+  let markReadPinned!: () => void;
+  const readPinned = new Promise<void>((resolve) => {
+    markReadPinned = resolve;
+  });
+  const history = {
+    names: ["before"],
+    signature: "before",
+    afterRead: undefined as (() => void) | undefined,
+    readGate: undefined as Promise<void> | undefined,
+    closeGate: undefined as Promise<void> | undefined,
+  };
+  const fixture = await createTestEditorHistory({ watch: true, autoRefresh: false, history });
+  try {
+    history.names = ["after"];
+    history.readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    history.closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    history.afterRead = () => {
+      history.afterRead = undefined;
+      markReadPinned();
+    };
+    await fixture.setAutoRefresh(true);
+    await act(async () => readPinned);
+    await fixture.press("L");
+    await act(async () => {
+      history.readGate = undefined;
+      releaseRead();
+    });
+    await flush(fixture.setup);
+    await fixture.press("ESCAPE");
+    await act(async () => {
+      history.closeGate = undefined;
+      releaseClose();
+    });
+    await flush(fixture.setup);
+    expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject after");
+    history.names = ["later"];
+    history.signature = "later";
+    const deadline = Date.now() + 12_000;
+    while (
+      fixture.controller.getSnapshot().rows[0]?.commit.subject !== "Subject later" &&
+      Date.now() < deadline
+    ) {
+      await act(async () => Bun.sleep(100));
+      await flush(fixture.setup);
+    }
+    expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject later");
+  } finally {
+    releaseRead?.();
+    releaseClose?.();
+    await fixture.close();
+  }
+}, 20_000);
 
 test("auto-refresh waits while the editor is open and runs once after it closes", async () => {
   const fixture = await createTestEditorHistory({ watch: true });
