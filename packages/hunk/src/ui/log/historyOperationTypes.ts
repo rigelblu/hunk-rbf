@@ -7,11 +7,7 @@ import type {
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
 } from "../../extension-api/types";
-import type {
-  HistoryMutationModal,
-  HistoryMutationModalFrame,
-  HistoryMutationToggle,
-} from "./mutationFlow";
+import type { HistoryMutationModal, HistoryMutationToggle } from "./mutationFlow";
 import type { CreationDraft } from "./creationDraft";
 export type HistoryOperationKind =
   | "squash"

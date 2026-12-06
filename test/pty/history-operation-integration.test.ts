@@ -13,7 +13,6 @@ import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Session } from "tuistory";
 import { StyleFlags } from "ghostty-opentui";
-import { expectGroupedTimelineTestColumn } from "../helpers/historyTimeline";
 import { ensureMinimumContrast } from "../../packages/hunk/src/ui/lib/color";
 import { resolveOperationRolePalette } from "../../packages/hunk/src/ui/log/colorPolicy";
 import { resolveTheme } from "../../packages/hunk/src/ui/themes";
@@ -130,14 +129,6 @@ function createOperationPtyTestRepo(
     recovery.push(identity("@")[0]);
   }
   return { cwd, env, jj, source, destination, recovery, editorPid };
-}
-/** Read terminal row coordinates from actual cells, stripping Tuistory's presentation newline. */
-async function clickOperationTestCell(session: Session, subject: string, x: number, button = 0) {
-  const text = (await session.text({ immediate: true })).replace(/^\n/, "");
-  const y = text.split("\n").findIndex((line) => line.includes(subject));
-  if (y < 0) throw new Error(`Missing ${subject}:\n${text}`);
-  session.writeRaw(`\x1b[<${button};${x + 1};${y + 1}M\x1b[<${button};${x + 1};${y + 1}m`);
-  await session.waitIdle();
 }
 /** Launch the production CLI and provider, without any operation test harness. */
 async function launchOperationPtyTest(
@@ -2837,7 +2828,7 @@ describe("history view holds its rows through operations", () => {
       `history view holds its row layout when an immutable source is refused in ${view}`,
       async () => {
         const t = await startHoldsTest(view, { immutableSource: true });
-        const { f, session, settle, read, compare, holds, holdsAfter, select, ordinary } = t;
+        const { f, session, settle, read, compare, holdsAfter, select, ordinary } = t;
         try {
           const operation = () =>
             f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
