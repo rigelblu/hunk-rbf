@@ -309,6 +309,47 @@ describe("ThemeController", () => {
     expect(controller.getSnapshot().terminalColors).toBe(boundaryColors);
   });
 
+  test("classifies a palette that only SIGWINCH announced after a terminal report", () => {
+    const controller = new ThemeController({ initialTheme: "auto", initialThemeMode: null });
+    controller.reportTerminalThemeMode("dark");
+    const lightColors = { foreground: "#000000", background: "#ffffff", palette: [] };
+
+    controller.updateTerminalColors(lightColors, { signalOnly: true });
+
+    expect(controller.themeMode).toBe("light");
+    expect(controller.getSnapshot().themeMode).toBe("light");
+  });
+
+  test("follows a notified switch back to the mode the last terminal report gave", () => {
+    const controller = new ThemeController({ initialTheme: "auto", initialThemeMode: null });
+    controller.reportTerminalThemeMode("dark");
+    controller.updateTerminalColors(
+      { foreground: "#000000", background: "#ffffff", palette: [] },
+      { signalOnly: true },
+    );
+    expect(controller.themeMode).toBe("light");
+
+    // OpenTUI still holds dark, so it sends no report for this switch back.
+    controller.updateTerminalColors({ foreground: "#ffffff", background: "#000000", palette: [] });
+    expect(controller.themeMode).toBe("dark");
+
+    controller.reportTerminalThemeMode("light");
+    controller.updateTerminalColors({ foreground: "#000000", background: "#00b0e0", palette: [] });
+    expect(controller.themeMode).toBe("light");
+  });
+
+  test("keeps macOS appearance over a signal-only palette", () => {
+    const controller = new ThemeController({ initialTheme: "auto", initialThemeMode: null });
+    controller.reportSystemThemeMode("dark");
+
+    controller.updateTerminalColors(
+      { foreground: "#000000", background: "#ffffff", palette: [] },
+      { signalOnly: true },
+    );
+
+    expect(controller.themeMode).toBe("dark");
+  });
+
   test("retains last valid native mode when later native resolver returns null or errors", () => {
     const renderer = createTestThemeRenderer();
     let systemResolver: () => "light" | "dark" | null = () => "dark";
