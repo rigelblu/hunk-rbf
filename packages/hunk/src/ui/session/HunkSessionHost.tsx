@@ -222,7 +222,7 @@ export function HunkSessionHost({
       watchTerminalColors({
         renderer,
         current: () => themeController.getSnapshot().terminalColors,
-        onChange: (colors) => themeController.updateTerminalColors(colors),
+        onChange: (colors, trigger) => themeController.updateTerminalColors(colors, trigger),
       }),
     [renderer, themeController],
   );

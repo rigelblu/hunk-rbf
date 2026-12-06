@@ -68,14 +68,17 @@ export function watchTerminalColors({
 }: {
   renderer: PaletteSource;
   current: () => TerminalColors | undefined;
-  onChange: (colors: TerminalColors) => void;
+  /** `signalOnly`: only SIGWINCH asked for this probe, so OpenTUI never re-read light/dark. */
+  onChange: (colors: TerminalColors, trigger: { signalOnly: boolean }) => void;
   signals?: SignalSource;
 }) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  let signalOnly = false;
 
   const refresh = async () => {
     timer = undefined;
+    const trigger = { signalOnly };
     try {
       // OpenTUI caches the palette and only invalidates it when light/dark flips, which misses
       // a switch between two dark themes.
@@ -84,7 +87,7 @@ export function watchTerminalColors({
         await renderer.getPalette({ size: ANSI_PALETTE_SIZE }),
       );
       if (!disposed && colors && !sameTerminalColors(current(), colors)) {
-        onChange(colors);
+        onChange(colors, trigger);
       }
     } catch {
       // A suspended renderer (for example while an editor owns the terminal) cannot probe; the
@@ -92,30 +95,33 @@ export function watchTerminalColors({
     }
   };
 
-  const schedule = () => {
+  const schedule = (fromSignal: boolean) => {
     if (disposed) return;
+    signalOnly = fromSignal && (timer === undefined || signalOnly);
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void refresh(), REFRESH_DEBOUNCE_MS);
   };
 
   const onSequence = (sequence: string) => {
     if (COLOR_SCHEME_NOTIFICATION_PATTERN.test(sequence)) {
-      schedule();
+      schedule(false);
     }
     // Leave the notification for OpenTUI, which tracks light/dark from it too.
     return false;
   };
 
+  const onSignal = () => schedule(true);
+
   renderer.prependInputHandler(onSequence);
-  signals.on("SIGWINCH", schedule);
+  signals.on("SIGWINCH", onSignal);
   if (current() === undefined) {
-    schedule();
+    schedule(false);
   }
 
   return () => {
     disposed = true;
     if (timer) clearTimeout(timer);
     renderer.removeInputHandler(onSequence);
-    signals.removeListener("SIGWINCH", schedule);
+    signals.removeListener("SIGWINCH", onSignal);
   };
 }
