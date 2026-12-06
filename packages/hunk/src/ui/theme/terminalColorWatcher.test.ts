@@ -48,12 +48,14 @@ describe("terminal color watcher", () => {
     const signals = new EventEmitter();
     let current: TerminalColors | undefined;
     const changes: TerminalColors[] = [];
+    const signalOnly: boolean[] = [];
     const dispose = watchTerminalColors({
       renderer,
       current: () => current,
-      onChange: (colors) => {
+      onChange: (colors, trigger) => {
         current = colors;
         changes.push(colors);
+        signalOnly.push(trigger.signalOnly);
       },
       signals,
     });
@@ -79,6 +81,19 @@ describe("terminal color watcher", () => {
     signals.emit("SIGWINCH");
     await Bun.sleep(150);
     expect(changes.at(-1)).toMatchObject({ background: "#eff1f5", foreground: "#4c4f69" });
+    expect(signalOnly).toEqual([false, true]);
+
+    report.current = DARK_REPORT;
+    signals.emit("SIGWINCH");
+    expect(renderer.feed("\x1b[?997;1n")).toBe(false);
+    await Bun.sleep(150);
+    expect(signalOnly).toEqual([false, true, false]);
+
+    report.current = LIGHT_REPORT;
+    expect(renderer.feed("\x1b[?997;2n")).toBe(false);
+    signals.emit("SIGWINCH");
+    await Bun.sleep(150);
+    expect(signalOnly).toEqual([false, true, false, false]);
 
     dispose();
     expect(renderer.handlers).toHaveLength(0);
@@ -88,10 +103,14 @@ describe("terminal color watcher", () => {
   test("probes once at mount when startup never learned the terminal colors", async () => {
     const renderer = createTestPaletteRenderer({ current: DARK_REPORT });
     const changes: TerminalColors[] = [];
+    const triggers: Array<{ signalOnly: boolean }> = [];
     const dispose = watchTerminalColors({
       renderer,
       current: () => undefined,
-      onChange: (colors) => changes.push(colors),
+      onChange: (colors, trigger) => {
+        changes.push(colors);
+        triggers.push(trigger);
+      },
       signals: new EventEmitter(),
     });
     await Bun.sleep(150);
@@ -99,6 +118,7 @@ describe("terminal color watcher", () => {
 
     expect(renderer.probes).toBe(1);
     expect(changes).toHaveLength(1);
+    expect(triggers).toEqual([{ signalOnly: false }]);
   });
 
   test("ignores unrelated input and compares reports by value", () => {
