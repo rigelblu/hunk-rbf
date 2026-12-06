@@ -263,7 +263,7 @@ export async function loadHistoryBootstrap({
     }
     if (initialHistoryInput) {
       throw new HunkUserError(
-        `Configured history_revset could not load: ${error instanceof Error ? error.message : String(error)}`,
+        `Configured history_revset could not load: ${sanitizeTerminalLine(error instanceof Error ? error.message : String(error))}`,
         ["Correct history_revset in your Hunk config, or remove it to use the default history."],
       );
     }
