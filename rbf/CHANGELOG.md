@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.21.4 (2026-12-05)
+
+Local release of HK-135. Pressing `u` in history no longer undoes the working-copy snapshot jj recorded for your latest edits. Hunk now shows jj's own `Error: Nothing to undo` and leaves your files alone. Any other Undo still runs at once.
+
 ## 🟠⋯ Fixed for End Users
 
 - 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
