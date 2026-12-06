@@ -21,7 +21,8 @@ export interface ThemeSnapshot {
  * The committed identity is the launch theme until the picker commits one, and appearance never
  * changes it, so quit prompts and routed surfaces only see what the user chose. Surfaces derive
  * the appearance-following theme they display from `themeMode`. Terminal color updates adopt
- * fresh palette colors while preserving system appearance and live terminal appearance reports.
+ * fresh palette colors while preserving system appearance, and preserve live terminal appearance
+ * reports unless the update is `signalOnly`.
  */
 export class ThemeController {
   readonly initialThemeId: string;
@@ -116,12 +117,20 @@ export class ThemeController {
   }
 
   /** Adopt freshly probed terminal colors after the user's terminal switched themes. */
-  updateTerminalColors(terminalColors: TerminalColors) {
+  updateTerminalColors(
+    terminalColors: TerminalColors,
+    { signalOnly = false }: { signalOnly?: boolean } = {},
+  ) {
     if (terminalColors === this.snapshot.terminalColors) return;
     setDetectedTerminalColors(terminalColors);
-    if (!this.systemAppearanceAuthoritative && !this.terminalAppearanceReported) {
+    // OpenTUI re-reads light/dark on a color-scheme notification, never on SIGWINCH, so a
+    // `signalOnly` palette is classified even after a terminal report.
+    if (!this.systemAppearanceAuthoritative && (signalOnly || !this.terminalAppearanceReported)) {
       const mode = themeModeForTerminalColors(terminalColors);
       if (mode) {
+        // OpenTUI keeps the mode this replaces and reports nothing on a switch back to it, so
+        // classify every palette again until its next report.
+        if (signalOnly && mode !== this.liveThemeMode) this.terminalAppearanceReported = false;
         this.liveThemeMode = mode;
       }
     }
