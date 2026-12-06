@@ -165,4 +165,14 @@ describe("configured startup revsets", () => {
       createRevsetTestBootstrap({ openError: new Error("Controlled open failure.") }),
     ).rejects.toThrow("Configured history_revset could not load: Controlled open failure.");
   });
+
+  test("strips terminal controls from a configured-expression open error", async () => {
+    const error = await createRevsetTestBootstrap({
+      openError: new Error("bad \x1b]52;c;SGVsbG8=\x07revset\r\nhere"),
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message.startsWith("Configured history_revset could not load: bad ")).toBe(true);
+    expect(message).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+  });
 });
