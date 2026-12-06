@@ -4,7 +4,13 @@ title: hunk-rbf
 
 Fork-specific product guidance for Hunk. The upstream project README remains at the repository root.
 
-# 🔵⋯ Describe again on jj 0.47.1, with steadier history — local release 0.21.3
+# 🔵⋯ Undo keeps the edits jj already recorded — local release 0.21.4
+
+In `hunk log`, pressing `u` no longer throws away your working copy's latest edits. Once jj has recorded them (opening a review records them, and so does an agent's `jj describe`), the newest jj operation is that recording. Undo used to undo it and put the files on disk back, with no confirmation. Now Hunk refuses with jj's own `Error: Nothing to undo` when the operation it would undo is a working-copy snapshot. Any other Undo still runs at once, with no prompt.
+
+No configuration migration is required.
+
+# 🔵⋯ Describe again on jj 0.47.1, with steadier history — included from 0.21.3
 
 `e` and `E` work again on jj 0.47.1. Describe runs only on the jj version its native tests have measured, and 0.47.1 now passes them. On jj 0.46.0, `e` and `E` stay off: upgrade jj to use them.
 
@@ -90,11 +96,11 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 # 🔵⋯ Versions
 
-The prepared 0.21.3 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
+The prepared 0.21.4 executable prints the same single line for `hunk --version`, `hunk -v`, and `hunk version`, naming both identities. An older installed executable continues to report its own version:
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.21.3)
+hunk 0.23.0 (Hunk RBF 0.21.4)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
