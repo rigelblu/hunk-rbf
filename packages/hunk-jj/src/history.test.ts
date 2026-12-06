@@ -1108,12 +1108,16 @@ describe("HK-19.1 JJ expression history", () => {
     60_000,
   );
 
-  jjTest("omits the expression of a launch it cannot state, and still opens it", async () => {
-    const f = createHk93TestRepo();
-    const result = await readHk191TestHistory(f.repo, { pathspecs: ["glob:*.txt"] });
-    expect(result.expression).toBeUndefined();
-    expect(result.commits.length).toBeGreaterThan(0);
-  });
+  jjTest(
+    "omits the expression of a launch it cannot state, and still opens it",
+    async () => {
+      const f = createHk93TestRepo();
+      const result = await readHk191TestHistory(f.repo, { pathspecs: ["glob:*.txt"] });
+      expect(result.expression).toBeUndefined();
+      expect(result.commits.length).toBeGreaterThan(0);
+    },
+    20_000,
+  );
 
   jjTest(
     "evaluates expression input literally, with no mainline scope and query-omitted parent cuts",

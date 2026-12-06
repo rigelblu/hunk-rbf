@@ -16,6 +16,9 @@ import { getBundledVcsCatalog } from "./vcsCatalog";
 import * as extensionSessions from "../extensions/session";
 import { LogController } from "../ui/log/controller";
 
+// Hunk refuses interactive history commands on Windows until it has process-job support.
+const unixTest = process.platform === "win32" ? test.skip : test;
+
 const input: HistoryCommandInput = {
   kind: "history",
   color: "never",
@@ -155,106 +158,109 @@ describe("HK-94.4 initial graph ownership", () => {
     }
   });
 
-  test("editor original cleanup gates history cursor and extension retirement through the same bootstrap close", async () => {
-    let nativeClosed = false,
-      retries = 0;
-    const request = {
-      kind: "describe-editor" as const,
-      source: { revisionId: "source" },
-      originalObservationId: "original",
-    };
-    const capability: ExtensionVcsMutationCapability = {
-      descriptions: {
-        read: async () => {
-          throw new Error("No read needed for this retained-owner integration test.");
-        },
-        settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
-        dispose: () => undefined,
-      },
-      availability: async () => ({
-        kind: "supported",
-        kinds: ["describe-editor"],
-        providerVersion: "test",
-      }),
-      prepare: async () => ({
-        kind: "ready",
-        prepared: {
-          handleId: "editor",
-          request,
-          facts: {
-            providerVersion: "test",
-            operationId: "before",
-            files: { kind: "clean" },
-            revisions: [],
+  unixTest(
+    "editor original cleanup gates history cursor and extension retirement through the same bootstrap close",
+    async () => {
+      let nativeClosed = false,
+        retries = 0;
+      const request = {
+        kind: "describe-editor" as const,
+        source: { revisionId: "source" },
+        originalObservationId: "original",
+      };
+      const capability: ExtensionVcsMutationCapability = {
+        descriptions: {
+          read: async () => {
+            throw new Error("No read needed for this retained-owner integration test.");
           },
-          projection: { headline: "Edit", notes: [], warnings: [], named: [] },
-          isInteractive: true,
+          settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
+          dispose: () => undefined,
         },
-      }),
-      apply: async (_id, execution, context) => ({
-        kind: "ran",
-        process: await execution.run({
-          executable: "jj",
-          args: ["describe", "--editor"],
-          cwd: context.cwd,
-          terminal: "handed-over",
+        availability: async () => ({
+          kind: "supported",
+          kinds: ["describe-editor"],
+          providerVersion: "test",
         }),
-        change: { kind: "unread", reason: "settlement test" },
-        verdict: {
-          outcome: "failed",
-          headline: "Editor cleanup is incomplete.",
-          notes: [],
-          warnings: [],
-          named: [],
-        },
-        isWorkingCopyStale: false,
-      }),
-      dispose: () => undefined,
-    };
-    const f = createAppearanceBootstrapTest({ config: "", mutations: capability });
-    const bootstrap = await f.load();
-    let closing: Promise<void> | undefined;
-    try {
-      expect((await bootstrap.mutations!.prepare(request)).kind).toBe("ready");
-      await bootstrap.mutations!.apply(
-        "editor",
-        new AbortController().signal,
-        async (_invocation, _signal, context) => {
-          context.onUnsettled(async () => {
-            retries++;
-            return nativeClosed;
-          });
-          return {
-            started: true,
-            exitCode: 0,
-            signal: null,
-            wasInterrupted: false,
+        prepare: async () => ({
+          kind: "ready",
+          prepared: {
+            handleId: "editor",
+            request,
+            facts: {
+              providerVersion: "test",
+              operationId: "before",
+              files: { kind: "clean" },
+              revisions: [],
+            },
+            projection: { headline: "Edit", notes: [], warnings: [], named: [] },
+            isInteractive: true,
+          },
+        }),
+        apply: async (_id, execution, context) => ({
+          kind: "ran",
+          process: await execution.run({
+            executable: "jj",
+            args: ["describe", "--editor"],
+            cwd: context.cwd,
             terminal: "handed-over",
-            terminalRestored: false,
-            text: "",
-          };
-        },
-      );
-      closing = (async () => {
+          }),
+          change: { kind: "unread", reason: "settlement test" },
+          verdict: {
+            outcome: "failed",
+            headline: "Editor cleanup is incomplete.",
+            notes: [],
+            warnings: [],
+            named: [],
+          },
+          isWorkingCopyStale: false,
+        }),
+        dispose: () => undefined,
+      };
+      const f = createAppearanceBootstrapTest({ config: "", mutations: capability });
+      const bootstrap = await f.load();
+      let closing: Promise<void> | undefined;
+      try {
+        expect((await bootstrap.mutations!.prepare(request)).kind).toBe("ready");
+        await bootstrap.mutations!.apply(
+          "editor",
+          new AbortController().signal,
+          async (_invocation, _signal, context) => {
+            context.onUnsettled(async () => {
+              retries++;
+              return nativeClosed;
+            });
+            return {
+              started: true,
+              exitCode: 0,
+              signal: null,
+              wasInterrupted: false,
+              terminal: "handed-over",
+              terminalRestored: false,
+              text: "",
+            };
+          },
+        );
+        closing = (async () => {
+          await bootstrap.close();
+          await bootstrap.extensionSession.shutdown();
+        })();
+        for (let i = 0; i < 100 && retries === 0; i++) await Bun.sleep(10);
+        expect(retries).toBeGreaterThan(0);
+        expect(f.events).not.toContain("close:default");
+        expect(f.events).not.toContain("extensions:close");
+        nativeClosed = true;
+        await closing;
+        expect(retries).toBeGreaterThan(1);
+        expect(f.events.slice(-2)).toEqual(["close:default", "extensions:close"]);
+      } finally {
+        nativeClosed = true;
+        await closing;
         await bootstrap.close();
         await bootstrap.extensionSession.shutdown();
-      })();
-      for (let i = 0; i < 100 && retries === 0; i++) await Bun.sleep(10);
-      expect(retries).toBeGreaterThan(0);
-      expect(f.events).not.toContain("close:default");
-      expect(f.events).not.toContain("extensions:close");
-      nativeClosed = true;
-      await closing;
-      expect(retries).toBeGreaterThan(1);
-      expect(f.events.slice(-2)).toEqual(["close:default", "extensions:close"]);
-    } finally {
-      nativeClosed = true;
-      await closing;
-      await bootstrap.close();
-      await bootstrap.extensionSession.shutdown();
-      f.dispose();
-    }
-  });
+        f.dispose();
+      }
+    },
+  );
 
   test("HK-94.4 missing native capability opens noticed Hunk Graph and retains author visibility", async () => {
     const f = createAppearanceBootstrapTest({ native: false });
@@ -1153,56 +1159,59 @@ describe("history bootstrap auto-refresh probe and Apply", () => {
     }
   });
 
-  test("Describe in the editor reads, prepares and hands over during probes once each probe settles", async () => {
-    const f = await loadProbeBootstrapTest(["describe-editor", "undo"], (record) => ({
-      descriptions: descriptionReader(record),
-      apply: async (handleId, execution, context) => {
-        record(`apply ${handleId}`);
-        const process = await execution.run({
-          executable: "jj",
-          args: ["describe", "--editor"],
-          cwd: context.cwd,
-          terminal: "handed-over",
-        });
-        return { ...ranResult(), process } as ExtensionVcsMutationResult;
-      },
-    }));
-    try {
-      const mutations = f.bootstrap.mutations!;
-      const read = await f.duringProbe(() => mutations.descriptions!.read(source));
-      expect(read).toMatchObject({ kind: "read" });
-      const request: ExtensionVcsMutationRequest = {
-        kind: "describe-editor",
-        source,
-        originalObservationId: "original",
-      };
-      expect(await f.duringProbe(() => mutations.prepare(request))).toMatchObject({
-        kind: "ready",
-      });
-      const handedOver: string[] = [];
-      const result = await f.duringProbe(() =>
-        mutations.apply("describe-editor", new AbortController().signal, async (invocation) => {
-          handedOver.push(invocation.args.join(" "));
-          return {
-            started: true,
-            exitCode: 0,
-            signal: null,
-            wasInterrupted: false,
+  unixTest(
+    "Describe in the editor reads, prepares and hands over during probes once each probe settles",
+    async () => {
+      const f = await loadProbeBootstrapTest(["describe-editor", "undo"], (record) => ({
+        descriptions: descriptionReader(record),
+        apply: async (handleId, execution, context) => {
+          record(`apply ${handleId}`);
+          const process = await execution.run({
+            executable: "jj",
+            args: ["describe", "--editor"],
+            cwd: context.cwd,
             terminal: "handed-over",
-            terminalRestored: true,
-            text: "",
-          };
-        }),
-      );
-      expect(result).toMatchObject({ kind: "ran", process: { started: true } });
-      expect(handedOver).toEqual(["describe --editor"]);
-      expect(f.events).toEqual([
-        "read description probe-settled=true",
-        "prepare probe-settled=true",
-        "apply describe-editor probe-settled=true",
-      ]);
-    } finally {
-      await f.dispose();
-    }
-  });
+          });
+          return { ...ranResult(), process } as ExtensionVcsMutationResult;
+        },
+      }));
+      try {
+        const mutations = f.bootstrap.mutations!;
+        const read = await f.duringProbe(() => mutations.descriptions!.read(source));
+        expect(read).toMatchObject({ kind: "read" });
+        const request: ExtensionVcsMutationRequest = {
+          kind: "describe-editor",
+          source,
+          originalObservationId: "original",
+        };
+        expect(await f.duringProbe(() => mutations.prepare(request))).toMatchObject({
+          kind: "ready",
+        });
+        const handedOver: string[] = [];
+        const result = await f.duringProbe(() =>
+          mutations.apply("describe-editor", new AbortController().signal, async (invocation) => {
+            handedOver.push(invocation.args.join(" "));
+            return {
+              started: true,
+              exitCode: 0,
+              signal: null,
+              wasInterrupted: false,
+              terminal: "handed-over",
+              terminalRestored: true,
+              text: "",
+            };
+          }),
+        );
+        expect(result).toMatchObject({ kind: "ran", process: { started: true } });
+        expect(handedOver).toEqual(["describe --editor"]);
+        expect(f.events).toEqual([
+          "read description probe-settled=true",
+          "prepare probe-settled=true",
+          "apply describe-editor probe-settled=true",
+        ]);
+      } finally {
+        await f.dispose();
+      }
+    },
+  );
 });
