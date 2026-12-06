@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import type { KeyEvent } from "@opentui/core";
+import { CliRenderEvents, type KeyEvent } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { createTestVcsAppBootstrap } from "../../../../../test/helpers/app-boots
 import { createTestDiffFile } from "../../../../../test/helpers/diff-helpers";
 import { createTestExtensionSession } from "../../../../../test/helpers/extension-session";
 import { persistedViewPreferencesFromOptions } from "../../core/run/config";
+import { setDetectedTerminalColors } from "../../core/theme/terminalColors";
 import { createEmptyExtensionLoadResult } from "../../extensions/types";
 import type { InteractiveHistoryRuntime } from "../history/types";
 import { LogController } from "../log/controller";
@@ -716,6 +717,54 @@ test("keeps history mounted when review preparation fails", async () => {
   } finally {
     setup.renderer.destroy();
     await history.controller.close();
+  }
+});
+
+test("opens a review in the mode a tmux palette switch gave after a terminal report", async () => {
+  const history = await createHistoryRoute();
+  const themeModes: Array<string | undefined> = [];
+  const setup = await testRender(
+    <HunkSessionHost
+      initialRoute={history}
+      initialization={history.runtime.initialization}
+      externalQuitSignal={new AbortController().signal}
+      onQuit={() => undefined}
+      deps={{
+        prepareReview: (async (request: { themeMode?: string }) => {
+          themeModes.push(request.themeMode);
+          throw new Error("provider failed");
+        }) as never,
+      }}
+    />,
+    { width: 100, height: 20 },
+  );
+  let background = "#000000";
+  setup.renderer.clearPaletteCache = () => undefined;
+  setup.renderer.getPalette = (async () => ({
+    defaultForeground: background === "#000000" ? "#ffffff" : "#000000",
+    defaultBackground: background,
+    palette: [],
+  })) as never;
+  try {
+    await setup.renderOnce();
+    await act(async () => {
+      setup.renderer.emit(CliRenderEvents.THEME_MODE, "dark");
+      await Bun.sleep(150);
+    });
+
+    background = "#ffffff";
+    await act(async () => {
+      process.emit("SIGWINCH");
+      await Bun.sleep(150);
+    });
+    await act(async () => setup.mockInput.pressEnter());
+    await settle(setup);
+
+    expect(themeModes).toEqual(["light"]);
+  } finally {
+    setup.renderer.destroy();
+    await history.controller.close();
+    setDetectedTerminalColors(undefined);
   }
 });
 
