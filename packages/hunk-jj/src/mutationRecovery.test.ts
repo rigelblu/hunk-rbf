@@ -246,6 +246,27 @@ nativeTest(
 );
 
 nativeTest(
+  "recovery snapshot: two snapshots in a row refuse",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    writeFileSync(join(repo.dir, "note.txt"), "one\n");
+    repo.run(["status"]);
+    writeFileSync(join(repo.dir, "note.txt"), "two\n");
+    repo.run(["status"]);
+    const head = repo.operation();
+    expect(await cap.prepare({ kind: "undo" }, { cwd: repo.dir })).toMatchObject({
+      kind: "refused",
+      reason: "Error: Nothing to undo",
+    });
+    expect(repo.operation()).toBe(head);
+    expect(repo.calls).toHaveLength(0);
+    expect(readFileSync(join(repo.dir, "note.txt"), "utf8")).toBe("two\n");
+  },
+  60_000,
+);
+
+nativeTest(
   "snapshot during preparation stops Undo as not run, and the next try refuses",
   async () => {
     const repo = createTestRepo();
