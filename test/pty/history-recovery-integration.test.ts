@@ -245,7 +245,7 @@ async function launchSnapshotTest(
   return { repo, session, head };
 }
 
-/** Assert the inline refusal appeared above Esc Close, then close it without leaving the review. */
+/** Assert the inline refusal shows with Esc Close, then close it and stay in history. */
 async function expectUndoRefusedTest(
   session: Awaited<ReturnType<typeof launchSnapshotTest>>["session"],
   message: string,
@@ -259,6 +259,7 @@ async function expectUndoRefusedTest(
   expect(visible).not.toContain("Details");
   await session.press("escape");
   await session.waitIdle();
+  expect(await session.text()).not.toContain(message);
 }
 
 nativeTest("u after a recorded snapshot refuses and keeps the edits", async () => {

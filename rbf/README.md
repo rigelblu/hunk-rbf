@@ -6,7 +6,7 @@ Fork-specific product guidance for Hunk. The upstream project README remains at 
 
 # 🔵⋯ Undo keeps the edits jj already recorded — local release 0.21.4
 
-In `hunk log`, pressing `u` no longer throws away your working copy's latest edits. Once jj has recorded them (opening a review records them, and so does an agent's `jj describe`), the newest jj operation is that recording. Undo used to undo it and put the files on disk back, with no confirmation. Now Hunk refuses with jj's own `Error: Nothing to undo` when the operation it would undo is a working-copy snapshot. Any other Undo still runs at once, with no prompt.
+In `hunk log`, pressing `u` no longer throws away your working copy's latest edits. jj records them as a working-copy snapshot whenever a jj command runs after you edit: opening a review, `jj status`, or an agent's `jj describe`. Undo used to undo that snapshot and put the files on disk back, with no confirmation. Now Hunk refuses with jj's own `Error: Nothing to undo` when the operation it would undo is a working-copy snapshot. After an agent's `jj describe`, the first `u` undoes the describe and keeps your edits, and the second reaches the snapshot and refuses. Any other Undo still runs at once, with no prompt.
 
 No configuration migration is required.
 
