@@ -256,6 +256,29 @@ describe("HK-94.4 initial graph ownership", () => {
     },
   );
 
+  test("HK-94.4 keeps the acquired native cursor when closing the replaced cursor rejects", async () => {
+    const f = createAppearanceBootstrapTest({ rejectDefaultClose: true });
+    try {
+      const bootstrap = await f.load();
+      expect(bootstrap).toMatchObject({
+        initialHistoryView: "jj",
+        source: { graphStyle: "native" },
+      });
+      expect(bootstrap.notices).toEqual([]);
+      await bootstrap.close();
+      await bootstrap.extensionSession.shutdown();
+      expect(f.events).toEqual([
+        "open:default",
+        "open:native",
+        "close:default",
+        "close:native",
+        "extensions:close",
+      ]);
+    } finally {
+      f.dispose();
+    }
+  });
+
   test("HK-94.4 static startup never opens native graph or applies the new author preference", async () => {
     const f = createAppearanceBootstrapTest();
     try {
