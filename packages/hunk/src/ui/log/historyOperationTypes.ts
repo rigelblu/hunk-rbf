@@ -69,5 +69,6 @@ export interface HistoryOperationViewFlow {
     expected?: Pick<HistoryOperationSnapshot, "visit" | "attempt" | "phase">,
   ): void;
   closeResult(attempt?: number): void;
-  retryRefresh(attempt?: number): Promise<void>;
+  /** Retry the failed post-run refresh; `shouldApply` turning it away leaves it failed for later. */
+  retryRefresh(attempt?: number, shouldApply?: () => boolean): Promise<void>;
 }
