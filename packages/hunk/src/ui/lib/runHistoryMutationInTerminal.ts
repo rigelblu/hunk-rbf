@@ -5,6 +5,7 @@ import type {
   ExtensionVcsMutationProcessOutcome,
 } from "../../extension-api/types";
 import { suspendTerminalSession, resumeTerminalSession } from "../../core/process/focusReporting";
+import type { TerminalProbeGate } from "../theme/terminalColorWatcher";
 
 type TerminalOwner = Pick<CliRenderer, "suspend" | "resume" | "isDestroyed">;
 
@@ -50,6 +51,8 @@ export async function runHistoryMutationInTerminal(
   signal: AbortSignal,
   options: {
     renderer: TerminalOwner;
+    /** Holds terminal colour probes off the borrowed input. */
+    probeGate?: Pick<TerminalProbeGate, "lend" | "reclaim">;
     claimInterrupt?: (claim: () => boolean, nativeSignal?: boolean) => () => void;
     onRestoreFailure: () => void;
     run: (
@@ -81,6 +84,7 @@ export async function runHistoryMutationInTerminal(
     resumeTerminalSession(options.renderer);
   };
   try {
+    await options.probeGate?.lend();
     suspendTerminalSession(options.renderer);
     // Native SIGINT belongs to the foreground JJ/editor; SIGTERM/HUP still request host shutdown.
     withdraw = options.claimInterrupt?.(() => {
@@ -107,6 +111,7 @@ export async function runHistoryMutationInTerminal(
       options.onRestoreFailure();
     } finally {
       withdraw?.();
+      options.probeGate?.reclaim();
     }
   }
   return result;

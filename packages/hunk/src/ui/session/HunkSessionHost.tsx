@@ -36,7 +36,7 @@ import type { LogController } from "../log/controller";
 import { resolveHistoryAuthorLabel } from "../log/formatting";
 import { ThemeController } from "../theme/controller";
 import { trackLiveAppearance } from "../theme/liveAppearance";
-import { watchTerminalColors } from "../theme/terminalColorWatcher";
+import { createTerminalProbeGate, watchTerminalColors } from "../theme/terminalColorWatcher";
 import { PreviousInputs } from "./previousInputs";
 import type { HunkSessionRenderContext } from "./runHunkSession";
 import { applySessionViewPreferences } from "./viewPreferences";
@@ -168,6 +168,7 @@ export function HunkSessionHost({
   deps?: HunkSessionHostDeps;
 }) {
   const renderer = useRenderer();
+  const [probeGate] = useState(createTerminalProbeGate);
   const [mutationFlow] = useState(() =>
     initialRoute.kind === "history"
       ? new HistoryMutationFlowController(
@@ -178,6 +179,7 @@ export function HunkSessionHost({
               initialRoute.runtime.mutations!.apply(handleId, signal, (invocation, abort) =>
                 runHistoryMutationInTerminal(invocation, abort, {
                   renderer,
+                  probeGate,
                   run: runHandedOverMutationProcess,
                   claimInterrupt,
                   onRestoreFailure: () => requestQuit(1),
@@ -223,8 +225,9 @@ export function HunkSessionHost({
         renderer,
         current: () => themeController.getSnapshot().terminalColors,
         onChange: (colors, trigger) => themeController.updateTerminalColors(colors, trigger),
+        gate: probeGate,
       }),
-    [renderer, themeController],
+    [probeGate, renderer, themeController],
   );
   const [route, setRoute] = useState<ActiveSurfaceRoute>(() =>
     initialRoute.kind === "history"

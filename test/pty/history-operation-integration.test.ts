@@ -14,6 +14,10 @@ import { tmpdir } from "node:os";
 import type { Session } from "tuistory";
 import { StyleFlags } from "ghostty-opentui";
 import { expectGroupedTimelineTestColumn } from "../helpers/historyTimeline";
+import {
+  createTestTerminalResponder,
+  TEST_TERMINAL_PALETTE_A,
+} from "../helpers/terminalResponderTest";
 import { createPtyHarness } from "./harness";
 
 const harness = createPtyHarness();
@@ -1166,3 +1170,87 @@ jjTest(
     }
   },
 );
+
+/**
+ * Start an editor Squash right after something makes the terminal answer a colour query late, and
+ * return the bytes the editor read.
+ */
+async function editorSquashAfterColourQueryTest(trigger: "resize" | "theme notice") {
+  const f = createOperationPtyTestRepo();
+  const root = join(f.cwd, "..");
+  const recorded = join(root, "editor-stdin");
+  const editor = join(root, "recording-editor.cjs");
+  writeFileSync(
+    editor,
+    `const fs = require('node:fs');
+        const chunks = [];
+        process.stdin.setRawMode(true);
+        process.stdin.on('data', (bytes) => chunks.push(bytes));
+        process.stdout.write('HK50_RECORDING_EDITOR\\r\\n');
+        setTimeout(() => {
+          fs.writeFileSync(${JSON.stringify(recorded)}, Buffer.concat(chunks));
+          fs.writeFileSync(process.argv.at(-1), 'Recorded description\\n');
+          process.exit(0);
+        }, 2500);`,
+  );
+  writeFileSync(f.env.JJ_CONFIG, `[ui]\neditor = ${JSON.stringify([process.execPath, editor])}\n`, {
+    flag: "a",
+  });
+  const terminal = createTestTerminalResponder(TEST_TERMINAL_PALETTE_A);
+  let replyDelay = 0;
+  const session = await harness.launchHunk({
+    args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+    cwd: f.cwd,
+    env: f.env,
+    cols: 120,
+    rows: 24,
+    testTerminalResponder: (data, target) => {
+      if (replyDelay) setTimeout(() => terminal.respond(data, target), replyDelay);
+      else terminal.respond(data, target);
+    },
+  });
+  try {
+    await session.waitForText(/A source/, { timeout: 15_000 });
+    await beginOperationPtyTest(session, "squash");
+    await session.press("enter");
+    await session.waitForText(/ From /);
+    await session.click("B destination");
+    await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+    if (trigger === "resize") {
+      // The watcher's own palette probe goes out 100 ms after SIGWINCH.
+      replyDelay = 200;
+      session.resize({ cols: 118, rows: 24 });
+      await Bun.sleep(150);
+    } else {
+      // OpenTUI answers a theme notice with its own colour query at once.
+      replyDelay = 150;
+      session.writeRaw("\x1b[?997;2n");
+    }
+    session.writeRaw("\r");
+    await session.waitForText(/HK50_RECORDING_EDITOR/, { timeout: 15_000 });
+    await session.waitForText(/1 revision was squashed\./, { timeout: 20_000 });
+    return readFileSync(recorded).toString("latin1");
+  } finally {
+    session.close();
+  }
+}
+
+describe("terminal handoff isolation PTY", () => {
+  jjTest(
+    "a colour probe started just before an editor Squash sends no reply into the editor",
+    async () => {
+      const bytes = await editorSquashAfterColourQueryTest("resize");
+      expect(JSON.stringify(bytes)).not.toContain("\\u001b]");
+      expect(bytes).toBe("");
+    },
+  );
+
+  jjTest(
+    "a theme notice just before an editor Squash sends no colour reply into the editor",
+    async () => {
+      const bytes = await editorSquashAfterColourQueryTest("theme notice");
+      expect(JSON.stringify(bytes)).not.toContain("\\u001b]");
+      expect(bytes).toBe("");
+    },
+  );
+});
