@@ -196,7 +196,6 @@ export const abandonKind: JjMutationKind<"abandon"> = {
       notes: [],
       warnings: [],
       named,
-      sourceWasWorkingCopy: source?.isWorkingCopy ?? false,
     });
 
     if (!change || !source) return verdict("unexpected", "Hunk couldn’t verify the result.");
@@ -223,6 +222,7 @@ export const abandonKind: JjMutationKind<"abandon"> = {
         "failed",
         leftAnyway ? "1 revision was abandoned, but JJ reported an error." : "Abandon failed.",
       );
+      if (leftAnyway && stillRemoved && source.isWorkingCopy) failed.sourceWasWorkingCopy = true;
       // Focus follows proved repository effects even when the command itself failed.
       if (sourceWasRemoved && stillRemoved && source.parents[0])
         failed.selectAfter = source.parents[0];
@@ -248,6 +248,8 @@ export const abandonKind: JjMutationKind<"abandon"> = {
     const { rebased, newlyConflicted } = describeOthers(change, source, sourceChange);
     const bookmarks = describeBookmarks(change, source, "did");
     const completed = verdict("completed", "1 revision was abandoned.");
+    // Only a proved removal that nothing undid carries this fact, so every outcome can trust it.
+    if (stillRemoved && source.isWorkingCopy) completed.sourceWasWorkingCopy = true;
     if (rebased.length > 0)
       completed.notes.push(`${countOf(rebased.length, "descendant")} rebased onto its parent.`);
     completed.notes.push(...bookmarks.notes);

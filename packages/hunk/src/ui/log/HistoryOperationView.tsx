@@ -177,13 +177,13 @@ export function abandonDockLayout(
             : result && s.result
               ? [
                   ...(s.result.kind === "ran"
-                    ? mutationOutcomeLines(s.result, [s.reason, s.providerText]).map(
+                    ? mutationOutcomeLines(s.result, [s.reason, s.providerText], s.operation).map(
                         (line, index) =>
                           index === 0 && s.refreshFailed && !s.reason
                             ? `${line} History couldn’t be refreshed.`
                             : line,
                       )
-                    : mutationOutcomeLines(s.result, [s.reason, s.providerText])),
+                    : mutationOutcomeLines(s.result, [s.reason, s.providerText], s.operation)),
                 ]
               : [s.reason];
   const all = mutationSafeLines(messages)
@@ -281,7 +281,7 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     ? ["Resize the terminal to continue."]
     : [
         ...(result
-          ? mutationOutcomeLines(s.result, [s.reason, s.providerText])
+          ? mutationOutcomeLines(s.result, [s.reason, s.providerText], s.operation)
           : s.phase === "preparing"
             ? s.squashCheckingVisible
               ? ["Checking squash…"]
