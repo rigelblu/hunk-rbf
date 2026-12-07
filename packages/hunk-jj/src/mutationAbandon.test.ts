@@ -131,8 +131,18 @@ describe("abandonKind.project", () => {
   const source = createTestRevision();
   const request = createTestRequest(source);
   const facts = createTestFacts(source);
+  /** Judge the same change as a completed run, where these consequences are shown. */
+  const judged = (change: ExtensionVcsMutationChange) =>
+    abandonKind.judge({
+      request,
+      facts,
+      plan: PLAN,
+      process: createTestProcess(0),
+      preview: null,
+      change,
+    });
 
-  test("names the source and what moves with it", () => {
+  test("names the source but leaves rebases and bookmarks to the settled outcome", () => {
     const child = createTestRevision({
       parents: [{ revisionId: source.revisionId, logicalId: source.logicalId }],
       revisionId: "c".repeat(40),
@@ -174,16 +184,17 @@ describe("abandonKind.project", () => {
       }),
     ).toEqual({
       headline: "1 revision will be abandoned.",
-      notes: [
-        "1 descendant will be rebased onto its parent.",
-        "Bookmark feature moves to the parent.",
-      ],
+      notes: [],
       warnings: [],
       named: [{ label: "Source", revision: request.sources[0] }],
     });
+    expect(judged(change)).toMatchObject({
+      notes: ["1 descendant rebased onto its parent.", "Bookmark feature moved to the parent."],
+      warnings: [],
+    });
   });
 
-  test("warns when a retained bookmark lands where Git cannot hold it", () => {
+  test("warns on the outcome, not the preview, when a retained bookmark lands where Git cannot hold it", () => {
     const change = createTestChange(source, {
       bookmarks: [
         {
@@ -209,15 +220,16 @@ describe("abandonKind.project", () => {
       plan: PLAN,
       dryRun: { kind: "change", change, text: "" },
     });
-    expect(projection).toMatchObject({
+    expect(projection).toMatchObject({ warnings: [] });
+    expect(judged(change)).toMatchObject({
       warnings: [
-        "Bookmark feature will point at the root revision. Git cannot hold it.",
-        "Bookmark main@origin will be conflicted. Git cannot hold it.",
+        "Bookmark feature now points at the root revision. Git cannot hold it.",
+        "Bookmark main@origin is now conflicted. Git cannot hold it.",
       ],
     });
   });
 
-  test("warns that pending edits leave the files when the source is the working copy", () => {
+  test("shows no pending-edit warning when the source is the working copy", () => {
     const workingCopy = createTestRevision({ isWorkingCopy: true, description: "" });
     const pendingFacts = createTestFacts(workingCopy, {
       kind: "pending",
@@ -246,9 +258,7 @@ describe("abandonKind.project", () => {
     ).toMatchObject({
       headline: "1 revision will be abandoned.",
       notes: ["JJ creates a new empty working-copy revision on its parent."],
-      warnings: [
-        "This is the working-copy revision. Abandoning it takes its unrecorded changes to 2 files out of your files.",
-      ],
+      warnings: [],
     });
   });
 
@@ -279,6 +289,65 @@ describe("abandonKind.project", () => {
       }),
     ).toMatchObject({
       warnings: ["JJ will create conflicts in 1 descendant."],
+    });
+  });
+
+  test("keeps its three retained strings while the outcome keeps its rebase, bookmark and conflict lines", () => {
+    const child = createTestRevision({
+      parents: [{ revisionId: source.revisionId, logicalId: source.logicalId }],
+      revisionId: "c".repeat(40),
+      logicalId: "childchangeid",
+    });
+    const other = createTestRevision({ revisionId: "f".repeat(40), isDivergent: true });
+    const created = createTestRevision({
+      revisionId: "e".repeat(40),
+      logicalId: "newchangeid",
+      isEmpty: true,
+      isWorkingCopy: true,
+    });
+    const change = createTestChange(source, {
+      revisions: [
+        { logicalId: source.logicalId, before: [source, other], after: [other] },
+        {
+          logicalId: child.logicalId,
+          before: [child],
+          after: [
+            { ...child, revisionId: "d".repeat(40), hasConflict: true, parents: source.parents },
+          ],
+        },
+        { logicalId: created.logicalId, before: [], after: [created] },
+      ],
+      bookmarks: [
+        {
+          name: "feature",
+          before: [{ revisionId: source.revisionId }],
+          after: [{ revisionId: "p".repeat(40) }],
+          isConflicted: false,
+          followsRevision: false,
+        },
+      ],
+    });
+    expect(
+      abandonKind.project({
+        request,
+        facts,
+        plan: PLAN,
+        dryRun: { kind: "change", change, text: "" },
+      }),
+    ).toEqual({
+      headline: "1 revision will be abandoned.",
+      notes: [
+        "Only this version is abandoned. Another version of the change stays.",
+        "JJ creates a new empty working-copy revision on its parent.",
+      ],
+      warnings: ["JJ will create conflicts in 1 descendant."],
+      named: [{ label: "Source", revision: request.sources[0] }],
+    });
+    expect(judged(change)).toMatchObject({
+      outcome: "completed",
+      headline: "1 revision was abandoned.",
+      notes: ["1 descendant rebased onto its parent.", "Bookmark feature moved to the parent."],
+      warnings: ["JJ created conflicts in 1 descendant."],
     });
   });
 
@@ -392,7 +461,7 @@ describe("abandonKind.project", () => {
     expect(verdict).toMatchObject({ outcome: "completed", notes: [] });
   });
 
-  test("words a bookmark from where it ends up", () => {
+  test("words a bookmark from where it ends up, on the outcome only", () => {
     const bookmark = (name: string, after: string[]) => ({
       name,
       before: [{ revisionId: source.revisionId }],
@@ -414,11 +483,12 @@ describe("abandonKind.project", () => {
         plan: PLAN,
         dryRun: { kind: "change", change, text: "" },
       }),
-    ).toMatchObject({
+    ).toMatchObject({ notes: [] });
+    expect(judged(change)).toMatchObject({
       notes: [
-        "Bookmark gone will be removed.",
-        "Bookmark elsewhere moves.",
-        "Bookmark kept moves to the parent.",
+        "Bookmark gone was removed.",
+        "Bookmark elsewhere moved.",
+        "Bookmark kept moved to the parent.",
       ],
     });
   });
@@ -475,7 +545,8 @@ describe("abandonKind.project", () => {
         plan: PLAN,
         dryRun: { kind: "change", change, text: "" },
       }),
-    ).toMatchObject({ notes: ["2 descendants will be rebased onto its parent."] });
+    ).toMatchObject({ notes: [] });
+    expect(judged(change)).toMatchObject({ notes: ["2 descendants rebased onto its parent."] });
   });
 
   test("turns a failed dry run into one plain sentence", () => {
