@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { runHandedOverMutationProcess } from "./mutationTerminalProcess";
 
 const unixTest = process.platform === "win32" ? test.skip : test;
+/** Linux reports a normal terminal close as 1, so a read error there needs another non-zero status. */
+const READ_ERROR_STATUS = process.platform === "linux" ? 2 : 1;
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -34,7 +36,8 @@ for (const mode of ["delayed", "missing", "read-error"] as const)
             terminal: {
               ...terminal,
               exit: (owner: Bun.Terminal, status: number, signal: string | null) => {
-                forwardExit = () => exit?.(owner, mode === "read-error" ? 1 : status, signal);
+                forwardExit = () =>
+                  exit?.(owner, mode === "read-error" ? READ_ERROR_STATUS : status, signal);
                 if (mode === "read-error") forwardExit();
               },
             },
