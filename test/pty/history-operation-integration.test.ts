@@ -27,8 +27,12 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** A bookmark whose summary leaves no room for `@default, @peer` beside it on a 120-column line. */
-const WORKSPACE_ROW_BOOKMARK = "current-bookmark-with-ws-names";
+/**
+ * A bookmark whose name is long enough that `@default, @peer` no longer fit beside the summary at
+ * 120 columns, so they wrap to the third line in the timeline, the Hunk graph and the jj-style
+ * graph. In-sync `@git` copies are hidden, so the name alone carries that width.
+ */
+const WORKSPACE_ROW_BOOKMARK = "current-bookmark-long-enough-to-push-ws-names-to-the-third-line";
 
 /** Create real sibling revisions and a separate working copy with deterministic test configuration. */
 function createOperationPtyTestRepo(

@@ -10,9 +10,9 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (SECURITY ux) | show a failed history_revset's error as plain text, so control sequences in the revset can't reach my terminal or clipboard (#hk-94)
 
-# 🔵⋯ v0.21.4 (2026-12-05)
+## 🟠⋯ 🚨 Breaking Changes for Technical Users
 
-Local release of HK-135. Pressing `u` in history no longer undoes the working-copy snapshot jj recorded for your latest edits. Hunk now shows jj's own `Error: Nothing to undo` and leaves your files alone. Any other Undo still runs at once.
+- 2026-11-23 - fix (BREAKING technical) | expect no in-sync `@git`, `@origin` or other remote copies in `hunk log --static` or the bundled JJ provider's decorations, and `??` at the end of a conflicted bookmark's or tag's label, local or remote, and quotes around names that jj quotes (#hk-116)
 
 ## 🟠⋯ Fixed for End Users
 
@@ -21,6 +21,14 @@ Local release of HK-135. Pressing `u` in history no longer undoes the working-co
 - 2026-12-06 - fix (ux) | keep automatic history refresh running after I close a menu or the revset editor while a held-back refresh is still finishing (#hk-94)
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
+
+- 2026-11-23 - fix (ux) | see each bookmark and tag once in jj history, with a remote copy only where it points somewhere else, `??` on a conflicted bookmark, and names quoted the way jj quotes them (#hk-116)
+
+# 🔵⋯ v0.21.4 (2026-12-05)
+
+Local release of HK-135. Pressing `u` in history no longer undoes the working-copy snapshot jj recorded for your latest edits. Hunk now shows jj's own `Error: Nothing to undo` and leaves your files alone. Any other Undo still runs at once.
+
+## 🟠⋯ Fixed for End Users
 
 - 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
 

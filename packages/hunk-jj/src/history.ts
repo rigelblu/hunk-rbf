@@ -20,9 +20,35 @@ import { NativeHistoryParser } from "./nativeHistoryParser";
 
 const HISTORY_FIELDS_PER_COMMIT = 17;
 const REF_SEPARATOR = "\x1f";
+const REF_MARKER_SEPARATOR = "\x1d";
+/** Closed set of markers a bookmark or tag label may carry: none, or `??` for a conflict. */
+const REF_MARKERS: readonly string[] = ["", "??"];
 const FULL_COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DISPLAY_ID_PATTERN = /^[a-z0-9]{4,64}(?:\/[0-9]+)?$/;
 const ROOT_COMMIT_ID_PATTERN = /^0+$/;
+
+/**
+ * Builds the four ref-list template expressions (local bookmarks, remote bookmarks, local tags,
+ * remote tags) shared by both history templates, which differ only in escaping.
+ *
+ * Reproduces jj's own `bookmarks` and `tags` keywords without jj's trailing `*`: names keep jj's quoting (`"a@b"`), a remote
+ * copy is listed only when it is untracked or out of sync with its local ref, and each entry is
+ * `name`, `\x1d`, then a marker from `REF_MARKERS` (`??` when the ref is conflicted).
+ */
+function buildJjRefFields(escaped: boolean): [string, string, string, string] {
+  // `++ ""` keeps the quoting jj applies to a name; `stringify` alone returns the raw name.
+  const entry = (name: string) =>
+    `${escaped ? `stringify(${name} ++ "").escape_json()` : name} ++ "\\x1d" ++ if(r.conflict(), "??", "")`;
+  const local = (refs: string) => `${refs}.map(|r| ${entry("r.name()")}).join("\\x1f")`;
+  const remote = (refs: string) =>
+    `${refs}.filter(|r| !r.tracked() || !r.synced()).map(|r| ${entry('r.name() ++ "@" ++ r.remote()')}).join("\\x1f")`;
+  return [
+    local("local_bookmarks"),
+    remote("remote_bookmarks"),
+    local("local_tags"),
+    remote("remote_tags"),
+  ];
+}
 
 /** Emits stable machine fields without consulting a user's log template. */
 const JJ_HISTORY_TEMPLATE =
@@ -36,10 +62,7 @@ const JJ_HISTORY_TEMPLATE =
     'author.timestamp().format("%Y-%m-%dT%H:%M:%S%:z")',
     "description",
     'if(current_working_copy, "1", "0")',
-    'local_bookmarks.map(|r| r.name()).join("\\x1f")',
-    'remote_bookmarks.map(|r| r.name() ++ "@" ++ r.remote()).join("\\x1f")',
-    'local_tags.map(|r| r.name()).join("\\x1f")',
-    'remote_tags.map(|r| r.name() ++ "@" ++ r.remote()).join("\\x1f")',
+    ...buildJjRefFields(false),
     'if(empty, "true", "false")',
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
@@ -62,10 +85,7 @@ function buildNativeHistoryTemplate(
     'author.timestamp().format("%Y-%m-%dT%H:%M:%S%:z")',
     "description.escape_json()",
     'if(current_working_copy, "1", "0")',
-    'local_bookmarks.map(|r| stringify(r.name()).escape_json()).join("\\x1f")',
-    'remote_bookmarks.map(|r| stringify(r.name() ++ "@" ++ r.remote()).escape_json()).join("\\x1f")',
-    'local_tags.map(|r| stringify(r.name()).escape_json()).join("\\x1f")',
-    'remote_tags.map(|r| stringify(r.name() ++ "@" ++ r.remote()).escape_json()).join("\\x1f")',
+    ...buildJjRefFields(true),
     'if(empty, "true", "false")',
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
@@ -410,15 +430,30 @@ function splitDescription(description: string) {
   return { subject, ...(body ? { body } : {}) };
 }
 
-/** Convert one ref-list field into typed, provider-neutral decorations. */
+/**
+ * Convert one ref-list field into typed, provider-neutral decorations.
+ *
+ * Each entry is `name`, `\x1d`, marker: the entry splits at its last `\x1d`, the marker must be in
+ * `REF_MARKERS`, the decoded name must be non-empty, and the label is the decoded name plus the
+ * marker. An escaped name is a JSON string, so a name like `""` is judged empty after decoding.
+ */
 function appendDecorations(
   target: ExtensionVcsHistoryDecoration[],
   field: string,
   kind: ExtensionVcsHistoryDecoration["kind"],
-  escaped = false,
+  escaped: boolean,
 ) {
-  for (const label of field.split(REF_SEPARATOR)) {
-    if (label) target.push({ kind, label: escaped ? decodeEscapedJsonField(label) : label });
+  for (const entry of field.split(REF_SEPARATOR)) {
+    if (!entry) continue;
+    const split = entry.lastIndexOf(REF_MARKER_SEPARATOR);
+    const marker = entry.slice(split + 1);
+    if (split <= 0 || !REF_MARKERS.includes(marker)) {
+      throw new Error("Jujutsu returned an invalid history record.");
+    }
+    const name = entry.slice(0, split);
+    const label = escaped ? decodeEscapedJsonField(name) : name;
+    if (!label) throw new Error("Jujutsu returned an invalid history record.");
+    target.push({ kind, label: label + marker });
   }
 }
 

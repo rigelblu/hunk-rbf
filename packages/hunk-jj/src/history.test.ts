@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJjVcsAdapter } from "./index";
+import type { ExtensionVcsHistorySource } from "hunkdiff/extension";
 import {
   buildJjHistoryArgs,
   buildJjHistoryExpression,
@@ -17,6 +18,7 @@ import {
   getJjConfigFingerprint,
   planJjHistoryRangeReview,
 } from "./history";
+import { createJjBookmarkFixtureTest } from "../../../test/helpers/jjBookmarkFixtureTest";
 
 const tempDirs: string[] = [];
 const initialConfigHome = process.env.XDG_CONFIG_HOME;
@@ -334,10 +336,10 @@ describe("Jujutsu history production", () => {
       "2026-01-02T03:04:05+00:00",
       "Subject\n\nBody paragraph.\n",
       "1",
-      `main\x1ffeature`,
-      "main@git",
-      "v1.0.0",
-      "v1.0.0@origin",
+      `main\x1d\x1ffeature\x1d`,
+      "main@git\x1d",
+      "v1.0.0\x1d",
+      "v1.0.0@origin\x1d",
       "false",
       "",
       "false",
@@ -1677,3 +1679,217 @@ jjTest(
   },
   15000,
 );
+
+/** Build one 17-field history record whose ref-list fields 9 to 12 come from the caller. */
+function refRecordTestFields(refs: [string, string, string, string], escaped = false) {
+  return [
+    "a".repeat(40),
+    "kkkkkkkk",
+    "k".repeat(32),
+    "",
+    escaped ? '"Ada"' : "Ada",
+    escaped ? '""' : "",
+    "2026-01-02T03:04:05+00:00",
+    escaped ? '"Subject\\n"' : "Subject\n",
+    "0",
+    ...refs,
+    "false",
+    "",
+    "false",
+    "false",
+  ].join("\0");
+}
+
+/** Read every commit's bookmark and tag labels from one history source, keyed by commit id. */
+async function readRefLabelsTest(source: ExtensionVcsHistorySource) {
+  const labels = new Map<string, string[]>();
+  try {
+    while (true) {
+      const page = await source.read({ limit: 100 });
+      for (const commit of page.commits) {
+        labels.set(
+          commit.revisionId,
+          commit.decorations
+            .filter(
+              (d) => d.kind === "local-branch" || d.kind === "remote-branch" || d.kind === "tag",
+            )
+            .map((d) => d.label),
+        );
+      }
+      if (page.done) break;
+    }
+  } finally {
+    await source.close();
+  }
+  return labels;
+}
+
+/** Point jj at the fixture's isolated configuration for the code under test. */
+function useRefFixtureEnvironmentTest(fixture: ReturnType<typeof createJjBookmarkFixtureTest>) {
+  process.env.JJ_CONFIG = fixture.env.JJ_CONFIG;
+  process.env.XDG_CONFIG_HOME = fixture.env.XDG_CONFIG_HOME;
+}
+
+/** Assert both templates label every revision exactly as jj's own `bookmarks` and `tags` do. */
+async function expectLabelsMatchJjTest(fixture: ReturnType<typeof createJjBookmarkFixtureTest>) {
+  useRefFixtureEnvironmentTest(fixture);
+  const expected = fixture.jjLabelsByCommit();
+  const root = await openJjHistory({ all: true }, { cwd: fixture.repo });
+  const native = await root.openGraph!("native");
+  const graphs = [
+    ["default", await readRefLabelsTest(root)],
+    ["native", await readRefLabelsTest(native)],
+  ] as const;
+  for (const [name, actual] of graphs) {
+    expect(actual.size).toBeGreaterThan(10);
+    for (const [commitId, labels] of actual) {
+      expect({ name, commitId, labels }).toEqual({
+        name,
+        commitId,
+        labels: expected.get(commitId) ?? [],
+      });
+    }
+    for (const [commitId, labels] of expected) {
+      if (labels.length) expect(actual.has(commitId)).toBe(true);
+    }
+  }
+  return graphs[0][1];
+}
+
+describe("HK-116 each bookmark once", () => {
+  test("ref markers compose a label and refuse an unknown marker", () => {
+    const parsed = parseJjHistory(
+      refRecordTestFields([
+        "main\x1d\x1ffeat\x1d??",
+        "a@o\x1d??\x1fb@o\x1d",
+        "v1\x1d\x1fv2\x1d??",
+        "v3@o\x1d??",
+      ]),
+    );
+    expect(parsed[0]!.decorations).toEqual([
+      { kind: "local-branch", label: "main" },
+      { kind: "local-branch", label: "feat??" },
+      { kind: "remote-branch", label: "a@o??" },
+      { kind: "remote-branch", label: "b@o" },
+      { kind: "tag", label: "v1" },
+      { kind: "tag", label: "v2??" },
+      { kind: "tag", label: "v3@o??" },
+    ]);
+    const native = parseJjHistory(
+      refRecordTestFields(
+        ['"ma\\u001fin"\x1d\x1f"\\"feat\\""\x1d??', '"x@origin"\x1d??', "", ""],
+        true,
+      ),
+      false,
+      false,
+      17,
+      true,
+    );
+    expect(native[0]!.decorations).toEqual([
+      { kind: "local-branch", label: "ma\x1fin" },
+      { kind: "local-branch", label: '"feat"??' },
+      { kind: "remote-branch", label: "x@origin??" },
+    ]);
+    const invalid = "Jujutsu returned an invalid history record.";
+    // Wrong marker, no separator, and an empty name with a valid marker, in every ref field.
+    for (const field of ["main\x1dX", "main", "main\x1d?", "main\x1d*", "\x1d??", "\x1d", "??"]) {
+      for (const refs of [
+        [field, "", "", ""],
+        ["", field, "", ""],
+        ["", "", field, ""],
+        ["", "", "", field],
+      ] as [string, string, string, string][]) {
+        expect(() => parseJjHistory(refRecordTestFields(refs))).toThrow(invalid);
+      }
+      expect(() =>
+        parseJjHistory(refRecordTestFields([field, "", "", ""], true), false, false, 17, true),
+      ).toThrow(invalid);
+    }
+    // An escaped empty name is the JSON string `""`, which only decoding reveals.
+    for (const field of ['""\x1d??', '""\x1d']) {
+      for (const refs of [
+        [field, "", "", ""],
+        ["", field, "", ""],
+        ["", "", field, ""],
+        ["", "", "", field],
+      ] as [string, string, string, string][]) {
+        expect(() =>
+          parseJjHistory(refRecordTestFields(refs, true), false, false, 17, true),
+        ).toThrow(invalid);
+      }
+    }
+  });
+
+  test("ref markers split a name at the last separator", () => {
+    const parsed = parseJjHistory(refRecordTestFields(["a\x1db\x1d??", "", "", ""]));
+    expect(parsed[0]!.decorations).toEqual([{ kind: "local-branch", label: "a\x1db??" }]);
+  });
+
+  jjTest(
+    "labels match jj for every ref state, in both templates",
+    async () => {
+      const fixture = createJjBookmarkFixtureTest();
+      try {
+        fixture.moveTagAwayFromRemote();
+        fixture.addQuotedBookmarks();
+        // Last: any later fetch would resolve the conflict.
+        fixture.addConcurrentFetchConflict();
+        const labels = await expectLabelsMatchJjTest(fixture);
+        const all = [...labels.values()].flat();
+        expect(all).toContain("feat-ahead@origin");
+        expect(all).toContain("feat-conflict??");
+        expect(all).toContain("teammate@origin");
+        expect(all).toContain("feat-gone@origin");
+        expect(all).toContain("v0.1@origin");
+        // Quoted names keep jj's quotes, and a conflicted remote bookmark keeps `??` on each revision.
+        expect(all).toContain('"a@b"');
+        expect(all).toContain('"q\\"uote"');
+        expect(all).toContain('"r@mote"@origin');
+        expect(all.filter((label) => label === "race@origin??")).toHaveLength(2);
+        for (const hidden of [
+          "main@git",
+          "main@origin",
+          "feat-synced@origin",
+          "v0.9@git",
+          "local-only@git",
+        ]) {
+          expect(all).not.toContain(hidden);
+        }
+        const byLabel = (label: string) =>
+          [...labels].find(([, entries]) => entries.includes(label))?.[0];
+        expect(labels.get(byLabel("feat-synced")!)).toEqual([
+          "feat-synced",
+          '"r@mote"',
+          "v0.1",
+          "v0.9",
+        ]);
+        expect(labels.get(byLabel("v0.1@origin")!)).toEqual([
+          '"a@b"',
+          "main",
+          '"q\\"uote"',
+          "v0.1@origin",
+        ]);
+      } finally {
+        fixture.cleanup();
+      }
+    },
+    60_000,
+  );
+
+  jjTest(
+    "non-colocated labels follow the same copy rule with no @git",
+    async () => {
+      const fixture = createJjBookmarkFixtureTest({ colocate: false });
+      try {
+        fixture.moveTagAwayFromRemote();
+        fixture.addConcurrentFetchConflict();
+        const labels = await expectLabelsMatchJjTest(fixture);
+        expect([...labels.values()].flat().filter((label) => label.includes("@git"))).toEqual([]);
+        expect([...labels.values()].flat()).toContain("feat-ahead@origin");
+      } finally {
+        fixture.cleanup();
+      }
+    },
+    60_000,
+  );
+});
