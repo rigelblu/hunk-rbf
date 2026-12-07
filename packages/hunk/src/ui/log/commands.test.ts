@@ -184,7 +184,7 @@ describe("history command authority", () => {
     ).toBe(true);
   });
 
-  test("holds Abandon during a graph switch but lets it join a refresh, unlike Squash and Rebase", () => {
+  test("holds Abandon during a graph switch or query replacement but lets it join a refresh, unlike Squash and Rebase", () => {
     for (const id of [
       "hunk.history.abandon",
       "hunk.history.squash",
@@ -193,6 +193,8 @@ describe("history command authority", () => {
       expect(isHistoryCommandEnabled(id, snapshot())).toBe(true);
       expect(isHistoryCommandEnabled(id, { ...snapshot(), stagingGraph: true })).toBe(false);
     }
+    const querying = { ...snapshot(), sourceTransitionPending: true, queryTransitionPending: true };
+    expect(isHistoryCommandEnabled("hunk.history.abandon", querying)).toBe(false);
     const refreshing = { ...snapshot(), sourceTransitionPending: true };
     expect(isHistoryCommandEnabled("hunk.history.abandon", refreshing)).toBe(true);
     expect(isHistoryCommandEnabled("hunk.history.squash", refreshing)).toBe(false);

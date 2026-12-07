@@ -2735,6 +2735,50 @@ test("Abandon starts nothing while a graph switch stages, then captures the same
   }
 });
 
+test("Abandon starts nothing while a revset query replacement is held, then works after it lands", async () => {
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, { editableQuery: true });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    const replacement = f.runtime.queryReplacement!;
+    const open = replacement.open;
+    replacement.open = async (target, signal) => {
+      await gate;
+      return open(target, signal);
+    };
+    const ids = f.currentRevisionIds();
+    let replacing!: Promise<unknown>;
+    await act(async () => {
+      replacing = f.controller.replaceQuery({ kind: "apply", expression: "all()" });
+      await Bun.sleep(0);
+    });
+    expect(f.controller.getSnapshot().queryTransitionPending).toBe(true);
+    await f.key("a");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    await act(async () => {
+      release();
+      await replacing;
+    });
+    expect(f.controller.getSnapshot().queryTransitionPending).toBe(false);
+    await f.key("a");
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    expect(f.flow.getSnapshot().sources.map((entry) => entry.revisionId)).toEqual([ids[0]!]);
+    await f.key("enter");
+    await f.key("enter");
+    expect(f.applied).toHaveLength(1);
+  } finally {
+    release();
+    await f.close();
+  }
+});
+
 /** Supply a verified clean Abandon read-back for the one captured source. */
 function createTestCleanAbandonResult(
   prepared: ExtensionVcsMutationPrepared,
