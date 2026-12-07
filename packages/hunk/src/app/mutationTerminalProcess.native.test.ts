@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { runHandedOverMutationProcess } from "./mutationTerminalProcess";
 
 const unixTest = process.platform === "win32" ? test.skip : test;
-/** Linux reports a normal terminal close as 1, so a read error there needs another non-zero status. */
+/**
+ * Bun reports only 0 or 1, and on Linux 1 is a normal close, so Linux injects 2: a status Bun
+ * never sends, which keeps the read-error path covered there.
+ */
 const READ_ERROR_STATUS = process.platform === "linux" ? 2 : 1;
 const roots: string[] = [];
 afterEach(() => {

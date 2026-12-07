@@ -907,6 +907,12 @@ describe("real operation selection PTY", () => {
         );
         expect(files).toContain("a.ts");
         expect(files).toContain("b.ts");
+        // Keys reach Hunk again: Esc dismisses the notice, and F10 opens the history menu.
+        expect(await session.text()).toContain("Esc Dismiss");
+        await session.press("escape");
+        expect(await session.text()).not.toContain("Esc Dismiss");
+        await session.press("f10");
+        await session.waitForText(/Refresh history/);
       } finally {
         session.close();
       }
