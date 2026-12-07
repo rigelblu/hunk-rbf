@@ -89,7 +89,12 @@ export async function runHandedOverMutationProcess(
     };
     setInterrupt?.(() => {
       interrupted = true;
-      signalMutationProcessGroup(proc!.pid, "SIGINT");
+      // A refused signal leaves the group's state unknown; settlement reprobes it, never this listener.
+      try {
+        signalMutationProcessGroup(proc!.pid, "SIGINT");
+      } catch (error) {
+        recordSignalFailure(error);
+      }
     });
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
     process.stdin.on("data", input);
