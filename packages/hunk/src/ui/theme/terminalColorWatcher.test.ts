@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { TerminalColors } from "../../core/theme/terminalColors";
-import { sameTerminalColors, watchTerminalColors } from "./terminalColorWatcher";
+import {
+  createTerminalProbeGate,
+  sameTerminalColors,
+  watchTerminalColors,
+} from "./terminalColorWatcher";
 
 const DARK_REPORT = {
   palette: ["#000000", "#f7768e", "#9ece6a"],
@@ -119,6 +123,106 @@ describe("terminal color watcher", () => {
     expect(renderer.probes).toBe(1);
     expect(changes).toHaveLength(1);
     expect(triggers).toEqual([{ signalOnly: false }]);
+  });
+
+  test("sends no probe while the terminal is lent, and lending waits for one in flight", async () => {
+    const report = { current: DARK_REPORT };
+    const renderer = createTestPaletteRenderer(report);
+    let answer!: () => void;
+    const getPalette = renderer.getPalette;
+    renderer.getPalette = async () => {
+      const result = await getPalette();
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return result;
+    };
+    const signals = new EventEmitter();
+    const gate = createTerminalProbeGate();
+    const dispose = watchTerminalColors({
+      renderer,
+      current: () => DARK_REPORT as unknown as TerminalColors,
+      onChange: () => {},
+      signals,
+      gate,
+    });
+
+    signals.emit("SIGWINCH");
+    await Bun.sleep(150);
+    expect(renderer.probes).toBe(1);
+    let lent = false;
+    const lending = gate.lend().then(() => {
+      lent = true;
+    });
+    await Bun.sleep(20);
+    // The terminal's reply is still owed to Hunk, so the borrowing command must not start yet.
+    expect(lent).toBe(false);
+    answer();
+    await lending;
+    expect(gate.isLent()).toBe(true);
+
+    signals.emit("SIGWINCH");
+    expect(renderer.feed("\x1b[?997;2n")).toBe(false);
+    await Bun.sleep(150);
+    expect(renderer.probes).toBe(1);
+
+    gate.reclaim();
+    signals.emit("SIGWINCH");
+    await Bun.sleep(150);
+    expect(renderer.probes).toBe(2);
+    answer();
+    dispose();
+  });
+
+  test("lending waits out OpenTUI's theme query after a notice, beside a probe in flight", async () => {
+    const report = { current: DARK_REPORT };
+    const renderer = createTestPaletteRenderer(report);
+    let answer!: () => void;
+    const getPalette = renderer.getPalette;
+    renderer.getPalette = async () => {
+      const result = await getPalette();
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return result;
+    };
+    const signals = new EventEmitter();
+    const gate = createTerminalProbeGate();
+    const dispose = watchTerminalColors({
+      renderer,
+      current: () => DARK_REPORT as unknown as TerminalColors,
+      onChange: () => {},
+      signals,
+      gate,
+    });
+
+    // A notice alone: OpenTUI's own query is owed replies for its 250 ms window.
+    expect(renderer.feed("\x1b[?997;2n")).toBe(false);
+    let lent = false;
+    const first = gate.lend().then(() => {
+      lent = true;
+    });
+    await Bun.sleep(150);
+    expect(lent).toBe(false);
+    await first;
+    expect(renderer.probes).toBe(0);
+    gate.reclaim();
+
+    // A notice during a palette probe must not cut the wait for that probe short.
+    signals.emit("SIGWINCH");
+    await Bun.sleep(150);
+    expect(renderer.probes).toBe(1);
+    expect(renderer.feed("\x1b[?997;1n")).toBe(false);
+    lent = false;
+    const second = gate.lend().then(() => {
+      lent = true;
+    });
+    await Bun.sleep(400);
+    expect(lent).toBe(false);
+    answer();
+    await second;
+    expect(lent).toBe(true);
+    dispose();
   });
 
   test("ignores unrelated input and compares reports by value", () => {
