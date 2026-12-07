@@ -156,37 +156,25 @@ export const abandonKind: JjMutationKind<"abandon"> = {
       return { refused: "JJ's preview does not abandon this revision." };
     }
 
-    const { rebased, newlyConflicted, createdWorkingCopy } = describeOthers(
+    const { newlyConflicted, createdWorkingCopy } = describeOthers(
       dryRun.change,
       source,
       sourceChange,
     );
-    const bookmarks = describeBookmarks(dryRun.change, source, "will");
     const projection: ExtensionVcsMutationProjection = {
       headline: "1 revision will be abandoned.",
       notes: [],
       warnings: [],
       named,
     };
-    if (rebased.length > 0)
-      projection.notes.push(
-        `${countOf(rebased.length, "descendant")} will be rebased onto its parent.`,
-      );
     if (sourceChange && sourceChange.after.length > 0)
       projection.notes.push("Only this version is abandoned. Another version of the change stays.");
     if (createdWorkingCopy)
       projection.notes.push("JJ creates a new empty working-copy revision on its parent.");
-    projection.notes.push(...bookmarks.notes);
-    if (source.isWorkingCopy && facts.files.kind === "pending") {
-      projection.warnings.push(
-        `This is the working-copy revision. Abandoning it takes its unrecorded changes to ${countOf(facts.files.paths.length, "file")} out of your files.`,
-      );
-    }
     if (newlyConflicted.length > 0)
       projection.warnings.push(
         `JJ will create conflicts in ${countOf(newlyConflicted.length, "descendant")}.`,
       );
-    projection.warnings.push(...bookmarks.warnings);
     return projection;
   },
   judge({ facts, process, change, abandonCommand }) {
