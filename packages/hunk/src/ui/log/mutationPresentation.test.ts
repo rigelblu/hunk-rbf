@@ -476,6 +476,56 @@ test("result explains the concrete reversal limit and aggregate foreign effects 
   );
 });
 
+/** Build a clean Abandon result whose run recorded its own snapshot first, or did not. */
+function createTestSnapshotAbandon(snapshot: boolean, sourceWasWorkingCopy: boolean | undefined) {
+  const f = createTestNoticeReceipt();
+  if (f.prepared.request.kind !== "squash") throw new Error("Expected squash fixture");
+  const prepared: ExtensionVcsMutationPrepared = {
+    ...f.prepared,
+    request: { kind: "abandon", sources: [f.prepared.request.sources[0]] },
+  };
+  f.result.verdict.headline = "1 revision was abandoned.";
+  if (sourceWasWorkingCopy !== undefined)
+    f.result.verdict.sourceWasWorkingCopy = sourceWasWorkingCopy;
+  if (f.result.change.kind !== "read") throw Error("expectedread");
+  const operations = f.result.change.value.operations.filter((op) => !op.isSnapshot);
+  f.result.change.value.operations = snapshot
+    ? [
+        {
+          operationId: "snapshot",
+          description: "snapshot working copy",
+          isOwn: true,
+          isSnapshot: true,
+        },
+        ...operations,
+      ]
+    : operations;
+  return { result: f.result, prepared };
+}
+
+test("Abandon clean notice says the recorded edits went with this workspace's working copy", () => {
+  const f = createTestSnapshotAbandon(true, true);
+  expect(cleanAbandonResultNotice(f.result, f.prepared)).toBe(
+    "1 revision was abandoned. JJ recorded your pending file changes first, so they were abandoned with it.",
+  );
+});
+
+test("Abandon clean notice says JJ recorded the edits when another revision was abandoned", () => {
+  for (const sourceWasWorkingCopy of [false, undefined]) {
+    const f = createTestSnapshotAbandon(true, sourceWasWorkingCopy);
+    expect(cleanAbandonResultNotice(f.result, f.prepared)).toBe(
+      "1 revision was abandoned. JJ recorded your pending file changes first.",
+    );
+  }
+});
+
+test("Abandon clean notice keeps the headline alone when the run recorded no snapshot", () => {
+  for (const sourceWasWorkingCopy of [true, false]) {
+    const f = createTestSnapshotAbandon(false, sourceWasWorkingCopy);
+    expect(cleanAbandonResultNotice(f.result, f.prepared)).toBe("1 revision was abandoned.");
+  }
+});
+
 test("Abandon clean notice trusts owned exact completion despite unrelated operations; inline outcome retains cleanup and foreign qualifications without a report", () => {
   const f = createTestNoticeReceipt();
   if (f.prepared.request.kind !== "squash") throw new Error("Expected squash fixture");
