@@ -248,19 +248,27 @@ export function cleanAbandonResultNotice(
     result.verdict.warnings.length
   )
     return null;
-  // JJ snapshots this workspace's files first; say so, and whether they left with the revision.
-  if (!result.change.value.operations.some((op) => op.isOwn && op.isSnapshot))
-    return result.verdict.headline;
-  return `${result.verdict.headline} ${
-    result.verdict.sourceWasWorkingCopy
-      ? "JJ recorded your pending file changes first, so they were abandoned with it."
-      : "JJ recorded your pending file changes first."
-  }`;
+  return headlineWithUnsavedEdits(result, "abandon");
+}
+/**
+ * Name unsaved edits in the headline when an Abandon took this workspace's working copy. Name them only
+ * when this run's own snapshot recorded them: those are the edits history wasn't showing yet.
+ */
+function headlineWithUnsavedEdits(
+  result: Extract<ExtensionVcsMutationResult, { kind: "ran" }>,
+  operation: string | null | undefined,
+) {
+  const { headline } = result.verdict;
+  if (operation !== "abandon" || !result.verdict.sourceWasWorkingCopy) return headline;
+  if (result.change.kind !== "read") return headline;
+  if (!result.change.value.operations.some((op) => op.isOwn && op.isSnapshot)) return headline;
+  return headline.replace(/\babandoned\b/, "abandoned (including unsaved edits)");
 }
 /** Show the current outcome and actual errors without constructing an operation report. */
 export function mutationOutcomeLines(
   result: ExtensionVcsMutationResult | null,
   diagnostics: readonly string[] = [],
+  operation?: string | null,
 ) {
   if (!result) return mutationSafeLines([...new Set(diagnostics.filter(Boolean))]);
   if (result.kind === "not-run")
@@ -279,12 +287,14 @@ export function mutationOutcomeLines(
         ].filter(Boolean),
       ),
     ]);
-  const lines = [result.verdict.headline, ...result.verdict.warnings, ...result.verdict.notes];
+  const lines = [
+    headlineWithUnsavedEdits(result, operation),
+    ...result.verdict.warnings,
+    ...result.verdict.notes,
+  ];
   if (result.change.kind === "unread") lines.push(result.change.reason);
   else {
-    if (result.change.value.operations.some((operation) => operation.isOwn && operation.isSnapshot))
-      lines.push("JJ recorded your pending file changes first.");
-    if (result.change.value.operations.some((operation) => !operation.isOwn))
+    if (result.change.value.operations.some((op) => !op.isOwn))
       lines.push("Another writer recorded changes while this action ran.");
   }
   if (!result.process.terminalRestored) lines.push("Action cleanup failed.");
@@ -309,7 +319,7 @@ export function mutationResultLines(
   full = false,
 ) {
   if (!prepared || prepared.request.kind === "squash" || prepared.request.kind === "abandon")
-    return mutationOutcomeLines(result);
+    return mutationOutcomeLines(result, [], prepared?.request.kind);
   if (!result || result.kind === "not-run") return mutationOutcomeLines(result);
   const lines = [result.verdict.headline];
   lines.push(
@@ -324,8 +334,6 @@ export function mutationResultLines(
       (operation) => operation.isOwn && !operation.isSnapshot,
     );
     lines.push(...changeLines(result.change.value, full));
-    if (result.change.value.operations.some((operation) => operation.isOwn && operation.isSnapshot))
-      lines.push("JJ recorded your pending file changes first.");
     if (
       prepared.preview &&
       mutationEffectKey(prepared.preview) !== mutationEffectKey(result.change.value)
