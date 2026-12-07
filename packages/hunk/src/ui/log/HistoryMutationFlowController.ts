@@ -1376,8 +1376,11 @@ export class HistoryMutationFlowController
           : {}),
       });
   }
-  /** Retry a failed post-run refresh without replaying the mutation. */
-  async retryRefresh(attempt = this.snapshot.attempt) {
+  /**
+   * Retry a failed post-run refresh without replaying the mutation. A caller's `shouldApply` that
+   * turns the new rows away leaves the attempt failed and unchanged, for that caller to retry.
+   */
+  async retryRefresh(attempt = this.snapshot.attempt, shouldApply: () => boolean = () => true) {
     if (
       this.closed ||
       this.work ||
@@ -1391,10 +1394,13 @@ export class HistoryMutationFlowController
         this.publish({ reason: this.cleanupReason, refreshFailed: true });
         return;
       }
-      refreshed = await this.controller.refreshAfterMutation(
-        () => !this.closed && this.snapshot.attempt === attempt,
-        this.pendingRemovedIds,
-      );
+      let deferred = false;
+      refreshed = await this.controller.refreshAfterMutation(() => {
+        if (this.closed || this.snapshot.attempt !== attempt) return false;
+        deferred = !shouldApply();
+        return !deferred;
+      }, this.pendingRemovedIds);
+      if (deferred) return;
       if (refreshed) this.acceptResultFocus();
       this.refreshDiagnostic = refreshed
         ? ""
