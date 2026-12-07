@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -6,6 +6,9 @@ import { join, resolve } from "node:path";
 const tempDirs: string[] = [];
 const mainPath = resolve(import.meta.dir, "../../packages/hunk/src/main.tsx");
 const jjTest = Bun.which("jj") ? test : test.skip;
+// Each case builds a real jj repo with five jj runs before it starts Hunk; on Windows CI the
+// first case alone passed Bun's 5 s default.
+setDefaultTimeout(30_000);
 
 /** Run a command and fail the fixture immediately when it cannot complete. */
 function run(argv: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) {
