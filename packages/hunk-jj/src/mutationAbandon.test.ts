@@ -617,11 +617,10 @@ describe("abandonKind.judge", () => {
       warnings: [],
       named: [{ label: "Source", revision: request.sources[0] }],
       selectAfter: source.parents[0],
-      sourceWasWorkingCopy: false,
     });
   });
 
-  test("carries whether the run's facts saw the source as this workspace's working copy", () => {
+  test("marks a working-copy source only when the read-back proves the run removed it", () => {
     const workingCopy = createTestRevision({ isWorkingCopy: true });
     const verdict = abandonKind.judge({
       request: createTestRequest(workingCopy),
@@ -632,6 +631,67 @@ describe("abandonKind.judge", () => {
       change: createTestChange(workingCopy),
     });
     expect(verdict).toMatchObject({ outcome: "completed", sourceWasWorkingCopy: true });
+    const judgeWorkingCopy = (change: ExtensionVcsMutationChange | null, exitCode = 0) =>
+      abandonKind.judge({
+        request: createTestRequest(workingCopy),
+        facts: createTestFacts(workingCopy),
+        plan: PLAN,
+        process: createTestProcess(exitCode),
+        preview: null,
+        change,
+      });
+    // The source stayed, so its recorded edits stayed with it: the fact is never set.
+    const stayed = createTestChange(workingCopy, { revisions: [] });
+    expect(judgeWorkingCopy(stayed, 1)).toMatchObject({ outcome: "failed" });
+    expect(judgeWorkingCopy(stayed, 1).sourceWasWorkingCopy).toBeUndefined();
+    expect(judgeWorkingCopy(stayed)).toMatchObject({ outcome: "unexpected" });
+    expect(judgeWorkingCopy(stayed).sourceWasWorkingCopy).toBeUndefined();
+    expect(judgeWorkingCopy(null).sourceWasWorkingCopy).toBeUndefined();
+    // A failed command whose read-back proves the removal still took the edits.
+    expect(judgeWorkingCopy(createTestChange(workingCopy), 1)).toMatchObject({
+      outcome: "failed",
+      headline: "1 revision was abandoned, but JJ reported an error.",
+      sourceWasWorkingCopy: true,
+    });
+    // mutationPresentation.ts adds "(including unsaved edits)" after this word, so a headline
+    // without it would drop the phrase silently.
+    for (const exitCode of [0, 1])
+      expect(judgeWorkingCopy(createTestChange(workingCopy), exitCode).headline).toMatch(
+        /\babandoned\b/,
+      );
+  });
+
+  test("leaves the working-copy flag off when another writer restored the source", () => {
+    const workingCopy = createTestRevision({ isWorkingCopy: true });
+    // The command removed the working copy, then a foreign operation brought the same version back.
+    const restored = createTestChange(workingCopy, {
+      operations: [
+        { operationId: "op1", description: "abandon commit", isSnapshot: false, isOwn: true },
+        { operationId: "op2", description: "undo", isSnapshot: false, isOwn: false },
+      ],
+      revisions: [
+        { logicalId: workingCopy.logicalId, before: [workingCopy], after: [workingCopy] },
+      ],
+    });
+    const judgeRestored = (exitCode: number) =>
+      abandonKind.judge({
+        request: createTestRequest(workingCopy),
+        facts: createTestFacts(workingCopy),
+        plan: PLAN,
+        process: createTestProcess(exitCode),
+        preview: null,
+        change: restored,
+        abandonCommand: { change: createTestChange(workingCopy), source: workingCopy },
+      });
+    const completed = judgeRestored(0);
+    expect(completed.outcome).toBe("completed");
+    expect(completed.warnings).toContain(
+      "Another operation restored this revision while the command ran.",
+    );
+    expect(completed.sourceWasWorkingCopy).toBeUndefined();
+    const failed = judgeRestored(1);
+    expect(failed.headline).toBe("1 revision was abandoned, but JJ reported an error.");
+    expect(failed.sourceWasWorkingCopy).toBeUndefined();
   });
 
   test("completes for a divergent source whose other version stays", () => {
@@ -771,7 +831,6 @@ describe("abandonKind.judge", () => {
       warnings: ["Another operation removed this revision while the command ran."],
       named: [{ label: "Source", revision: request.sources[0] }],
       selectAfter: source.parents[0],
-      sourceWasWorkingCopy: false,
     });
     // Nothing left: nothing to warn about, and the highlight stays where it was.
     const untouched = { operations: [], revisions: [], bookmarks: [] };

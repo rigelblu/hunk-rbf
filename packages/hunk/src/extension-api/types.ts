@@ -1414,8 +1414,8 @@ export interface ExtensionVcsMutationVerdict {
   /** The revision the history view should select after its refresh. Absent: the existing refresh rule applies. */
   selectAfter?: ExtensionVcsMutationRevisionRef;
   /**
-   * The source was this workspace's working-copy revision in the facts the run used, so pending
-   * file changes recorded first left the files with it. Set by Abandon.
+   * Set when the run's read-back proves it removed its source, and that source was this workspace's
+   * working-copy revision in the facts the run used. Hunk reads it only on Abandon results.
    */
   sourceWasWorkingCopy?: boolean;
 }
