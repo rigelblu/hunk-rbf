@@ -10,6 +10,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (SECURITY ux) | show a failed history_revset's error as plain text, so control sequences in the revset can't reach my terminal or clipboard (#hk-94)
 
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-07 - fix (ux) | squash in history on Linux and land back in history, instead of Hunk quitting with exit code 1 to a blank screen as soon as jj finishes the Squash. Describe in the editor stays macOS-only (#hk-145)
+
 # 🔵⋯ v0.21.4 (2026-12-05)
 
 Local release of HK-135. Pressing `u` in history no longer undoes the working-copy snapshot jj recorded for your latest edits. Hunk now shows jj's own `Error: Nothing to undo` and leaves your files alone. Any other Undo still runs at once.

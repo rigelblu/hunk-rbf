@@ -861,6 +861,63 @@ describe("real operation selection PTY", () => {
       }
     },
   );
+  jjTest(
+    "real Squash with no description to combine returns to history without an editor",
+    async () => {
+      // An undescribed source leaves jj nothing to combine, so it opens no editor. The terminal is
+      // still handed over, so its close must still bring Hunk back to history.
+      const f = createOperationPtyTestRepo(0, true);
+      f.jj("describe", "-r", f.source[1], "-m", "");
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+        cwd: f.cwd,
+        env: f.env,
+        cols: 120,
+        rows: 24,
+      });
+      try {
+        await session.waitForText(/no description set/, { timeout: 15_000 });
+        await session.click("(no description set)");
+        session.writeRaw("S");
+        await session.waitForText(/ From /, { timeout: 10_000 });
+        await session.click("B destination");
+        await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+        await session.press("enter");
+        const text = await session.waitForText(/1 revision was squashed\./, { timeout: 20_000 });
+        expect(text).not.toContain("HK27_EDITOR_READY");
+        expect(existsSync(f.editorPid)).toBe(false);
+        expect(session.isDead).toBe(false);
+        expect(
+          f.jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            `change_id(${f.destination[1]})`,
+            "-T",
+            "description",
+          ),
+        ).toBe("B destination\n");
+        const files = f.jj(
+          "--ignore-working-copy",
+          "file",
+          "list",
+          "-r",
+          `change_id(${f.destination[1]})`,
+        );
+        expect(files).toContain("a.ts");
+        expect(files).toContain("b.ts");
+        // Keys reach Hunk again: Esc dismisses the notice, and F10 opens the history menu.
+        expect(await session.text()).toContain("Esc Dismiss");
+        await session.press("escape");
+        expect(await session.text()).not.toContain("Esc Dismiss");
+        await session.press("f10");
+        await session.waitForText(/Refresh history/);
+      } finally {
+        session.close();
+      }
+    },
+  );
   for (const key of ["x", ["ctrl", "c"]] as const)
     jjTest(
       `real editor failure via ${JSON.stringify(key)} keeps output visible and preserves repository`,
