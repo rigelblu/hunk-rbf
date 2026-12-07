@@ -2584,6 +2584,10 @@ async function createTestWatchedAbandonHistory() {
     waitFor,
     markStatuses,
     holdNextWatcherRead,
+    changeSignature: (value: string) => {
+      signature = value;
+    },
+    signatures,
     release: () => release(),
     close: async () => {
       release();
@@ -2835,3 +2839,40 @@ test("F10 graph views stay unavailable while Abandon is ready or running, and it
     await f.close();
   }
 });
+
+test("a later successful automatic refresh clears History out of date without rerunning Abandon", async () => {
+  const f = await createTestWatchedAbandonHistory();
+  try {
+    let prepared!: ExtensionVcsMutationPrepared;
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    f.runtime.mutations!.apply = async (handle) => {
+      f.applied.push(handle);
+      return createTestCleanAbandonResult(prepared);
+    };
+    await f.key("a");
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    f.failRefresh();
+    await f.key("enter");
+    await f.waitFor(() => f.flow.getSnapshot().refreshFailed, "the failed post-run refresh");
+    await f.key("escape");
+    expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+    expect(await f.frame()).toContain("History out of date");
+    f.recoverRefresh();
+    f.changeSignature("after-recovery");
+    await f.waitFor(
+      () => !f.flow.getSnapshot().refreshFailed,
+      "the automatic refresh to clear History out of date",
+    );
+    expect(await f.frame()).not.toContain("History out of date");
+    await f.key("a");
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    expect(f.applied).toHaveLength(1);
+  } finally {
+    await f.close();
+  }
+}, 30_000);
