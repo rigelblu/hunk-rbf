@@ -76,11 +76,10 @@ function describeOthers(
   return { rebased, newlyConflicted, createdWorkingCopy };
 }
 
-/** Words the bookmark changes from where each bookmark ends up, and warns about targets Git cannot hold. */
+/** Words the bookmark changes a run made from where each bookmark ended up, and warns about targets Git cannot hold. */
 function describeBookmarks(
   change: ExtensionVcsMutationChange,
   source: ExtensionVcsMutationRevision,
-  tense: "will" | "did",
 ) {
   const notes: string[] = [];
   const warnings: string[] = [];
@@ -88,21 +87,15 @@ function describeBookmarks(
   for (const bookmark of change.bookmarks) {
     if (bookmark.followsRevision) continue;
     const name = describeBookmark(bookmark);
-    const unexportable = describeUnexportableBookmark(bookmark, tense);
+    const unexportable = describeUnexportableBookmark(bookmark, "did");
     if (unexportable) {
       warnings.push(unexportable);
     } else if (bookmark.after.length === 0) {
-      notes.push(
-        tense === "will" ? `Bookmark ${name} will be removed.` : `Bookmark ${name} was removed.`,
-      );
+      notes.push(`Bookmark ${name} was removed.`);
     } else if (bookmark.after.every((target) => parents.has(target.revisionId))) {
-      notes.push(
-        tense === "will"
-          ? `Bookmark ${name} moves to the parent.`
-          : `Bookmark ${name} moved to the parent.`,
-      );
+      notes.push(`Bookmark ${name} moved to the parent.`);
     } else {
-      notes.push(tense === "will" ? `Bookmark ${name} moves.` : `Bookmark ${name} moved.`);
+      notes.push(`Bookmark ${name} moved.`);
     }
   }
   return { notes, warnings };
@@ -246,7 +239,7 @@ export const abandonKind: JjMutationKind<"abandon"> = {
       return verdict("unexpected", "JJ ran, but the result is not the requested abandon.");
 
     const { rebased, newlyConflicted } = describeOthers(change, source, sourceChange);
-    const bookmarks = describeBookmarks(change, source, "did");
+    const bookmarks = describeBookmarks(change, source);
     const completed = verdict("completed", "1 revision was abandoned.");
     // Only a proved removal that nothing undid carries this fact, so every outcome can trust it.
     if (stillRemoved && source.isWorkingCopy) completed.sourceWasWorkingCopy = true;
