@@ -1014,13 +1014,19 @@ export function LogApp({
   interactionActive.current = activeInteraction;
 
   /**
-   * Run an automatic refresh as the failed post-run refresh's retry, so its success clears
-   * `History out of date` and applies the attempt's removals without rerunning the action.
+   * Run one automatic refresh. After a failed post-run refresh it runs as that refresh's retry, so
+   * its success clears `History out of date` and applies the attempt's removals without rerunning
+   * the action. `shouldApply` turning the new rows away defers either kind.
    */
-  const recoverAutomatically = useCallback(async () => {
-    await operations.retryRefresh();
-    return !operations.getSnapshot().refreshFailed;
-  }, [operations]);
+  const automaticRefresh = useCallback(
+    async (shouldApply: () => boolean, signal: AbortSignal) => {
+      if (!operations.getSnapshot().refreshFailed)
+        return controller.refreshAfterMutation(shouldApply, [], signal);
+      await operations.retryRefresh(undefined, shouldApply);
+      return !operations.getSnapshot().refreshFailed;
+    },
+    [controller, operations],
+  );
 
   useEffect(() => {
     // Consume the restart flag even while auto-refresh is off, so a later enable is not mistaken
@@ -1037,34 +1043,29 @@ export function LogApp({
     let closed = false;
     historyWatchSignal.current = abort.signal;
     let watchController: ReturnType<typeof createWatchController> | undefined;
-    /** Start a fresh automatic read after the baseline, deferring it during history interaction. */
+    /**
+     * Start a fresh automatic read after the baseline, or retry a failed post-run refresh, and
+     * defer either one while a history interaction is open.
+     */
     const refreshWhenIdle = () => {
       if (closed) return Promise.resolve(false);
-      if (!interactionActive.current && operations.getSnapshot().refreshFailed)
-        return recoverAutomatically().then((recovered) => !closed && recovered);
       if (!interactionActive.current) {
         let deferred: Promise<boolean> | undefined;
-        return controller
-          .refreshAfterMutation(
-            () => {
-              if (closed) return false;
-              if (!interactionActive.current) return true;
-              // Queue the resolver in the same step that sets `deferredAutoRefresh`: the resume
-              // effect below can drain the queue while this candidate is still closing, and a
-              // resolver queued after that is never resolved.
-              deferred ??= new Promise<boolean>((resolve) =>
-                deferredRefreshResolvers.current.push(resolve),
-              );
-              deferredAutoRefresh.current = true;
-              controller.setNotice(
-                "History changed; refresh will run when the current interaction ends.",
-              );
-              return false;
-            },
-            [],
-            abort.signal,
-          )
-          .then((applied) => (!closed && deferred ? deferred : applied));
+        return automaticRefresh(() => {
+          if (closed) return false;
+          if (!interactionActive.current) return true;
+          // Queue the resolver in the same step that sets `deferredAutoRefresh`: the resume
+          // effect below can drain the queue while this candidate is still closing, and a
+          // resolver queued after that is never resolved.
+          deferred ??= new Promise<boolean>((resolve) =>
+            deferredRefreshResolvers.current.push(resolve),
+          );
+          deferredAutoRefresh.current = true;
+          controller.setNotice(
+            "History changed; refresh will run when the current interaction ends.",
+          );
+          return false;
+        }, abort.signal).then((applied) => (!closed && deferred ? deferred : applied));
       }
       deferredAutoRefresh.current = true;
       controller.setNotice("History changed; refresh will run when the current interaction ends.");
@@ -1123,7 +1124,7 @@ export function LogApp({
     onAutoRefreshEnabledChange,
     refreshOnMountGeneration,
     queryGeneration,
-    recoverAutomatically,
+    automaticRefresh,
     runtime,
   ]);
 
@@ -1133,22 +1134,16 @@ export function LogApp({
     if (!signal || signal.aborted) return;
     deferredAutoRefresh.current = false;
     const resolvers = deferredRefreshResolvers.current.splice(0);
-    const refreshing = operations.getSnapshot().refreshFailed
-      ? recoverAutomatically()
-      : controller.refreshAfterMutation(
-          () => {
-            if (signal.aborted) return false;
-            if (!interactionActive.current) return true;
-            deferredAutoRefresh.current = true;
-            return false;
-          },
-          [],
-          signal,
-        );
+    const refreshing = automaticRefresh(() => {
+      if (signal.aborted) return false;
+      if (!interactionActive.current) return true;
+      deferredAutoRefresh.current = true;
+      return false;
+    }, signal);
     void refreshing.then((applied) => {
       for (const resolve of resolvers) resolve(applied);
     });
-  }, [activeInteraction, controller, recoverAutomatically]);
+  }, [activeInteraction, automaticRefresh]);
 
   useEffect(() => {
     void controller.loadMore();
