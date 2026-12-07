@@ -546,7 +546,21 @@ describe("abandonKind.judge", () => {
       warnings: [],
       named: [{ label: "Source", revision: request.sources[0] }],
       selectAfter: source.parents[0],
+      sourceWasWorkingCopy: false,
     });
+  });
+
+  test("carries whether the run's facts saw the source as this workspace's working copy", () => {
+    const workingCopy = createTestRevision({ isWorkingCopy: true });
+    const verdict = abandonKind.judge({
+      request: createTestRequest(workingCopy),
+      facts: createTestFacts(workingCopy),
+      plan: PLAN,
+      process: createTestProcess(0),
+      preview: null,
+      change: createTestChange(workingCopy),
+    });
+    expect(verdict).toMatchObject({ outcome: "completed", sourceWasWorkingCopy: true });
   });
 
   test("completes for a divergent source whose other version stays", () => {
@@ -686,6 +700,7 @@ describe("abandonKind.judge", () => {
       warnings: ["Another operation removed this revision while the command ran."],
       named: [{ label: "Source", revision: request.sources[0] }],
       selectAfter: source.parents[0],
+      sourceWasWorkingCopy: false,
     });
     // Nothing left: nothing to warn about, and the highlight stays where it was.
     const untouched = { operations: [], revisions: [], bookmarks: [] };

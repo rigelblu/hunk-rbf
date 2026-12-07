@@ -1413,6 +1413,11 @@ export interface ExtensionVcsMutationVerdict {
   named: ExtensionVcsMutationNamedRevision[];
   /** The revision the history view should select after its refresh. Absent: the existing refresh rule applies. */
   selectAfter?: ExtensionVcsMutationRevisionRef;
+  /**
+   * The source was this workspace's working-copy revision in the facts the run used, so pending
+   * file changes recorded first left the files with it. Set by Abandon.
+   */
+  sourceWasWorkingCopy?: boolean;
 }
 
 /** A prepared mutation, shown to the user before Apply. */
