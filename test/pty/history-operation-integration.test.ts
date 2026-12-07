@@ -1314,7 +1314,7 @@ async function launchAbandonNoticePtyTest(
 /** Return the rows from the notice to the end of the dock, trailing spaces stripped. */
 function abandonNoticePtyTestRows(text: string, name: string) {
   const lines = text.split("\n").map((line) => line.trimEnd());
-  const start = lines.findIndex((line) => line.includes("1 revision was abandoned."));
+  const start = lines.findIndex((line) => line.includes("1 revision was abandoned"));
   if (start < 0) throw new Error(`Missing notice:\n${text}`);
   const end = lines.findIndex((line, index) => index >= start && line.includes("Esc Dismiss"));
   const rows = lines.slice(start, end < 0 ? start + 1 : end + 1);
@@ -1340,19 +1340,12 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
           });
           expect(ready).toContain(`Abandon · ${workingCopy}`);
           await session.press("enter");
-          const text = await session.waitForText(/1 revision was abandoned\./, {
+          const text = await session.waitForText(/1 revision was abandoned\b/, {
             timeout: 15_000,
           });
-          expect(abandonNoticePtyTestRows(text, `fx2-notice-working-copy-${cols}`)).toEqual(
-            cols === 80
-              ? [
-                  " 1 revision was abandoned. JJ recorded your pending file changes first, so they",
-                  " were abandoned with it. · Esc Dismiss",
-                ]
-              : [
-                  " 1 revision was abandoned. JJ recorded your pending file changes first, so they were abandoned with it. · Esc Dismiss",
-                ],
-          );
+          expect(abandonNoticePtyTestRows(text, `fx2-notice-working-copy-${cols}`)).toEqual([
+            " 1 revision was abandoned (including unsaved edits). · Esc Dismiss",
+          ]);
           expect(existsSync(join(f.cwd, "notes.txt"))).toBe(false);
           const added = f.operations().slice(0, -before.length);
           expect(added).toHaveLength(2);
@@ -1395,8 +1388,7 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
       await session.press("enter");
       const text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
       expect(abandonNoticePtyTestRows(text, "fx10-notice-other-revision-80")).toEqual([
-        " 1 revision was abandoned. JJ recorded your pending file changes first.",
-        " Esc Dismiss",
+        " 1 revision was abandoned. · Esc Dismiss",
       ]);
       expect(readFileSync(join(f.cwd, "notes.txt"), "utf8")).toBe("kept note\n");
       expect(f.read("diff", "-r", "@", "--name-only")).toContain("notes.txt");
@@ -1423,8 +1415,7 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
       await session.press("enter");
       const text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
       expect(abandonNoticePtyTestRows(text, "fx10-notice-other-workspace-80")).toEqual([
-        " 1 revision was abandoned. JJ recorded your pending file changes first.",
-        " Esc Dismiss",
+        " 1 revision was abandoned. · Esc Dismiss",
       ]);
       expect(readFileSync(join(f.cwd, "notes.txt"), "utf8")).toBe("kept note\n");
     } finally {
@@ -1440,10 +1431,9 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
       await session.waitForText(/1 revision will be abandoned\./, { timeout: 15_000 });
       writeFileSync(join(f.cwd, "notes.txt"), "late note\n");
       await session.press("enter");
-      const text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
+      const text = await session.waitForText(/1 revision was abandoned\b/, { timeout: 15_000 });
       expect(abandonNoticePtyTestRows(text, "fx11-notice-late-edit-80")).toEqual([
-        " 1 revision was abandoned. JJ recorded your pending file changes first, so they",
-        " were abandoned with it. · Esc Dismiss",
+        " 1 revision was abandoned (including unsaved edits). · Esc Dismiss",
       ]);
       expect(existsSync(join(f.cwd, "notes.txt"))).toBe(false);
     } finally {
@@ -1506,3 +1496,45 @@ jjTest("refresh-only recovery after Abandon", async () => {
     session.close();
   }
 });
+
+jjTest(
+  "a failed refresh after abandoning your edited working copy still says the edits went",
+  async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-refresh-recovery-")));
+    roots.push(root);
+    const repo = createHistoryReadFailureRepoTest(root);
+    const wrapper = writeHistoryReadFailureJjTest(join(root, "bin"), Bun.which("jj")!);
+    writeFileSync(join(repo.cwd, "notes.txt"), "unsaved note\n");
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
+      cwd: repo.cwd,
+      env: { ...repo.env, PATH: wrapper.path },
+      cols: 80,
+      rows: 24,
+    });
+    try {
+      await session.waitForText(/R2 newer/, { timeout: 15_000 });
+      session.writeRaw("a");
+      const ready = await session.waitForText(/1 revision will be abandoned\./, {
+        timeout: 15_000,
+      });
+      expect(ready).toContain("(@)");
+      await session.press("enter");
+      // At 80 columns the named edits push "refreshed." onto its own row, so wait for the keys.
+      const text = await session.waitForText(/r Retry refresh/, { timeout: 15_000 });
+      if (process.env.HK50_CAPTURE_DIR)
+        writeFileSync(
+          join(process.env.HK50_CAPTURE_DIR, "er7-refresh-failed-working-copy-80.txt"),
+          text,
+        );
+      const dock = text.split("\n").map((line) => line.trim());
+      expect(dock.join(" ")).toContain(
+        "1 revision was abandoned (including unsaved edits). History couldn’t be refreshed.",
+      );
+      expect(dock).toContain("Error: controlled history read failure");
+      expect(existsSync(join(repo.cwd, "notes.txt"))).toBe(false);
+    } finally {
+      session.close();
+    }
+  },
+);

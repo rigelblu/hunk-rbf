@@ -362,12 +362,14 @@ for (const outcome of ["completed", "failed", "unexpected", "no-op"] as const)
       isSnapshot: true,
     };
     result.change.value.operations.unshift(snapshot);
-    const sentence = "JJ recorded your pending file changes first.";
-    expect(mutationResultLines(result, createTestRebasePrepared())).not.toContain(sentence);
     snapshot.isOwn = true;
-    expect(mutationResultLines(result, createTestRebasePrepared())).toContain(sentence);
-    expect(mutationResultLines(result, createTestRebasePrepared(), true)).toContain(sentence);
-    expect(mutationOutcomeLines(result)).toContain(sentence);
+    // Edits JJ recorded but left on disk need no words on any outcome.
+    for (const lines of [
+      mutationResultLines(result, createTestRebasePrepared()),
+      mutationResultLines(result, createTestRebasePrepared(), true),
+      mutationOutcomeLines(result),
+    ])
+      expect(lines.join("\n")).not.toMatch(/pending file changes|unsaved edits/);
     result.change.value.operations = [snapshot];
     expect(mutationResultLines(result, createTestRebasePrepared()).join("\n")).not.toContain(
       "jj op revert",
@@ -387,9 +389,7 @@ test("a foreign snapshot is attributed in the result and prevents a clean Squash
   expect(mutationResultLines(result, prepared)).toContain(
     "Another writer recorded changes while this action ran.",
   );
-  expect(mutationResultLines(result, prepared)).not.toContain(
-    "JJ recorded your pending file changes first.",
-  );
+  expect(mutationResultLines(result, prepared).join("\n")).not.toContain("unsaved edits");
 });
 
 test("a newly created working-copy identity is compared by observed content, not a dry-run-only change id", () => {
@@ -511,7 +511,6 @@ test("a completed Abandon with rebase, bookmark and conflict consequences keeps 
   ];
   f.result.verdict.warnings = ["JJ created conflicts in 1 descendant."];
   expect(cleanAbandonResultNotice(f.result, f.prepared)).toBeNull();
-  // These are the lines the same verdict showed at e9e7f95d.
   expect(mutationOutcomeLines(f.result)).toEqual([
     "1 revision was abandoned.",
     "JJ created conflicts in 1 descendant.",
@@ -520,19 +519,79 @@ test("a completed Abandon with rebase, bookmark and conflict consequences keeps 
   ]);
 });
 
-test("Abandon clean notice says the recorded edits went with this workspace's working copy", () => {
+const WITH_EDITS = "1 revision was abandoned (including unsaved edits).";
+const unsavedWords = /pending file changes|unsaved edits/;
+
+test("a completed working-copy Abandon with a bookmark note names the unsaved edits in its headline", () => {
   const f = createTestSnapshotAbandon(true, true);
-  expect(cleanAbandonResultNotice(f.result, f.prepared)).toBe(
-    "1 revision was abandoned. JJ recorded your pending file changes first, so they were abandoned with it.",
+  f.result.verdict.notes = ["Bookmark feature moved to the parent."];
+  expect(cleanAbandonResultNotice(f.result, f.prepared)).toBe(WITH_EDITS);
+  const lines = mutationOutcomeLines(f.result, [], "abandon");
+  expect(lines[0]).toBe(WITH_EDITS);
+  expect(lines).toContain("Bookmark feature moved to the parent.");
+  expect(mutationResultLines(f.result, f.prepared, true)[0]).toBe(WITH_EDITS);
+});
+
+test("a completed working-copy Abandon whose refresh failed names the edits and keeps the refresh diagnostic", () => {
+  const f = createTestSnapshotAbandon(true, true);
+  const lines = mutationOutcomeLines(
+    f.result,
+    ["", "Error: controlled history read failure"],
+    "abandon",
+  );
+  expect(lines[0]).toBe(WITH_EDITS);
+  expect(lines.at(-1)).toBe("Error: controlled history read failure");
+});
+
+test("a working-copy Abandon that JJ reported as an error still names the edits that left", () => {
+  const f = createTestSnapshotAbandon(true, true);
+  f.result.verdict.outcome = "failed";
+  f.result.verdict.headline = "1 revision was abandoned, but JJ reported an error.";
+  expect(mutationOutcomeLines(f.result, [], "abandon")[0]).toBe(
+    "1 revision was abandoned (including unsaved edits), but JJ reported an error.",
   );
 });
 
-test("Abandon clean notice says JJ recorded the edits when another revision was abandoned", () => {
+test("a failed or unexpected Abandon of the working copy says nothing about edits", () => {
+  for (const outcome of ["failed", "unexpected"] as const) {
+    // judge() sets sourceWasWorkingCopy only for a proved removal, so these carry none.
+    const f = createTestSnapshotAbandon(true, undefined);
+    f.prepared.facts.revisions = f.prepared.facts.revisions.map((revision) => ({
+      ...revision,
+      isWorkingCopy: true,
+    }));
+    f.result.verdict.outcome = outcome;
+    f.result.verdict.headline =
+      outcome === "failed"
+        ? "Abandon failed."
+        : "JJ ran, but the result is not the requested abandon.";
+    expect(cleanAbandonResultNotice(f.result, f.prepared)).toBeNull();
+    expect(mutationOutcomeLines(f.result, [], "abandon").join("\n")).not.toMatch(unsavedWords);
+    expect(mutationResultLines(f.result, f.prepared, true).join("\n")).not.toMatch(unsavedWords);
+  }
+});
+
+for (const operation of ["squash", "rebase"] as const)
+  test(`a ${operation} verdict carrying the working-copy flag says nothing about edits`, () => {
+    const f = createTestSnapshotAbandon(true, true);
+    const prepared =
+      operation === "squash" ? createTestNoticeReceipt().prepared : createTestRebasePrepared();
+    const lines = [
+      ...mutationOutcomeLines(f.result, [], operation),
+      ...mutationResultLines(f.result, prepared, true),
+    ];
+    expect(lines.join("\n")).not.toMatch(unsavedWords);
+  });
+
+test("Abandon clean notice names the unsaved edits that left with this workspace's working copy", () => {
+  const f = createTestSnapshotAbandon(true, true);
+  expect(cleanAbandonResultNotice(f.result, f.prepared)).toBe(WITH_EDITS);
+});
+
+test("Abandon clean notice is the count alone when another revision was abandoned", () => {
   for (const sourceWasWorkingCopy of [false, undefined]) {
     const f = createTestSnapshotAbandon(true, sourceWasWorkingCopy);
-    expect(cleanAbandonResultNotice(f.result, f.prepared)).toBe(
-      "1 revision was abandoned. JJ recorded your pending file changes first.",
-    );
+    expect(cleanAbandonResultNotice(f.result, f.prepared)).toBe("1 revision was abandoned.");
   }
 });
 
