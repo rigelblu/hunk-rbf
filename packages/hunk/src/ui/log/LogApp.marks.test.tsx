@@ -2735,6 +2735,65 @@ test("Abandon starts nothing while a graph switch stages, then captures the same
   }
 });
 
+test("automatic recovery after a failed post-run refresh waits for an open search before replacing rows", async () => {
+  const f = await createTestWatchedAbandonHistory();
+  try {
+    let prepared!: ExtensionVcsMutationPrepared;
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    f.runtime.mutations!.apply = async (handle) => {
+      f.applied.push(handle);
+      return createTestCleanAbandonResult(prepared);
+    };
+    await f.key("a");
+    f.failRefresh();
+    await f.key("enter");
+    await f.waitFor(() => f.flow.getSnapshot().refreshFailed, "the failed post-run refresh");
+    await f.key("escape");
+    f.recoverRefresh();
+    // Hold the recovery's history read until a search is open.
+    let release = () => {};
+    let reading = false;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reopen = f.runtime.reopenSource!;
+    f.runtime.reopenSource = async (signal) => {
+      reading = true;
+      await gate;
+      return reopen(signal);
+    };
+    const rewritten = `rewritten${"c".repeat(31)}`;
+    f.rewriteRevision(0, rewritten);
+    f.changeSignature("after-recovery");
+    await f.waitFor(() => reading, "the recovery to start reading");
+    expect(await f.key("/")).toContain("/ search commits");
+    const rows = f.controller.getSnapshot().rows;
+    await act(async () => {
+      release();
+      await Bun.sleep(300);
+    });
+    expect(f.controller.getSnapshot().rows).toBe(rows);
+    expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+    expect(await f.frame()).toContain("/ search commits");
+    await f.key("escape");
+    await f.waitFor(
+      () => !f.flow.getSnapshot().refreshFailed,
+      "the deferred recovery after the search closes",
+    );
+    expect(f.controller.getSnapshot().rows.map((row) => row.commit.revisionId)).toContain(
+      rewritten,
+    );
+    expect(f.applied).toHaveLength(1);
+  } finally {
+    await f.close();
+  }
+}, 30_000);
+
 test("Abandon starts nothing while a revset query replacement is held, then works after it lands", async () => {
   const f = await createTestOperationHistory(80, 24, 3, false, 0, { editableQuery: true });
   let release!: () => void;
