@@ -1172,22 +1172,22 @@ export class LogController {
     removedRevisionIds: ReadonlySet<string>,
   ): Promise<boolean> {
     if (this.closed) return false;
-    if (!shouldApply()) {
-      if (this.snapshot.marks.length) this.publish({ markStatus: "refresh-failed" });
-      return false;
-    }
+    // A caller's guard that turns the refresh away defers it; it never fails the marks.
+    if (!shouldApply()) return false;
     this.cancelStagingGraph();
     const previousMarkStatus = this.snapshot.markStatus;
+    let deferred = false;
     const traversalKey = revisionMarkTraversalKey(this.acceptedInput);
     const candidate: HistoryRefreshCandidate = { abort: new AbortController(), accepted: false };
     this.refreshCandidate = candidate;
     this.publish({ markStatus: "checking" });
     const generation = this.generation;
-    const canApply = () =>
-      !this.closed &&
-      generation === this.generation &&
-      !candidate.abort.signal.aborted &&
-      shouldApply();
+    const canApply = () => {
+      if (this.closed || generation !== this.generation || candidate.abort.signal.aborted)
+        return false;
+      deferred = !shouldApply();
+      return !deferred;
+    };
     let rows: HistoryGraphRow[] = [];
     let checkpoint = createHistoryLaneCheckpoint();
     let historyDone = false;
@@ -1355,7 +1355,8 @@ export class LogController {
         this.snapshot.markStatus === "checking"
       )
         this.publish({
-          markStatus: this.snapshot.marks.length ? "refresh-failed" : previousMarkStatus,
+          markStatus:
+            this.snapshot.marks.length && !deferred ? "refresh-failed" : previousMarkStatus,
         });
     }
   }
