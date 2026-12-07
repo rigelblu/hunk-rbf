@@ -49,6 +49,60 @@ export function sameTerminalColors(left: TerminalColors | undefined, right: Term
 }
 
 /**
+ * Longest wait for an in-flight probe before the terminal is lent anyway. A terminal that never
+ * answers would otherwise stall every handoff for OpenTUI's full 5 s palette timeout, and a reply
+ * slower than this is rare.
+ */
+const LEND_PROBE_WAIT_MS = 2_000;
+
+/** How long OpenTUI waits for its own theme colour query (`RendererThemeMode.QUERY_TIMEOUT_MS`). */
+const OPENTUI_THEME_QUERY_WINDOW_MS = 250;
+
+/** Lending state shared by the colour watcher and the command that borrows the terminal. */
+export interface TerminalProbeGate {
+  /** Whether a handed-over command owns the terminal, so no probe may go out. */
+  isLent(): boolean;
+  /** Record a query whose replies are still on their way. */
+  track(probe: Promise<unknown>): void;
+  /** Stop new probes, then wait for an in-flight probe's replies before the terminal is lent. */
+  lend(): Promise<void>;
+  /** Let probes go out again once the command has handed the terminal back. */
+  reclaim(): void;
+}
+
+/**
+ * Create the gate a handed-over command and the colour watcher share. A reply to a probe sent
+ * just before the handoff would otherwise reach the borrowing command's input as typed bytes.
+ */
+export function createTerminalProbeGate(): TerminalProbeGate {
+  let lent = false;
+  const probes = new Set<Promise<unknown>>();
+  return {
+    isLent: () => lent,
+    track(next) {
+      probes.add(next);
+      const forget = () => probes.delete(next);
+      void next.then(forget, forget);
+    },
+    async lend() {
+      lent = true;
+      if (!probes.size) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(probes),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, LEND_PROBE_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+    },
+    reclaim() {
+      lent = false;
+    },
+  };
+}
+
+/**
  * Re-probe the terminal's colors whenever something says they may have changed, and report
  * reports that differ from the last one.
  *
@@ -65,12 +119,15 @@ export function watchTerminalColors({
   current,
   onChange,
   signals = process,
+  gate,
 }: {
   renderer: PaletteSource;
   current: () => TerminalColors | undefined;
   /** `signalOnly`: only SIGWINCH asked for this probe, so OpenTUI never re-read light/dark. */
   onChange: (colors: TerminalColors, trigger: { signalOnly: boolean }) => void;
   signals?: SignalSource;
+  /** Withholds probes while a handed-over command owns the terminal. */
+  gate?: TerminalProbeGate;
 }) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
@@ -79,13 +136,15 @@ export function watchTerminalColors({
   const refresh = async () => {
     timer = undefined;
     const trigger = { signalOnly };
+    // The borrowing command would read the terminal's reply as typed input.
+    if (gate?.isLent()) return;
     try {
       // OpenTUI caches the palette and only invalidates it when light/dark flips, which misses
       // a switch between two dark themes.
       renderer.clearPaletteCache();
-      const colors = terminalColorsFromPalette(
-        await renderer.getPalette({ size: ANSI_PALETTE_SIZE }),
-      );
+      const probe = renderer.getPalette({ size: ANSI_PALETTE_SIZE });
+      gate?.track(probe);
+      const colors = terminalColorsFromPalette(await probe);
       if (!disposed && colors && !sameTerminalColors(current(), colors)) {
         onChange(colors, trigger);
       }
@@ -104,6 +163,8 @@ export function watchTerminalColors({
 
   const onSequence = (sequence: string) => {
     if (COLOR_SCHEME_NOTIFICATION_PATTERN.test(sequence)) {
+      // OpenTUI answers the notice with its own colour query, whose replies are also on their way.
+      gate?.track(new Promise((resolve) => setTimeout(resolve, OPENTUI_THEME_QUERY_WINDOW_MS)));
       schedule(false);
     }
     // Leave the notification for OpenTUI, which tracks light/dark from it too.
