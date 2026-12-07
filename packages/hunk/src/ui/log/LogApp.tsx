@@ -13,7 +13,7 @@ import {
   useTerminalDimensions,
 } from "@opentui/react";
 import { basename } from "node:path";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { APP_COMMAND_NAMES } from "../../core/run/commandCatalog";
 import type { PersistedViewPreferences } from "../../core/run/config";
 import type {
@@ -1013,6 +1013,15 @@ export function LogApp({
   );
   interactionActive.current = activeInteraction;
 
+  /**
+   * Run an automatic refresh as the failed post-run refresh's retry, so its success clears
+   * `History out of date` and applies the attempt's removals without rerunning the action.
+   */
+  const recoverAutomatically = useCallback(async () => {
+    await operations.retryRefresh();
+    return !operations.getSnapshot().refreshFailed;
+  }, [operations]);
+
   useEffect(() => {
     // Consume the restart flag even while auto-refresh is off, so a later enable is not mistaken
     // for a restart caused by an Apply.
@@ -1031,6 +1040,8 @@ export function LogApp({
     /** Start a fresh automatic read after the baseline, deferring it during history interaction. */
     const refreshWhenIdle = () => {
       if (closed) return Promise.resolve(false);
+      if (!interactionActive.current && operations.getSnapshot().refreshFailed)
+        return recoverAutomatically().then((recovered) => !closed && recovered);
       if (!interactionActive.current) {
         let deferred: Promise<boolean> | undefined;
         return controller
@@ -1112,6 +1123,7 @@ export function LogApp({
     onAutoRefreshEnabledChange,
     refreshOnMountGeneration,
     queryGeneration,
+    recoverAutomatically,
     runtime,
   ]);
 
@@ -1121,21 +1133,22 @@ export function LogApp({
     if (!signal || signal.aborted) return;
     deferredAutoRefresh.current = false;
     const resolvers = deferredRefreshResolvers.current.splice(0);
-    void controller
-      .refreshAfterMutation(
-        () => {
-          if (signal.aborted) return false;
-          if (!interactionActive.current) return true;
-          deferredAutoRefresh.current = true;
-          return false;
-        },
-        [],
-        signal,
-      )
-      .then((applied) => {
-        for (const resolve of resolvers) resolve(applied);
-      });
-  }, [activeInteraction, controller]);
+    const refreshing = operations.getSnapshot().refreshFailed
+      ? recoverAutomatically()
+      : controller.refreshAfterMutation(
+          () => {
+            if (signal.aborted) return false;
+            if (!interactionActive.current) return true;
+            deferredAutoRefresh.current = true;
+            return false;
+          },
+          [],
+          signal,
+        );
+    void refreshing.then((applied) => {
+      for (const resolve of resolvers) resolve(applied);
+    });
+  }, [activeInteraction, controller, recoverAutomatically]);
 
   useEffect(() => {
     void controller.loadMore();
