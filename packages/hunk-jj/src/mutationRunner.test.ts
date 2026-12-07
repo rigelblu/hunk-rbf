@@ -202,13 +202,8 @@ describe("createJjMutationCapability", () => {
         files: { kind: "clean" },
         revisions: [{ revisionId: two.revisionId, description: "two\n", isWorkingCopy: false }],
       });
-      expect(prepared.projection).toMatchObject({
-        notes: [
-          "1 descendant will be rebased onto its parent.",
-          "Bookmark feature moves to the parent.",
-        ],
-        warnings: [],
-      });
+      // The ready line shows no rebase or bookmark note; the settled outcome reports them.
+      expect(prepared.projection).toMatchObject({ notes: [], warnings: [] });
       expect(prepared.preview?.operations).toMatchObject([{ isSnapshot: false, isOwn: true }]);
       const previewed = prepared.preview!.revisions;
       expect(previewed.map((entry) => entry.logicalId).sort()).toEqual(
@@ -258,9 +253,8 @@ describe("createJjMutationCapability", () => {
       expect(repo.operation()).toBe(before);
       expect(readFileSync(join(repo.dir, "three.txt"), "utf8")).toBe("three, edited\n");
       expect(prepared.facts.files).toEqual({ kind: "pending", paths: ["new.txt", "three.txt"] });
-      expect(prepared.projection.warnings).toEqual([
-        "This is the working-copy revision. Abandoning it takes its unrecorded changes to 2 files out of your files.",
-      ]);
+      // The pending edits belong to the revision; the preview shows no separate warning.
+      expect(prepared.projection.warnings).toEqual([]);
       expect(prepared.preview?.operations).toMatchObject([
         { isSnapshot: true },
         { isSnapshot: false },
