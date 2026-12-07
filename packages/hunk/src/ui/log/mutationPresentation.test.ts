@@ -503,6 +503,23 @@ function createTestSnapshotAbandon(snapshot: boolean, sourceWasWorkingCopy: bool
   return { result: f.result, prepared };
 }
 
+test("a completed Abandon with rebase, bookmark and conflict consequences keeps its outcome lines and no clean notice", () => {
+  const f = createTestSnapshotAbandon(false, false);
+  f.result.verdict.notes = [
+    "1 descendant rebased onto its parent.",
+    "Bookmark feature moved to the parent.",
+  ];
+  f.result.verdict.warnings = ["JJ created conflicts in 1 descendant."];
+  expect(cleanAbandonResultNotice(f.result, f.prepared)).toBeNull();
+  // These are the lines the same verdict showed at e9e7f95d.
+  expect(mutationOutcomeLines(f.result)).toEqual([
+    "1 revision was abandoned.",
+    "JJ created conflicts in 1 descendant.",
+    "1 descendant rebased onto its parent.",
+    "Bookmark feature moved to the parent.",
+  ]);
+});
+
 test("Abandon clean notice says the recorded edits went with this workspace's working copy", () => {
   const f = createTestSnapshotAbandon(true, true);
   expect(cleanAbandonResultNotice(f.result, f.prepared)).toBe(
