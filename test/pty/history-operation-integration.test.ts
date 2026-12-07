@@ -1254,3 +1254,196 @@ describe("terminal handoff isolation PTY", () => {
     },
   );
 });
+
+/** Create a repo with one committed file, leaving `@` an empty working copy on top of it. */
+function createAbandonNoticePtyTestRepo() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-abandon-notice-")));
+  roots.push(root);
+  const config = join(root, "jj.toml");
+  writeFileSync(
+    config,
+    '[user]\nname = "Notice Tester"\nemail = "notice@example.com"\n[signing]\nbehavior = "drop"\n',
+  );
+  const env = { JJ_CONFIG: config, JJ_EDITOR: undefined, EDITOR: undefined, VISUAL: undefined };
+  const cwd = join(root, "repo");
+  const run = (dir: string, args: string[]) => {
+    const result = Bun.spawnSync(["jj", "--no-pager", "--color", "never", ...args], {
+      cwd: dir,
+      env: { ...process.env, ...env },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (result.exitCode) throw new Error(result.stderr.toString());
+    return result.stdout.toString();
+  };
+  run(root, ["git", "init", cwd]);
+  /** Run jj in the repo; reads pass --ignore-working-copy so they never snapshot test edits. */
+  const jj = (...args: string[]) => run(cwd, args);
+  writeFileSync(join(cwd, "base.txt"), "base\n");
+  jj("commit", "-m", "X base");
+  const read = (...args: string[]) => jj("--ignore-working-copy", ...args);
+  const changeId = (revset: string) =>
+    read("log", "--no-graph", "-r", revset, "-T", "change_id.short(8)").trim();
+  const operations = () =>
+    read("op", "log", "--no-graph", "-T", 'description.first_line() ++ "\\n"').trim().split("\n");
+  return { root, cwd, env, jj, read, changeId, operations, run };
+}
+
+/** Launch history at the given size over the notice fixture. */
+async function launchAbandonNoticePtyTest(
+  f: ReturnType<typeof createAbandonNoticePtyTestRepo>,
+  cols = 80,
+  rows = 24,
+) {
+  const session = await harness.launchHunk({
+    args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
+    cwd: f.cwd,
+    env: f.env,
+    cols,
+    rows,
+  });
+  await session.waitForText(/X base/, { timeout: 15_000 });
+  return session;
+}
+
+/** Return the rows from the notice to the end of the dock, trailing spaces stripped. */
+function abandonNoticePtyTestRows(text: string, name: string) {
+  const lines = text.split("\n").map((line) => line.trimEnd());
+  const start = lines.findIndex((line) => line.includes("1 revision was abandoned."));
+  if (start < 0) throw new Error(`Missing notice:\n${text}`);
+  const end = lines.findIndex((line, index) => index >= start && line.includes("Esc Dismiss"));
+  const rows = lines.slice(start, end < 0 ? start + 1 : end + 1);
+  if (process.env.HK50_CAPTURE_DIR)
+    writeFileSync(join(process.env.HK50_CAPTURE_DIR, `${name}.txt`), `${rows.join("\n")}\n`);
+  return rows;
+}
+
+describe("real Abandon clean notice after JJ records pending edits", () => {
+  for (const cols of [80, 120] as const)
+    jjTest(
+      `clean Abandon of your edited working copy says the edits went with it at ${cols}`,
+      async () => {
+        const f = createAbandonNoticePtyTestRepo();
+        const workingCopy = f.changeId("@");
+        writeFileSync(join(f.cwd, "notes.txt"), "unsaved note\n");
+        const before = f.operations();
+        const session = await launchAbandonNoticePtyTest(f, cols, cols === 80 ? 24 : 30);
+        try {
+          session.writeRaw("a");
+          const ready = await session.waitForText(/1 revision will be abandoned\./, {
+            timeout: 15_000,
+          });
+          expect(ready).toContain(`Abandon · ${workingCopy}`);
+          await session.press("enter");
+          const text = await session.waitForText(/1 revision was abandoned\./, {
+            timeout: 15_000,
+          });
+          expect(abandonNoticePtyTestRows(text, `fx2-notice-working-copy-${cols}`)).toEqual(
+            cols === 80
+              ? [
+                  " 1 revision was abandoned. JJ recorded your pending file changes first, so they",
+                  " were abandoned with it. · Esc Dismiss",
+                ]
+              : [
+                  " 1 revision was abandoned. JJ recorded your pending file changes first, so they were abandoned with it. · Esc Dismiss",
+                ],
+          );
+          expect(existsSync(join(f.cwd, "notes.txt"))).toBe(false);
+          const added = f.operations().slice(0, -before.length);
+          expect(added).toHaveLength(2);
+          expect(added.filter((op) => op.startsWith("snapshot working copy"))).toHaveLength(1);
+          expect(added.filter((op) => op.startsWith("abandon commit"))).toHaveLength(1);
+        } finally {
+          session.close();
+        }
+      },
+    );
+
+  jjTest("clean Abandon of an unedited revision shows only the count", async () => {
+    const f = createAbandonNoticePtyTestRepo();
+    const session = await launchAbandonNoticePtyTest(f);
+    try {
+      session.writeRaw("a");
+      await session.waitForText(/1 revision will be abandoned\./, { timeout: 15_000 });
+      await session.press("enter");
+      const text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
+      expect(abandonNoticePtyTestRows(text, "fx2-notice-count-only-80")).toEqual([
+        " 1 revision was abandoned. · Esc Dismiss",
+      ]);
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("Abandon of another revision keeps your recorded edits", async () => {
+    const f = createAbandonNoticePtyTestRepo();
+    const target = f.changeId("@-");
+    writeFileSync(join(f.cwd, "notes.txt"), "kept note\n");
+    const session = await launchAbandonNoticePtyTest(f);
+    try {
+      await session.click("X base");
+      session.writeRaw("a");
+      const ready = await session.waitForText(/1 revision will be abandoned\./, {
+        timeout: 15_000,
+      });
+      expect(ready).toContain(`Abandon · ${target}`);
+      await session.press("enter");
+      const text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
+      expect(abandonNoticePtyTestRows(text, "fx10-notice-other-revision-80")).toEqual([
+        " 1 revision was abandoned. JJ recorded your pending file changes first.",
+        " Esc Dismiss",
+      ]);
+      expect(readFileSync(join(f.cwd, "notes.txt"), "utf8")).toBe("kept note\n");
+      expect(f.read("diff", "-r", "@", "--name-only")).toContain("notes.txt");
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("abandoning another workspace's working copy never says your edits went", async () => {
+    const f = createAbandonNoticePtyTestRepo();
+    const second = join(f.root, "second");
+    f.jj("workspace", "add", "--name", "second", second);
+    const target = f.changeId("second@");
+    writeFileSync(join(f.cwd, "notes.txt"), "kept note\n");
+    const session = await launchAbandonNoticePtyTest(f);
+    try {
+      // Both working copies read "(no description set)"; pick the row by its change id.
+      await clickOperationTestCell(session, target, 8);
+      session.writeRaw("a");
+      const ready = await session.waitForText(/1 revision will be abandoned\./, {
+        timeout: 15_000,
+      });
+      expect(ready).toContain(`Abandon · ${target}`);
+      await session.press("enter");
+      const text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
+      expect(abandonNoticePtyTestRows(text, "fx10-notice-other-workspace-80")).toEqual([
+        " 1 revision was abandoned. JJ recorded your pending file changes first.",
+        " Esc Dismiss",
+      ]);
+      expect(readFileSync(join(f.cwd, "notes.txt"), "utf8")).toBe("kept note\n");
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("edits written after the ready line read as case 1", async () => {
+    const f = createAbandonNoticePtyTestRepo();
+    const session = await launchAbandonNoticePtyTest(f);
+    try {
+      session.writeRaw("a");
+      await session.waitForText(/1 revision will be abandoned\./, { timeout: 15_000 });
+      writeFileSync(join(f.cwd, "notes.txt"), "late note\n");
+      await session.press("enter");
+      const text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
+      expect(abandonNoticePtyTestRows(text, "fx11-notice-late-edit-80")).toEqual([
+        " 1 revision was abandoned. JJ recorded your pending file changes first, so they",
+        " were abandoned with it. · Esc Dismiss",
+      ]);
+      expect(existsSync(join(f.cwd, "notes.txt"))).toBe(false);
+    } finally {
+      session.close();
+    }
+  });
+});

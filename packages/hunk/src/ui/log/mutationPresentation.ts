@@ -248,7 +248,14 @@ export function cleanAbandonResultNotice(
     result.verdict.warnings.length
   )
     return null;
-  return result.verdict.headline;
+  // JJ snapshots this workspace's files first; say so, and whether they left with the revision.
+  if (!result.change.value.operations.some((op) => op.isOwn && op.isSnapshot))
+    return result.verdict.headline;
+  return `${result.verdict.headline} ${
+    result.verdict.sourceWasWorkingCopy
+      ? "JJ recorded your pending file changes first, so they were abandoned with it."
+      : "JJ recorded your pending file changes first."
+  }`;
 }
 /** Show the current outcome and actual errors without constructing an operation report. */
 export function mutationOutcomeLines(

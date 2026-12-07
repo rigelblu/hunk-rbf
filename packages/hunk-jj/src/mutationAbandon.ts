@@ -208,6 +208,7 @@ export const abandonKind: JjMutationKind<"abandon"> = {
       notes: [],
       warnings: [],
       named,
+      sourceWasWorkingCopy: source?.isWorkingCopy ?? false,
     });
 
     if (!change || !source) return verdict("unexpected", "Hunk couldn’t verify the result.");
