@@ -256,6 +256,11 @@ async function createTestOperationHistory(
     removeHistory: () => {
       commits = [];
     },
+    currentRevisionIds: () => commits.map((commit) => commit.revisionId),
+    /** Give one row a new commit id, as `jj describe` does outside Hunk. */
+    rewriteRevision: (index: number, revisionId: string) => {
+      commits = commits.map((commit, at) => (at === index ? { ...commit, revisionId } : commit));
+    },
     failRefresh: () => {
       refreshFailure = true;
     },
@@ -2519,3 +2524,148 @@ test("Abandon resize cannot activate an old ready mouse target before the next p
     await f.close();
   }
 });
+
+/** Mount watched history whose next automatic read can be held, for Abandon-versus-watcher races. */
+async function createTestWatchedAbandonHistory() {
+  let signature = "before";
+  const signatures: string[] = [];
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+    autoRefresh: true,
+    watch: {
+      historyWatchPlan: { coverage: "poll-only", targets: [] },
+      historyWatchSignature: () => {
+        signatures.push(signature);
+        return signature;
+      },
+    },
+  });
+  f.runtime.mutations!.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  const waitFor = async (predicate: () => boolean, description: string) => {
+    const deadline = Date.now() + 15_000;
+    while (!predicate()) {
+      if (Date.now() > deadline)
+        throw new Error(
+          `Timed out waiting for ${description}: ${JSON.stringify({ signatures, phase: f.flow.getSnapshot().phase, markStatus: f.controller.getSnapshot().markStatus })}`,
+        );
+      await act(async () => {
+        await Bun.sleep(10);
+      });
+      await f.frame();
+    }
+  };
+  const markStatuses: string[] = [];
+  const stopStatuses = f.controller.subscribe(() => {
+    markStatuses.push(f.controller.getSnapshot().markStatus);
+  });
+  await waitFor(() => signatures.length >= 1, "the pre-watch baseline");
+  let release = () => {};
+  let reading = false;
+  /** Hold every later history read until `release`, then change the watched signature. */
+  const holdNextWatcherRead = async () => {
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = f.runtime.reopenSource!;
+    f.runtime.reopenSource = async (signal) => {
+      reading = true;
+      await gate;
+      return original(signal);
+    };
+    signature = "after";
+    await waitFor(() => reading, "the watcher's refresh to start reading");
+    expect(f.controller.getSnapshot().markStatus).toBe("checking");
+  };
+  return {
+    ...f,
+    waitFor,
+    markStatuses,
+    holdNextWatcherRead,
+    release: () => release(),
+    close: async () => {
+      release();
+      stopStatuses();
+      await f.close();
+    },
+  };
+}
+
+test("Abandon joins a watcher refresh with one mark and never reports it failed", async () => {
+  const f = await createTestWatchedAbandonHistory();
+  try {
+    await f.key("m");
+    expect(f.controller.getSnapshot().marks).toHaveLength(1);
+    await f.holdNextWatcherRead();
+    await f.key("a");
+    await act(async () => {
+      await Bun.sleep(450);
+    });
+    expect(await f.frame()).toContain("Preparing…");
+    await act(async () => f.release());
+    await f.waitFor(() => f.flow.getSnapshot().phase === "confirmation", "the ready line");
+    const frame = await f.frame();
+    expect(frame).toContain("1 revision will be abandoned.");
+    expect(frame).toContain("Enter Abandon · Esc Cancel");
+    expect(frame).not.toContain("Cannot abandon");
+    expect(frame).not.toContain("History refresh failed");
+    expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual([
+      f.originalIds[0]!,
+    ]);
+    expect(f.markStatuses).not.toContain("refresh-failed");
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+}, 30_000);
+
+test("Abandon still refuses when the watcher refresh it joined really fails", async () => {
+  const f = await createTestWatchedAbandonHistory();
+  try {
+    await f.key("m");
+    await f.holdNextWatcherRead();
+    await f.key("a");
+    f.failRefresh();
+    await act(async () => f.release());
+    await f.waitFor(() => f.flow.getSnapshot().phase === "result", "the refusal");
+    expect(await f.frame()).toContain(
+      "History refresh failed. Refresh before using this selection.",
+    );
+    expect(f.markStatuses).toContain("refresh-failed");
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+}, 30_000);
+
+test("Abandon refuses a marked revision rewritten while the watcher refresh is held", async () => {
+  const f = await createTestWatchedAbandonHistory();
+  try {
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) =>
+      request.kind !== "abandon" ||
+      request.sources.every((source) => f.currentRevisionIds().includes(source.revisionId))
+        ? prepare(request, signal)
+        : {
+            kind: "refused",
+            reason:
+              "A chosen revision changed after history was loaded. Refresh history, then try again.",
+          };
+    await f.key("m");
+    await f.holdNextWatcherRead();
+    await f.key("a");
+    f.rewriteRevision(0, `changed${"b".repeat(33)}`);
+    await act(async () => f.release());
+    await f.waitFor(() => f.flow.getSnapshot().phase === "result", "preparation's refusal");
+    const frame = await f.frame();
+    expect(frame).toContain("A chosen revision changed after history was loaded.");
+    expect(frame).not.toContain("Enter Abandon");
+    expect(frame).not.toContain("History refresh failed");
+    expect(f.markStatuses).not.toContain("refresh-failed");
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+}, 30_000);

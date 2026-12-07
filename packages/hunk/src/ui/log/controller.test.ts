@@ -1849,7 +1849,7 @@ describe("exact revision marks", () => {
   });
 });
 
-test("refresh disables new marks before and after clearing and guard refusal keeps unchecked intent blocked", async () => {
+test("refresh disables new marks before and after clearing and a guard refusal defers without failing marks", async () => {
   const { runtime } = createTestRuntime(["A", "B"]);
   const controller = new LogController(runtime);
   await controller.loadMore();
@@ -1880,12 +1880,19 @@ test("refresh disables new marks before and after clearing and guard refusal kee
   allowed = false;
   release();
   expect(await refreshing).toBe(false);
+  // The caller deferred this read; preparation still checks the marks at the current operation.
+  expect(controller.getSnapshot().markStatus).toBe("ready");
+  expect(controller.getOperationTargets()).toMatchObject({ kind: "ready", source: "marks" });
+  expect(await controller.refresh(() => false)).toBe(false);
+  expect(controller.getSnapshot().markStatus).toBe("ready");
+  runtime.reopenSource = async () => {
+    throw new Error("Test read failure");
+  };
+  expect(await controller.refresh()).toBe(false);
   expect(controller.getOperationTargets()).toMatchObject({
     kind: "blocked",
     reason: "refresh-failed",
   });
-  expect(await controller.refresh(() => false)).toBe(false);
-  expect(controller.getOperationTargets()).toMatchObject({ kind: "blocked" });
   await controller.close();
 });
 
