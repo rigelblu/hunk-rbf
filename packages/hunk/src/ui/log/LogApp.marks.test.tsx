@@ -2669,3 +2669,169 @@ test("Abandon refuses a marked revision rewritten while the watcher refresh is h
     await f.close();
   }
 }, 30_000);
+
+test("Abandon starts nothing while a graph switch stages, then captures the same highlight once", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    const source = f.runtime.source as typeof f.runtime.source & {
+      openGraph?: (style: string) => Promise<typeof f.runtime.source>;
+    };
+    const ids = f.currentRevisionIds();
+    source.openGraph = async (style) => {
+      await gate;
+      return {
+        graphStyle: style as "native",
+        read: async () => ({
+          commits: f.controller.getSnapshot().rows.map((row) => row.commit),
+          done: true,
+        }),
+        close: async () => {},
+      };
+    };
+    let switching!: Promise<boolean>;
+    await act(async () => {
+      switching = f.controller.stageGraph("native");
+      await Bun.sleep(0);
+    });
+    expect(f.controller.getSnapshot().stagingGraph).toBe(true);
+    await f.key("a");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    await f.key("f10");
+    await f.click("Commit");
+    await f.click("Abandon revision…");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    await f.key("escape");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.controller.getSnapshot().stagingGraph).toBe(true);
+    await act(async () => {
+      release();
+      await switching;
+    });
+    expect(f.controller.getSnapshot().stagingGraph).toBe(false);
+    expect(f.controller.getSnapshot().graphStyle).toBe("native");
+    await f.key("a");
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    expect(f.flow.getSnapshot().sources.map((entry) => entry.revisionId)).toEqual([ids[0]!]);
+    expect(await f.frame()).toContain("Enter Abandon");
+    await f.key("enter");
+    await f.key("enter");
+    expect(f.applied).toHaveLength(1);
+  } finally {
+    release();
+    await f.close();
+  }
+});
+
+/** Supply a verified clean Abandon read-back for the one captured source. */
+function createTestCleanAbandonResult(
+  prepared: ExtensionVcsMutationPrepared,
+  operations: { isSnapshot: boolean }[] = [{ isSnapshot: false }],
+): ExtensionVcsMutationResult {
+  const { request } = prepared;
+  if (request.kind !== "abandon") throw new Error("Expected abandon");
+  const source = prepared.facts.revisions.find(
+    (revision) => revision.revisionId === request.sources[0]?.revisionId,
+  )!;
+  return {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: operations.map(({ isSnapshot }, index) => ({
+          operationId: `operation-${index}`,
+          description: isSnapshot ? "snapshot working copy" : "abandon commit",
+          isOwn: true,
+          isSnapshot,
+        })),
+        revisions: [{ logicalId: source.logicalId, before: [source], after: [] }],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "completed",
+      headline: "1 revision was abandoned.",
+      notes: [],
+      warnings: [],
+      named: [],
+    },
+    isWorkingCopyStale: false,
+  };
+}
+
+test("F10 graph views stay unavailable while Abandon is ready or running, and it settles cleanly", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  let finishApply!: (result: ExtensionVcsMutationResult) => void;
+  let prepared!: ExtensionVcsMutationPrepared;
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["abandon"],
+      providerVersion: "test",
+    });
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    f.runtime.mutations!.apply = async (handle) => {
+      f.applied.push(handle);
+      return new Promise((resolve) => {
+        finishApply = resolve;
+      });
+    };
+    const before = f.controller.getSnapshot();
+    /** Try every graph-view route the menu and keyboard offer. */
+    const tryGraphSwitch = async () => {
+      for (const item of ["Graph view (jj style)", "Graph view "]) {
+        await f.key("f10");
+        await f.click("View");
+        await f.click(item);
+        // A disabled item leaves its menu open; close it without touching the dock.
+        if ((await f.frame()).includes("Graph view (jj style)")) await f.key("escape");
+        expect(await f.frame()).not.toContain("Graph view (jj style)");
+      }
+      await f.key("\x07");
+      const snapshot = f.controller.getSnapshot();
+      expect(snapshot.stagingGraph).toBe(false);
+      expect(snapshot.sourceTransitionPending).toBe(false);
+      expect(snapshot.presentation.graph).toBe(before.presentation.graph);
+      expect(snapshot.graphStyle).toBe(before.graphStyle);
+    };
+    await f.key("a");
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    await tryGraphSwitch();
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    await f.key("enter");
+    expect(f.flow.getSnapshot().phase).toBe("applying");
+    await tryGraphSwitch();
+    expect(f.flow.getSnapshot().phase).toBe("applying");
+    await act(async () => finishApply(createTestCleanAbandonResult(prepared)));
+    const settled = await f.frame();
+    expect(settled).toContain("1 revision was abandoned.");
+    expect(settled).not.toContain("History refresh failed");
+    expect(f.flow.getSnapshot().refreshFailed).toBe(false);
+    expect(f.applied).toHaveLength(1);
+  } finally {
+    await act(async () => finishApply?.(createTestCleanAbandonResult(prepared)));
+    await f.close();
+  }
+});
