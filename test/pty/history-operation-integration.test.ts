@@ -15,6 +15,10 @@ import type { Session } from "tuistory";
 import { StyleFlags } from "ghostty-opentui";
 import { expectGroupedTimelineTestColumn } from "../helpers/historyTimeline";
 import {
+  createHistoryReadFailureRepoTest,
+  writeHistoryReadFailureJjTest,
+} from "../helpers/historyReadFailureJj";
+import {
   createTestTerminalResponder,
   TEST_TERMINAL_PALETTE_A,
 } from "../helpers/terminalResponderTest";
@@ -1446,4 +1450,59 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
       session.close();
     }
   });
+});
+
+jjTest("refresh-only recovery after Abandon", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-refresh-recovery-")));
+  roots.push(root);
+  const repo = createHistoryReadFailureRepoTest(root);
+  const wrapper = writeHistoryReadFailureJjTest(join(root, "bin"), Bun.which("jj")!);
+  const session = await harness.launchHunk({
+    args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
+    cwd: repo.cwd,
+    env: { ...repo.env, PATH: wrapper.path },
+    cols: 80,
+    rows: 24,
+  });
+  const realAbandons = () =>
+    wrapper
+      .calls()
+      .filter((args) => args.includes("abandon") && !args.includes("--no-integrate-operation"));
+  try {
+    await session.waitForText(/R1 older/, { timeout: 15_000 });
+    await session.click("R1 older");
+    session.writeRaw("a");
+    await session.waitForText(/1 revision will be abandoned\./, { timeout: 15_000 });
+    await session.press("enter");
+    let text = await session.waitForText(/History couldn’t be refreshed\./, { timeout: 15_000 });
+    if (process.env.HK50_CAPTURE_DIR)
+      writeFileSync(join(process.env.HK50_CAPTURE_DIR, "fx15-refresh-failed-80.txt"), text);
+    const lines = text.split("\n").map((line) => line.trimEnd());
+    const outcome = lines.findIndex((line) =>
+      line.includes("1 revision was abandoned. History couldn’t be refreshed."),
+    );
+    expect(outcome).toBeGreaterThanOrEqual(0);
+    // The abandoned revision's two descendants (R2 and the working copy) were rebased.
+    expect(lines[outcome + 1]).toBe(" 2 descendants rebased onto its parent.");
+    expect(lines[outcome + 2]).toBe(" Error: controlled history read failure");
+    expect(text).toContain("r Retry refresh · Esc Close");
+    expect(text).not.toContain("Hunk couldn’t verify the result.");
+    expect(text).not.toContain("Error output");
+    expect(text).not.toContain("Details");
+    expect(text).toContain("History out of date");
+    expect(text).toContain("R1 older");
+    expect(realAbandons()).toHaveLength(1);
+
+    session.writeRaw("r");
+    text = await harness.waitForSnapshot(
+      session,
+      (text) => !text.includes("History out of date") && !text.includes("R1 older"),
+      15_000,
+    );
+    expect(text).toContain("R2 newer");
+    expect(text).not.toContain("History couldn’t be refreshed.");
+    expect(realAbandons()).toHaveLength(1);
+  } finally {
+    session.close();
+  }
 });
