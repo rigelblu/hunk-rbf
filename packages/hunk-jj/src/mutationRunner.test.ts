@@ -16,6 +16,7 @@ import type {
   ExtensionVcsMutationRevisionRef,
 } from "hunkdiff/extension";
 import { listJjMutationKinds } from "./mutationKinds";
+import { supportsDescribeProfile } from "./mutationDescribeProfile";
 import { createJjMutationCapability } from "./mutationRunner";
 
 const JjMutationTestTimeoutMs = 60_000;
@@ -177,7 +178,12 @@ describe("createJjMutationCapability", () => {
       const availability = await createJjMutationCapability({ env: repo.env }).availability({
         cwd: repo.dir,
       });
-      expect(availability).toMatchObject({ kind: "supported", kinds: listJjMutationKinds() });
+      if (availability.kind !== "supported") throw new Error(JSON.stringify(availability));
+      // Describe is offered only where its native profile is verified (macOS, one jj version).
+      const describes = supportsDescribeProfile(availability.providerVersion, process.platform);
+      expect(availability.kinds).toEqual(
+        listJjMutationKinds().filter((kind) => describes || !kind.startsWith("describe")),
+      );
     },
     JjMutationTestTimeoutMs,
   );

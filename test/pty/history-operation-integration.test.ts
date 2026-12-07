@@ -16,11 +16,21 @@ import { StyleFlags } from "ghostty-opentui";
 import { ensureMinimumContrast } from "../../packages/hunk/src/ui/lib/color";
 import { resolveOperationRolePalette } from "../../packages/hunk/src/ui/log/colorPolicy";
 import { resolveTheme } from "../../packages/hunk/src/ui/themes";
+import { supportsDescribeProfile } from "../../packages/hunk-jj/src/mutationDescribeProfile";
 import { createPtyHarness } from "./harness";
 
 const harness = createPtyHarness();
 const roots: string[] = [];
 const jjTest = Bun.which("jj") ? test : test.skip;
+/** Hunk offers Describe (`e`, `E`) only on the jj version and platform its profile admits, and refuses it elsewhere. */
+const describeOffered =
+  Bun.which("jj") !== null &&
+  supportsDescribeProfile(
+    /\b(\d+\.\d+\.\d+)/u.exec(Bun.spawnSync(["jj", "--version"]).stdout.toString())?.[1] ?? "",
+    process.platform,
+  );
+/** Runs a case about Describe only where Hunk offers Describe. */
+const describeTest = describeOffered ? test : test.skip;
 setDefaultTimeout(60_000);
 afterEach(async () => {
   await harness.cleanup();
@@ -2497,13 +2507,15 @@ describe("history view holds its rows through operations", () => {
           await settle();
           await holdsAfter("after Create Esc", {});
 
-          await select("A source");
-          await session.press("e");
-          await session.waitForText("Enter Save", { timeout: 20_000 });
-          await holds("Describe inline");
-          await session.press("escape");
-          await settle();
-          await holdsAfter("after Describe inline Esc", {});
+          if (describeOffered) {
+            await select("A source");
+            await session.press("e");
+            await session.waitForText("Enter Save", { timeout: 20_000 });
+            await holds("Describe inline");
+            await session.press("escape");
+            await settle();
+            await holdsAfter("after Describe inline Esc", {});
+          }
 
           // A persistent mark labels its row `Selected` at the start of the first line.
           await select("A source");
@@ -2516,17 +2528,19 @@ describe("history view holds its rows through operations", () => {
           await holdsAfter("after clearing the mark", {});
 
           // Describe in the editor, aborted from the editor, leaves the view as it was.
-          await select("A source");
-          session.writeRaw("E");
-          await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
-          session.writeRaw("x");
-          await session.waitForText(/Editor failed\. Description unchanged\.[\s\S]*Esc Close/, {
-            timeout: 15_000,
-          });
-          await holds("Describe editor failed result", { unlabeled: true });
-          await session.press("escape");
-          await settle();
-          await holdsAfter("after aborted editor Describe", {});
+          if (describeOffered) {
+            await select("A source");
+            session.writeRaw("E");
+            await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+            session.writeRaw("x");
+            await session.waitForText(/Editor failed\. Description unchanged\.[\s\S]*Esc Close/, {
+              timeout: 15_000,
+            });
+            await holds("Describe editor failed result", { unlabeled: true });
+            await session.press("escape");
+            await settle();
+            await holdsAfter("after aborted editor Describe", {});
+          }
 
           // Abandon for real, then Undo and Redo: every row still present keeps its lines.
           await select("A source");
@@ -2567,7 +2581,7 @@ describe("history view holds its rows through operations", () => {
     );
 
   for (const view of ["timeline", "graph", "jj"] as const)
-    jjTest(
+    describeTest(
       `history view holds its row layout in the result of applied operations in ${view}`,
       async () => {
         const t = await startHoldsTest(view);
@@ -2804,18 +2818,20 @@ describe("history view holds its rows through operations", () => {
           expect(operation()).toBe(before);
 
           // Describe saved without a change returns the unchanged description, in the notice and after.
-          await Bun.sleep(450);
-          await select(subjects.source);
-          await session.press("e");
-          await session.waitForText("Enter Save", { timeout: 20_000 });
-          await saveSummaryUntilClosed(session);
-          // The refusal itself must have been reached, not just a closed editor.
-          await session.waitForText(/Summary unchanged\./, { timeout: 30_000 });
-          compare("Describe saved unchanged result", await read(), ordinary, { unlabeled: true });
-          await session.press("escape");
-          await settle();
-          compare("after Describe saved unchanged", await read(), ordinary, { unlabeled: true });
-          expect(operation()).toBe(before);
+          if (describeOffered) {
+            await Bun.sleep(450);
+            await select(subjects.source);
+            await session.press("e");
+            await session.waitForText("Enter Save", { timeout: 20_000 });
+            await saveSummaryUntilClosed(session);
+            // The refusal itself must have been reached, not just a closed editor.
+            await session.waitForText(/Summary unchanged\./, { timeout: 30_000 });
+            compare("Describe saved unchanged result", await read(), ordinary, { unlabeled: true });
+            await session.press("escape");
+            await settle();
+            compare("after Describe saved unchanged", await read(), ordinary, { unlabeled: true });
+            expect(operation()).toBe(before);
+          }
         } finally {
           session.close();
         }
@@ -3040,31 +3056,33 @@ prompt_save_view_preferences = false
               },
               () => session.press("escape"),
             );
-            await roundTrip(
-              t,
-              "Describe inline",
-              async () => {
-                await session.press("e");
-                await session.waitForText("Enter Save", { timeout: 20_000 });
-              },
-              () => session.press("escape"),
-            );
-            await roundTrip(
-              t,
-              "Describe in the editor, aborted",
-              async () => {
-                session.writeRaw("E");
-                await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
-                session.writeRaw("x");
-                await session.waitForText(
-                  /Editor failed\. Description unchanged\.[\s\S]*Esc Close/,
-                  {
-                    timeout: 15_000,
-                  },
-                );
-              },
-              () => session.press("escape"),
-            );
+            if (describeOffered) {
+              await roundTrip(
+                t,
+                "Describe inline",
+                async () => {
+                  await session.press("e");
+                  await session.waitForText("Enter Save", { timeout: 20_000 });
+                },
+                () => session.press("escape"),
+              );
+              await roundTrip(
+                t,
+                "Describe in the editor, aborted",
+                async () => {
+                  session.writeRaw("E");
+                  await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+                  session.writeRaw("x");
+                  await session.waitForText(
+                    /Editor failed\. Description unchanged\.[\s\S]*Esc Close/,
+                    {
+                      timeout: 15_000,
+                    },
+                  );
+                },
+                () => session.press("escape"),
+              );
+            }
             await roundTrip(
               t,
               "Rebase onto its own parent",
@@ -3136,7 +3154,7 @@ prompt_save_view_preferences = false
           expect(after.get(id), `${view}: ${name}: ${id} moved`).toBe(y);
       };
 
-      jjTest(
+      describeTest(
         `a no-op ends at the opening view, and browsing afterwards is never undone in ${view}`,
         async () => {
           const t = await start();
@@ -3260,7 +3278,7 @@ prompt_save_view_preferences = false
         return y >= 0 ? { y, id, subject: lines[y]!.match(pattern)![0] } : null;
       };
 
-      jjTest(
+      describeTest(
         `hiding a running save takes the history back for good in ${view}`,
         async () => {
           // A save that ends unchanged, then one that saves a change: both run in the background
@@ -3319,7 +3337,7 @@ prompt_save_view_preferences = false
         240_000,
       );
 
-      jjTest(
+      describeTest(
         `a click that closes the inline editor lands the row under the pointer in ${view}`,
         async () => {
           const t = await start();
@@ -3353,7 +3371,7 @@ prompt_save_view_preferences = false
         120_000,
       );
 
-      jjTest(
+      describeTest(
         `a no-op returns to the opening view, from the inline editor and from the external one in ${view}`,
         async () => {
           // The unit tests guard that the restore runs; here the real screen ends within the one
@@ -4317,7 +4335,7 @@ describe("hk-105 the wheel only scrolls history", () => {
           ["a", /Enter Abandon/],
           ["e", /Enter Save/],
         ];
-        for (const [key, opened] of opens) {
+        for (const [key, opened] of opens.filter(([key]) => key !== "e" || describeOffered)) {
           session.writeRaw(key);
           const text = await session.waitForText(opened, { timeout: 20_000 });
           // Each operation names src, the off-view highlight, never a row the view shows.

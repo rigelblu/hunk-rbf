@@ -17,6 +17,8 @@ import {
   runCapturedMutationCommand,
 } from "./mutationCoordinator";
 
+// Hunk refuses interactive history commands on Windows until it has process-job support.
+const unixTest = process.platform === "win32" ? test.skip : test;
 const REQUEST = { kind: "abandon", sources: [{ revisionId: "a".repeat(40) }] } as const;
 
 /** Builds a prepared mutation with only the fields these tests read. */
@@ -112,7 +114,7 @@ function createTestEditorCapability(overrides: Partial<ExtensionVcsMutationCapab
   });
 }
 
-test("editor binding rejects captured mode and payload before handing over", async () => {
+unixTest("editor binding rejects captured mode and payload before handing over", async () => {
   for (const invocation of [
     { ...CAPTURED, args: ["describe", "--editor"] },
     {
@@ -458,7 +460,6 @@ describe("runCapturedMutationCommand", () => {
     expect(await running).toMatchObject({ started: true, wasInterrupted: true });
   });
 
-  const unixTest = process.platform === "win32" ? test.skip : test;
   for (const mode of ["cancel", "normal-exit"] as const) {
     unixTest(`settles an owned child with closed output during ${mode}`, async () => {
       const dir = mkdtempSync(join(tmpdir(), "hunk-captured-group-"));

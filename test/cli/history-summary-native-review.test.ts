@@ -155,55 +155,59 @@ nativeTest(
 );
 
 for (const phase of ["prepare", "apply-final-check"] as const) {
-  test(`review: Describe ${phase} refuses divergent heads without integrating`, async () => {
-    const repo = createJjRecoveryTestRepo();
-    const cap = createJjMutationCapability({ env: repo.env });
-    try {
-      const [revisionId, logicalId] = repo
-        .run([
-          "--ignore-working-copy",
-          "log",
-          "--no-graph",
-          "-r",
-          "@",
-          "-T",
-          'commit_id ++ " " ++ change_id',
-        ])
-        .split(" ");
-      if (!revisionId || !logicalId)
-        throw new Error("Expected exact native revision and logical IDs");
-      const original = await cap.descriptions!.read(
-        { revisionId, logicalId },
-        { cwd: repo.dir, readId: `independent-${phase}` },
-      );
-      if (original.kind !== "read") throw new Error(JSON.stringify(original));
-      const request = {
-        kind: "describe" as const,
-        source: { revisionId, logicalId },
-        originalObservationId: original.observation.observationId,
-        description: "candidate text\n",
-      };
-      const prepared =
-        phase === "apply-final-check" ? await cap.prepare(request, { cwd: repo.dir }) : null;
-      if (prepared && prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
-      const base = repo.operation();
-      repo.run(["--ignore-working-copy", "--at-op", base, "describe", "-m", "left"]);
-      repo.run(["--ignore-working-copy", "--at-op", base, "describe", "-m", "right"]);
-      const heads = () => readdirSync(join(repo.dir, ".jj", "repo", "op_heads", "heads")).sort();
-      const before = heads();
-      expect(before).toHaveLength(2);
-      const actual =
-        prepared?.kind === "ready"
-          ? await cap.apply(prepared.prepared.handleId, repo.execution, { cwd: repo.dir })
-          : await cap.prepare(request, { cwd: repo.dir });
-      const after = heads();
-      expect(after).toEqual(before);
-      expect(repo.calls).toHaveLength(0);
-      expect(actual.kind).not.toBe("ran");
-    } finally {
-      repo.dispose();
-    }
-  }, 60000);
+  nativeTest(
+    `review: Describe ${phase} refuses divergent heads without integrating`,
+    async () => {
+      const repo = createJjRecoveryTestRepo();
+      const cap = createJjMutationCapability({ env: repo.env });
+      try {
+        const [revisionId, logicalId] = repo
+          .run([
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            "@",
+            "-T",
+            'commit_id ++ " " ++ change_id',
+          ])
+          .split(" ");
+        if (!revisionId || !logicalId)
+          throw new Error("Expected exact native revision and logical IDs");
+        const original = await cap.descriptions!.read(
+          { revisionId, logicalId },
+          { cwd: repo.dir, readId: `independent-${phase}` },
+        );
+        if (original.kind !== "read") throw new Error(JSON.stringify(original));
+        const request = {
+          kind: "describe" as const,
+          source: { revisionId, logicalId },
+          originalObservationId: original.observation.observationId,
+          description: "candidate text\n",
+        };
+        const prepared =
+          phase === "apply-final-check" ? await cap.prepare(request, { cwd: repo.dir }) : null;
+        if (prepared && prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+        const base = repo.operation();
+        repo.run(["--ignore-working-copy", "--at-op", base, "describe", "-m", "left"]);
+        repo.run(["--ignore-working-copy", "--at-op", base, "describe", "-m", "right"]);
+        const heads = () => readdirSync(join(repo.dir, ".jj", "repo", "op_heads", "heads")).sort();
+        const before = heads();
+        expect(before).toHaveLength(2);
+        const actual =
+          prepared?.kind === "ready"
+            ? await cap.apply(prepared.prepared.handleId, repo.execution, { cwd: repo.dir })
+            : await cap.prepare(request, { cwd: repo.dir });
+        const after = heads();
+        expect(after).toEqual(before);
+        expect(repo.calls).toHaveLength(0);
+        expect(actual.kind).not.toBe("ran");
+      } finally {
+        repo.dispose();
+      }
+    },
+    60000,
+  );
 }
 
 nativeTest(

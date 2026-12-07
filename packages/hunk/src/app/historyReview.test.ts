@@ -105,7 +105,7 @@ describe("embedded history review bootstrap", () => {
 
 for (const kind of ["revision-show", "revision-range"] as const) {
   test(`embedded ${kind} reads the selected checkout instead of the process launch folder`, async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-embedded-cwd-")));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-embedded-cwd-")));
     const repo = join(root, "alpha");
     mkdirSync(repo);
     /** Run Git only in the independently identifiable target checkout. */

@@ -25,7 +25,7 @@ afterEach(() => {
 });
 /** Isolate all configuration and repository state from the invoking checkout. */
 function createStartupTestFixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-selection-startup-")));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-selection-startup-")));
   fixtures.push(root);
   const parent = join(root, "parent");
   const repo = join(parent, "beta");

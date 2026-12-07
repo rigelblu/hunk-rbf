@@ -173,7 +173,7 @@ describe("production filesystem worker and native validators", () => {
   gitTest(
     "finds nested checkouts and external directory links once; excludes metadata/dependencies and cycles",
     async () => {
-      const base = realpathSync(mkdtempSync(join(tmpdir(), "hunk-discovery-native-")));
+      const base = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-discovery-native-")));
       const root = join(base, "parent");
       const outside = join(base, "external");
       mkdirSync(root);
@@ -221,7 +221,7 @@ describe("production filesystem worker and native validators", () => {
   gitTest(
     "automatically commits a real complete singleton and leaves malformed metadata partial",
     async () => {
-      const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-discovery-one-")));
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-discovery-one-")));
       const repo = join(root, "one");
       mkdirSync(repo);
       runTestCommand(repo, ["git", "init"]);
@@ -252,7 +252,7 @@ const jjTest = Bun.which("jj") ? test : test.skip;
 jjTest(
   "production JJ validation deduplicates colocated Git and rejects an empty JJ marker",
   async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-discovery-jj-")));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-discovery-jj-")));
     const repo = join(root, "workspace");
     mkdirSync(repo);
     runTestCommand(repo, ["jj", "git", "init", "--colocate"]);
@@ -282,7 +282,7 @@ jjTest(
 gitTest(
   "selected aliases are revalidated and cannot silently move to a different checkout",
   async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-discovery-retarget-")));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-discovery-retarget-")));
     const start = join(root, "start");
     const first = join(root, "first");
     const second = join(root, "second");
@@ -325,7 +325,7 @@ test("a disappeared starting root is Failed, with its actual filesystem reason",
 gitTest(
   "frontier order chooses the smallest relative alias, including punctuation before separators",
   async () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), "hunk-discovery-order-")));
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-discovery-order-")));
     const root = join(base, "parent");
     const outside = join(base, "outside");
     mkdirSync(join(root, "a"), { recursive: true });
@@ -348,7 +348,7 @@ gitTest(
 
 for (const limit of ["directories", "results"] as const) {
   gitTest(`native ${limit} bound preserves an explicitly partial inventory`, async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-discovery-bound-")));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-discovery-bound-")));
     for (const name of ["a", "b", "c"]) {
       const path = join(root, name);
       mkdirSync(path);
@@ -377,7 +377,7 @@ const unixGitTest = process.platform !== "win32" && Bun.which("git") ? test : te
 unixGitTest(
   "native operation paths preserve CR/newline/escape bytes while inspecting markers",
   async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-discovery-bytes-")));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-discovery-bytes-")));
     const names = ["carriage\r", "line\nbreak", "escape\x1b[2J"];
     for (const name of names) {
       const path = join(root, name);
@@ -399,7 +399,7 @@ unixGitTest(
 );
 
 unixGitTest("denied subtree is Partial and denied starting root is Failed", async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-discovery-denied-")));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-discovery-denied-")));
   const denied = join(root, "denied");
   mkdirSync(denied);
   chmodSync(denied, 0);
@@ -421,7 +421,7 @@ unixGitTest("denied subtree is Partial and denied starting root is Failed", asyn
 });
 
 jjTest("Git linked worktrees and JJ workspaces remain distinct working directories", async () => {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "hunk-discovery-workspaces-")));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-discovery-workspaces-")));
   const parent = join(base, "parent");
   const git = join(base, "git-store");
   const jj = join(base, "jj-store");
