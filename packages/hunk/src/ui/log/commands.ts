@@ -64,8 +64,11 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
     );
   if (id === "hunk.history.squash" || id === "hunk.history.rebase")
     return !snapshot.stagingGraph && !snapshot.sourceTransitionPending;
-  // Abandon joins a refresh that is still checking its marks (ER1), so only a graph switch holds it.
-  if (id === "hunk.history.abandon") return !snapshot.stagingGraph;
+  // Abandon waits for a refresh that is still checking its marks. A staging graph switch holds
+  // it because Esc belongs to that switch, and a revset query holds it because the query replaces
+  // the view and its marks.
+  if (id === "hunk.history.abandon")
+    return !snapshot.stagingGraph && !snapshot.queryTransitionPending;
   if (id === "hunk.history.toggleUnicode") return snapshot.graphStyle !== "native";
   if (id === "hunk.history.editRevset") return snapshot.query?.editable === true;
   if (id === "hunk.history.clearSelection")
