@@ -100,6 +100,8 @@ export interface LogSnapshot {
   stagingGraph?: boolean;
   /** A graph, refresh or query replacement is preparing a new accepted source. */
   sourceTransitionPending?: boolean;
+  /** A revset query replacement is preparing a new accepted view. */
+  queryTransitionPending?: boolean;
 }
 
 /** Find a row by immutable revision id, then by one unambiguous provider logical id. */
@@ -216,6 +218,7 @@ export class LogController {
       supportsNativeGraph: Boolean(runtime.source.openGraph),
       stagingGraph: false,
       sourceTransitionPending: false,
+      queryTransitionPending: false,
       presentation: {
         graph: runtime.initialGraphView ?? false,
         unicode: !runtime.input.ascii && process.env.TERM !== "dumb",
@@ -248,7 +251,13 @@ export class LogController {
       this.refreshCandidate,
       this.queryCandidate,
     ].some(isPendingHistoryCandidate);
-    this.snapshot = { ...this.snapshot, ...patch, sourceTransitionPending };
+    const queryTransitionPending = isPendingHistoryCandidate(this.queryCandidate);
+    this.snapshot = {
+      ...this.snapshot,
+      ...patch,
+      sourceTransitionPending,
+      queryTransitionPending,
+    };
     this.operationGeneration += 1;
     for (const listener of this.listeners) {
       if (!transitionOnly) listener();
