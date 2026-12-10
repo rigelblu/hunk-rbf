@@ -16,6 +16,16 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-10 - fix (ux) | abandon a marked revision while automatic refresh is still checking history, instead of a false "History refresh failed" refusal (#hk-50.5)
+
+- 2026-12-10 - fix (ux) | know when abandoning my working copy also took edits that history wasn't showing yet: the notice reads "1 revision was abandoned (including unsaved edits)." (#hk-50.5)
+
+- 2026-12-10 - fix (ux) | see "History out of date" clear on its own once a later automatic refresh succeeds, instead of staying until I press `r` (#hk-50.5)
+
+- 2026-12-10 - fix (ux) | keep stray characters from my terminal out of JJ's editor when I start an editor Squash right after resizing the terminal or switching between light and dark mode (#hk-50.5)
+
+- 2026-12-10 - fix (doc) | find the real Squash and Abandon result keys in the keybindings guide, which no longer lists the removed `o Error output` (#hk-50.5)
+
 - 2026-12-06 - fix (ux) | switch between my paired light and dark themes when tmux changes theme and macOS appearance is unavailable (#hk-94)
 
 - 2026-12-06 - fix (ux) | keep automatic history refresh running after I close a menu or the revset editor while a held-back refresh is still finishing (#hk-94)
@@ -24,7 +34,13 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
+## 🟠⋯ Removed for End Users
+
+- 2026-12-10 - refactor (ux) | stop seeing "JJ recorded your pending file changes first." after a Squash, a Rebase or abandoning a revision other than my working copy: those edits stay on disk, so there was nothing for me to do about it (#hk-50.5)
+
 ## 🟠⋯ Fixed for Technical Users
+
+- 2026-12-10 - fix (technical) | send Hunk SIGINT while a JJ command such as JJ's editor has the terminal, and Hunk keeps working even when the system won't let Hunk pass the signal on to that command: it takes the terminal back once that command ends (#hk-50.5)
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
 
