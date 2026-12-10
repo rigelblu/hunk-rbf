@@ -91,8 +91,10 @@ fixed target heading and controls stay unstruck. When ready, **Enter Abandon** r
 **Esc Cancel** leaves it and restores normal styling. There is no separate confirmation. File edits belong to the
 working-copy revision and leave your files when that revision is abandoned.
 
-Clean verified completion returns to browsing with a persistent actual-count notice;
-**Esc Dismiss** clears the notice. There is no saved-result viewer. Attention outcomes
+Clean verified completion returns to browsing with a persistent notice of how many revisions
+were abandoned; after abandoning your working copy it adds "(including unsaved edits)" when
+the abandon also took edits that history wasn't showing yet. **Esc Dismiss** clears the notice.
+There is no saved-result viewer. Attention outcomes
 show actual errors directly beside history with **Esc Close**. **PgUp/PgDn** or the
 mouse wheel scroll long errors while actions stay visible. Close clears the current
 result and preparation even when recovery is unresolved. If history cannot be refreshed,
