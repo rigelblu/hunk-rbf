@@ -15,7 +15,12 @@ import type { HistoryAcceptedInput } from "../../core/run/commandInputs";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 import type { ExtensionVcsHistoryGraphStyle } from "../../extension-api/types";
 import type { HistoryRuntime } from "../history/types";
-import { commitEntryHeight, LOG_ENTRY_HEIGHT, planLogViewportGeometry } from "./geometry";
+import {
+  commitEntryHeight,
+  LOG_ENTRY_HEIGHT,
+  planLogViewportGeometry,
+  type LogViewportGeometry,
+} from "./geometry";
 import {
   chooseHistoryQueryFocus,
   historyQueryFailureReason,
@@ -119,6 +124,11 @@ function findHistoryRowIndex(
     logicalIndex = index;
   }
   return logicalIndex;
+}
+
+/** Return the screen line to keep after a plan: where a fill moved the focused row, or `line`. */
+function lineToKeep(geometry: LogViewportGeometry, line: number | null) {
+  return geometry.backfilled && line !== null ? geometry.selectedRowOffset : line;
 }
 
 /** Settle exact identity early; logical uniqueness requires the complete history. */
@@ -315,7 +325,11 @@ export class LogController {
         }
         return false;
       } finally {
-        if (generation === this.generation && !this.closed) this.publish({ loading: false });
+        if (generation === this.generation && !this.closed) {
+          this.publish({ loading: false });
+          // The last page, or a failed one, ends loading, so blank rows at the end now fill.
+          if (this.snapshot.historyDone) this.clampViewport(this.viewportBodyHeight);
+        }
       }
     })();
     this.loadingPromise = loading;
@@ -337,10 +351,11 @@ export class LogController {
       presentation: this.snapshot.presentation,
       groupByDay: !this.snapshot.presentation.graph,
       requestedSelectedRowOffset: this.viewportAnchorOffset,
+      rowsComplete: this.snapshot.historyDone,
     });
   }
 
-  /** Retain the closest feasible selected-title row when terminal dimensions change. */
+  /** Keep the selected row near its screen line on resize, unless blank rows at the end fill. */
   setViewport(width: number, bodyHeight: number) {
     const safeWidth = Math.max(1, width),
       safeHeight = Math.max(1, bodyHeight);
@@ -366,12 +381,14 @@ export class LogController {
     const geometry = planLogViewportGeometry({
       ...this.entryDimensions(),
       requestedSelectedRowOffset: this.viewportAnchorOffset,
+      rowsComplete: this.snapshot.historyDone,
       rows: this.snapshot.rows,
       selected,
       requestedTop: this.snapshot.top,
       bodyHeight: safeHeight,
       groupByDay: !this.snapshot.presentation.graph,
     });
+    this.viewportAnchorOffset = lineToKeep(geometry, this.viewportAnchorOffset);
     const selectionAnchor =
       this.snapshot.selectionAnchor === null
         ? null
@@ -1023,15 +1040,16 @@ export class LogController {
         const bodyHeight = this.viewportBodyHeight;
         const nextSelected = Math.max(0, selected);
         const width = this.viewportWidth;
-        const { geometry, entryScroll, previousSelectedRowOffset } = this.planReplacementViewport(
+        const { geometry, entryScroll, needsMoreBelow, keptLine } = this.planReplacementViewport(
           current,
           rows,
           nextSelected,
           bodyHeight,
           selected >= 0,
+          done,
           request.graph,
         );
-        if (!done && geometry.entries.length > 0 && geometry.backfilled) {
+        if (!done && needsMoreBelow) {
           needsPage = true;
           continue;
         }
@@ -1050,7 +1068,7 @@ export class LogController {
           checkpoint,
           () => this.runtime.acceptSource?.(candidate.source!) ?? Promise.resolve(source.close()),
         );
-        this.viewportAnchorOffset = previousSelectedRowOffset;
+        this.viewportAnchorOffset = keptLine;
         this.graphPreference = request.preference;
         this.graphCandidate = null;
         this.publish({
@@ -1277,15 +1295,15 @@ export class LogController {
           anchor ?? (visualSelectionActive && !anchorIdentity ? selected : null);
         const bodyHeight = this.viewportBodyHeight;
         const width = this.viewportWidth;
-        const { geometry, entryScroll, previousSelectedRowOffset } = this.planReplacementViewport(
+        const { geometry, entryScroll, needsMoreBelow, keptLine } = this.planReplacementViewport(
           current,
           rows,
           selected,
           bodyHeight,
           selectedIndex >= 0,
+          historyDone,
         );
-        // A partial candidate must not trigger the planner's EOF backfill over the reading position.
-        if (!historyDone && geometry.entries.length > 0 && geometry.backfilled) {
+        if (!historyDone && needsMoreBelow) {
           needsPage = true;
           continue;
         }
@@ -1308,7 +1326,7 @@ export class LogController {
           () => this.runtime.acceptSource?.(replacement) ?? Promise.resolve(previousSource.close()),
         );
         this.acceptedTraversalKey = traversalKey;
-        this.viewportAnchorOffset = previousSelectedRowOffset;
+        this.viewportAnchorOffset = keptLine;
         this.publish({
           rows,
           marks,
@@ -1375,9 +1393,8 @@ export class LogController {
   /* ------------------------------------------------------------------------ */
 
   /**
-   * Plan where replacement rows sit: the selected row keeps the screen offset it had, and a tall
-   * selected entry keeps its scroll only when it is the same entry (`keepEntryScroll`). A refresh
-   * and a query replacement both place their new rows with this.
+   * Plan where replacement rows sit. A tall selected entry keeps its scroll only when it is the
+   * same entry (`keepEntryScroll`).
    */
   private planReplacementViewport(
     current: LogSnapshot,
@@ -1385,6 +1402,7 @@ export class LogController {
     selected: number,
     bodyHeight: number,
     keepEntryScroll: boolean,
+    rowsComplete: boolean,
     graph = current.presentation.graph,
   ) {
     const width = this.viewportWidth;
@@ -1397,6 +1415,7 @@ export class LogController {
       width,
       presentation: current.presentation,
       requestedSelectedRowOffset: this.viewportAnchorOffset,
+      rowsComplete: current.historyDone,
       rows: current.rows,
       selected: current.selected,
       requestedTop: current.top,
@@ -1412,6 +1431,7 @@ export class LogController {
       bodyHeight,
       groupByDay: !graph,
       requestedSelectedRowOffset: currentGeometry.selectedRowOffset,
+      rowsComplete,
     });
     const entryScroll = Math.min(
       keepEntryScroll ? current.entryScroll : 0,
@@ -1425,7 +1445,14 @@ export class LogController {
           )
         : 0,
     );
-    return { geometry, entryScroll, previousSelectedRowOffset: currentGeometry.selectedRowOffset };
+    const needsMoreBelow =
+      geometry.entries.at(-1)?.index === rows.length - 1 && geometry.usedHeight < bodyHeight;
+    return {
+      geometry,
+      entryScroll,
+      needsMoreBelow,
+      keptLine: lineToKeep(geometry, currentGeometry.selectedRowOffset),
+    };
   }
 
   /**
@@ -1520,12 +1547,13 @@ export class LogController {
           complete: page.done && revisionMarkLogicalFallbackEligible(nextInput),
         },
       );
-      const { geometry, entryScroll, previousSelectedRowOffset } = this.planReplacementViewport(
+      const { geometry, entryScroll, keptLine } = this.planReplacementViewport(
         before,
         rows,
         focus.selected,
         this.viewportBodyHeight,
         focus.outcome === "kept",
+        page.done,
       );
 
       const accepted = this.acceptCandidate(candidate, planned.checkpoint, () =>
@@ -1547,7 +1575,7 @@ export class LogController {
       this.refreshPromise = null;
       this.acceptedInput = nextInput;
       this.acceptedTraversalKey = traversalKey;
-      this.viewportAnchorOffset = previousSelectedRowOffset;
+      this.viewportAnchorOffset = keptLine;
       this.publish({
         rows,
         marks,

@@ -16,6 +16,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-13 - fix (ux) | see the new commit auto-refresh found, or every revision the revset editor's Reset brings back, when they fit on screen, instead of blank rows below and revisions hidden above (#hk-155)
+
 - 2026-12-10 - fix (ux) | abandon a marked revision while automatic refresh is still checking history, instead of a false "History refresh failed" refusal (#hk-50.5)
 
 - 2026-12-10 - fix (ux) | know when abandoning my working copy also took edits that history wasn't showing yet: the notice reads "1 revision was abandoned (including unsaved edits)." (#hk-50.5)

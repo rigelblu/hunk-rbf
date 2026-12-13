@@ -125,7 +125,7 @@ describe("log viewport geometry", () => {
     expect(geometry.backfilled).toBeFalse();
   });
 
-  test("keeps the requested physical row ahead of EOF backfill", () => {
+  test("fills blank rows at the end of history even when a physical row is requested", () => {
     const geometry = planLogViewportGeometry({
       rows,
       selected: 3,
@@ -133,6 +133,35 @@ describe("log viewport geometry", () => {
       bodyHeight: 8,
       groupByDay: true,
       requestedSelectedRowOffset: 2,
+    });
+    expect(geometry.top).toBe(2);
+    expect(geometry.selectedRowOffset).toBe(4);
+    expect(geometry.backfilled).toBeTrue();
+  });
+
+  test("keeps the requested physical row while later commits still fill the body", () => {
+    const geometry = planLogViewportGeometry({
+      rows,
+      selected: 1,
+      requestedTop: 1,
+      bodyHeight: 8,
+      groupByDay: true,
+      requestedSelectedRowOffset: 2,
+    });
+    expect(geometry.top).toBe(1);
+    expect(geometry.selectedRowOffset).toBe(2);
+    expect(geometry.backfilled).toBeFalse();
+  });
+
+  test("keeps the requested physical row at the last loaded commit while history continues", () => {
+    const geometry = planLogViewportGeometry({
+      rows,
+      selected: 3,
+      requestedTop: 3,
+      bodyHeight: 8,
+      groupByDay: true,
+      requestedSelectedRowOffset: 2,
+      rowsComplete: false,
     });
     expect(geometry.top).toBe(3);
     expect(geometry.selectedRowOffset).toBe(2);
