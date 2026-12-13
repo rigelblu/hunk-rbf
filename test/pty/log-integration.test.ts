@@ -723,7 +723,7 @@ describe("interactive hunk log", () => {
     }
   });
 
-  test("refreshes without moving the reading anchor and reveals the new commit on Home", async () => {
+  test("refreshes and shows the new commit above the focused one", async () => {
     const cwd = createHistoryRepo();
     const session = await harness.launchHunk({
       args: ["log", "--color", "never", "--no-extensions"],
@@ -736,18 +736,12 @@ describe("interactive hunk log", () => {
       await session.waitForText(/Second history commit/, { timeout: 15_000 });
       writeFileSync(join(cwd, "history.ts"), "export const historyValue = 'third';\n");
       git(cwd, ["commit", "-qam", "Third history commit"]);
-      const before = (await session.text({ immediate: true }))
-        .split("\n")
-        .findIndex((line) => line.includes("Second history commit"));
       const refreshed = await harness.pressAndWaitForText(session, "r", /History refreshed/, {
         timeout: 15_000,
       });
-      expect(
-        refreshed.split("\n").findIndex((line) => line.includes("Second history commit")),
-      ).toBe(before);
-      await harness.pressAndWaitForText(session, "home", /Third history commit/, {
-        timeout: 15_000,
-      });
+      expect(refreshed).toMatch(
+        /Third history commit[\s\S]*Second history commit[\s\S]*First history commit/,
+      );
       await session.press("q");
     } finally {
       session.close();
@@ -789,10 +783,7 @@ describe("interactive hunk log", () => {
       expect(blocked).not.toContain("History refreshed.");
       await session.press("escape");
       const refreshed = await session.waitForText(/History refreshed\./, { timeout: 15_000 });
-      expect(refreshed).toContain("Second history commit");
-      await harness.pressAndWaitForText(session, "home", /Third history commit/, {
-        timeout: 15_000,
-      });
+      expect(refreshed).toMatch(/Third history commit[\s\S]*Second history commit/);
 
       await session.press("f10");
       await session.press("down");
@@ -836,10 +827,7 @@ describe("interactive hunk log", () => {
       writeFileSync(join(cwd, "history.ts"), "export const historyValue = 'third';\n");
       git(cwd, ["commit", "-qam", "Third history commit"]);
       const refreshed = await session.waitForText(/History refreshed\./, { timeout: 15_000 });
-      expect(refreshed).toContain("Second history commit");
-      await harness.pressAndWaitForText(session, "home", /Third history commit/, {
-        timeout: 15_000,
-      });
+      expect(refreshed).toMatch(/Third history commit[\s\S]*Second history commit/);
 
       await session.press("f10");
       await session.press("down");
@@ -997,10 +985,7 @@ describe("interactive hunk log", () => {
       await session.press("enter");
       const refreshed = await session.waitForText(/History refreshed\./, { timeout: 15_000 });
       expect(refreshed).toContain("/Sec");
-      expect(refreshed).toContain("Second history commit");
-      await harness.pressAndWaitForText(session, "home", /Search prompt refresh/, {
-        timeout: 15_000,
-      });
+      expect(refreshed).toMatch(/Search prompt refresh[\s\S]*Second history commit/);
       await session.press("q");
     } finally {
       session.close();
@@ -1033,11 +1018,8 @@ describe("interactive hunk log", () => {
       git(cwd, ["commit", "-qam", "Third history commit"]);
       const history = await returnToHistory(session);
       expect(history).toContain("Second history commit");
-      // Wait for the return refresh before checking navigation against the new history.
-      await session.waitForText(/History refreshed\./, { timeout: 15_000 });
-      await harness.pressAndWaitForText(session, "home", /Third history commit/, {
-        timeout: 15_000,
-      });
+      const refreshed = await session.waitForText(/History refreshed\./, { timeout: 15_000 });
+      expect(refreshed).toMatch(/Third history commit[\s\S]*Second history commit/);
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/, { timeout: 5_000 });
       await session.press("q");
@@ -2638,7 +2620,9 @@ describe("HK-19.1 revset editor", () => {
         );
         expect(reset).toContain(`Revset: ${HK19_LAUNCH_REVSET}`);
         expect(reset).not.toContain("range review unavailable");
-        await harness.pressAndWaitForText(session, "home", /Merge current work/);
+        expect(reset).toMatch(
+          /Merge current work[\s\S]*Protected branch[\s\S]*Old-based sibling[\s\S]*Feature current work[\s\S]*Mainline boundary/,
+        );
 
         // The earlier input is offered again; Enter inserts it without applying.
         session.writeRaw("L");

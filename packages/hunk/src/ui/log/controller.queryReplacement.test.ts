@@ -1367,3 +1367,130 @@ test("applying a query keeps the compact reading row with hidden workspace label
     await controller.close();
   }
 });
+
+test("Reset shows every launch row that fits and keeps focus on its revision", async () => {
+  const launch = ["merge", "protected", "sibling", "feature", "boundary"];
+  const { controller } = await loadedController({
+    queries: {
+      launch: { entries: launch.map((revisionId) => ({ revisionId })) },
+      "@-": { entries: [{ revisionId: "sibling" }, { revisionId: "feature" }] },
+    },
+  });
+  try {
+    controller.setViewport(80, 24);
+    await controller.replaceQuery({ kind: "apply", expression: "@-" });
+    expect(controller.getSelectedRow()?.commit.revisionId).toBe("sibling");
+    await controller.replaceQuery({ kind: "reset" });
+    expect(controller.getSnapshot().top).toBe(0);
+    expect(controller.planViewport().entries.map((entry) => entry.row.commit.revisionId)).toEqual(
+      launch,
+    );
+    expect(controller.getSelectedRow()?.commit.revisionId).toBe("sibling");
+  } finally {
+    await controller.close();
+  }
+});
+
+test("Apply shows every matching row that fits and keeps focus on its revision", async () => {
+  const matches = ["r18", "r19", "r20", "r21", "r22"];
+  const { controller } = await loadedController({
+    queries: {
+      launch: { entries: Array.from({ length: 40 }, (_, index) => ({ revisionId: `r${index}` })) },
+      near: { entries: matches.map((revisionId) => ({ revisionId })) },
+    },
+  });
+  try {
+    controller.setViewport(80, 24);
+    await controller.select(39, 24);
+    await controller.select(20, 24);
+    expect(controller.planViewport()).toMatchObject({ top: 20, selectedRowOffset: 2 });
+    await controller.replaceQuery({ kind: "apply", expression: "near" });
+    expect(controller.getSnapshot().top).toBe(0);
+    expect(controller.planViewport().entries.map((entry) => entry.row.commit.revisionId)).toEqual(
+      matches,
+    );
+    expect(controller.getSelectedRow()?.commit.revisionId).toBe("r20");
+  } finally {
+    await controller.close();
+  }
+});
+
+describe("Reset onto a partly loaded history", () => {
+  /** Focus a revision near the end of the first launch page, on the second line of a tall body. */
+  async function resetOntoTestPage(length = 600) {
+    const { controller, table } = await loadedController({
+      queries: {
+        launch: { entries: Array.from({ length }, (_, index) => ({ revisionId: `r${index}` })) },
+        pair: { entries: [{ revisionId: "r250" }, { revisionId: "r251" }] },
+      },
+    });
+    controller.setViewport(80, 40);
+    await controller.select(250, 40);
+    await controller.replaceQuery({ kind: "apply", expression: "pair" });
+    expect(controller.planViewport().selectedRowOffset).toBe(2);
+    await controller.replaceQuery({ kind: "reset" });
+    expect(controller.getSnapshot()).toMatchObject({ historyDone: false, top: 250 });
+    expect(controller.getSnapshot().rows).toHaveLength(256);
+    expect(controller.planViewport().selectedRowOffset).toBe(2);
+    return { controller, table };
+  }
+
+  test("moves the focused row once when the next page ends history on screen", async () => {
+    const { controller } = await resetOntoTestPage(258);
+    try {
+      await controller.loadMore();
+      expect(controller.getSnapshot()).toMatchObject({ historyDone: true });
+      const filled = controller.planViewport();
+      expect(filled).toMatchObject({ selectedRowOffset: 24, usedHeight: 40 });
+      expect(controller.getSnapshot().top).toBe(filled.top);
+      expect(controller.getSelectedRow()?.commit.revisionId).toBe("r250");
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("fills from the loaded rows when the next page fails", async () => {
+    const { controller, table } = await resetOntoTestPage();
+    try {
+      table.launch!.readError = new Error("Disk read failure.");
+      expect(await controller.loadMore()).toBeFalse();
+      expect(controller.getSnapshot()).toMatchObject({
+        historyDone: true,
+        notice: "Disk read failure.",
+      });
+      const filled = controller.planViewport();
+      expect(filled.entries.at(-1)?.row.commit.revisionId).toBe("r255");
+      expect(filled.usedHeight).toBe(40);
+      expect(controller.getSnapshot().top).toBe(filled.top);
+      expect(controller.getSelectedRow()?.commit.revisionId).toBe("r250");
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("keeps the focused row's line when the next page arrives", async () => {
+    const { controller } = await resetOntoTestPage();
+    try {
+      await controller.loadMore();
+      expect(controller.getSnapshot().rows.length).toBeGreaterThan(256);
+      expect(controller.planViewport().selectedRowOffset).toBe(2);
+      expect(controller.getSelectedRow()?.commit.revisionId).toBe("r250");
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("keeps the focused row's line through a resize and a refresh before the next page", async () => {
+    const { controller } = await resetOntoTestPage();
+    try {
+      controller.setViewport(80, 38);
+      expect(controller.getSnapshot()).toMatchObject({ historyDone: false, top: 250 });
+      expect(await controller.refresh()).toBeTrue();
+      expect(controller.getSnapshot().top).toBe(250);
+      expect(controller.planViewport()).toMatchObject({ selectedRowOffset: 2, usedHeight: 38 });
+      expect(controller.getSelectedRow()?.commit.revisionId).toBe("r250");
+    } finally {
+      await controller.close();
+    }
+  });
+});

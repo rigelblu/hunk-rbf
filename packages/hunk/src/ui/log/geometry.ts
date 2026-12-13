@@ -47,8 +47,10 @@ export function commitEntryHeight(
 }
 
 /**
- * Plan commit entries and day headers, retaining the nearest requested physical selection row.
- * Preserve requested reading anchors before EOF backfill; explicit navigation fills normally.
+ * Plan commit entries and day headers, keeping the selected row nearest its requested screen line
+ * unless commits above the viewport fit in blank rows at the end of history.
+ * Pass `rowsComplete: false` while pages remain: a fill at the last loaded commit moves the
+ * selected row, and the next page moves it back.
  */
 export function planLogViewportGeometry({
   rows,
@@ -57,6 +59,7 @@ export function planLogViewportGeometry({
   bodyHeight,
   groupByDay,
   requestedSelectedRowOffset,
+  rowsComplete = true,
   width,
   presentation,
 }: {
@@ -66,6 +69,7 @@ export function planLogViewportGeometry({
   bodyHeight: number;
   groupByDay: boolean;
   requestedSelectedRowOffset?: number | null;
+  rowsComplete?: boolean;
   width?: number;
   presentation?: LogPresentation;
 }): LogViewportGeometry {
@@ -140,7 +144,7 @@ export function planLogViewportGeometry({
   }
   const preservedTop = top;
   // Near EOF, backfill earlier commits instead of leaving rows empty below the last group.
-  while (requestedSelectedRowOffset == null && top > 0) {
+  while ((requestedSelectedRowOffset == null || rowsComplete) && top > 0) {
     let candidateHeight = 0;
     for (let index = top - 1; index < rows.length && candidateHeight <= bodyHeight; index += 1) {
       candidateHeight += entryHeight(index, top - 1);

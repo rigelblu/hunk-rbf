@@ -21,6 +21,7 @@ type TestHistoryEntry =
 function createTestRuntime(
   subjects: TestHistoryEntry[] = ["first", "second", "third"],
   notices: readonly string[] = [],
+  pageSize = 2,
 ) {
   let historyEntries = subjects;
   let closeCount = 0;
@@ -29,7 +30,7 @@ function createTestRuntime(
     let cursor = 0;
     return {
       async read({ limit }: { limit: number; signal?: AbortSignal }) {
-        const selected = entries.slice(cursor, cursor + Math.min(limit, 2));
+        const selected = entries.slice(cursor, cursor + Math.min(limit, pageSize));
         cursor += selected.length;
         return {
           commits: selected.map((entry) => {
@@ -3593,5 +3594,270 @@ describe("history Graph view start", () => {
     // Different tops show the geometry was exercised: at this height Graph view and the timeline disagree.
     expect(a.top).not.toBe(c.top);
     await Promise.all([controllerA.close(), controllerB.close(), controllerC.close()]);
+  });
+});
+
+describe("blank rows at the end of history", () => {
+  const commits = (count: number) => Array.from({ length: count }, (_, index) => `old-${index}`);
+
+  /** Load every commit into a viewport with the given body height. */
+  async function openTestHistory(entries: TestHistoryEntry[], bodyHeight: number, pageSize = 256) {
+    const fixture = createTestRuntime(entries, [], pageSize);
+    const controller = new LogController(fixture.runtime);
+    while (!controller.getSnapshot().historyDone) await controller.loadMore();
+    controller.setViewport(80, bodyHeight);
+    return { ...fixture, controller };
+  }
+
+  /** Count the pages that later refreshes read. */
+  function countTestRefreshReads(runtime: HistoryRuntime) {
+    const reopen = runtime.reopenSource;
+    const counter = { reads: 0 };
+    runtime.reopenSource = async (signal) => {
+      const source = await reopen(signal);
+      return {
+        ...source,
+        read(options) {
+          counter.reads += 1;
+          return source.read(options);
+        },
+      };
+    };
+    return counter;
+  }
+
+  /** Read what the mounted view would draw. */
+  function readTestView(controller: LogController) {
+    const geometry = controller.planViewport();
+    return {
+      first: geometry.entries[0]?.row.commit.revisionId,
+      last: geometry.entries.at(-1)?.row.commit.revisionId,
+      usedHeight: geometry.usedHeight,
+      focus: controller.getSelectedRow()?.commit.revisionId,
+      focusLine: geometry.selectedRowOffset,
+    };
+  }
+
+  test("refresh shows a new commit above a history that fits on screen", async () => {
+    const { controller, setHistory } = await openTestHistory(["first"], 20);
+    try {
+      setHistory(["second", "first"]);
+      expect(await controller.refresh()).toBeTrue();
+      expect(controller.getSnapshot().top).toBe(0);
+      expect(readTestView(controller)).toMatchObject({
+        first: "second",
+        last: "first",
+        focus: "first",
+      });
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("refresh keeps the focused row's line in a history longer than the screen", async () => {
+    const { controller, setHistory } = await openTestHistory(commits(40), 20);
+    try {
+      await controller.select(3, 20);
+      const before = readTestView(controller);
+      setHistory(["new", ...commits(40)]);
+      expect(await controller.refresh()).toBeTrue();
+      expect(before).toMatchObject({ first: "old-0", focus: "old-3", focusLine: 8 });
+      expect(readTestView(controller)).toEqual(before);
+      expect(controller.getSnapshot().rows[0]?.commit.revisionId).toBe("new");
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("a taller terminal fills from above at the end of history and stays filled", async () => {
+    const { controller } = await openTestHistory(commits(30), 18);
+    try {
+      await controller.select(29, 18);
+      expect(readTestView(controller)).toMatchObject({ first: "old-22", usedHeight: 18 });
+      controller.setViewport(80, 34);
+      const grown = readTestView(controller);
+      expect(grown).toEqual({
+        first: "old-14",
+        last: "old-29",
+        usedHeight: 34,
+        focus: "old-29",
+        focusLine: 32,
+      });
+      controller.clampViewport(34);
+      expect(readTestView(controller)).toEqual(grown);
+    } finally {
+      await controller.close();
+    }
+  });
+
+  /** Resize as LogApp does: draw at the new height first, then apply it. Return both views. */
+  function resizeTestView(controller: LogController, bodyHeight: number) {
+    const { top, selectedRowOffset } = controller.planViewport(bodyHeight, 80);
+    controller.setViewport(80, bodyHeight);
+    const settled = controller.planViewport();
+    return {
+      drawn: { top, selectedRowOffset },
+      settled: { top: settled.top, selectedRowOffset: settled.selectedRowOffset },
+    };
+  }
+
+  test("shrinking a filled view draws the focused row where it settles", async () => {
+    const { controller } = await openTestHistory(commits(20), 20);
+    try {
+      await controller.select(19, 20);
+      await controller.select(15, 20);
+      const before = controller.getSnapshot().top;
+      controller.setViewport(80, 34);
+      expect(controller.getSnapshot().top).toBeLessThan(before);
+      const { drawn, settled } = resizeTestView(controller, 24);
+      expect(drawn).toEqual(settled);
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("shrinking after a refresh filled the view draws the focused row where it settles", async () => {
+    const { controller, setHistory } = await openTestHistory(commits(10), 40);
+    try {
+      expect(readTestView(controller)).toMatchObject({ focus: "old-0", focusLine: 2 });
+      setHistory(["new-0", "new-1", "new-2", ...commits(10)]);
+      expect(await controller.refresh()).toBeTrue();
+      expect(readTestView(controller)).toMatchObject({ focus: "old-0", focusLine: 8 });
+      const { drawn, settled } = resizeTestView(controller, 12);
+      expect(drawn).toEqual({ top: 0, selectedRowOffset: 8 });
+      expect(settled).toEqual(drawn);
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("refresh fills from above when commits below the focused row disappear", async () => {
+    const { controller, setHistory } = await openTestHistory(commits(30), 18);
+    try {
+      await controller.select(29, 18);
+      await controller.select(25, 18);
+      setHistory(commits(27));
+      expect(await controller.refresh()).toBeTrue();
+      expect(readTestView(controller)).toMatchObject({
+        last: "old-26",
+        usedHeight: 18,
+        focus: "old-25",
+        focusLine: 14,
+      });
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("hiding the day headings fills the lines they leave at the end of history", async () => {
+    const oneCommitADay = commits(30).map((revisionId, index) => ({
+      revisionId,
+      authoredAt: new Date(2026, 0, 31 - index, 12).toISOString(),
+    }));
+    const { controller } = await openTestHistory(oneCommitADay, 20);
+    try {
+      await controller.select(29, 20);
+      await controller.select(27, 20);
+      expect(readTestView(controller)).toMatchObject({ usedHeight: 20, focusLine: 10 });
+      controller.togglePresentation("graph");
+      expect(readTestView(controller)).toMatchObject({
+        last: "old-29",
+        usedHeight: 20,
+        focus: "old-27",
+        focusLine: 14,
+      });
+      controller.togglePresentation("graph");
+      expect(readTestView(controller)).toMatchObject({ focus: "old-27", focusLine: 14 });
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("hiding long labels fills the lines they leave at the end of history", async () => {
+    const labelled = commits(40).map((revisionId, index) => ({
+      revisionId,
+      decorations: Array.from({ length: 4 }, (_, label) => ({
+        kind: "ref" as const,
+        label: `a-long-bookmark-name-${index}-${label}`,
+      })),
+    }));
+    const { controller } = await openTestHistory(labelled, 20);
+    try {
+      await controller.select(39, 20);
+      await controller.select(36, 20);
+      controller.togglePresentation("decorations");
+      expect(readTestView(controller)).toMatchObject({
+        last: "old-39",
+        usedHeight: 20,
+        focus: "old-36",
+      });
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("refresh pages on only while the loaded rows leave the screen short", async () => {
+    for (const { total, reads, done } of [
+      { total: 30, reads: 3, done: false },
+      { total: 5, reads: 2, done: true },
+    ]) {
+      const { controller, runtime, setHistory } = await openTestHistory(commits(total), 20, 4);
+      try {
+        const counter = countTestRefreshReads(runtime);
+        setHistory(["new", ...commits(total)]);
+        expect(await controller.refresh()).toBeTrue();
+        expect(counter.reads).toBe(reads);
+        expect(controller.getSnapshot().historyDone).toBe(done);
+        expect(readTestView(controller)).toMatchObject({
+          first: done ? "new" : "old-0",
+          focus: "old-0",
+        });
+      } finally {
+        await controller.close();
+      }
+    }
+  });
+
+  test("switching graph style pages on until the loaded rows fill the screen", async () => {
+    const { controller, runtime } = await openTestHistory(commits(30), 20, 4);
+    try {
+      const counter = countTestRefreshReads(runtime);
+      runtime.source.openGraph = async () => ({
+        ...(await runtime.reopenSource(new AbortController().signal)),
+        graphStyle: "native",
+      });
+      expect(await controller.stageGraph("native")).toBeTrue();
+      expect(counter.reads).toBe(3);
+      expect(readTestView(controller)).toMatchObject({ first: "old-0", usedHeight: 20 });
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("refresh reads one page of a long history at every body height", async () => {
+    for (const graph of [false, true]) {
+      // Keep odd heights in this loop: a two-line row leaves one line blank there, and a refresh
+      // must not read another page for it.
+      for (let bodyHeight = 18; bodyHeight <= 32; bodyHeight += 1) {
+        const { runtime, setHistory } = createTestRuntime(commits(5_000), [], 256);
+        const controller = new LogController(runtime);
+        try {
+          if (graph) controller.togglePresentation("graph");
+          await controller.loadMore();
+          controller.setViewport(80, bodyHeight);
+          await controller.select(40, bodyHeight);
+          const counter = countTestRefreshReads(runtime);
+          setHistory(["new", ...commits(5_000)]);
+          expect(await controller.refresh()).toBeTrue();
+          expect({ graph, bodyHeight, reads: counter.reads }).toEqual({
+            graph,
+            bodyHeight,
+            reads: 1,
+          });
+        } finally {
+          await controller.close();
+        }
+      }
+    }
   });
 });
