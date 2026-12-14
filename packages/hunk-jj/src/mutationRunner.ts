@@ -814,6 +814,23 @@ async function readRecoveryOperation(session: JjSession, prefix: string) {
   return record;
 }
 
+/**
+ * Check that undoing `target` leads to `state`: its only parent, or the state that parent restored
+ * when the parent is itself an Undo. JJ never restores to an Undo operation.
+ */
+async function undoRestoresState(
+  session: JjSession,
+  target: { p: string[] },
+  state: { o: string },
+): Promise<boolean> {
+  const [parent, ...others] = target.p;
+  if (!parent || others.length > 0) return false;
+  if (parent === state.o) return true;
+  return (
+    (await readRecoveryOperation(session, parent)).d === `undo: restore to operation ${state.o}`
+  );
+}
+
 /** Attest native recovery output against the recorded owned command and target metadata. */
 async function readRecoveryProof(
   session: JjSession,
@@ -835,7 +852,7 @@ async function readRecoveryProof(
   if (
     own.length !== 1 ||
     own[0]!.description !== `${kind}: restore to operation ${state.o}` ||
-    (kind === "undo" && (target.p.length !== 1 || target.p[0] !== state.o))
+    (kind === "undo" && !(await undoRestoresState(session, target, state)))
   )
     throw new JjReadError("JJ's recorded recovery does not match its target.", text);
   return {

@@ -26,6 +26,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-14 - fix (ux) | press `u` in history right after a Redo, or after a new change that follows an Undo, and have it run instead of refusing with "JJ's recorded recovery does not match its target." (#hk-140)
+
 - 2026-12-13 - fix (ux) | see the new commit auto-refresh found, or every revision the revset editor's Reset brings back, when they fit on screen, instead of blank rows below and revisions hidden above (#hk-155)
 
 - 2026-12-10 - fix (ux) | abandon a marked revision while automatic refresh is still checking history, instead of a false "History refresh failed" refusal (#hk-50.5)
