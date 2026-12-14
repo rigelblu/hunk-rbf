@@ -32,6 +32,10 @@ const TEST_GROUP_RUNNER_ARGS: Partial<Record<TestPatternGroup, readonly string[]
   windows: ["--path-ignore-patterns=**/packages/hunk/src/ui/**"],
 };
 
+// Some tests run several git or jj commands and take 3-5 s on a normal Windows CI run, so Bun's
+// 5 s default fails them at random. A limit that a file or a test sets itself still applies.
+// Set here because Bun 1.4.2 ignores `timeout` in bunfig.toml.
+const DEFAULT_TEST_TIMEOUT_MS = 30_000;
 const MAX_AUTOMATIC_TEST_SHARDS = 2;
 const MAX_EXPLICIT_TEST_SHARDS = 64;
 const SHARD_TERMINATION_GRACE_MS = 1_000;
@@ -120,6 +124,7 @@ export function buildTestShardCommand(
     "test",
     ...(platform === "win32" ? [] : ["--no-orphans"]),
     ...(shardCount > 1 ? [`--shard=${shard}/${shardCount}`] : []),
+    `--timeout=${DEFAULT_TEST_TIMEOUT_MS}`,
     ...patterns,
     ...forwardedArgs,
   ];

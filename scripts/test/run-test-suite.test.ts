@@ -92,6 +92,7 @@ describe("test suite sharding", () => {
       "/opt/bun",
       "test",
       "--no-orphans",
+      "--timeout=30000",
       ...DEFAULT_TEST_PATTERNS,
     ]);
     expect(buildTestShardCommand("/opt/bun", 2, 4, ["--rerun-each=2"], "linux")).toEqual([
@@ -99,12 +100,21 @@ describe("test suite sharding", () => {
       "test",
       "--no-orphans",
       "--shard=2/4",
+      "--timeout=30000",
       ...DEFAULT_TEST_PATTERNS,
       "--rerun-each=2",
     ]);
     expect(
       buildTestShardCommand("C:\\bun.exe", 1, 1, [], "win32", TEST_PATTERN_GROUPS.integration),
-    ).toEqual(["C:\\bun.exe", "test", ...TEST_PATTERN_GROUPS.integration]);
+    ).toEqual(["C:\\bun.exe", "test", "--timeout=30000", ...TEST_PATTERN_GROUPS.integration]);
+  });
+
+  test("puts a caller's own time limit last, where it overrides the default", () => {
+    const command = buildTestShardCommand("/opt/bun", 1, 1, ["--timeout=1000"], "linux");
+    expect(command.filter((arg) => arg.startsWith("--timeout"))).toEqual([
+      "--timeout=30000",
+      "--timeout=1000",
+    ]);
   });
 
   test("forwards termination while tolerating an already stopped shard", () => {
