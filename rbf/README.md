@@ -136,6 +136,8 @@ while they're on screen. In a short terminal, scroll the menu with the mouse whe
 
 - **Files changed since JJ last recorded them** — Hunk shows `Error: Nothing to undo` or
   `Error: Nothing to redo` and leaves the files alone. Recording that work can make Redo unavailable
+- **The latest operation is JJ's own recording of your file edits** — Undo shows the same
+  `Error: Nothing to undo`, so it can't put those files back. `jj undo` in a terminal still can
 - **Anything Hunk can't verify** — unreadable file state, a stale workspace, several operation heads,
   or an operation JJ itself won't undo, like one made in another workspace. Hunk shows the reason
   and never overrides JJ

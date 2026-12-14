@@ -66,6 +66,9 @@ function createRecoveryKind<Kind extends "undo" | "redo">(kind: Kind): JjMutatio
       const proof = dryRun.recovery;
       // At its root operation the repository has no workspace, so going back there would remove ours.
       if (/^0+$/.test(proof.restoredOperationId)) return { refused: `Error: Nothing to ${kind}` };
+      // A snapshot only recorded working-copy edits; undoing it would put those files back on disk,
+      // so it gets the same refusal as unrecorded edits.
+      if (kind === "undo" && proof.targetIsSnapshot) return { refused: "Error: Nothing to undo" };
       return {
         headline: `${label} ${proof.targetOperationId.slice(0, 12)}: ${proof.targetDescription}`,
         notes: [],
