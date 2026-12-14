@@ -180,7 +180,7 @@ describe("PTY known-empty JJ history", () => {
         runTestJj(cwd, "status");
         const changed = await harness.pressAndWaitForSnapshot(
           session,
-          "r",
+          ["ctrl", "r"],
           (text) =>
             text.includes("History refreshed") &&
             text.includes("Empty revision") &&
@@ -190,7 +190,7 @@ describe("PTY known-empty JJ history", () => {
         expect(changed).toContain("Changed revision");
         writeFileSync(join(cwd, "base.txt"), "base\n");
         runTestJj(cwd, "status");
-        await harness.pressAndWaitForText(session, "r", /\(empty\) Empty revision/, {
+        await harness.pressAndWaitForText(session, ["ctrl", "r"], /\(empty\) Empty revision/, {
           timeout: 15_000,
         });
 

@@ -10,11 +10,23 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (SECURITY ux) | show a failed history_revset's error as plain text, so control sequences in the revset can't reach my terminal or clipboard (#hk-94)
 
+## 🟠⋯ Added for End Users
+
+- 2026-12-14 - feat (ux) | hold `u` or `r` in history and get one Undo or Redo, so a long press can't take me back several steps (#hk-35)
+
+- 2026-10-29 - feat (ux) | run native JJ Undo/Redo directly from Commit, with quiet success and inline problems; refuse unrecorded or unreadable files (#hk-35)
+
+## 🟠⋯ Added for Technical Users
+
+- 2026-10-27 - feat (technical) | use provider-selected Undo/Redo requests through the existing mutation lifecycle in extension API 34 (#hk-35)
+
 ## 🟠⋯ Improved for End Users
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
 ## 🟠⋯ Fixed for End Users
+
+- 2026-12-14 - fix (ux) | press `u` in history right after a Redo, or after a new change that follows an Undo, and have it run instead of refusing with "JJ's recorded recovery does not match its target." (#hk-140)
 
 - 2026-12-13 - fix (ux) | see the new commit auto-refresh found, or every revision the revset editor's Reset brings back, when they fit on screen, instead of blank rows below and revisions hidden above (#hk-155)
 
@@ -22,7 +34,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-10 - fix (ux) | know when abandoning my working copy also took edits that history wasn't showing yet: the notice reads "1 revision was abandoned (including unsaved edits)." (#hk-50.5)
 
-- 2026-12-10 - fix (ux) | see "History out of date" clear on its own once a later automatic refresh succeeds, instead of staying until I press `r` (#hk-50.5)
+- 2026-12-10 - fix (ux) | see "History out of date" clear on its own once a later automatic refresh succeeds, instead of staying until I refresh (#hk-50.5)
 
 - 2026-12-10 - fix (ux) | keep stray characters from my terminal out of JJ's editor when I start an editor Squash right after resizing the terminal or switching between light and dark mode (#hk-50.5)
 
@@ -34,7 +46,13 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
+- 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
+
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
+
+- 2026-10-31 - fix (ux) | use jjUI’s compact pending-file Undo/Redo messages; add u Undo, r Redo and Ctrl+R Refresh history (#hk-35)
+
+- 2026-10-29 - fix (ux) | keep menu commands under the pointer and scroll clipped menus with the mouse wheel (#hk-35)
 
 ## 🟠⋯ Removed for End Users
 

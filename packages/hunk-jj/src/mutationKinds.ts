@@ -8,6 +8,7 @@
 import type { ExtensionVcsMutationKind } from "hunkdiff/extension";
 import { abandonKind } from "./mutationAbandon";
 import type { JjMutationKind } from "./mutationKind";
+import { undoKind, redoKind } from "./mutationRecovery";
 import { rebaseKind } from "./mutationRebase";
 import { squashKind } from "./mutationSquash";
 
@@ -16,7 +17,9 @@ export const JJ_MUTATION_KINDS: {
 } = {
   abandon: abandonKind,
   rebase: rebaseKind,
+  redo: redoKind,
   squash: squashKind,
+  undo: undoKind,
 };
 
 /** Returns the registered kind names in alphabetical order. */

@@ -26,8 +26,9 @@ const SIDE_DOOR_NAMES = new Set([
 /** Objects whose members must be named in the source, so a built-up name cannot reach a module. */
 const NO_COMPUTED_ACCESS = new Set(["process", "global", "globalThis"]);
 
-/** Maps a kind name to its module file: "abandon" lives in `mutationAbandon.ts`. */
+/** Locate each pure kind owner; both recovery directions share one policy module. */
 function kindModuleTestPath(kind: string): string {
+  if (kind === "undo" || kind === "redo") return join(import.meta.dir, "mutationRecovery.ts");
   return join(import.meta.dir, `mutation${kind.charAt(0).toUpperCase()}${kind.slice(1)}.ts`);
 }
 

@@ -41,6 +41,7 @@ import { blendHex } from "../lib/color";
 import { DialogActionRow } from "../components/chrome/ConfirmDialog";
 import { planHistorySelectionFooter } from "./historySelectionFooter";
 import { handleViewPreferenceQuitPromptKey } from "../lib/viewPreferenceQuitKeys";
+import { createHeldKeyDetector } from "../lib/heldKey";
 import type { ThemeController } from "../theme/controller";
 import type { PreviousInputs } from "../session/previousInputs";
 import { StatusLine } from "../statusLine/StatusLine";
@@ -108,6 +109,11 @@ const LOG_FOCUS_CELLS_WIDTH = 2;
 const LOG_REVISION_MARK_WIDTH = 4;
 /** Cells every revision row spends before its graph; lines drawn under the graph skip them too. */
 const LOG_MARK_COLUMN_WIDTH = LOG_FOCUS_CELLS_WIDTH + LOG_REVISION_MARK_WIDTH;
+
+/** Tell whether any modifier key is held. */
+function hasModifier(key: KeyEvent) {
+  return key.ctrl || key.shift || key.option || key.meta || key.super || key.hyper;
+}
 
 /** Render graph cells with stable semantic colors from the active Hunk theme. */
 function HistoryGraphLine({ text, colors }: { text: string; colors: readonly string[] }) {
@@ -818,6 +824,12 @@ export function LogApp({
     "hunk.history.rebase": () => {
       void operations.beginSources("rebase");
     },
+    "hunk.history.undo": () => {
+      void operations.beginSources("undo");
+    },
+    "hunk.history.redo": () => {
+      void operations.beginSources("redo");
+    },
     "hunk.history.abandon": () => {
       void operations.beginSources("abandon");
     },
@@ -968,6 +980,9 @@ export function LogApp({
       commandItem("hunk.history.previousMatch"),
     ],
     commit: [
+      commandItem("hunk.history.undo"),
+      commandItem("hunk.history.redo"),
+      { kind: "separator" },
       commandItem("hunk.history.squash"),
       commandItem("hunk.history.rebase"),
       { kind: "separator" },
@@ -1174,7 +1189,13 @@ export function LogApp({
     viewportBodyHeight,
   ]);
 
+  const [isHeldKey] = useState(() => createHeldKeyDetector());
   useKeyboard((key: KeyEvent) => {
+    const heldRecovery =
+      isHeldKey(key) &&
+      (["hunk.history.undo", "hunk.history.redo"] as const).some((id) =>
+        findAppCommandById(commands, id)?.match(key),
+      );
     clearTransientNotice();
     const consume = () => {
       key.preventDefault();
@@ -1241,7 +1262,7 @@ export function LogApp({
       else if (name === "down" || name === "pagedown")
         setMarksDialogIndex(Math.min(entries.length - 1, current + (name === "down" ? 1 : page)));
       else if (name === "y" && entries[current]) copyMark(entries[current]!.mark.revisionId);
-      else if (name === "r" && snapshot.markStatus !== "checking") {
+      else if (name === "r" && !hasModifier(key) && snapshot.markStatus !== "checking") {
         controller.removeUnresolvedMarks();
         setMarksDialogIndex(null);
       }
@@ -1288,7 +1309,7 @@ export function LogApp({
       else if (name === "up") menu.moveMenuItem(-1);
       else if (name === "down") menu.moveMenuItem(1);
       else if (name === "return" || name === "enter") menu.activateCurrentMenuItem();
-      else {
+      else if (!heldRecovery) {
         const command = dispatchAppCommand(commands, key);
         if (!command) return;
         menu.closeMenu();
@@ -1319,12 +1340,7 @@ export function LogApp({
       noticeState.resultNotice &&
       !noticeState.modal &&
       name === "escape" &&
-      !key.ctrl &&
-      !key.option &&
-      !key.meta &&
-      !key.super &&
-      !key.hyper &&
-      !key.shift &&
+      !hasModifier(key) &&
       key.eventType !== "release" &&
       key.eventType !== "repeat" &&
       !key.repeated
@@ -1338,9 +1354,14 @@ export function LogApp({
       consume();
       return;
     }
+    if (heldRecovery) {
+      consume();
+      return;
+    }
     if (
       !operation.visit &&
       name === "r" &&
+      !hasModifier(key) &&
       snapshot.marks.some((mark) => mark.kind === "unresolved")
     ) {
       setMarksDialogIndex(0);
@@ -2039,6 +2060,7 @@ export function LogApp({
           activeMenuId={menu.activeMenuId}
           activeMenuEntries={menu.activeMenuEntries}
           activeMenuItemIndex={menu.activeMenuItemIndex}
+          focusRequest={menu.menuFocusRequest}
           activeMenuSpec={
             historyMenuSpecs.find((spec) => spec.id === menu.activeMenuId) ?? menu.activeMenuSpec
           }

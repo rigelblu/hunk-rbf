@@ -161,7 +161,12 @@ describe("direct revision reviews", () => {
     });
 
     try {
-      const review = await session.waitForText(/Second history commit/, { timeout: 15_000 });
+      const review = await harness.waitForSnapshot(
+        session,
+        (text) =>
+          text.includes("Second history commit") && text.includes("historyValue = 'second'"),
+        15_000,
+      );
       expect(review).toContain("historyValue = 'second'");
       expect(review).toMatch(/Second history commit.*[0-9a-f]{8}\s+⧉/);
       expect(review).toMatch(/history · (?:in .*|.* ago)/);
@@ -736,9 +741,14 @@ describe("interactive hunk log", () => {
       await session.waitForText(/Second history commit/, { timeout: 15_000 });
       writeFileSync(join(cwd, "history.ts"), "export const historyValue = 'third';\n");
       git(cwd, ["commit", "-qam", "Third history commit"]);
-      const refreshed = await harness.pressAndWaitForText(session, "r", /History refreshed/, {
-        timeout: 15_000,
-      });
+      const refreshed = await harness.pressAndWaitForText(
+        session,
+        ["ctrl", "r"],
+        /History refreshed/,
+        {
+          timeout: 15_000,
+        },
+      );
       expect(refreshed).toMatch(
         /Third history commit[\s\S]*Second history commit[\s\S]*First history commit/,
       );
@@ -1151,7 +1161,7 @@ groupedRefreshTest(
           "--author-timestamp",
           `2026-01-0${index - 1}T12:00:00Z`,
         );
-      await session.press("r");
+      await session.press(["ctrl", "r"]);
       const after = await session.waitForText(/History refreshed\./, { timeout: 15_000 });
       // Two-row entries plus rewritten day headers make the old row unreachable; both nearest
       // positions are two rows away, and the earlier whole-entry top wins the documented tie.
@@ -1193,7 +1203,7 @@ refreshRaceTest(
       writeFileSync(join(cwd, "history.ts"), "export const historyValue = 'third';\n");
       git(cwd, ["commit", "-qam", "Third history commit"]);
       writeFileSync(enabled, "");
-      await session.press("r");
+      await session.press(["ctrl", "r"]);
       await waitForTestFile(started);
       await session.press("down");
       writeFileSync(release, "");
@@ -1383,7 +1393,9 @@ describe("HK-93 focused working history", () => {
         jj("config", "set", "--repo", 'revset-aliases."trunk()"', "main");
         session.resize({ cols: 120, rows: 28 });
         await session.waitIdle();
-        await harness.pressAndWaitForText(session, "r", /History refreshed/, { timeout: 10_000 });
+        await harness.pressAndWaitForText(session, ["ctrl", "r"], /History refreshed/, {
+          timeout: 10_000,
+        });
         const bounded = await session.text({ immediate: true });
         expect(bounded).not.toContain("Mainline unavailable");
         expect(bounded).not.toContain("Hidden older history");
@@ -1391,7 +1403,9 @@ describe("HK-93 focused working history", () => {
         expect(() =>
           jj("log", "--no-graph", "-r", "present(trunk())", "-T", "commit_id"),
         ).toThrow();
-        await harness.pressAndWaitForText(session, "r", /Config error:/, { timeout: 5_000 });
+        await harness.pressAndWaitForText(session, ["ctrl", "r"], /Config error:/, {
+          timeout: 5_000,
+        });
         expect(await session.text({ immediate: true })).toContain("~ older history hidden");
       } finally {
         session.close();
@@ -1521,7 +1535,9 @@ describe("HK-92 workspace history", () => {
       await session.waitForText(/Workspace current/);
       await session.press("j");
       jj(peer, "edit", ancestorId);
-      await harness.pressAndWaitForText(session, "r", /History refreshed/, { timeout: 10_000 });
+      await harness.pressAndWaitForText(session, ["ctrl", "r"], /History refreshed/, {
+        timeout: 10_000,
+      });
       const moved = await session.text({ immediate: true });
       const movedLines = moved.split("\n");
       expect(
@@ -2071,9 +2087,14 @@ describe("HK-94.4 configured startup appearance", () => {
         await session.press("right");
         await session.waitForText(/\[ \] Show author/, { timeout: 5000 });
         await harness.clickAndWaitForText(session, /Show author/, /author-fixture/);
-        const refreshed = await harness.pressAndWaitForText(session, "r", /History refreshed/, {
-          timeout: 15_000,
-        });
+        const refreshed = await harness.pressAndWaitForText(
+          session,
+          ["ctrl", "r"],
+          /History refreshed/,
+          {
+            timeout: 15_000,
+          },
+        );
         expect(refreshed).toContain("author-fixture");
         expect(refreshed).toContain("├─╮");
         session.writeRaw("L");
@@ -2316,7 +2337,7 @@ describe("HK-94.3 configured startup revsets", () => {
         expect(reset).toContain("Custom revset · Limit: 100");
         expect(reset).toContain("range review unavailable");
         expect(reset).not.toContain("Feature current work");
-        await harness.pressAndWaitForText(session, "r", /History refreshed/);
+        await harness.pressAndWaitForText(session, ["ctrl", "r"], /History refreshed/);
         expect(await session.text({ immediate: true })).not.toContain("Old-based sibling");
         await harness.pressAndWaitForText(session, "enter", /merge-work.ts/);
         const returned = await harness.pressAndWaitForSnapshot(
@@ -2479,7 +2500,7 @@ describe("HK-19.1 revset editor", () => {
         const between = gap.split("Feature current work")[1]!.split("Hidden old B")[0]!;
         expect(between).toMatch(/\n\s*~\s*\n/);
         expect(gap).toContain("Custom revset: range review unavailable.");
-        await session.press("r");
+        await session.press(["ctrl", "r"]);
         const refreshed = await harness.waitForSnapshot(
           session,
           (text) => text.includes("History refreshed."),

@@ -99,7 +99,7 @@ describe("history command authority", () => {
     expect(matchCommand(key("space", " ", false, true))).toBe("hunk.history.pageUp");
     expect(matchCommand(key("letter", "d"))).toBe("hunk.history.halfPageDown");
     expect(matchCommand(key("d", "", true))).toBe("hunk.history.halfPageDown");
-    expect(matchCommand(key("letter", "u"))).toBe("hunk.history.halfPageUp");
+    expect(matchCommand(key("letter", "u"))).toBe("hunk.history.undo");
     expect(matchCommand(key("u", "", true))).toBe("hunk.history.halfPageUp");
     expect(matchCommand(key("c", "\x03", true))).toBe("hunk.app.quit");
     expect(matchCommand(key("t"))).toBe("hunk.view.openThemeSelector");
@@ -182,6 +182,19 @@ describe("history command authority", () => {
     expect(
       enabled("hunk.history.clearSelection", { ...snapshot(), visualSelectionActive: true }),
     ).toBe(true);
+  });
+
+  test("holds Undo and Redo during a graph switch or query replacement but not a refresh", () => {
+    for (const id of ["hunk.history.undo", "hunk.history.redo"] as const) {
+      expect(isHistoryCommandEnabled(id, snapshot())).toBe(true);
+      expect(isHistoryCommandEnabled(id, { ...snapshot(), stagingGraph: true })).toBe(false);
+      expect(isHistoryCommandEnabled(id, { ...snapshot(), queryTransitionPending: true })).toBe(
+        false,
+      );
+      expect(isHistoryCommandEnabled(id, { ...snapshot(), sourceTransitionPending: true })).toBe(
+        true,
+      );
+    }
   });
 
   test("holds Abandon during a graph switch or query replacement but lets it join a refresh, unlike Squash and Rebase", () => {
@@ -368,4 +381,35 @@ test("ordinary revision selection commands have distinct remappable keys and lif
       false,
     );
   }
+});
+
+test("recovery defaults distinguish case/modifiers and follow effective remaps and help", () => {
+  expect(matchCommand(key("u"))).toBe("hunk.history.undo");
+  expect(matchCommand(key("r"))).toBe("hunk.history.redo");
+  expect(matchCommand(key("r", "\x12", true))).toBe("hunk.history.refresh");
+  expect(matchCommand(key("u", "\x15", true))).toBe("hunk.history.halfPageUp");
+  expect(matchCommand(key("u", "U", false, true))).not.toBe("hunk.history.undo");
+  expect(matchCommand(key("r", "R", false, true))).toBe("hunk.history.rebase");
+  const userBindings = {
+    "hunk.history.undo": "alt+z",
+    "hunk.history.redo": false,
+    "hunk.history.refresh": "ctrl+l",
+  } as const;
+  expect(matchCommand(key("u"), userBindings)).toBeUndefined();
+  expect(matchCommand(key("r"), userBindings)).toBeUndefined();
+  expect(matchCommand(key("r", "\x12", true), userBindings)).toBeUndefined();
+  expect(matchCommand(key("l", "\x0c", true), userBindings)).toBe("hunk.history.refresh");
+  expect(matchCommand({ ...key("z"), option: true } as KeyEvent, userBindings)).toBe(
+    "hunk.history.undo",
+  );
+  const { keys } = resolveCommandKeys({ defaults: historyCommandKeyDefaults(), userBindings });
+  const commands = buildHistoryCommands({
+    getSnapshot: snapshot,
+    handlers: noopHandlers,
+    resolvedKeys: keys,
+  });
+  const help = buildHistoryHelpSections(commands).flatMap((section) => section.rows);
+  expect(help).toContainEqual({ keys: "Alt+Z", description: "undo" });
+  expect(help).toContainEqual({ keys: "Ctrl+L", description: "refresh history" });
+  expect(help.some((row) => row.description === "redo")).toBe(false);
 });

@@ -52,6 +52,15 @@ export interface JjAbandonCommand {
   source: ExtensionVcsMutationRevision;
 }
 
+/** Binds a recovery handle to full native identities, never its newly created preview operation. */
+export interface JjRecoveryProof {
+  targetOperationId: string;
+  restoredOperationId: string;
+  targetDescription: string;
+  /** True when Undo's target only recorded working-copy edits; Redo's proof is always false. */
+  targetIsSnapshot: boolean;
+}
+
 /** What the dry run gave. `text` is jj's own output in every case. */
 export type JjDryRun =
   | {
@@ -59,6 +68,8 @@ export type JjDryRun =
       change: ExtensionVcsMutationChange;
       /** Exact command edge, excluding its preceding working-copy snapshot. Private Abandon proof. */
       abandonCommand?: JjAbandonCommand;
+      /** Independently resolved native recovery target and restored state. */
+      recovery?: JjRecoveryProof;
       text: string;
     }
   /** jj exited 0 and named no operation. Call it a no-op only when you recognise `text`; otherwise refuse. */
@@ -95,6 +106,8 @@ export interface JjMutationKind<Kind extends ExtensionVcsMutationKind = Extensio
     change: ExtensionVcsMutationChange | null;
     /** Exact owned command edge for Abandon. Null means it could not be attested. */
     abandonCommand?: JjAbandonCommand | null;
+    /** Recovery attestation read after dispatch, compared with the confirmed proof. */
+    recovery?: { confirmed: JjRecoveryProof; actual: JjRecoveryProof | null };
   }): ExtensionVcsMutationVerdict;
 }
 
