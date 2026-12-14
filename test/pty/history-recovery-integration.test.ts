@@ -168,6 +168,9 @@ for (const cols of [40, 80, 120])
         ["u", "second"],
         ["u", "first"],
         ["r", "second"],
+        // The operation before this Redo is an Undo, which JJ restores past.
+        ["u", "first"],
+        ["r", "second"],
         ["r", "third"],
       ] as const) {
         await session.press(key);

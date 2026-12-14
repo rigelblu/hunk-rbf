@@ -68,6 +68,64 @@ nativeTest(
   60_000,
 );
 
+// JJ never restores to an Undo operation: it restores the state that Undo restored.
+for (const [name, steps] of [
+  [
+    "right after Redo",
+    [
+      ["undo", "second"],
+      ["redo", "third"],
+      ["undo", "second"],
+    ],
+  ],
+  [
+    "of a new change made after an Undo",
+    [
+      ["undo", "second"],
+      ["fourth", "fourth"],
+      ["undo", "second"],
+    ],
+  ],
+  [
+    "repeatedly, past a new change and the Undos before it",
+    [
+      ["undo", "second"],
+      ["undo", "first"],
+      ["fourth", "fourth"],
+      ["undo", "first"],
+      ["undo", ""],
+    ],
+  ],
+  [
+    "and Redo alternating down and up the stack",
+    [
+      ["undo", "second"],
+      ["undo", "first"],
+      ["redo", "second"],
+      ["undo", "first"],
+      ["redo", "second"],
+      ["redo", "third"],
+      ["undo", "second"],
+    ],
+  ],
+] as const)
+  nativeTest(
+    `recovery stack: Undo runs ${name}`,
+    async () => {
+      const repo = createTestRepo();
+      const cap = createJjMutationCapability({ env: repo.env });
+      for (const [step, expected] of steps) {
+        if (step === "undo" || step === "redo") {
+          const p = await prepareTestRecovery(repo, cap, step);
+          const result = await cap.apply(p.handleId, repo.execution, { cwd: repo.dir });
+          expect(result.kind === "ran" && result.verdict.outcome).toBe("completed");
+        } else repo.run(["describe", "-m", step]);
+        expect(repo.description()).toBe(expected);
+      }
+    },
+    60_000,
+  );
+
 for (const kind of ["undo", "redo"] as const)
   for (const file of ["edit", "add", "delete"] as const)
     nativeTest(
@@ -206,7 +264,6 @@ nativeTest(
   async () => {
     const repo = createTestRepo();
     const cap = createJjMutationCapability({ env: repo.env });
-    // Ready while the newest operation is a describe.
     await prepareTestRecovery(repo, cap, "undo");
     writeFileSync(join(repo.dir, "note.txt"), "next snapshot\n");
     repo.run(["status"]);
@@ -355,6 +412,49 @@ for (const fault of [
     60_000,
   );
 
+wrappedNativeTest(
+  "preparation refuses an Undo that reports restoring a state other than JJ's own rule allows",
+  async () => {
+    const repo = createTestRepo();
+    const ids = repo.run(["op", "log", "--no-graph", "-T", 'id ++ "\\n"']).split("\n").slice(0, 3);
+    const [, parent, older] = ids as [string, string, string];
+    const wrapper = join(repo.root, "jj-wrong-state");
+    // Report the older state in both places Hunk reads it, so only the rule itself can refuse.
+    writeFileSync(
+      wrapper,
+      `#!${process.execPath}
+const p = Bun.spawnSync([${JSON.stringify(Bun.which("jj"))}, ...process.argv.slice(2)], { env: process.env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+process.stdout.write(p.stdout.toString().replaceAll("restore to operation ${parent}", "restore to operation ${older}"));
+process.stderr.write(p.stderr.toString().replaceAll("Restored to operation: ${parent.slice(0, 12)}", "Restored to operation: ${older.slice(0, 12)}"));
+process.exit(p.exitCode);
+`,
+    );
+    chmodSync(wrapper, 0o755);
+    const cap = createJjMutationCapability({ env: repo.env, jjExecutable: wrapper });
+    const result = await cap.prepare({ kind: "undo" }, { cwd: repo.dir });
+    expect(result).toMatchObject({
+      kind: "refused",
+      reason: "JJ's recorded recovery does not match its target.",
+    });
+    expect(repo.description()).toBe("third");
+  },
+  60_000,
+);
+
+nativeTest(
+  "with nothing to redo, the refusal and JJ's own text are the same one line",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    expect(await cap.prepare({ kind: "redo" }, { cwd: repo.dir })).toMatchObject({
+      kind: "refused",
+      reason: "Error: Nothing to redo",
+      providerText: "Error: Nothing to redo",
+    });
+  },
+  60_000,
+);
+
 nativeTest(
   "captured recovery attestation works with the user's quiet output preference",
   async () => {
@@ -451,6 +551,96 @@ nativeTest(
   60_000,
 );
 
+nativeTest(
+  "heads that diverge just before the command runs are refused, never merged",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const p = await prepareTestRecovery(repo, cap, "undo");
+    const heads = () => readdirSync(join(repo.dir, ".jj", "repo", "op_heads", "heads")).sort();
+    let before: string[] = [];
+    const result = await cap.apply(
+      p.handleId,
+      {
+        signal: repo.execution.signal,
+        async run(invocation) {
+          const base = repo.operation();
+          repo.run(["--ignore-working-copy", "--at-op", base, "describe", "-m", "left"]);
+          repo.run(["--ignore-working-copy", "--at-op", base, "describe", "-m", "right"]);
+          before = heads();
+          return repo.execution.run(invocation);
+        },
+      },
+      { cwd: repo.dir },
+    );
+    expect(before).toHaveLength(2);
+    expect(heads()).toEqual(before);
+    expect(result.kind === "ran" && result.verdict.outcome).toBe("unexpected");
+  },
+  60_000,
+);
+
+nativeTest(
+  "recovery snapshot: Undo reverses a Redo that brought recorded edits back, and Redo returns them",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const note = join(repo.dir, "note.txt");
+    writeFileSync(note, "next snapshot\n");
+    repo.run(["status"]);
+    repo.run(["undo"]);
+    expect(readFileSync(note, "utf8")).toBe("recorded\n");
+    for (const [kind, expected] of [
+      ["redo", "next snapshot\n"],
+      ["undo", "recorded\n"],
+      ["redo", "next snapshot\n"],
+    ] as const) {
+      const p = await prepareTestRecovery(repo, cap, kind);
+      const result = await cap.apply(p.handleId, repo.execution, { cwd: repo.dir });
+      expect(result.kind === "ran" && result.verdict.outcome).toBe("completed");
+      expect(readFileSync(note, "utf8")).toBe(expected);
+    }
+  },
+  60_000,
+);
+
+test("a conflicted recovery names each conflict once, as a result rather than a forecast", () => {
+  const revision = {
+    revisionId: "c".repeat(40),
+    logicalId: "change",
+    description: "restored",
+    hasConflict: true,
+  } as never;
+  const change = {
+    operations: [{ operationId: "own", description: "undo", isOwn: true, isSnapshot: false }],
+    revisions: [{ logicalId: "change", before: [], after: [revision] }],
+    bookmarks: [{ name: "topic", before: [], after: [], isConflicted: true }],
+  } as never;
+  const proof = {
+    targetOperationId: "a".repeat(128),
+    restoredOperationId: "b".repeat(128),
+    targetDescription: "describe",
+    targetIsSnapshot: false,
+  };
+  const verdict = undoKind.judge({
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminalRestored: true,
+    },
+    preview: change,
+    change,
+    recovery: { confirmed: proof, actual: proof },
+  } as never);
+  expect(verdict.outcome).toBe("completed");
+  expect(verdict.warnings).toEqual([
+    "Restored revision cccccccc has conflicts.",
+    "Bookmark topic is conflicted.",
+  ]);
+});
+
 /** Project a hand-authored dry run whose recovery proof carries the given snapshot flag. */
 function projectRecoveryTestSnapshot(kind: "undo" | "redo", snapshot: boolean) {
   const input = {
@@ -488,7 +678,6 @@ test("recovery snapshot: project refuses an Undo whose target is a snapshot, and
   expect(projectRecoveryTestSnapshot("redo", false)).toMatchObject({
     headline: expect.stringContaining("Redo aaaaaaaaaaaa"),
   });
-  // Redo never refuses on the flag, even if a proof carried it.
   expect(projectRecoveryTestSnapshot("redo", true)).toMatchObject({
     headline: expect.stringContaining("Redo aaaaaaaaaaaa"),
   });
