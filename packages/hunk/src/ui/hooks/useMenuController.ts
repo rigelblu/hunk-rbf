@@ -12,6 +12,7 @@ import {
 export function useMenuController(menus: AppMenus, onOpen?: (menuId: MenuId) => void) {
   const [activeMenuId, setActiveMenuId] = useState<MenuId | null>(null);
   const [activeMenuItemIndex, setActiveMenuItemIndex] = useState(0);
+  const [menuFocusRequest, setMenuFocusRequest] = useState({ itemIndex: 0 });
   // OpenTUI can deliver several decoded keys before React commits a render.
   // These mirrors preserve sequential menu semantics within that input burst.
   const liveMenuId = useRef<MenuId | null>(activeMenuId);
@@ -54,6 +55,7 @@ export function useMenuController(menus: AppMenus, onOpen?: (menuId: MenuId) => 
     liveItemIndex.current = firstIndex;
     setActiveMenuId(menuId);
     setActiveMenuItemIndex(firstIndex);
+    setMenuFocusRequest({ itemIndex: firstIndex });
   };
 
   const toggleMenu = (menuId: MenuId) => {
@@ -89,6 +91,8 @@ export function useMenuController(menus: AppMenus, onOpen?: (menuId: MenuId) => 
   // a stored index to the nearest selectable item of the list as it is now,
   // so the visible highlight and Enter always agree on a real entry.
   const resolveItemIndex = (index: number) => {
+    // A disabled-only viewport deliberately has no Enter target until pointer or keyboard selection.
+    if (index === -1) return -1;
     const entry = activeMenuEntries[index];
     return entry?.kind === "item" && !entry.disabled
       ? index
@@ -103,15 +107,18 @@ export function useMenuController(menus: AppMenus, onOpen?: (menuId: MenuId) => 
     if (openMenuId !== null && openMenuItemIndex !== activeMenuItemIndex) {
       liveItemIndex.current = openMenuItemIndex;
       setActiveMenuItemIndex(openMenuItemIndex);
+      setMenuFocusRequest({ itemIndex: openMenuItemIndex });
     }
   }, [openMenuId, openMenuItemIndex, activeMenuItemIndex]);
 
   const moveMenuItem = (delta: number) => {
     const menuId = liveMenuId.current;
     const entries = menuId ? menuEntries(liveMenus.current, menuId) : [];
-    const next = nextMenuItemIndex(entries, liveItemIndex.current, delta);
+    const from = liveItemIndex.current < 0 && delta < 0 ? 0 : liveItemIndex.current;
+    const next = nextMenuItemIndex(entries, from, delta);
     liveItemIndex.current = next;
     setActiveMenuItemIndex(next);
+    setMenuFocusRequest({ itemIndex: next });
   };
 
   const activateCurrentMenuItem = () => {
@@ -139,9 +146,13 @@ export function useMenuController(menus: AppMenus, onOpen?: (menuId: MenuId) => 
     closeMenu,
     getActiveMenuId: () => liveMenuId.current,
     menuSpecs,
+    menuFocusRequest,
     moveMenuItem,
     openMenu,
-    setActiveMenuItemIndex,
+    setActiveMenuItemIndex: (index: number) => {
+      liveItemIndex.current = index;
+      setActiveMenuItemIndex(index);
+    },
     switchMenu,
     toggleMenu,
   };
