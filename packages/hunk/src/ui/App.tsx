@@ -1408,6 +1408,7 @@ export function App({
     activeMenuItemIndex,
     activeMenuSpec,
     activeMenuWidth,
+    menuFocusRequest,
     activateCurrentMenuItem,
     closeMenu,
     menuSpecs,
@@ -1775,6 +1776,7 @@ export function App({
           activeMenuId={activeMenuId}
           activeMenuEntries={activeMenuEntries}
           activeMenuItemIndex={activeMenuItemIndex}
+          focusRequest={menuFocusRequest}
           activeMenuSpec={activeMenuSpec}
           activeMenuWidth={activeMenuWidth}
           top={showMenuBar ? 1 : 0}

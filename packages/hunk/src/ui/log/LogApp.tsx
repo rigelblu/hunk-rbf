@@ -2039,6 +2039,7 @@ export function LogApp({
           activeMenuId={menu.activeMenuId}
           activeMenuEntries={menu.activeMenuEntries}
           activeMenuItemIndex={menu.activeMenuItemIndex}
+          focusRequest={menu.menuFocusRequest}
           activeMenuSpec={
             historyMenuSpecs.find((spec) => spec.id === menu.activeMenuId) ?? menu.activeMenuSpec
           }

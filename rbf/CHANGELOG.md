@@ -36,6 +36,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
+- 2026-10-29 - fix (ux) | keep menu commands under the pointer and scroll clipped menus with the mouse wheel (#hk-35)
+
 ## 🟠⋯ Removed for End Users
 
 - 2026-12-10 - refactor (ux) | stop seeing "JJ recorded your pending file changes first." after a Squash, a Rebase or abandoning a revision other than my working copy: those edits stay on disk, so there was nothing for me to do about it (#hk-50.5)
