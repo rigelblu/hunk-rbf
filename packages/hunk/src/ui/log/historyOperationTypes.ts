@@ -11,7 +11,14 @@ import type {
   HistoryMutationToggle,
 } from "./mutationFlow";
 import type { RevisionSourcePanelActions, RevisionSourcePanelState } from "./RevisionSourcePanel";
-export type HistoryOperationKind = "squash" | "rebase" | "abandon";
+export type HistoryOperationKind = "squash" | "rebase" | "abandon" | "undo" | "redo";
+
+/** Identify repository recovery without requiring any revision selection. */
+export function isHistoryRecoveryOperation(
+  operation: HistoryOperationKind | null,
+): operation is "undo" | "redo" {
+  return operation === "undo" || operation === "redo";
+}
 export interface HistoryInspectionToken {
   readonly visit: symbol;
   readonly inspection: number;

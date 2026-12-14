@@ -230,7 +230,7 @@ describe("native JJ graph terminal interactions", () => {
       );
       expect(custom).toContain("界");
       expect(custom).not.toContain("graph links and range");
-      await session.press("r");
+      await session.press(["ctrl", "r"]);
       await session.waitForText(/History refreshed./, { timeout: 15000 });
       expect(await session.text()).toContain("界");
     } finally {

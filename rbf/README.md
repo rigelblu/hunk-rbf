@@ -21,7 +21,7 @@ If one source is malformed, only that value reads `0.0.0-unknown`. The other sti
 
 Hunk RBF `0.17.0` adds Abandon directly in JJ history. Highlight one mutable revision, press `a` or choose Commit > Abandon revision…, inspect the captured target, then press Enter to abandon or Esc to cancel. One marked revision takes precedence over the highlight; multiple marked revisions are refused. Browsing does not change the captured target. Its content is struck through while the action is active.
 
-The actual result appears beside history. If history cannot refresh afterward, Retry refresh rereads it without repeating Abandon. Squash and Abandon show errors inline; the saved Operation result viewer and detailed result reports have been removed. Undo belongs to a future feature. Local installation is verified in the release receipt; remote integration and publication remain pending.
+The actual result appears beside history. If history cannot refresh afterward, Retry refresh rereads it without repeating Abandon. Squash and Abandon show errors inline; the saved Operation result viewer and detailed result reports have been removed. This 0.17.0 release did not include Undo; [Undo or Redo a JJ repository operation](#-undo-or-redo-a-jj-repository-operation) came later. Local installation is verified in the release receipt; remote integration and publication remain pending.
 
 ## 🟠⋯ HK-94 local release
 
@@ -99,19 +99,51 @@ show actual errors directly beside history with **Esc Close**. **PgUp/PgDn** or 
 mouse wheel scroll long errors while actions stay visible. Close clears the current
 result and preparation even when recovery is unresolved. If history cannot be refreshed,
 **r Retry refresh** rereads it without repeating the command. After Close, ordinary
-**r / File > Refresh history** still retries that recovery. Old rows remain labelled
+**Ctrl+R / File > Refresh history** still retries that recovery. Old rows remain labelled
 out of date and new mutations stay blocked until refresh and cleanup succeed.
 
 Ctrl+C before dispatch cancels the attempt. During a captured command it requests
 interruption, waits for readback and cleanup, then shows the actual outcome while Hunk stays
 open. Interruption does not undo changes. JJ and its editors keep their native terminal
 input behavior. Other Hunk windows and tools can still change the repository after the
-final check; the result retains observed operations and identifies other writers. Hunk has
-no Undo action yet. A stale working copy refuses mutation. Before Abandon, Hunk shows JJ's
+final check; the result retains observed operations and identifies other writers. Latest-operation recovery is a separate Commit-menu action, not an automatic inverse of the displayed result. A stale working copy refuses mutation. Before Abandon, Hunk shows JJ's
 native error and `jj workspace update-stale` hint, omitting the operation reference and
 documentation link. Hunk does not run the repair
 automatically. JJ 0.46.0 or newer is
 required; immutable revisions and unsupported requests explain their refusal.
+
+# 🔵⋯ Undo or Redo a JJ repository operation
+
+In interactive JJ history, press **u** or choose **Commit > Undo** to undo the latest JJ operation.
+Press **r** or choose **Commit > Redo** to redo what you undid. Both use JJ's own undo stack, so they
+also cover operations made outside Hunk in this workspace. Press again to go further back or
+forward. Holding **u** or **r** down runs it once, or twice if your system starts to repeat the key
+only after the first run has finished.
+
+Both run at once, with no confirmation and no success message: history refreshes to the restored
+state. The highlighted revision and marks don't matter, and they work when a filter hides every
+revision. If history or files change just before the command runs, nothing happens and Hunk says why.
+Choose the action again when you're ready.
+
+## 🟠⋯ Keys that moved
+
+**r** used to refresh history and **u** used to move up half a page. Refresh is now **Ctrl+R**, and
+half a page up is **Ctrl+U**. You can remap all of them, and menus and help show the keys in effect.
+Text editors and dialogs keep their own keys, and so do **r Retry refresh** and **r Review unresolved**
+while they're on screen. In a short terminal, scroll the menu with the mouse wheel or Up/Down.
+
+## 🟠⋯ When Hunk refuses
+
+- **Files changed since JJ last recorded them** — Hunk shows `Error: Nothing to undo` or
+  `Error: Nothing to redo` and leaves the files alone. Recording that work can make Redo unavailable
+- **Anything Hunk can't verify** — unreadable file state, a stale workspace, several operation heads,
+  or an operation JJ itself won't undo, like one made in another workspace. Hunk shows the reason
+  and never overrides JJ
+
+Problems appear beside history, with **Esc Close**. If history can't refresh afterward,
+**r Retry refresh** reads it again without repeating the Undo or Redo. Another tool can still write
+after Hunk's last check. Hunk can't restore an operation further back in one step: use
+`jj op restore` for that.
 
 # 🔵⋯ Start history auto-refresh from config
 
@@ -275,7 +307,7 @@ Run `hunk log --vcs jj` to see where each workspace's recorded head sits in hist
 
 Several workspace names can share a revision. The separate `@` marker identifies the current revision; it does not identify which named workspace opened Hunk. A recorded head can be stale, so its label does not mean someone is actively working there.
 
-Interactive history uses two rows normally. Workspace names fit beside author/time when possible, with a separate current/bookmark group such as `(@, main)`. Names that need more space use one extra row, shared with any real graph join. Plain graph continuations add no row. An ending `…` marks a clipped list. **View → Decorations** controls their visibility. Press `r` to refresh, or enable **File → Auto-refresh history** to follow workspace moves. Refresh keeps the focused revision near its previous screen row and fills any blank rows with the commits above it; in a longer history, press **Home** to see new commits.
+Interactive history uses two rows normally. Workspace names fit beside author/time when possible, with a separate current/bookmark group such as `(@, main)`. Names that need more space use one extra row, shared with any real graph join. Plain graph continuations add no row. An ending `…` marks a clipped list. **View → Decorations** controls their visibility. Press `Ctrl+R` to refresh, or enable **File → Auto-refresh history** to follow workspace moves. Refresh keeps the focused revision near its previous screen row and fills any blank rows with the commits above it; in a longer history, press **Home** to see new commits.
 
 `hunk log --vcs jj --static` uses the existing scrollback format. Terminal output fits the terminal width; output piped to a file includes every name.
 
@@ -328,7 +360,7 @@ Hunk checks the destination immediately and shows “Checking squash…” only 
 
 After a verified clean Squash, the notice says **1 revision was squashed.** or **N revisions were squashed.** Generic history-refresh feedback and bookmark consequences retain their existing behavior. Browse, select or open review immediately; the notice persists until you dismiss it with **Esc Dismiss** or start another operation. Dismissing it preserves selection and the review range. The count excludes Into and rewritten descendants; it does not mean every source disappeared.
 
-Warnings, failures, unread outcomes and refresh trouble show the actual outcome and available error text directly beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while **Esc Close** and necessary **r Retry refresh** stay visible. Retry refresh repeats reads/cleanup only and remains reachable through ordinary r / File > Refresh history after Close. Close clears result and preparation data even during unresolved recovery, preserving only the facts needed to finish that recovery. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
+Warnings, failures, unread outcomes and refresh trouble show the actual outcome and available error text directly beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while **Esc Close** and necessary **r Retry refresh** stay visible. Retry refresh repeats reads/cleanup only and remains reachable through Ctrl+R / File > Refresh history after Close. Close clears result and preparation data even during unresolved recovery, preserving only the facts needed to finish that recovery. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
 
 Rebase retains its separate source workflow: choose **Commit → Rebase revision…** (`R`), edit sources with Space/checkmarks, inspect with I/i, then Continue with one source. Choose Onto/After/Before, review the preview and explicitly Apply. Cancelling confirmation returns to the same destination/source visit. Its existing eligibility, confirmation and cleanup policies remain.
 
@@ -342,7 +374,7 @@ When active, Hunk presents JJ's exact graph prefixes, node glyphs, and connector
 
 Graph view (jj style) is session-local and applies to the active log view. If a custom revset is active, native graph continues to draw JJ's connectors, while range review remains unavailable (`Custom revset: range review unavailable.`). Bounded scope notes (`Older mainline history hidden.`) remain visible above the status line.
 
-The View menu checks only the visible graph style: **Graph view** for Hunk's graph, **Graph view (jj style)** for JJ's graph, and neither in grouped history. Choosing **Graph view** from grouped or JJ history selects Hunk's graph; choosing it again returns to grouped history. **Graph view (jj style)** or `Ctrl+G` selects JJ's graph from grouped or Hunk history, and returns to Hunk's graph when JJ's graph is already visible. Switching graph requires the currently selected revision, anchor, and marks to remain within the loaded history limit; if excluded, Hunk explains the refusal and keeps the accepted view. If JJ configuration changes while a session is running, Hunk requests a normal refresh (`r`) before switching graph styles.
+The View menu checks only the visible graph style: **Graph view** for Hunk's graph, **Graph view (jj style)** for JJ's graph, and neither in grouped history. Choosing **Graph view** from grouped or JJ history selects Hunk's graph; choosing it again returns to grouped history. **Graph view (jj style)** or `Ctrl+G` selects JJ's graph from grouped or Hunk history, and returns to Hunk's graph when JJ's graph is already visible. Switching graph requires the currently selected revision, anchor, and marks to remain within the loaded history limit; if excluded, Hunk explains the refusal and keeps the accepted view. If JJ configuration changes while a session is running, Hunk requests a normal refresh (`Ctrl+R`) before switching graph styles.
 
 # 🔵⋯ Edit the active JJ revset
 

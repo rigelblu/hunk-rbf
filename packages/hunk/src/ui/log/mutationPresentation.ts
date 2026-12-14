@@ -8,8 +8,6 @@ import type {
 } from "../../extension-api/types";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 
-export const MUTATION_UNDO_NOTICE =
-  "Hunk cannot undo this yet. The result names the jj command that reverses it, and when that command stays clean.";
 export const MUTATION_OTHER_TOOLS_NOTICE =
   "Other tools can still change files or history after the last check.";
 export const MUTATION_STALE_NOTICE =
@@ -154,8 +152,6 @@ export function mutationConfirmationLines(
     lines.push(
       `Abandon the moved revision if this empties it: ${prepared.request.skipEmptied ? "on" : "off"}`,
     );
-  if (prepared.request.kind !== "squash" && prepared.request.kind !== "abandon")
-    lines.push(MUTATION_UNDO_NOTICE);
   lines.push(MUTATION_OTHER_TOOLS_NOTICE);
   if (prepared.isInteractive)
     lines.push("JJ opens your editor when a combined description is needed.");
@@ -166,6 +162,24 @@ export function mutationConfirmationLines(
     );
   return mutationSafeLines(lines);
 }
+/** Tell whether an Undo or Redo finished with nothing the user needs to read. */
+export function isCleanRecoveryResult(result: ExtensionVcsMutationResult | null): boolean {
+  return (
+    result?.kind === "ran" &&
+    result.verdict.outcome === "completed" &&
+    result.change.kind === "read" &&
+    !result.isWorkingCopyStale &&
+    result.process.started &&
+    result.process.exitCode === 0 &&
+    !result.process.signal &&
+    !result.process.wasInterrupted &&
+    result.process.terminalRestored &&
+    result.verdict.warnings.length === 0 &&
+    result.change.value.operations.length === 1 &&
+    result.change.value.operations.every((op) => op.isOwn && !op.isSnapshot)
+  );
+}
+
 /** Summarize only a fully observed clean Squash; the controller separately settles refresh and cleanup. */
 export function cleanSquashResultNotice(
   result: ExtensionVcsMutationResult | null,
