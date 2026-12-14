@@ -64,10 +64,10 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
     );
   if (id === "hunk.history.squash" || id === "hunk.history.rebase")
     return !snapshot.stagingGraph && !snapshot.sourceTransitionPending;
-  // Abandon waits for a refresh that is still checking its marks. A staging graph switch holds
-  // it because Esc belongs to that switch, and a revset query holds it because the query replaces
-  // the view and its marks.
-  if (id === "hunk.history.abandon")
+  // Abandon waits for a refresh that is still checking its marks; Undo and Redo use no marks. A
+  // staging graph switch holds all three because Esc belongs to that switch, and a revset query
+  // holds them while it replaces the view.
+  if (id === "hunk.history.abandon" || id === "hunk.history.undo" || id === "hunk.history.redo")
     return !snapshot.stagingGraph && !snapshot.queryTransitionPending;
   if (id === "hunk.history.toggleUnicode") return snapshot.graphStyle !== "native";
   if (id === "hunk.history.editRevset") return snapshot.query?.editable === true;
@@ -186,7 +186,10 @@ export function historyCommand(id: HistoryCommandId) {
 /** Build history help from effective session bindings rather than shipped defaults. */
 export function buildHistoryHelpSections(
   commands: readonly AppCommand[],
-  operation?: { phase: HistoryOperationPhase; operation: "squash" | "rebase" | "abandon" | null },
+  operation?: {
+    phase: HistoryOperationPhase;
+    operation: "squash" | "rebase" | "abandon" | "undo" | "redo" | null;
+  },
 ): readonly HelpSection[] {
   const order: readonly HistoryCommandHelpSection[] = ["Navigation", "Commit", "Application"];
   const byId = new Map(commands.map((command) => [command.id, command]));

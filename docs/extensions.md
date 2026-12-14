@@ -719,7 +719,7 @@ reports it as unsupported. Jujutsu supplies commit/change identities, bookmarks,
 and native merge-review semantics without routing through a colocated Git repository. Third-party
 adapters use exactly the same contract.
 
-### Local history mutations (API 33)
+### Local history mutations (API 33; recovery added in API 34)
 
 An adapter may provide an optional `mutations: ExtensionVcsMutationCapability` alongside
 `history`. Adapters without it keep read-only history. API 33 also adds optional
@@ -732,17 +732,35 @@ The capability has four methods:
 - `availability(context)` reports supported kinds and the provider version, or an unsupported reason.
 - `prepare(request, context)` returns `ready` facts/projection and an opaque `handleId`, a
   refusal, or cancellation. It must leave the visible operation, working-copy revision and
-  files untouched. For bundled JJ, when the repository already has two operation heads,
+  files untouched. For bundled JJ revision mutations, when the repository already has two operation heads,
   the pending-file read may publish JJ's own reconcile-divergent-operations step, as its next
   command normally would; the mutation still needs its preview and final check. Preview
   identities describe effects, not promised future commit IDs.
 - `apply(handleId, execution, context)` consumes that handle once. Recheck the exact target,
   effects and pending files before calling `execution.run(invocation)` once. If they changed,
-  return `not-run` with a refreshed preparation; the host obtains confirmation again.
+  return `not-run` with a refreshed preparation. For Abandon, Undo and Redo the host disposes the
+  replacement and stops with an inline reason; for other kinds it obtains confirmation again.
 - `dispose(handleId)` discards an unused preparation and may return a promise. It runs on
   cancellation and superseded/late preparations too; retain no durable draft or handle store.
 
-`ExtensionVcsMutationRequest` covers Abandon, Squash, Rebase and Split. The host supplies
+`ExtensionVcsMutationRequest` covers Abandon, Squash, Rebase, Split, Undo and Redo. API 34
+adds the provider-selected `{ kind: "undo" }` and `{ kind: "redo" }` branches. They name no
+revision or caller-supplied operation; `facts.revisions` is empty. Advertise them only when
+the provider implements recovery. Unsupported providers retain their unavailable reason.
+
+Bundled JJ binds full native target and restored-state operation IDs privately to the handle.
+Projection names the next native operation; existing diagnostic `previewText` includes full IDs.
+The host runs Undo/Redo as soon as it is prepared, stays quiet on verified clean success, and
+shows only actual problems inline. There is no confirmation or Details screen. Repreparation
+compares both identities and effects, even when different targets produce identical visible effects.
+The runner uses explicit `--at-op @` for otherwise unpinned recovery reads, previews and the real
+run, refusing multiple operation heads without reconciling them. Hidden pending-file snapshots may be
+created without advancing the current operation, working-copy revision or files. Undo and
+Redo both refuse pending snapshot-relevant edits/additions/deletions and unreadable inventories;
+recording new work may invalidate Redo. There is no preserve-files fallback or automatic repair.
+Native execution retains the accepted after-final-check writer race; no atomic guard is claimed.
+
+The host supplies
 `execution.signal` and owns the captured command or terminal handoff declared by the
 invocation. Actual dispatch uses the user's provider configuration. The bundled JJ provider
 requires JJ 0.46.0 or newer and drops signing for inert reads/previews only.

@@ -1278,7 +1278,7 @@ describe("a refresh racing a query replacement", () => {
       "applied",
     );
     expect(controller.getSnapshot().markStatus).toBe("ready");
-    // The `r` that the Apply freed starts a refresh that is still reading.
+    // The manual refresh that the Apply freed starts a refresh that is still reading.
     const secondRefresh = controller.refresh();
     expect(calls).toBe(2);
     expect(controller.getSnapshot().markStatus).toBe("checking");

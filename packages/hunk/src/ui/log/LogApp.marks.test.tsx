@@ -316,6 +316,36 @@ test("Abandon shortcut captures the highlight without marks and respects prompt 
   }
 });
 
+test("a held Undo or Redo key never runs, menu open or not, and still types in the search prompt", async () => {
+  const f = await createTestOperationHistory();
+  const ran: string[] = [];
+  f.flow.beginSources = async (operation) => {
+    ran.push(operation);
+    return false;
+  };
+  // The terminal's own repeat mark keeps these held however slowly the test runs.
+  const heldU = "\x1b[117;1:2u";
+  const heldR = "\x1b[114;1:2u";
+  try {
+    await f.key("u");
+    await f.key(heldU);
+    await f.key("r");
+    await f.key(heldR);
+    expect(ran).toEqual(["undo", "redo"]);
+    expect(await f.key("f10")).toContain("Refresh history");
+    expect(await f.key(heldU)).toContain("Refresh history");
+    expect(ran).toEqual(["undo", "redo"]);
+    expect(await f.key("u")).not.toContain("Refresh history");
+    expect(ran).toEqual(["undo", "redo", "undo"]);
+    await f.key("/");
+    await f.key("u");
+    expect(await f.key("u")).toContain("/ uu");
+    expect(ran).toHaveLength(3);
+  } finally {
+    await f.close();
+  }
+});
+
 for (const [width, height] of [
   [80, 24],
   [120, 30],
@@ -571,7 +601,7 @@ for (const [width, height] of [
       };
       await f.key("f10");
       await f.click("Commit");
-      await f.click("Abandon revision…");
+      await clickTestOperationMenuItem(f, "Abandon revision…");
       let frame = await f.frame();
       expect(f.flow.getSnapshot().phase).toBe("confirmation");
       expect(frame).not.toContain("Choose abandon sources");
@@ -627,7 +657,7 @@ for (const [width, height] of [
         expect(await f.frame()).not.toContain("Same divergent title");
         await f.key("f10");
         await f.click("Commit");
-        await f.click("Abandon revision…");
+        await clickTestOperationMenuItem(f, "Abandon revision…");
         const prepared = f.flow.getSnapshot().prepared!;
         expect(prepared.request).toEqual({
           kind: "abandon",
@@ -672,7 +702,7 @@ test("Abandon resize to28x7 renders only resize guidance, then restores the same
     });
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     const prepared = f.flow.getSnapshot().prepared;
     await act(async () => f.setup.resize(28, 7));
     const frame = await f.frame();
@@ -771,7 +801,7 @@ test("auto-refresh watch callback waits through Abandon confirmation, Apply and 
     };
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     expect(f.flow.getSnapshot().phase).toBe("confirmation");
     signature = "after";
     // Let the production watch timer read the changed provider signature and request refresh.
@@ -851,7 +881,7 @@ test("keyboard Retry keeps its focus on failure and returns to visible Close on 
   try {
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     f.failRefresh();
     await f.key("enter");
     const settledDisposals = disposed;
@@ -866,10 +896,10 @@ test("keyboard Retry keeps its focus on failure and returns to visible Close on 
     expect(f.flow.getSnapshot().result).toBeNull();
     expect(f.flow.getSnapshot().prepared).toBeNull();
     expect(f.flow.getSnapshot().request).toBeNull();
-    expect(await f.key("r")).toContain("History out of date");
+    expect(await f.key("\x12")).toContain("History out of date");
     expect(f.flow.getSnapshot().refreshFailed).toBe(true);
     f.recoverRefresh();
-    const refreshed = await f.key("r");
+    const refreshed = await f.key("\x12");
     expect(refreshed).not.toContain("Retry refresh");
     expect(refreshed).not.toContain("History out of date");
     expect(f.flow.getSnapshot().result).toBeNull();
@@ -886,7 +916,7 @@ test("keyboard Retry keeps its focus on failure and returns to visible Close on 
 
 test("ordinary Refresh completes mutation recovery without replaying the action", async () => {
   const f = await createTestOperationHistory(80, 24, 3, false, 0, {
-    keybindings: { "hunk.history.refresh": "ctrl+r" },
+    keybindings: { "hunk.history.refresh": "ctrl+l" },
   });
   let prepared!: ExtensionVcsMutationPrepared;
   const prepare = f.runtime.mutations!.prepare;
@@ -906,7 +936,7 @@ test("ordinary Refresh completes mutation recovery without replaying the action"
     return reopen();
   };
   try {
-    await f.key("\x12");
+    await f.key("\x0c");
     expect(reopens).toBe(1);
     await f.key("m");
     await f.key("down");
@@ -918,13 +948,13 @@ test("ordinary Refresh completes mutation recovery without replaying the action"
     expect(f.flow.getSnapshot().refreshFailed).toBe(true);
     expect(f.controller.getSnapshot().marks).toHaveLength(2);
     await f.key("escape");
-    await f.key("\x12");
+    await f.key("\x0c");
     expect(f.flow.getSnapshot().refreshFailed).toBe(true);
     await act(async () => {
       expect(await f.flow.beginSources("rebase")).toBe(false);
     });
     f.recoverRefresh();
-    await f.key("\x12");
+    await f.key("\x0c");
     expect(f.flow.getSnapshot().refreshFailed).toBe(false);
     expect(f.controller.getSnapshot().marks.map((mark) => mark.mark.revisionId)).toEqual([
       f.originalIds[1]!,
@@ -1060,6 +1090,9 @@ test("failed/unresolved source recovery exposes lowercase r and preserves origin
     expect(frame).toContain("Review marks");
     await f.key("y");
     expect(f.copied).toContain(f.originalIds[0]!);
+    await f.key("\x12");
+    await f.key("R");
+    expect(f.controller.getSnapshot().marks).toHaveLength(1);
     await f.key("r");
     expect(f.controller.getSnapshot().marks).toHaveLength(0);
     expect(f.flow.getSnapshot().phase).toBe("sources");
@@ -1070,14 +1103,14 @@ test("failed/unresolved source recovery exposes lowercase r and preserves origin
 test("menu entry starts selection even with remapped ordinary Rebase/Squash keys", async () => {
   const f = await createTestOperationHistory();
   try {
-    f.runtime.keybindings = { "hunk.history.squash": "ctrl+s", "hunk.history.rebase": "ctrl+r" };
+    f.runtime.keybindings = { "hunk.history.squash": "ctrl+s", "hunk.history.rebase": "ctrl+l" };
     await f.key("f10");
     await f.key("right");
     await f.key("right");
     await f.key("right");
     const frame = await f.frame();
     expect(frame).toContain("Squash revision…");
-    await f.key("enter");
+    await clickTestOperationMenuItem(f, "Squash revision…");
     expect(f.flow.getSnapshot().phase).toBe("destination");
   } finally {
     await f.close();
@@ -1149,7 +1182,7 @@ test("clipped confirmation facts expose scrolling before Apply and reach the saf
     expect(frame).not.toContain("Other tools can still");
     frame = await f.key("end");
     expect(frame).toContain("Other tools can still");
-    expect(frame).toContain("Hunk cannot undo this yet");
+    expect(frame).not.toContain("Hunk cannot undo this yet");
     expect(f.applied).toHaveLength(0);
     expect(f.flow.getSnapshot().focus).toBe(0);
     const bottom = f.flow.getSnapshot().scroll;
@@ -2433,10 +2466,17 @@ test("Abandon unresolved recovery ends its refusal before r opens Review marks w
     });
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     expect(await f.frame()).toContain("The marked revision couldn’t be resolved.");
     expect(await f.frame()).toContain("r Review unresolved");
     const marks = f.controller.getSnapshot().marks;
+    await f.key("escape");
+    expect(f.flow.getSnapshot().modal).toBeNull();
+    const reads = f.historyReadCount();
+    const refreshed = await f.key("\x12");
+    expect(f.historyReadCount()).toBeGreaterThan(reads);
+    expect(refreshed).not.toContain("Remove unresolved");
+    expect(f.controller.getSnapshot().marks).toEqual(marks);
     const frame = await f.key("r");
     expect(frame).toContain("Review marks");
     expect(f.controller.getSnapshot().marks).toEqual(marks);
@@ -2510,7 +2550,7 @@ test("Abandon resize cannot activate an old ready mouse target before the next p
     });
     await f.key("f10");
     await f.click("Commit");
-    await f.click("Abandon revision…");
+    await clickTestOperationMenuItem(f, "Abandon revision…");
     const rows = (await f.frame()).split("\n");
     const y = rows.findIndex((row) => row.includes("Enter Abandon"));
     const x = rows[y]!.indexOf("Enter Abandon") + 1;
@@ -2979,3 +3019,18 @@ test("a later successful automatic refresh clears History out of date without re
     await f.close();
   }
 }, 30_000);
+
+/** Reveal an item through the existing keyboard-scrolled menu viewport, then click it. */
+async function clickTestOperationMenuItem(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+  label: string,
+) {
+  for (let i = 0; i < 12; i++) {
+    if ((await f.frame()).includes(label)) {
+      await f.click(label);
+      return;
+    }
+    await f.key("down");
+  }
+  throw new Error(`Menu item not reachable: ${label}`);
+}
