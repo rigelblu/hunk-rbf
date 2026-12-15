@@ -41,7 +41,6 @@ import { blendHex } from "../lib/color";
 import { DialogActionRow } from "../components/chrome/ConfirmDialog";
 import { planHistorySelectionFooter } from "./historySelectionFooter";
 import { handleViewPreferenceQuitPromptKey } from "../lib/viewPreferenceQuitKeys";
-import { createHeldKeyDetector } from "../lib/heldKey";
 import type { ThemeController } from "../theme/controller";
 import type { PreviousInputs } from "../session/previousInputs";
 import { StatusLine } from "../statusLine/StatusLine";
@@ -1189,13 +1188,7 @@ export function LogApp({
     viewportBodyHeight,
   ]);
 
-  const [isHeldKey] = useState(() => createHeldKeyDetector());
   useKeyboard((key: KeyEvent) => {
-    const heldRecovery =
-      isHeldKey(key) &&
-      (["hunk.history.undo", "hunk.history.redo"] as const).some((id) =>
-        findAppCommandById(commands, id)?.match(key),
-      );
     clearTransientNotice();
     const consume = () => {
       key.preventDefault();
@@ -1309,7 +1302,7 @@ export function LogApp({
       else if (name === "up") menu.moveMenuItem(-1);
       else if (name === "down") menu.moveMenuItem(1);
       else if (name === "return" || name === "enter") menu.activateCurrentMenuItem();
-      else if (!heldRecovery) {
+      else {
         const command = dispatchAppCommand(commands, key);
         if (!command) return;
         menu.closeMenu();
@@ -1351,10 +1344,6 @@ export function LogApp({
     }
     const activeModal = operations.getSnapshot().modal;
     if (activeModal && activeModal.handleKey(key, operationFrame())) {
-      consume();
-      return;
-    }
-    if (heldRecovery) {
       consume();
       return;
     }

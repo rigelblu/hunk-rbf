@@ -102,9 +102,9 @@ async function createRecoveryTestFlow() {
     },
   };
   const flow = new HistoryMutationFlowController(controller, runtime);
-  const frame = (width = 80) => ({
+  const frame = (width = 80, height = 24) => ({
     terminalWidth: width,
-    terminalHeight: 24,
+    terminalHeight: height,
     theme: resolveTheme("github-dark-default", null),
     highlighted: null,
   });
@@ -123,17 +123,29 @@ async function createRecoveryTestFlow() {
   return f;
 }
 
+/** Open the question for a direction and answer it with Enter, as a user does. */
+async function confirmTestRecovery(
+  f: Awaited<ReturnType<typeof createRecoveryTestFlow>>,
+  kind: "undo" | "redo",
+) {
+  expect(await f.flow.beginSources(kind)).toBe(true);
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+}
+
 /** Let native-independent host work finish while keeping deferred races under test control. */
 async function settleTestRecovery() {
   for (let i = 0; i < 6; i++) await tickTestRecovery();
 }
 
 for (const kind of ["undo", "redo"] as const)
-  test(`direct ${kind} executes once from empty history and releases clean success quietly`, async () => {
+  test(`${kind} asks first, runs once on Enter, and releases clean success quietly`, async () => {
     const f = await createRecoveryTestFlow();
-    const frames: Array<{ overlay: boolean; rows: number; notice: string | null }> = [];
+    const frames: Array<{ phase: string; overlay: boolean; rows: number; notice: string | null }> =
+      [];
     f.flow.subscribe(() =>
       frames.push({
+        phase: f.flow.getSnapshot().phase,
         overlay: f.flow.getSnapshot().modal?.presentation === "overlay",
         rows: recoveryDockLayout(f.flow, f.frame()).rows,
         notice: f.flow.getSnapshot().resultNotice,
@@ -141,11 +153,21 @@ for (const kind of ["undo", "redo"] as const)
     );
     expect(await f.flow.beginSources(kind)).toBe(true);
     await settleTestRecovery();
+    // The question stands and nothing ran.
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
     expect(f.requested).toEqual([{ kind }]);
+    expect(f.applied).toEqual([]);
+    f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+    // Enter again, `u` and `r` while it runs apply nothing more.
+    f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+    f.flow.handleKey({ name: "u" } as KeyEvent, f.frame());
+    f.flow.handleKey({ name: "r" } as KeyEvent, f.frame());
+    await settleTestRecovery();
     expect(f.applied).toEqual(["test-1"]);
     expect(f.disposed).toEqual(["test-1"]);
+    expect(frames.every((frame) => !frame.overlay && frame.notice === null)).toBe(true);
     expect(
-      frames.every((frame) => !frame.overlay && frame.rows === 0 && frame.notice === null),
+      frames.filter((frame) => frame.phase === "applying").every((frame) => frame.rows === 0),
     ).toBe(true);
     expect(f.flow.getSnapshot()).toMatchObject({
       phase: "idle",
@@ -157,7 +179,7 @@ for (const kind of ["undo", "redo"] as const)
     });
   });
 
-test("direct recovery consumes ready preparation after the tracked prepare settles, without queued activation", async () => {
+test("recovery applies only on Enter and ignores a second apply while it runs", async () => {
   const f = await createRecoveryTestFlow();
   let finish!: (result: ExtensionVcsMutationResult) => void;
   f.runtime.apply = async (id) => {
@@ -167,6 +189,9 @@ test("direct recovery consumes ready preparation after the tracked prepare settl
     });
   };
   await f.flow.beginSources("undo");
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  expect(f.applied).toEqual([]);
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
   const active = f.flow.getSnapshot();
   expect(active.phase).toBe("applying");
   expect(active.modal?.rowMark?.({ revisionId: "other" } as never, f.frame())).toEqual({
@@ -194,7 +219,7 @@ test("changed native proof is disposed and stops inline without applying its rep
       refreshed: { kind: "ready", prepared: { ...f.prepared(), handleId: "changed" } },
     };
   };
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   expect(f.applied).toEqual(["test-1"]);
   expect(f.disposed.sort()).toEqual(["changed", "test-1"]);
@@ -232,7 +257,7 @@ test("failed direct recovery keeps actual native diagnostics inline and Close do
   f.result.process.text = "Error: native failure\nwith detail\u001b[31m";
   f.result.verdict.outcome = "failed";
   f.result.verdict.headline = "Undo did not finish cleanly.";
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   const plan = recoveryDockLayout(f.flow, f.frame());
   expect(plan.lines.join("\n")).toContain("native failure");
@@ -248,7 +273,7 @@ test("failed refresh retains actual recovery and refresh-only retry never redisp
   const f = await createRecoveryTestFlow();
   let refreshes = 0;
   f.controller.refreshAfterMutation = async () => ++refreshes > 1;
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   expect(f.flow.getSnapshot()).toMatchObject({
     phase: "result",
@@ -294,7 +319,7 @@ test("cleanup failure remains inline and blocks mutation until retained cleanup 
   f.runtime.dispose = async () => {
     if (failing) throw new Error("test cleanup failed");
   };
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   expect(f.flow.getSnapshot()).toMatchObject({
     phase: "result",
@@ -321,7 +346,7 @@ test("warnings and foreign activity prevent quiet success and remain readable in
     isOwn: false,
     isSnapshot: false,
   });
-  await f.flow.beginSources("redo");
+  await confirmTestRecovery(f, "redo");
   await settleTestRecovery();
   for (const width of [24, 40, 80, 120]) {
     const plan = recoveryDockLayout(f.flow, f.frame(width));
@@ -356,7 +381,7 @@ test("an unreadable outcome stays on screen after the refresh succeeds", async (
   f.runtime.apply = async () => {
     throw new Error("IPC lost");
   };
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", refreshFailed: true });
   await f.flow.retryRefresh();
@@ -374,12 +399,12 @@ test("an unreadable outcome never reaches the next action", async () => {
   f.runtime.apply = async () => {
     throw new Error("IPC lost");
   };
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   await f.flow.retryRefresh();
   f.runtime.apply = apply;
   f.controller.refreshAfterMutation = async () => false;
-  await f.flow.beginSources("redo");
+  await confirmTestRecovery(f, "redo");
   await settleTestRecovery();
   await f.flow.retryRefresh();
   expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", refreshFailed: true });
@@ -398,7 +423,7 @@ for (const route of ["retry", "interrupt"] as const)
     f.runtime.dispose = async () => {
       throw new Error("test cleanup failed");
     };
-    await f.flow.beginSources("undo");
+    await confirmTestRecovery(f, "undo");
     if (route === "interrupt") await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
     await settleTestRecovery();
     if (route === "retry") await f.flow.retryRefresh();
@@ -410,7 +435,7 @@ for (const route of ["retry", "interrupt"] as const)
 test("Close drops the result while a failed refresh is still owed", async () => {
   const f = await createRecoveryTestFlow();
   f.controller.refreshAfterMutation = async () => false;
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   f.flow.closeResult();
   expect(f.flow.getSnapshot()).toMatchObject({
@@ -454,7 +479,7 @@ test("open recovery attention becomes quiet after refresh succeeds", async () =>
   const f = await createRecoveryTestFlow();
   let refreshes = 0;
   f.controller.refreshAfterMutation = async () => ++refreshes > 1;
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   expect(f.flow.getSnapshot().phase).toBe("result");
   await f.flow.retryRefresh();
@@ -485,7 +510,7 @@ test("changed recovery exposes failed refreshed-handle cleanup and retries only 
     if (id === "changed" && failing) throw new Error("changed cleanup failed");
     f.disposed.push(id);
   };
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   expect(f.flow.getSnapshot().refreshFailed).toBe(true);
   const plan = recoveryDockLayout(f.flow, f.frame());
@@ -519,7 +544,7 @@ test("physical Escape requests interruption and retains the settled problem inli
       ),
     );
   };
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
   await settleTestRecovery();
   expect(interrupted).toBe(true);
@@ -531,7 +556,7 @@ test("physical Escape requests interruption and retains the settled problem inli
   expect(recoveryDockLayout(f.flow, f.frame()).lines.join(" ")).toContain("interrupted");
 });
 
-test("early and repeated Enter do not queue another recovery", async () => {
+test("while preparing, u, r, Enter and repeats do nothing and nothing queues", async () => {
   const f = await createRecoveryTestFlow();
   const prepare = f.runtime.prepare;
   let finish!: () => void;
@@ -543,13 +568,144 @@ test("early and repeated Enter do not queue another recovery", async () => {
   };
   const begin = f.flow.beginSources("undo");
   await tickTestRecovery();
-  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
-  f.flow.handleKey({ name: "enter", repeated: true } as KeyEvent, f.frame());
+  const preparing = recoveryDockLayout(f.flow, f.frame());
+  expect(preparing.lines).toEqual(["Preparing…"]);
+  expect(preparing.actions.map((a) => `${a.keyLabel} ${a.label}`)).toEqual(["Esc Cancel"]);
+  for (const key of [
+    { name: "enter" },
+    { name: "enter", repeated: true },
+    { name: "u" },
+    { name: "u", eventType: "repeat" },
+    { name: "r" },
+  ])
+    expect(f.flow.handleKey(key as KeyEvent, f.frame())).toBe(true);
+  expect(await f.flow.beginSources("redo")).toBe(false);
   finish();
   await begin;
   await settleTestRecovery();
+  // A fast `u` Enter still stops at the question: nothing queued behind the preparation.
+  expect(f.applied).toEqual([]);
+  expect(f.requested).toEqual([{ kind: "undo" }]);
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+});
+
+test("while the question shows, u and r do nothing", async () => {
+  const f = await createRecoveryTestFlow();
+  await f.flow.beginSources("undo");
+  for (const key of [{ name: "u" }, { name: "r" }, { name: "u", repeated: true }])
+    expect(f.flow.handleKey(key as KeyEvent, f.frame())).toBe(true);
+  await settleTestRecovery();
+  expect(f.applied).toEqual([]);
+  expect(f.requested).toEqual([{ kind: "undo" }]);
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  expect(await f.flow.beginSources("redo")).toBe(false);
+  expect(f.controller.getSnapshot().notice).toBe("Another history change is still active.");
+});
+
+for (const route of ["Esc", "click on Esc Cancel"] as const)
+  test(`asks first: ${route} disposes the prepared handle and nothing runs`, async () => {
+    const f = await createRecoveryTestFlow();
+    await f.flow.beginSources("undo");
+    if (route === "Esc") f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+    else
+      recoveryDockLayout(f.flow, f.frame())
+        .actions.find((a) => a.keyLabel === "Esc")!
+        .run();
+    await settleTestRecovery();
+    expect(f.applied).toEqual([]);
+    expect(f.disposed).toEqual(["test-1"]);
+    expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", modal: null, prepared: null });
+  });
+
+test("asks first: a click on Enter Undo runs it once", async () => {
+  const f = await createRecoveryTestFlow();
+  await f.flow.beginSources("undo");
+  const enter = recoveryDockLayout(f.flow, f.frame()).actions.find((a) => a.keyLabel === "Enter")!;
+  enter.run();
+  enter.run();
+  await settleTestRecovery();
   expect(f.applied).toEqual(["test-1"]);
   expect(f.flow.getSnapshot().phase).toBe("idle");
+});
+
+test("asks first: the question names the operation, then JJ's warnings, then the keys", async () => {
+  const f = await createRecoveryTestFlow();
+  const prepare = f.runtime.prepare;
+  f.runtime.prepare = async (request, signal) => {
+    const ready = await prepare(request, signal);
+    if (ready.kind !== "ready") return ready;
+    ready.prepared.projection = {
+      headline: 'Redo rebase commit zskonqns "sort dates newest first"?',
+      notes: [],
+      warnings: [
+        "Restored revision uynomktk has conflicts.",
+        "Bookmark main will be conflicted.",
+        "Warning: Undoing a push operation often leads to conflicted bookmarks.",
+      ],
+      named: [],
+    };
+    return ready;
+  };
+  await f.flow.beginSources("redo");
+  const layout = recoveryDockLayout(f.flow, f.frame(90));
+  expect(layout.lines).toEqual([
+    'Redo rebase commit zskonqns "sort dates newest first"?',
+    "Restored revision uynomktk has conflicts.",
+    "Bookmark main will be conflicted.",
+    "Warning: Undoing a push operation often leads to conflicted bookmarks.",
+  ]);
+  // Only the question's own lines take the band; the key line below them stays plain.
+  expect(layout.questionRows).toBe(4);
+  expect(layout.actions.map((a) => `${a.keyLabel} ${a.label}`)).toEqual([
+    "Enter Redo",
+    "Esc Cancel",
+  ]);
+  expect(layout.rows).toBe(5);
+  expect(f.applied).toEqual([]);
+});
+
+test("asks first: a long question wraps without cutting a word, above an intact key line", async () => {
+  const f = await createRecoveryTestFlow();
+  const prepare = f.runtime.prepare;
+  f.runtime.prepare = async (request, signal) => {
+    const ready = await prepare(request, signal);
+    if (ready.kind !== "ready") return ready;
+    ready.prepared.projection = {
+      headline: 'Undo rebase commit zskonqns "sort dates newest first"?',
+      notes: [],
+      warnings: [],
+      named: [],
+    };
+    return ready;
+  };
+  await f.flow.beginSources("undo");
+  const narrow = recoveryDockLayout(f.flow, f.frame(50));
+  expect(narrow.lines).toEqual(['Undo rebase commit zskonqns "sort dates newest', 'first"?']);
+  expect(narrow.actionRows).toHaveLength(1);
+  const forty = recoveryDockLayout(f.flow, f.frame(40));
+  expect(forty.lines.join(" ")).toBe('Undo rebase commit zskonqns "sort dates newest first"?');
+  expect(forty.lines.every((line) => line.length <= 38)).toBe(true);
+  expect(forty.actions.map((a) => a.keyLabel)).toEqual(["Enter", "Esc"]);
+});
+
+test("asks first: below 32x12 the question gives way to Resize to continue and Enter runs nothing", async () => {
+  const f = await createRecoveryTestFlow();
+  await f.flow.beginSources("undo");
+  for (const small of [f.frame(31, 12), f.frame(32, 11)]) {
+    const layout = recoveryDockLayout(f.flow, small);
+    expect(layout.lines).toEqual(["Resize to continue."]);
+    expect(layout.questionRows).toBe(0);
+    expect(layout.actions.map((a) => `${a.keyLabel} ${a.label}`)).toEqual(["Esc Cancel"]);
+    f.flow.handleKey({ name: "enter" } as KeyEvent, small);
+  }
+  await settleTestRecovery();
+  expect(f.applied).toEqual([]);
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  // Back at a workable size the question and its Enter return.
+  expect(recoveryDockLayout(f.flow, f.frame(32, 12)).actions.map((a) => a.keyLabel)).toEqual([
+    "Enter",
+    "Esc",
+  ]);
 });
 
 test("successful refresh does not hide a native recovery failure", async () => {
@@ -560,7 +716,7 @@ test("successful refresh does not hide a native recovery failure", async () => {
   f.result.verdict.outcome = "failed";
   let refreshes = 0;
   f.controller.refreshAfterMutation = async () => ++refreshes > 1;
-  await f.flow.beginSources("undo");
+  await confirmTestRecovery(f, "undo");
   await settleTestRecovery();
   await f.flow.retryRefresh();
   expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", refreshFailed: false });

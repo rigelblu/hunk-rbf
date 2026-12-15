@@ -10,6 +10,8 @@ import { sanitizeTerminalLine } from "../../lib/terminalText";
 
 export const MUTATION_OTHER_TOOLS_NOTICE =
   "Other tools can still change files or history after the last check.";
+/** Refusal for starting a history change while another one holds the footer. */
+export const HISTORY_BUSY_NOTICE = "Another history change is still active.";
 export const MUTATION_STALE_NOTICE =
   "The working copy is behind the repository.\nHunk will not change history until it is brought forward.\njj workspace update-stale brings it forward. It first records unsaved edits into another version of the working-copy revision, so they leave the files.";
 

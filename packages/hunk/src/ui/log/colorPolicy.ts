@@ -119,6 +119,8 @@ export function monochromeLogTheme(theme: AppTheme, terminalMode: ThemeMode): Ap
     noteBackground: background,
     noteTitleBackground: selection,
     noteTitleText: foreground,
+    // Without color the `?` and the key line carry the question, on the plain background.
+    questionBand: background,
     syntaxColors: Object.fromEntries(
       Object.keys(theme.syntaxColors).map((key) => [key, foreground]),
     ) as AppTheme["syntaxColors"],

@@ -12,9 +12,9 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
-- 2026-12-14 - feat (ux) | hold `u` or `r` in history and get one Undo or Redo, so a long press can't take me back several steps (#hk-35)
+- 2026-12-14 - feat (ux) | see which change Undo or Redo will take back, with JJ's warnings, and say yes with Enter first, so a stray `u` or a held key can't undo anything (#hk-35)
 
-- 2026-10-29 - feat (ux) | run native JJ Undo/Redo directly from Commit, with quiet success and inline problems; refuse unrecorded or unreadable files (#hk-35)
+- 2026-10-29 - feat (ux) | undo or redo a JJ operation from Commit, with quiet success and inline problems; refuse unrecorded or unreadable files (#hk-35)
 
 ## 🟠⋯ Added for Technical Users
 

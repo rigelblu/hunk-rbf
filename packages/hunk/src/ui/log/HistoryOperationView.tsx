@@ -18,6 +18,7 @@ import {
   mutationResultLines,
   mutationOutcomeLines,
   mutationSafeLines,
+  HISTORY_BUSY_NOTICE,
 } from "./mutationPresentation";
 
 /** Reflow a factual notice and optional dismissal without adding operation chrome. */
@@ -130,7 +131,14 @@ function dockBody(
   return { lines, overflow, bodyRows, maxScroll, top };
 }
 
-/** Show only current recovery problems; preparation, execution and clean completion stay quiet. */
+/**
+ * Lay out Undo and Redo's footer: `Preparing…` while Hunk reads the repository, the question once
+ * it is ready (JJ's operation named by change id, then JJ's warnings, then the key line), and
+ * problems after a run. A clean run takes no rows. Below the confirmation minimum the question's
+ * lines give way to `Resize to continue.` and only Esc stays. While preparing or asking, the busy
+ * refusal takes one plain line above the keys, since the dock hides the status line that would
+ * show it; other notices wait for the status line to return.
+ */
 export function recoveryDockLayout(
   flow: HistoryOperationViewFlow,
   frame: HistoryMutationModalFrame,
@@ -138,6 +146,16 @@ export function recoveryDockLayout(
   const s = flow.getSnapshot();
   const width = Math.max(1, frame.terminalWidth - 2);
   const attention = s.phase === "result";
+  const preparing = s.phase === "preparing";
+  const asking = s.phase === "confirmation" && s.prepared?.request.kind === s.operation;
+  const tooSmall = asking && historyOperationTooSmall(frame, false);
+  const label = s.operation === "redo" ? "Redo" : "Undo";
+  const cancel: ConfirmDialogAction = {
+    id: "cancel",
+    keyLabel: "Esc",
+    label: "Cancel",
+    run: () => void flow.cancelVisit(s.visit!, s.attempt),
+  };
   const actions: ConfirmDialogAction[] = attention
     ? [
         ...(s.refreshFailed
@@ -152,24 +170,57 @@ export function recoveryDockLayout(
           : []),
         { id: "close", keyLabel: "Esc", label: "Close", run: () => flow.closeResult(s.attempt) },
       ]
-    : [];
+    : preparing
+      ? [cancel]
+      : asking
+        ? [
+            ...(tooSmall
+              ? []
+              : [
+                  {
+                    id: s.operation,
+                    keyLabel: "Enter",
+                    label,
+                    run: () => {
+                      // A resize can precede React's next paint and leave an old mouse target mounted.
+                      if (!historyOperationTooSmall(frame, false)) flow.apply(s.visit!, s.attempt);
+                    },
+                  },
+                ]),
+            cancel,
+          ]
+        : [];
   const diagnostics = [
     s.reason,
     s.providerText,
     ...(s.refreshFailed && !s.reason && !s.providerText ? ["History couldn’t be refreshed."] : []),
   ];
-  const all = attention
+  const messages = attention
     ? mutationOutcomeLines(s.result, diagnostics)
-        .filter(Boolean)
-        .flatMap((line) => wrapText(line, width))
-    : [];
+    : preparing
+      ? ["Preparing…"]
+      : asking
+        ? tooSmall
+          ? ["Resize to continue."]
+          : [s.prepared!.projection.headline, ...s.prepared!.projection.warnings]
+        : [];
+  const all = (attention ? messages : mutationSafeLines(messages))
+    .filter(Boolean)
+    .flatMap((line) => wrapText(line, width));
   const actionRows = layoutDialogActionRows(actions, width, 0);
-  const body = dockBody(all, s.scroll, frame, actionRows.length);
+  // A clean run takes no rows, and a result already words its own problems.
+  const busy = (preparing || asking) && flow.getNotice() === HISTORY_BUSY_NOTICE;
+  const body = dockBody(all, s.scroll, frame, actionRows.length + (busy ? 1 : 0));
+  const lines = busy ? [...body.lines, fitText(HISTORY_BUSY_NOTICE, width, "…")] : body.lines;
   return {
     ...body,
+    lines,
     actions,
     actionRows,
-    rows: body.lines.length + actionRows.length,
+    rows: lines.length + actionRows.length,
+    /** How many leading lines are the question, which sit on the band; a scroll hint never does. */
+    questionRows: asking && !tooSmall ? body.lines.length - (body.overflow ? 1 : 0) : 0,
+    tooSmall,
     destinationHint: null,
     inlineHint: false,
   };
@@ -663,11 +714,31 @@ export function HistoryOperationView({
             <box style={{ height: 1, flexShrink: 0 }} />
           </>
         ) : null}
-        {layout.lines.map((line, index) => (
-          <text key={index} fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
-            {fitText(line, width, "…")}
-          </text>
-        ))}
+        {layout.lines.map((line, index) =>
+          index < (("questionRows" in layout ? layout.questionRows : 0) as number) ? (
+            // The band spans the whole footer row, so it cancels the footer's side padding.
+            <box
+              key={index}
+              style={{
+                height: 1,
+                flexShrink: 0,
+                marginLeft: -1,
+                marginRight: -1,
+                paddingLeft: 1,
+                paddingRight: 1,
+                backgroundColor: theme.questionBand,
+              }}
+            >
+              <text fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
+                {fitText(line, width, "…")}
+              </text>
+            </box>
+          ) : (
+            <text key={index} fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
+              {fitText(line, width, "…")}
+            </text>
+          ),
+        )}
         {layout.destinationHint && !layout.inlineHint ? (
           <text fg={theme.muted} style={{ height: 1, flexShrink: 0 }}>
             {layout.destinationHint}

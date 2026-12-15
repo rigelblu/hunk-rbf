@@ -41,6 +41,8 @@ export const MIN_DIFF_SIGN_CONTRAST = 3;
 export const MIN_EMPHASIS_SEPARATION = 28;
 const SEMANTIC_DIFF_ROW_TINT = { light: 0.16, dark: 0.12 } as const;
 const SEMANTIC_DIFF_CONTENT_TINT = { light: 0.18, dark: 0.28 } as const;
+/** How much of `fileModified` the footer question's band takes before readability pales it. */
+const QUESTION_BAND_TINT = { light: 0.15, dark: 0.12 } as const;
 
 const FALLBACK_DIFF_COLORS = {
   dark: { added: "#5ecc71", removed: "#ff6762", modified: "#69b1ff" },
@@ -108,6 +110,19 @@ function readableTintedBackground(
   }
 
   return background;
+}
+
+/**
+ * Derive the pale band behind the footer question: `fileModified` mixed into the footer
+ * background, paler when the mix would drop the question text under the readable minimum.
+ */
+function deriveQuestionBand(
+  modified: string,
+  footerBackground: string,
+  text: string,
+  appearance: "light" | "dark",
+) {
+  return readableTintedBackground(modified, footerBackground, text, QUESTION_BAND_TINT[appearance]);
 }
 
 /** Return the strongest readable row tint that stays visibly apart from the word-emphasis tint. */
@@ -291,6 +306,12 @@ function buildDerivedTheme({
     fileRenamed: badgeModified,
     fileModified: badgeModified,
     fileUntracked: badgeAdded,
+    questionBand: deriveQuestionBand(
+      badgeModified,
+      neutralPanel,
+      textForeground,
+      isLightSurface ? "light" : "dark",
+    ),
     syntaxTheme,
     ...(syntaxScopeOverrides ? { syntaxScopeOverrides } : {}),
     ...(syntaxScopesReplaceBase ? { syntaxScopesReplaceBase } : {}),
@@ -502,6 +523,16 @@ function buildCustomTheme(customTheme: NamedCustomThemeConfig) {
     noteBackground: customTheme.noteBackground ?? baseTheme.noteBackground,
     noteTitleBackground: customTheme.noteTitleBackground ?? baseTheme.noteTitleBackground,
     noteTitleText: customTheme.noteTitleText ?? baseTheme.noteTitleText,
+    questionBand:
+      customTheme.panel || customTheme.text || customTheme.fileModified
+        ? deriveQuestionBand(
+            customTheme.fileModified ?? baseTheme.fileModified,
+            customTheme.panel ?? baseTheme.panel,
+            customTheme.text ?? baseTheme.text,
+            // The footer a band sits on decides how much tint it takes, not the base theme.
+            relativeLuminance(customTheme.panel ?? baseTheme.panel) > 0.45 ? "light" : "dark",
+          )
+        : baseTheme.questionBand,
     // Keep the source-accurate base theme and pass exact TextMate selectors through unchanged.
     // The diff highlighter registers that derived palette with Pierre by content hash.
     syntaxTheme: baseTheme.syntaxTheme,

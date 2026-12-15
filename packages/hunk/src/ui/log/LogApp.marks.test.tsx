@@ -316,31 +316,197 @@ test("Abandon shortcut captures the highlight without marks and respects prompt 
   }
 });
 
-test("a held Undo or Redo key never runs, menu open or not, and still types in the search prompt", async () => {
+test("a held Undo or Redo key opens one question and runs nothing, and still types in the search prompt", async () => {
   const f = await createTestOperationHistory();
-  const ran: string[] = [];
-  f.flow.beginSources = async (operation) => {
-    ran.push(operation);
-    return false;
+  const mutations = f.runtime.mutations!;
+  const prepare = mutations.prepare;
+  const prepares: string[] = [];
+  mutations.availability = async () => ({
+    kind: "supported",
+    providerVersion: "test",
+    kinds: ["undo", "redo"],
+  });
+  mutations.prepare = async (request) => {
+    prepares.push(request.kind);
+    const ready = await prepare(request, new AbortController().signal);
+    if (ready.kind === "ready")
+      ready.prepared.projection = {
+        headline: `${request.kind === "undo" ? "Undo" : "Redo"} test operation?`,
+        named: [],
+        notes: [],
+        warnings: [],
+      };
+    return ready;
   };
   // The terminal's own repeat mark keeps these held however slowly the test runs.
   const heldU = "\x1b[117;1:2u";
   const heldR = "\x1b[114;1:2u";
   try {
     await f.key("u");
-    await f.key(heldU);
-    await f.key("r");
-    await f.key(heldR);
-    expect(ran).toEqual(["undo", "redo"]);
-    expect(await f.key("f10")).toContain("Refresh history");
-    expect(await f.key(heldU)).toContain("Refresh history");
-    expect(ran).toEqual(["undo", "redo"]);
-    expect(await f.key("u")).not.toContain("Refresh history");
-    expect(ran).toEqual(["undo", "redo", "undo"]);
+    for (let i = 0; i < 5; i++) {
+      await f.key(heldU);
+      await f.key(heldR);
+    }
+    await f.key("u");
+    const frame = await f.frame();
+    expect(frame).toContain("Undo test operation?");
+    expect(frame).toContain("Enter Undo · Esc Cancel");
+    // A key that got past the question would have been refused as busy.
+    expect(frame).not.toContain("Another history change is still active.");
+    expect(prepares).toEqual(["undo"]);
+    expect(f.applied).toEqual([]);
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    // Esc leaves everything as it was, and the next `u` asks again.
+    expect(await f.key("escape")).not.toContain("Undo test operation?");
+    expect(f.applied).toEqual([]);
+    await f.key("u");
+    await f.key("enter");
+    expect(prepares).toEqual(["undo", "undo"]);
+    expect(f.applied).toEqual(["test-preview"]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Commit, Undo while the question shows says why nothing new happens", async () => {
+  const f = await createTestOperationHistory();
+  const mutations = f.runtime.mutations!;
+  const prepare = mutations.prepare;
+  mutations.availability = async () => ({
+    kind: "supported",
+    providerVersion: "test",
+    kinds: ["undo", "redo"],
+  });
+  mutations.prepare = async (request, signal) => {
+    const ready = await prepare(request, signal);
+    if (ready.kind === "ready")
+      ready.prepared.projection = {
+        headline: "Undo test operation?",
+        named: [],
+        notes: [],
+        warnings: [],
+      };
+    return ready;
+  };
+  try {
+    expect(await f.key("u")).toContain("Undo test operation?");
+    await f.key("f10");
+    await f.click("Commit");
+    await clickTestOperationMenuItem(f, "Undo");
+    const frame = await f.frame();
+    const lines = frame.split("\n");
+    const rowOf = (text: string) => lines.findIndex((line) => line.includes(text));
+    expect(frame).toContain("Another history change is still active.");
+    expect(rowOf("Another history change")).toBe(rowOf("Undo test operation?") + 1);
+    expect(rowOf("Enter Undo · Esc Cancel")).toBe(rowOf("Another history change") + 1);
+    const cancelled = await f.key("escape");
+    expect(cancelled).not.toContain("Undo test operation?");
+    expect(cancelled).not.toContain("Another history change is still active.");
+  } finally {
+    await f.close();
+  }
+});
+
+test("an unrelated notice stays out of the question and returns with the status line", async () => {
+  const f = await createTestOperationHistory();
+  const mutations = f.runtime.mutations!;
+  const prepare = mutations.prepare;
+  mutations.availability = async () => ({
+    kind: "supported",
+    providerVersion: "test",
+    kinds: ["undo"],
+  });
+  mutations.prepare = async (request, signal) => {
+    const ready = await prepare(request, signal);
+    if (ready.kind === "ready")
+      ready.prepared.projection = {
+        headline: "Undo test operation?",
+        named: [],
+        notes: [],
+        warnings: [],
+      };
+    return ready;
+  };
+  try {
+    await act(async () => f.controller.addStartupNotices(["Test startup notice."]));
+    expect(await f.frame()).toContain("Test startup notice.");
+    const asking = await f.key("u");
+    expect(asking).toContain("Undo test operation?");
+    expect(asking).not.toContain("Test startup notice.");
+    expect(await f.key("escape")).toContain("Test startup notice.");
+  } finally {
+    await f.close();
+  }
+});
+
+for (const themeId of ["nord", "github-light-default"] as const)
+  test(`the question's lines sit on the band across the whole row, the key line on the plain footer (${themeId})`, async () => {
+    const f = await createTestOperationHistory(80, 24, 12, false, 0, {
+      color: true,
+      theme: themeId,
+    });
+    const mutations = f.runtime.mutations!;
+    const prepare = mutations.prepare;
+    mutations.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["undo"],
+    });
+    mutations.prepare = async (request, signal) => {
+      const ready = await prepare(request, signal);
+      if (ready.kind === "ready")
+        ready.prepared.projection = {
+          headline: "Undo test operation?",
+          named: [],
+          notes: [],
+          warnings: ["Warning: Test warning."],
+        };
+      return ready;
+    };
+    const theme = resolveTheme(themeId, null);
+    try {
+      await f.key("u");
+      const rows = f.setup.captureSpans().lines;
+      const rowFor = (text: string) =>
+        rows.find((line) => line.spans.some((s) => s.text.includes(text)))!;
+      const backgrounds = (line: (typeof rows)[number]) =>
+        new Set(line.spans.map((span) => capturedTestColorToHex(span.bg)));
+      expect(backgrounds(rowFor("Undo test operation?"))).toEqual(new Set([theme.questionBand]));
+      expect(backgrounds(rowFor("Warning: Test warning."))).toEqual(new Set([theme.questionBand]));
+      expect(backgrounds(rowFor("Enter"))).toEqual(new Set([theme.panel]));
+      expect(theme.questionBand).not.toBe(theme.panel);
+      expect(
+        contrastRatio(
+          capturedTestColorToHex(
+            rowFor("Undo test operation?").spans.find((s) => s.text.includes("Undo test"))!.fg,
+          )!,
+          theme.questionBand,
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("u and r type into the search prompt without asking anything", async () => {
+  const f = await createTestOperationHistory(80, 24, 12, false, 0, { editableQuery: true });
+  const mutations = f.runtime.mutations!;
+  const prepare = mutations.prepare;
+  let prepares = 0;
+  mutations.availability = async () => ({
+    kind: "supported",
+    providerVersion: "test",
+    kinds: ["undo", "redo"],
+  });
+  mutations.prepare = async (request, signal) => {
+    prepares++;
+    return prepare(request, signal);
+  };
+  try {
     await f.key("/");
     await f.key("u");
     expect(await f.key("u")).toContain("/ uu");
-    expect(ran).toHaveLength(3);
+    expect(prepares).toBe(0);
   } finally {
     await f.close();
   }

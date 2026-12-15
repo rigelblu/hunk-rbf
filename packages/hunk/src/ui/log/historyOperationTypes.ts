@@ -59,6 +59,8 @@ export interface HistoryOperationSnapshot {
 
 /** Let the views issue only the operation transitions they actually expose. */
 export interface HistoryOperationViewFlow {
+  /** Read the notice the status line would show, for a dock that replaces that line. */
+  getNotice(): string;
   getSnapshot(): HistoryOperationSnapshot;
   sourceState(): RevisionSourcePanelState;
   sourceActions(frame: HistoryMutationModalFrame): RevisionSourcePanelActions;

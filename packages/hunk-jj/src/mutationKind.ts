@@ -70,6 +70,8 @@ export type JjDryRun =
       abandonCommand?: JjAbandonCommand;
       /** Independently resolved native recovery target and restored state. */
       recovery?: JjRecoveryProof;
+      /** Recovery's question, from JJ's words: the operation named by change ids, and JJ's own warnings. */
+      recoveryQuestion?: { subject: string; jjWarnings: string[] };
       text: string;
     }
   /** jj exited 0 and named no operation. Call it a no-op only when you recognise `text`; otherwise refuse. */

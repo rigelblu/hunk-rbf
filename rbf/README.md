@@ -117,13 +117,25 @@ required; immutable revisions and unsupported requests explain their refusal.
 In interactive JJ history, press **u** or choose **Commit > Undo** to undo the latest JJ operation.
 Press **r** or choose **Commit > Redo** to redo what you undid. Both use JJ's own undo stack, so they
 also cover operations made outside Hunk in this workspace. Press again to go further back or
-forward. Holding **u** or **r** down runs it once, or twice if your system starts to repeat the key
-only after the first run has finished.
+forward.
 
-Both run at once, with no confirmation and no success message: history refreshes to the restored
+Both ask first, in the footer, and change nothing until you say yes. The question names the
+operation in JJ's own words, with each commit shown by its change id and first line, then any
+warning JJ gives, such as `Warning: Undoing a push operation often leads to conflicted bookmarks.`:
+
+```text
+Undo rebase commit zskonqns "sort dates newest first"?
+Enter Undo · Esc Cancel
+```
+
+**Enter** runs it once. **Esc**, or a click on **Esc Cancel**, changes nothing. While the question
+shows, **u** and **r** do nothing, so holding either one opens one question and runs nothing. Below
+32×12 the question gives way to `Resize to continue.` until the window is bigger.
+
+After Enter there is no confirmation and no success message: history refreshes to the restored
 state. The highlighted revision and marks don't matter, and they work when a filter hides every
-revision. If history or files change just before the command runs, nothing happens and Hunk says why.
-Choose the action again when you're ready.
+revision. If history or files change before you press Enter, nothing happens and Hunk says why.
+Press **u** or **r** again to be asked about the new latest operation.
 
 ## 🟠⋯ Keys that moved
 

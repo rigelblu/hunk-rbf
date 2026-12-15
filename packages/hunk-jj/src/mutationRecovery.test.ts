@@ -636,7 +636,7 @@ test("a conflicted recovery names each conflict once, as a result rather than a 
   } as never);
   expect(verdict.outcome).toBe("completed");
   expect(verdict.warnings).toEqual([
-    "Restored revision cccccccc has conflicts.",
+    "Restored revision change has conflicts.",
     "Bookmark topic is conflicted.",
   ]);
 });
@@ -673,12 +673,427 @@ test("recovery snapshot: project refuses an Undo whose target is a snapshot, and
     refused: "Error: Nothing to undo",
   });
   expect(projectRecoveryTestSnapshot("undo", false)).toMatchObject({
-    headline: expect.stringContaining("Undo aaaaaaaaaaaa"),
+    headline: "Undo snapshot working copy?",
   });
   expect(projectRecoveryTestSnapshot("redo", false)).toMatchObject({
-    headline: expect.stringContaining("Redo aaaaaaaaaaaa"),
+    headline: "Redo snapshot working copy?",
   });
   expect(projectRecoveryTestSnapshot("redo", true)).toMatchObject({
-    headline: expect.stringContaining("Redo aaaaaaaaaaaa"),
+    headline: "Redo snapshot working copy?",
   });
 });
+
+for (const kind of ["undo", "redo"] as const)
+  test(`question warnings: ${kind} lists conflicted revisions, then bookmarks, then JJ's own`, () => {
+    const projectKind = kind === "undo" ? undoKind : redoKind;
+    const projection = projectKind.project({
+      request: { kind } as never,
+      facts: {
+        providerVersion: "test",
+        operationId: "f".repeat(128),
+        revisions: [],
+        files: { kind: "clean" },
+      },
+      plan: { args: [kind], preview: "dry-run", interactive: false },
+      dryRun: {
+        kind: "change",
+        text: "",
+        recovery: {
+          targetOperationId: "a".repeat(128),
+          restoredOperationId: "b".repeat(128),
+          targetDescription: "describe",
+          targetIsSnapshot: false,
+        },
+        recoveryQuestion: {
+          subject: "describe commit zskonqns",
+          jjWarnings: ["Warning: Test warning."],
+        },
+        change: {
+          operations: [],
+          revisions: [
+            {
+              logicalId: "uynomktkwxyz",
+              before: [],
+              after: [
+                { revisionId: "c".repeat(40), logicalId: "uynomktkwxyz", hasConflict: true },
+              ] as never,
+            },
+          ],
+          bookmarks: [
+            { name: "main", before: [], after: [], isConflicted: true, followsRevision: false },
+          ],
+        },
+      },
+    });
+    expect("warnings" in projection && projection.warnings).toEqual([
+      "Restored revision uynomktk has conflicts.",
+      "Bookmark main will be conflicted.",
+      "Warning: Test warning.",
+    ]);
+  });
+
+/** Read the question a direction would ask, after checking that preparing it changed nothing. */
+async function readTestQuestion(
+  repo: ReturnType<typeof createTestRepo>,
+  cap: ExtensionVcsMutationCapability,
+  kind: "undo" | "redo",
+) {
+  const { projection } = await prepareTestRecovery(repo, cap, kind);
+  return { headline: projection.headline, warnings: projection.warnings };
+}
+
+/** Read the change id JJ shows for the working-copy revision. */
+function currentChangeId(repo: ReturnType<typeof createTestRepo>) {
+  return repo.run([
+    "--ignore-working-copy",
+    "log",
+    "-r",
+    "@",
+    "--no-graph",
+    "-T",
+    "change_id.shortest(8)",
+  ]);
+}
+
+nativeTest(
+  "question: names the operation with the change id and first line, never the commit id",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const change = currentChangeId(repo);
+    // The latest operation rewrote the commit described `second`; JJ names that commit by its id.
+    const undo = await readTestQuestion(repo, cap, "undo");
+    expect(undo.headline).toBe(`Undo describe commit ${change} "second"?`);
+    expect(undo.headline).not.toMatch(/[0-9a-f]{40}/);
+    expect(undo.warnings).toEqual([]);
+    const p = await prepareTestRecovery(repo, cap, "undo");
+    await cap.apply(p.handleId, repo.execution, { cwd: repo.dir });
+    // Redo names the operation it restores, the same one the Undo just took back.
+    expect((await readTestQuestion(repo, cap, "redo")).headline).toBe(
+      undo.headline.replace("Undo", "Redo"),
+    );
+  },
+  60_000,
+);
+
+nativeTest(
+  "question: a description with no commit id stays as JJ wrote it",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    repo.run(["new"]);
+    expect((await readTestQuestion(repo, cap, "undo")).headline).toBe("Undo new empty commit?");
+  },
+  60_000,
+);
+
+nativeTest(
+  "question: a commit with no description reads (no description set)",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    repo.run(["describe", "-m", ""]);
+    repo.run(["describe", "-m", "named later"]);
+    const change = currentChangeId(repo);
+    expect((await readTestQuestion(repo, cap, "undo")).headline).toBe(
+      `Undo describe commit ${change} (no description set)?`,
+    );
+  },
+  60_000,
+);
+
+nativeTest(
+  "question: an Undo of a Redo names the operation the Redo restored",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const before = await readTestQuestion(repo, cap, "undo");
+    repo.run(["undo"]);
+    repo.run(["redo"]);
+    expect(
+      repo.run([
+        "--ignore-working-copy",
+        "op",
+        "log",
+        "-n",
+        "1",
+        "--no-graph",
+        "-T",
+        "description",
+      ]),
+    ).toMatch(/^redo: restore to operation /);
+    expect(await readTestQuestion(repo, cap, "undo")).toEqual(before);
+  },
+  60_000,
+);
+
+nativeTest(
+  "question: an Undo after two rounds of Undo and Redo still names the original operation",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const before = await readTestQuestion(repo, cap, "undo");
+    expect(before.headline).toMatch(/^Undo describe commit /);
+    for (const step of ["undo", "redo", "undo", "redo"]) repo.run([step]);
+    expect(await readTestQuestion(repo, cap, "undo")).toEqual(before);
+  },
+  60_000,
+);
+
+nativeTest(
+  "question: after two Undos, Redo and the Undo of it name the second describe",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const change = currentChangeId(repo);
+    repo.run(["undo"]);
+    repo.run(["undo"]);
+    // JJ's Redo restores the first Undo's state, which is what the second describe left.
+    const redo = await readTestQuestion(repo, cap, "redo");
+    expect(redo.headline).not.toMatch(/[0-9a-f]{128}/);
+    expect(redo.headline).toBe(`Redo describe commit ${change} "first"?`);
+    repo.run(["redo"]);
+    const undo = await readTestQuestion(repo, cap, "undo");
+    expect(undo.headline).toBe(`Undo describe commit ${change} "first"?`);
+  },
+  60_000,
+);
+
+nativeTest(
+  "question: an operation id left in a description keeps its first 12 characters",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const earlier = repo
+      .run(["--ignore-working-copy", "op", "log", "--no-graph", "-T", 'id ++ "\\n"'])
+      .split("\n")[1]!;
+    // `jj op restore` names the operation by its full id and is not followed.
+    repo.run(["op", "restore", earlier]);
+    expect((await readTestQuestion(repo, cap, "undo")).headline).toBe(
+      `Undo restore to operation ${earlier.slice(0, 12)}?`,
+    );
+  },
+  60_000,
+);
+
+wrappedNativeTest(
+  "question: a Redo that restored a Redo is followed to the operation they brought back",
+  async () => {
+    const repo = createTestRepo();
+    const change = currentChangeId(repo);
+    const [third, second] = repo
+      .run(["--ignore-working-copy", "op", "log", "--no-graph", "-T", 'id ++ "\\n"'])
+      .split("\n");
+    repo.run(["undo"]);
+    repo.run(["redo"]);
+    // JJ 0.47 skips such a chain itself, so the wrapper words the restored operation as a Redo.
+    const wrapper = writeTestWrapper(
+      repo.root,
+      "jj-redo-chain",
+      `const at = args.indexOf("--at-op");
+if (at >= 0 && args[at + 1] === ${JSON.stringify(third)} && args[at + 2] === "op") {
+  const read = Bun.spawnSync([${JSON.stringify(Bun.which("jj"))}, ...args], { env: process.env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+  const record = JSON.parse(read.stdout.toString());
+  record.d = ${JSON.stringify(`redo: restore to operation ${second}`)};
+  process.stdout.write(JSON.stringify(record) + "\\n");
+  process.exit(read.exitCode);
+}`,
+    );
+    const cap = createJjMutationCapability({ env: repo.env, jjExecutable: wrapper });
+    expect((await readTestQuestion(repo, cap, "undo")).headline).toBe(
+      `Undo describe commit ${change} "first"?`,
+    );
+  },
+  60_000,
+);
+
+wrappedNativeTest(
+  "question: one commit id Hunk cannot read leaves the other one named",
+  async () => {
+    const repo = createTestRepo();
+    const change = currentChangeId(repo);
+    // A bookmark named like a commit id puts two ids in one operation's description.
+    const unreadable = "d".repeat(40);
+    repo.run(["bookmark", "create", unreadable, "-r", "@"]);
+    const wrapper = writeTestWrapper(
+      repo.root,
+      "jj-unreadable-one",
+      `if (args.some((arg) => arg.includes("commit_id(${unreadable})"))) { process.stderr.write("Error: No such revision\\n"); process.exit(1); }`,
+    );
+    const cap = createJjMutationCapability({ env: repo.env, jjExecutable: wrapper });
+    expect((await readTestQuestion(repo, cap, "undo")).headline).toBe(
+      `Undo create bookmark ${unreadable.slice(0, 12)} pointing to commit ${change} "third"?`,
+    );
+  },
+  60_000,
+);
+
+wrappedNativeTest(
+  "question: a commit id Hunk cannot read stays as its first 12 characters",
+  async () => {
+    const repo = createTestRepo();
+    const wrapper = join(repo.root, "jj-unreadable");
+    // Every read of one commit by id fails, as it does for a commit JJ no longer holds.
+    writeFileSync(
+      wrapper,
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.some((arg) => /^(present\\()?commit_id\\(/.test(arg))) { process.stderr.write("Error: No such revision\\n"); process.exit(1); }
+const p = Bun.spawnSync([${JSON.stringify(Bun.which("jj"))}, ...args], { env: process.env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+process.stdout.write(p.stdout.toString());
+process.stderr.write(p.stderr.toString());
+process.exit(p.exitCode);
+`,
+    );
+    chmodSync(wrapper, 0o755);
+    const cap = createJjMutationCapability({ env: repo.env, jjExecutable: wrapper });
+    const commit = repo.run([
+      "--ignore-working-copy",
+      "op",
+      "log",
+      "-n",
+      "1",
+      "--no-graph",
+      "-T",
+      "description",
+    ]);
+    const id = /commit ([0-9a-f]{40})$/.exec(commit)![1]!;
+    expect((await readTestQuestion(repo, cap, "undo")).headline).toBe(
+      `Undo describe commit ${id.slice(0, 12)}?`,
+    );
+  },
+  60_000,
+);
+
+nativeTest(
+  "push warning: JJ's own warning reaches the question before anything changes",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const remote = join(repo.root, "remote.git");
+    const init = Bun.spawnSync(["git", "init", "--bare", remote], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(init.exitCode).toBe(0);
+    repo.run(["git", "remote", "add", "origin", remote]);
+    repo.run(["bookmark", "create", "main", "-r", "@"]);
+    repo.run(["git", "push", "--bookmark", "main"]);
+    const question = await readTestQuestion(repo, cap, "undo");
+    expect(question.headline).toBe("Undo push bookmark main to git remote origin?");
+    expect(question.warnings).toEqual([
+      "Warning: Undoing a push operation often leads to conflicted bookmarks.",
+    ]);
+  },
+  60_000,
+);
+
+/** Write a jj wrapper that runs `script` first and then jj itself, with the given on-disk flags. */
+function writeTestWrapper(root: string, name: string, before: string) {
+  const wrapper = join(root, name);
+  writeFileSync(
+    wrapper,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+${before}
+const p = Bun.spawnSync([${JSON.stringify(Bun.which("jj"))}, ...args], { env: process.env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+process.stdout.write(p.stdout.toString());
+process.stderr.write(p.stderr.toString());
+process.exit(p.exitCode);
+`,
+  );
+  chmodSync(wrapper, 0o755);
+  return wrapper;
+}
+
+wrappedNativeTest(
+  "question: an Undo of a Redo whose restored operation cannot be read names the Redo's own description",
+  async () => {
+    const repo = createTestRepo();
+    repo.run(["undo"]);
+    repo.run(["redo"]);
+    const redo = repo.run([
+      "--ignore-working-copy",
+      "op",
+      "log",
+      "-n",
+      "1",
+      "--no-graph",
+      "-T",
+      "description",
+    ]);
+    const restored = /^redo: restore to operation ([0-9a-f]{128})$/.exec(redo)![1]!;
+    // Reading the operation the Redo restored fails; the verified Undo must still be asked.
+    const wrapper = writeTestWrapper(
+      repo.root,
+      "jj-unreadable-restored",
+      `const at = args.indexOf("--at-op");
+if (at >= 0 && args[at + 1] === ${JSON.stringify(restored)}) { process.stderr.write("Error: No such operation\\n"); process.exit(1); }`,
+    );
+    const cap = createJjMutationCapability({ env: repo.env, jjExecutable: wrapper });
+    expect((await readTestQuestion(repo, cap, "undo")).headline).toBe(
+      `Undo redo: restore to operation ${restored.slice(0, 12)}?`,
+    );
+  },
+  60_000,
+);
+
+wrappedNativeTest(
+  "question: JJ's warnings keep no carriage return from CRLF output",
+  async () => {
+    const repo = createTestRepo();
+    const remote = join(repo.root, "remote.git");
+    expect(
+      Bun.spawnSync(["git", "init", "--bare", remote], { stdout: "pipe", stderr: "pipe" }).exitCode,
+    ).toBe(0);
+    repo.run(["git", "remote", "add", "origin", remote]);
+    repo.run(["bookmark", "create", "main", "-r", "@"]);
+    repo.run(["git", "push", "--bookmark", "main"]);
+    const wrapper = join(repo.root, "jj-crlf");
+    writeFileSync(
+      wrapper,
+      `#!${process.execPath}
+const p = Bun.spawnSync([${JSON.stringify(Bun.which("jj"))}, ...process.argv.slice(2)], { env: process.env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+process.stdout.write(p.stdout.toString());
+process.stderr.write(p.stderr.toString().replace(/^(Warning: .*)$/gm, "$1\\r"));
+process.exit(p.exitCode);
+`,
+    );
+    chmodSync(wrapper, 0o755);
+    const cap = createJjMutationCapability({ env: repo.env, jjExecutable: wrapper });
+    expect((await readTestQuestion(repo, cap, "undo")).warnings).toEqual([
+      "Warning: Undoing a push operation often leads to conflicted bookmarks.",
+    ]);
+  },
+  60_000,
+);
+
+wrappedNativeTest(
+  "question: a naming read that differs on reprepare does not stop an Undo whose proof is the same",
+  async () => {
+    const repo = createTestRepo();
+    const flags = { names: join(repo.root, "fail-names"), drift: join(repo.root, "drift") };
+    const head = repo
+      .run(["--ignore-working-copy", "op", "log", "--no-graph", "-T", 'id ++ "\\n"'])
+      .split("\n")[1]!;
+    // While `drift` exists, the final check's first read of the current operation sees another
+    // head, so Hunk prepares again; while `names` exists, naming reads fail. The proof is the same.
+    const wrapper = writeTestWrapper(
+      repo.root,
+      "jj-drift",
+      `if (fs.existsSync(${JSON.stringify(flags.names)}) && args.some((arg) => /^(present\\()?commit_id\\(/.test(arg))) { process.stderr.write("Error: No such revision\\n"); process.exit(1); }
+if (fs.existsSync(${JSON.stringify(flags.drift)}) && args.join(" ").includes("op log --no-graph -n 1 -T id")) { fs.unlinkSync(${JSON.stringify(flags.drift)}); process.stdout.write(${JSON.stringify(head)}); process.exit(0); }`,
+    );
+    const cap = createJjMutationCapability({ env: repo.env, jjExecutable: wrapper });
+    const p = await prepareTestRecovery(repo, cap, "undo");
+    expect(p.projection.headline).toMatch(/"second"\?$/);
+    writeFileSync(flags.names, "");
+    writeFileSync(flags.drift, "");
+    const result = await cap.apply(p.handleId, repo.execution, { cwd: repo.dir });
+    if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+    expect(result.verdict.outcome).toBe("completed");
+    expect(repo.description()).toBe("second");
+  },
+  60_000,
+);

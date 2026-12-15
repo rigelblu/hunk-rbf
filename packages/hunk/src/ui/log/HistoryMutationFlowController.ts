@@ -1,7 +1,7 @@
 /**
- * Keep source selection, destination choice, one confirmed history change and direct native
- * recovery in the session. Direct Undo/Redo keeps normal history quiet and shows actual
- * problems inline.
+ * Keep source selection, destination choice, one confirmed history change and native recovery in
+ * the session. Undo/Redo prepare, ask one footer question that names the operation, and run on
+ * Enter once; clean completion stays quiet and actual problems show inline.
  * Rebase inspection temporarily borrows review without ending the visit. Squash captures
  * persistent selection once and keeps surviving intent through cancellation and actual readback.
  * The provider runtime owns processes, freshness and readback; the log controller owns rows,
@@ -60,6 +60,7 @@ import {
   isCleanRecoveryResult,
   mutationEffectKey,
   MUTATION_STALE_NOTICE,
+  HISTORY_BUSY_NOTICE,
   abandonStaleRefusalText,
 } from "./mutationPresentation";
 
@@ -403,12 +404,16 @@ export class HistoryMutationFlowController
       },
     };
   }
+  /** Read the history's current notice for a dock that replaces the status line. */
+  getNotice() {
+    return this.controller.getSnapshot().notice;
+  }
   /** Draw marks from the same controller/locked source set, never another selection store. */
   indicator(revisionId: string) {
     return this.sources.indicator(revisionId);
   }
 
-  /** Prepare repository recovery directly, capture Abandon/Squash, or open Rebase source selection. */
+  /** Prepare repository recovery and stop at its question, capture Abandon/Squash, or open Rebase source selection. */
   async beginSources(operation: HistoryOperationKind): Promise<boolean> {
     if (
       this.closed ||
@@ -422,7 +427,7 @@ export class HistoryMutationFlowController
         this.cleanupReason ||
           (this.snapshot.refreshFailed
             ? "History is out of date. Use Refresh history before starting another action."
-            : "Another history change is still active."),
+            : HISTORY_BUSY_NOTICE),
       );
       return false;
     }
@@ -629,12 +634,6 @@ export class HistoryMutationFlowController
         }
       }
     });
-    if (
-      entered &&
-      isHistoryRecoveryOperation(this.snapshot.operation) &&
-      this.isCurrent(visit, attempt)
-    )
-      this.apply(visit, attempt);
     return entered;
   }
   /** Join in-flight mark validation without replacing the user's intent or leaving an unbounded wait. */
@@ -1346,6 +1345,8 @@ export class HistoryMutationFlowController
     this.customVisit = false;
     this.customModal = null;
     this.publish({ visit: null, suspended: false });
+    // The busy refusal stops being true with the visit; other notices stay.
+    if (this.controller.getSnapshot().notice === HISTORY_BUSY_NOTICE) this.controller.setNotice("");
   }
   /** Await abort/readback/disposal before returning to ordinary history or shutting down. */
   cancelVisit(visit: symbol, attempt?: number): Promise<void> {

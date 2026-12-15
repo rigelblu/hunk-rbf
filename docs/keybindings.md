@@ -78,9 +78,11 @@ can interleave unrelated commits or hide intermediate commits. Quitting the open
 **Compare with first parent** and **Compare with parent…** actions compare the selected commit against
 an ordered provider-owned parent; they do not navigate the history selection to that parent.
 
-Commit → **Undo** and **Redo** recover the provider’s next eligible repository operation immediately.
-Their defaults are `u` and `r`, and they work without a highlighted revision. Clean success refreshes history
-quietly; problems appear inline, with **Esc Close** and refresh-only retry when needed. Pending or unreadable
+Commit → **Undo** and **Redo** recover the provider’s next eligible repository operation after a footer question
+that names it (`Undo rebase commit zskonqns "sort dates newest first"?`, then any warning the provider gives).
+`Enter` runs it once; `Esc` or a click on **Esc Cancel** changes nothing. Their defaults are `u` and `r`, and they
+work without a highlighted revision. Clean success refreshes history quietly; problems appear inline, with
+**Esc Close** and refresh-only retry when needed. Pending or unreadable
 files refuse before native recovery, and Undo also refuses when the operation it would undo is a snapshot of
 working-copy edits.
 
@@ -239,4 +241,4 @@ Commit > Rebase revision… (R) retains editable source selection: Space or a pr
 
 Clean Squash/Abandon completion shows a persistent nonblocking notice of how many revisions were squashed or abandoned (after abandoning your working copy, it adds "(including unsaved edits)" when the abandon also took edits that history wasn't showing yet): ordinary history keys work immediately, and Esc Dismiss consumes only dismissal. No saved-result command or viewer is provided. Refusals and attention results stay inline with their actual error text, Esc Close, and r Retry refresh when needed. After Close, Ctrl+R / File > Refresh history still retries unresolved refresh/cleanup without repeating the mutation. Old history stays labelled out of date and new mutations stay blocked until recovery succeeds. Jujutsu owns final-description handling and opens its configured editor only when its native command requires it.
 
-In history, `u` runs Undo and `r` runs Redo directly. Holding either one down runs it once, or twice with a long key-repeat delay. `Ctrl+R` refreshes history; `Ctrl+U` moves up half a page. These bindings are configurable, and menus/help show effective keys. Open editors and dialogs own their input; explicitly displayed `r Retry refresh` and `r Review unresolved` keep their contextual actions. Review-surface `u` still moves up half a page.
+In history, `u` asks about Undo and `r` about Redo; `Enter` runs the one asked. While Hunk prepares the question or the question shows, `u` and `r` do nothing, so holding either one opens one question and runs nothing. `Ctrl+R` refreshes history; `Ctrl+U` moves up half a page. These bindings are configurable, and menus/help show effective keys. Open editors and dialogs own their input; explicitly displayed `r Retry refresh` and `r Review unresolved` keep their contextual actions. Review-surface `u` still moves up half a page.

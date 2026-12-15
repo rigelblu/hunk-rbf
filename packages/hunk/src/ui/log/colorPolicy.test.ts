@@ -55,6 +55,17 @@ describe("interactive log color policy", () => {
     expect(new Set(Object.values(neutral.syntaxColors))).toEqual(new Set(["#ffffff"]));
     expect(neutral.syntaxScopeOverrides).toBeUndefined();
   });
+
+  test("keeps the question band plain and readable when theme and terminal modes differ", () => {
+    for (const [themeId, terminalMode] of [
+      ["github-light-default", "dark"],
+      ["github-dark-default", "light"],
+    ] as const) {
+      const neutral = monochromeLogTheme(resolveTheme(themeId, null), terminalMode);
+      expect(neutral.questionBand).toBe(neutral.panel);
+      expect(contrastRatio(neutral.text, neutral.questionBand)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 });
 
 test("Squash role words retain readable text without fills on every built-in normal/focused row", () => {

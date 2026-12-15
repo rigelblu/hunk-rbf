@@ -416,9 +416,10 @@ enters `HistoryMutationFlowController` without revision-source selection. The co
 its one-command lifecycle; pure JJ recovery kinds word the preview/verdict, and `mutationRunner`
 owns native reads, private full target/restored-state proof, file guards and independent readback.
 Explicit native `@` reads refuse divergent operation heads before recovery preparation can
-reconcile them. Recovery keeps no durable stack and adds no session/broker protocol. Current
-built-in activation applies a ready recovery once after preparation settles, without a confirmation
-or routine success notice. Changed native proof stops inline instead of applying a replacement.
+reconcile them. Recovery keeps no durable stack and adds no session/broker protocol. Built-in
+activation stops at a footer question once preparation settles: the projection's headline names the
+operation and its warnings follow. Enter applies the ready recovery once; Esc disposes it. Clean
+success shows no routine notice. Changed native proof stops inline instead of applying a replacement.
 Actual problems and unresolved cleanup/refresh use inline attention; Retry refresh never dispatches
 again. Unknown post-run working-copy health retains a warning.
 
