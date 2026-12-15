@@ -77,6 +77,20 @@ const OPERATION_TEMPLATE =
   '",\\"a\\":" ++ attributes.escape_json() ++ ",\\"p\\":[" ++ ' +
   'parents.map(|p| "\\"" ++ p.id() ++ "\\"").join(",") ++ "]}\\n"';
 
+/** A commit's id, change id and first description line, as one JSON object. */
+const COMMIT_NAME_TEMPLATE =
+  '"{\\"c\\":\\"" ++ commit_id ++ "\\",\\"g\\":\\"" ++ change_id.shortest(8) ++ "\\",\\"d\\":" ++ description.first_line().escape_json() ++ "}\\n"';
+/** A commit id as JJ writes it into an operation's description. */
+const COMMIT_ID_IN_DESCRIPTION = /\b[0-9a-f]{40}\b/g;
+/** Most commit ids named per question; a description naming more keeps the rest short. */
+const MAX_NAMED_COMMITS = 8;
+/** Most Undos and Redos followed back to the operation whose effect they restored. */
+const MAX_RESTORE_HOPS = 32;
+/** An Undo's or Redo's description, which names only the operation whose state it restored. */
+const RESTORE_DESCRIPTION = /^(?:undo|redo): restore to operation ([0-9a-f]{8,128})$/;
+/** An operation id in a description, captured down to the 12 characters worth showing. */
+const OPERATION_ID_IN_DESCRIPTION = /\boperation ([0-9a-f]{12})[0-9a-f]{0,116}\b/g;
+
 const BOOKMARK_TEMPLATE =
   '"{\\"n\\":" ++ name.escape_json() ++ ",\\"r\\":" ++ if(remote, remote.escape_json(), "null") ++ ' +
   '",\\"x\\":" ++ conflict ++ ",\\"t\\":[" ++ ' +
@@ -863,6 +877,92 @@ async function readRecoveryProof(
   };
 }
 
+/**
+ * Name commits by change id and first description line in one read at one operation. A commit
+ * that read cannot show is left out. When the read fails, each commit is read on its own so one
+ * bad id never blanks the others, except when the caller cancelled, which is rethrown.
+ */
+async function readCommitNames(
+  session: JjSession,
+  commitIds: readonly string[],
+  operationId: string,
+): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  if (commitIds.length === 0) return names;
+  try {
+    const output = await readJj(session, [
+      "--at-op",
+      operationId,
+      "log",
+      "--no-graph",
+      "-r",
+      commitIds.map((id) => `present(commit_id(${id}))`).join(" | "),
+      "-T",
+      COMMIT_NAME_TEMPLATE,
+    ]);
+    for (const record of parseJsonLines<{ c: string; g: string; d: string }>(output)) {
+      if (
+        commitIds.includes(record.c) &&
+        /^[a-z]{8,64}$/.test(record.g) &&
+        typeof record.d === "string"
+      )
+        names.set(
+          record.c,
+          `${record.g} ${record.d.trim() ? `"${record.d.trim()}"` : "(no description set)"}`,
+        );
+    }
+  } catch (error) {
+    if (session.signal?.aborted) throw error;
+    if (commitIds.length > 1)
+      for (const id of commitIds)
+        for (const [commitId, name] of await readCommitNames(session, [id], operationId))
+          names.set(commitId, name);
+  }
+  return names;
+}
+
+/**
+ * Word what a recovery would take back in JJ's own description of the operation, with each
+ * commit id replaced by that revision's change id and first line. An Undo or Redo leaves the
+ * repository as the operation it restored left it, and its description names only that operation,
+ * so naming follows the chain to the operation whose effect comes back or goes away. When one
+ * can't be read, the last description read stands, so naming never refuses a verified recovery.
+ * An operation id still in that description, or a commit id nothing can read, keeps its first 12
+ * characters.
+ */
+async function nameRecoveryOperation(
+  session: JjSession,
+  operation: { o: string; d: string },
+): Promise<string> {
+  let named = operation;
+  const seen = new Set([named.o]);
+  for (let hop = 0; hop < MAX_RESTORE_HOPS; hop++) {
+    const restoring = RESTORE_DESCRIPTION.exec(named.d);
+    if (!restoring) break;
+    try {
+      const restored = await readRecoveryOperation(session, restoring[1]!);
+      if (seen.has(restored.o)) break;
+      seen.add(restored.o);
+      named = restored;
+    } catch (error) {
+      if (session.signal?.aborted) throw error;
+      break;
+    }
+  }
+  const ids = [...new Set(named.d.match(COMMIT_ID_IN_DESCRIPTION) ?? [])].slice(
+    0,
+    MAX_NAMED_COMMITS,
+  );
+  // Before the operation, the commits it rewrote are still visible; its own view is the fallback.
+  const names = await readCommitNames(session, ids, `${named.o}-`);
+  const missed = ids.filter((id) => !names.has(id));
+  for (const [id, name] of await readCommitNames(session, missed, named.o)) names.set(id, name);
+  // Operation ids are cut first, so a commit's quoted first line is never edited.
+  return named.d
+    .replace(OPERATION_ID_IN_DESCRIPTION, "operation $1")
+    .replace(COMMIT_ID_IN_DESCRIPTION, (id) => names.get(id) ?? id.slice(0, 12));
+}
+
 /** Runs the plan with `--no-integrate-operation` and reads what it would change. */
 async function runDryRun(
   session: JjSession,
@@ -913,11 +1013,21 @@ async function runDryRun(
     commandWord === "undo" || commandWord === "redo"
       ? await readRecoveryProof(session, commandWord, text, change)
       : undefined;
+  const recoveryQuestion = recovery
+    ? {
+        subject: await nameRecoveryOperation(session, {
+          o: recovery.targetOperationId,
+          d: recovery.targetDescription,
+        }),
+        jjWarnings: text.match(/^Warning: [^\r\n]+$/gm) ?? [],
+      }
+    : undefined;
   return {
     kind: "change",
     change,
     ...(abandonCommand ? { abandonCommand } : {}),
     ...(recovery ? { recovery } : {}),
+    ...(recoveryQuestion ? { recoveryQuestion } : {}),
     text,
   };
 }
@@ -1126,7 +1236,10 @@ function confirmedShape(mutation: PreparedMutation): string {
         : prepared.facts.files.kind,
     // The same paths with other content are not what was confirmed.
     fingerprint: mutation.fingerprint,
-    projection: prepared.projection,
+    // Recovery's projection is wording: the question's names and JJ's warnings come from reads
+    // that can differ between two preparations of the same proof. The full target and restored
+    // operation ids and the effects above are what was confirmed.
+    projection: mutation.recovery ? null : prepared.projection,
     description: prepared.description ?? null,
     isInteractive: prepared.isInteractive,
   });

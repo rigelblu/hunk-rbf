@@ -37,6 +37,8 @@ export interface AppTheme {
   fileRenamed: string;
   fileModified: string;
   fileUntracked: string;
+  /** Pale band behind a footer question that waits on Enter; the question text stays readable on it. */
+  questionBand: string;
   noteBorder: string;
   noteBackground: string;
   noteTitleBackground: string;

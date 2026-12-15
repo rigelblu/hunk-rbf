@@ -642,4 +642,93 @@ describe("themes", () => {
     expect(surfaces.emittedTheme.background).toBe(TRANSPARENT_BACKGROUND);
     expect(surfaces.opaqueTheme).toBe(theme);
   });
+  test("question band keeps question text readable and apart from the footer in every built-in theme", () => {
+    const failures = availableThemes(undefined, null).flatMap((theme) => [
+      ...themeContrastFailures([
+        {
+          label: `${theme.id} question text`,
+          foreground: theme.text,
+          background: theme.questionBand,
+        },
+      ]),
+      ...(theme.questionBand === theme.panel ? [`${theme.id}: band equals footer`] : []),
+    ]);
+
+    expect(failures).toEqual([]);
+  });
+
+  test("question band mixes fileModified into the footer, 15% in light and 12% in dark", () => {
+    const [dawn, moon] = availableThemes(
+      [
+        {
+          id: "dawn",
+          base: "rose-pine-dawn",
+          panel: "#fffaf3",
+          text: "#575279",
+          fileModified: "#D3B21D",
+        },
+        {
+          id: "moon",
+          base: "rose-pine-moon",
+          panel: "#28253c",
+          text: "#e0def4",
+          fileModified: "#f6c177",
+        },
+      ],
+      null,
+    ).slice(-2);
+
+    expect(dawn!.questionBand).toBe("#f8efd3");
+    expect(moon!.questionBand).toBe("#413843");
+    for (const id of ["github-light-default", "github-dark-default"]) {
+      const theme = resolveTheme(id, null);
+      const amount = theme.appearance === "light" ? 0.15 : 0.12;
+      const band = blendHex(theme.fileModified, theme.panel, amount);
+      // Paler is allowed only when the full mix would hurt the question text.
+      if (contrastRatio(theme.text, band) >= MIN_READABLE_TEXT_CONTRAST)
+        expect(theme.questionBand).toBe(band);
+    }
+  });
+
+  test("a custom theme's band share follows its own footer, not its base theme", () => {
+    const [light, dark] = availableThemes(
+      [
+        {
+          id: "light-on-dark-base",
+          base: "github-dark-default",
+          panel: "#ffffff",
+          text: "#000000",
+          fileModified: "#D3B21D",
+        },
+        {
+          id: "dark-on-light-base",
+          base: "github-light-default",
+          panel: "#101010",
+          text: "#ffffff",
+          fileModified: "#D3B21D",
+        },
+      ],
+      null,
+    ).slice(-2);
+
+    expect(light!.questionBand).toBe(blendHex("#D3B21D", "#ffffff", 0.15));
+    expect(dark!.questionBand).toBe(blendHex("#D3B21D", "#101010", 0.12));
+  });
+
+  test("question band pales instead of dropping the text under 4.5:1", () => {
+    const base = resolveTheme("github-dark-default", null);
+    const [custom] = availableThemes(
+      [
+        {
+          id: "loud",
+          base: "github-dark-default",
+          fileModified: "#ffff00",
+          text: "#9a9a9a",
+        },
+      ],
+      null,
+    ).slice(-1);
+    expect(contrastRatio(custom!.text, custom!.questionBand)).toBeGreaterThanOrEqual(4.5);
+    expect(custom!.questionBand).not.toBe(base.questionBand);
+  });
 });

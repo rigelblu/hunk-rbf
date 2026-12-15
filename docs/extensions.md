@@ -749,9 +749,13 @@ revision or caller-supplied operation; `facts.revisions` is empty. Advertise the
 the provider implements recovery. Unsupported providers retain their unavailable reason.
 
 Bundled JJ binds full native target and restored-state operation IDs privately to the handle.
-Projection names the next native operation; existing diagnostic `previewText` includes full IDs.
-The host runs Undo/Redo as soon as it is prepared, stays quiet on verified clean success, and
-shows only actual problems inline. There is no confirmation or Details screen. Repreparation
+Projection `headline` is the question the host asks (`Undo rebase commit zskonqns "sort dates newest first"?`):
+JJ's description of the operation, with each commit id replaced by its change id and first description line.
+Projection `warnings` list conflicted revisions, conflicted bookmarks, then JJ's own `Warning:` lines word for
+word. Existing diagnostic `previewText` includes full IDs.
+The host holds the prepared handle at a footer question and runs Undo/Redo once on Enter; Esc disposes the
+handle. It stays quiet on verified clean success and shows only actual problems inline. There is no Details
+screen. Repreparation
 compares both identities and effects, even when different targets produce identical visible effects.
 The runner uses explicit `--at-op @` for otherwise unpinned recovery reads, previews and the real
 run, refusing multiple operation heads without reconciling them. Hidden pending-file snapshots may be

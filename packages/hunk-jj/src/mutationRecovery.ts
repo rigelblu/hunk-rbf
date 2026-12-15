@@ -33,7 +33,7 @@ function conflictedRevisionWarnings(change: ExtensionVcsMutationChange): string[
   return change.revisions.flatMap((entry) =>
     entry.after
       .filter((r) => r.hasConflict)
-      .map((r) => `Restored revision ${r.revisionId.slice(0, 8)} has conflicts.`),
+      .map((r) => `Restored revision ${(r.logicalId ?? r.revisionId).slice(0, 8)} has conflicts.`),
   );
 }
 
@@ -69,14 +69,16 @@ function createRecoveryKind<Kind extends "undo" | "redo">(kind: Kind): JjMutatio
       // A snapshot only recorded working-copy edits; undoing it would put those files back on disk,
       // so it gets the same refusal as unrecorded edits.
       if (kind === "undo" && proof.targetIsSnapshot) return { refused: "Error: Nothing to undo" };
+      const question = dryRun.recoveryQuestion;
       return {
-        headline: `${label} ${proof.targetOperationId.slice(0, 12)}: ${proof.targetDescription}`,
+        headline: `${label} ${question?.subject ?? proof.targetDescription}?`,
         notes: [],
         warnings: [
           ...conflictedRevisionWarnings(dryRun.change),
           ...dryRun.change.bookmarks
             .filter((b) => b.isConflicted)
             .map((b) => `Bookmark ${b.name} will be conflicted.`),
+          ...(question?.jjWarnings ?? []),
         ],
         named: [],
       };
