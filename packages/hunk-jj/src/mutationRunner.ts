@@ -22,6 +22,7 @@ import type {
   ExtensionVcsMutationFileState,
   ExtensionVcsMutationOperation,
   ExtensionVcsMutationPreparation,
+  ExtensionVcsMutationProjection,
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
@@ -77,9 +78,9 @@ const OPERATION_TEMPLATE =
   '",\\"a\\":" ++ attributes.escape_json() ++ ",\\"p\\":[" ++ ' +
   'parents.map(|p| "\\"" ++ p.id() ++ "\\"").join(",") ++ "]}\\n"';
 
-/** A commit's id, change id and first description line, as one JSON object. */
+/** A commit's id, change id, its unique letters and first description line, as one JSON object. */
 const COMMIT_NAME_TEMPLATE =
-  '"{\\"c\\":\\"" ++ commit_id ++ "\\",\\"g\\":\\"" ++ change_id.shortest(8) ++ "\\",\\"d\\":" ++ description.first_line().escape_json() ++ "}\\n"';
+  '"{\\"c\\":\\"" ++ commit_id ++ "\\",\\"g\\":\\"" ++ change_id.shortest(8) ++ "\\",\\"u\\":\\"" ++ change_id.shortest() ++ "\\",\\"d\\":" ++ description.first_line().escape_json() ++ "}\\n"';
 /** A commit id as JJ writes it into an operation's description. */
 const COMMIT_ID_IN_DESCRIPTION = /\b[0-9a-f]{40}\b/g;
 /** Most commit ids named per question; a description naming more keeps the rest short. */
@@ -877,8 +878,16 @@ async function readRecoveryProof(
   };
 }
 
+/** A commit as a question names it, and where its change id stops being needed to tell it apart. */
+interface JjCommitName {
+  text: string;
+  length: number;
+  uniqueLength: number;
+}
+
 /**
- * Name commits by change id and first description line in one read at one operation. A commit
+ * Name commits by change id and first description line in one read at one operation, with how
+ * many letters of each change id are unique. A commit
  * that read cannot show is left out. When the read fails, each commit is read on its own so one
  * bad id never blanks the others, except when the caller cancelled, which is rethrown.
  */
@@ -886,8 +895,8 @@ async function readCommitNames(
   session: JjSession,
   commitIds: readonly string[],
   operationId: string,
-): Promise<Map<string, string>> {
-  const names = new Map<string, string>();
+): Promise<Map<string, JjCommitName>> {
+  const names = new Map<string, JjCommitName>();
   if (commitIds.length === 0) return names;
   try {
     const output = await readJj(session, [
@@ -900,16 +909,20 @@ async function readCommitNames(
       "-T",
       COMMIT_NAME_TEMPLATE,
     ]);
-    for (const record of parseJsonLines<{ c: string; g: string; d: string }>(output)) {
+    for (const record of parseJsonLines<{ c: string; g: string; u: string; d: string }>(output)) {
       if (
         commitIds.includes(record.c) &&
         /^[a-z]{8,64}$/.test(record.g) &&
+        typeof record.u === "string" &&
+        record.u !== "" &&
+        record.g.startsWith(record.u) &&
         typeof record.d === "string"
       )
-        names.set(
-          record.c,
-          `${record.g} ${record.d.trim() ? `"${record.d.trim()}"` : "(no description set)"}`,
-        );
+        names.set(record.c, {
+          text: `${record.g} ${record.d.trim() ? `"${record.d.trim()}"` : "(no description set)"}`,
+          length: record.g.length,
+          uniqueLength: record.u.length,
+        });
     }
   } catch (error) {
     if (session.signal?.aborted) throw error;
@@ -930,10 +943,7 @@ async function readCommitNames(
  * An operation id still in that description, or a commit id nothing can read, keeps its first 12
  * characters.
  */
-async function nameRecoveryOperation(
-  session: JjSession,
-  operation: { o: string; d: string },
-): Promise<string> {
+async function nameRecoveryOperation(session: JjSession, operation: { o: string; d: string }) {
   let named = operation;
   const seen = new Set([named.o]);
   for (let hop = 0; hop < MAX_RESTORE_HOPS; hop++) {
@@ -957,10 +967,24 @@ async function nameRecoveryOperation(
   const names = await readCommitNames(session, ids, `${named.o}-`);
   const missed = ids.filter((id) => !names.has(id));
   for (const [id, name] of await readCommitNames(session, missed, named.o)) names.set(id, name);
+  const changeIds: NonNullable<ExtensionVcsMutationProjection["changeIds"]> = [];
+  let shift = 0;
   // Operation ids are cut first, so a commit's quoted first line is never edited.
-  return named.d
+  const subject = named.d
     .replace(OPERATION_ID_IN_DESCRIPTION, "operation $1")
-    .replace(COMMIT_ID_IN_DESCRIPTION, (id) => names.get(id) ?? id.slice(0, 12));
+    .replace(COMMIT_ID_IN_DESCRIPTION, (id, at: number) => {
+      const name = names.get(id);
+      const text = name?.text ?? id.slice(0, 12);
+      if (name)
+        changeIds.push({
+          start: at + shift,
+          length: name.length,
+          uniqueLength: name.uniqueLength,
+        });
+      shift += text.length - id.length;
+      return text;
+    });
+  return { subject, changeIds };
 }
 
 /** Runs the plan with `--no-integrate-operation` and reads what it would change. */
@@ -1015,10 +1039,10 @@ async function runDryRun(
       : undefined;
   const recoveryQuestion = recovery
     ? {
-        subject: await nameRecoveryOperation(session, {
+        ...(await nameRecoveryOperation(session, {
           o: recovery.targetOperationId,
           d: recovery.targetDescription,
-        }),
+        })),
         jjWarnings: text.match(/^Warning: [^\r\n]+$/gm) ?? [],
       }
     : undefined;

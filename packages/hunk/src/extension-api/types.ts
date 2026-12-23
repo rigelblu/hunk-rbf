@@ -1395,6 +1395,11 @@ export interface ExtensionVcsMutationNamedRevision {
 export interface ExtensionVcsMutationProjection {
   /** One sentence naming what Apply will do. */
   headline: string;
+  /**
+   * Change ids that `headline` names, in order: where each starts, how long it is, and how many
+   * of its leading letters are unique. Hunk draws the unique letters apart where it asks.
+   */
+  changeIds?: Array<{ start: number; length: number; uniqueLength: number }>;
   notes: string[];
   /** What the user must read before Apply: conflicts created, a bookmark Git cannot hold, and so on. */
   warnings: string[];

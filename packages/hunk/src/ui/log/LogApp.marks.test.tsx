@@ -468,7 +468,12 @@ for (const themeId of ["nord", "github-light-default"] as const)
       await f.key("u");
       const rows = f.setup.captureSpans().lines;
       const rowFor = (text: string) =>
-        rows.find((line) => line.spans.some((s) => s.text.includes(text)))!;
+        rows.find((line) =>
+          line.spans
+            .map((s) => s.text)
+            .join("")
+            .includes(text),
+        )!;
       const backgrounds = (line: (typeof rows)[number]) =>
         new Set(line.spans.map((span) => capturedTestColorToHex(span.bg)));
       expect(backgrounds(rowFor("Undo test operation?"))).toEqual(new Set([theme.questionBand]));
@@ -478,11 +483,73 @@ for (const themeId of ["nord", "github-light-default"] as const)
       expect(
         contrastRatio(
           capturedTestColorToHex(
-            rowFor("Undo test operation?").spans.find((s) => s.text.includes("Undo test"))!.fg,
+            rowFor("Undo test operation?").spans.find((s) => s.text.includes("test operation"))!.fg,
           )!,
           theme.questionBand,
         ),
       ).toBeGreaterThanOrEqual(4.5);
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const [themeId, color] of [
+  ["nord", true],
+  ["github-light-default", true],
+  ["github-light-default", false],
+] as const)
+  test(`the question draws its verb and change ids apart (${themeId}, color ${color})`, async () => {
+    const f = await createTestOperationHistory(50, 24, 12, false, 0, { color, theme: themeId });
+    const mutations = f.runtime.mutations!;
+    const prepare = mutations.prepare;
+    mutations.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["undo"],
+    });
+    const headline = 'Undo abandon commit zskonqns "sort dates newest first" and uynomktk "tidy"?';
+    mutations.prepare = async (request, signal) => {
+      const ready = await prepare(request, signal);
+      if (ready.kind === "ready")
+        ready.prepared.projection = {
+          headline,
+          changeIds: [
+            { start: headline.indexOf("zskonqns"), length: 8, uniqueLength: 2 },
+            { start: headline.indexOf("uynomktk"), length: 8, uniqueLength: 3 },
+          ],
+          named: [],
+          notes: [],
+          warnings: [],
+        };
+      return ready;
+    };
+    const theme = resolveTheme(themeId, null);
+    try {
+      await f.key("u");
+      const spans = f.setup.captureSpans().lines.flatMap((line) => line.spans);
+      // Unstyled neighbours share one span, so fall back to the span that holds the text.
+      const drawn = (text: string) => {
+        const span =
+          spans.find((candidate) => candidate.text === text) ??
+          spans.find((candidate) => candidate.text.includes(text));
+        if (!span) throw new Error(`Missing ${JSON.stringify(text)}`);
+        return {
+          fg: capturedTestColorToHex(span.fg),
+          bold: Boolean(span.attributes & TextAttributes.BOLD),
+        };
+      };
+      // Without color every ink is the plain foreground, and bold alone sets them apart.
+      const plain = drawn(" abandon commit ");
+      const ink = (hex: string) => (color ? hex.toLowerCase() : plain.fg);
+      expect(drawn("Undo")).toEqual({ fg: ink(theme.questionVerb), bold: true });
+      for (const [unique, rest] of [
+        ["zs", "konqns"],
+        ["uyn", "omktk"],
+      ] as const) {
+        expect(drawn(unique)).toEqual({ fg: ink(theme.questionIdUnique), bold: true });
+        expect(drawn(rest)).toEqual({ fg: ink(theme.questionIdRest), bold: false });
+      }
+      expect(plain).toEqual({ fg: ink(theme.text), bold: false });
     } finally {
       await f.close();
     }

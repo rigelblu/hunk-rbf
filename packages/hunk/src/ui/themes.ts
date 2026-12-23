@@ -125,6 +125,23 @@ function deriveQuestionBand(
   return readableTintedBackground(modified, footerBackground, text, QUESTION_BAND_TINT[appearance]);
 }
 
+/**
+ * Derive the question's own inks: the verb from `fileModified`, a change id's unique letters from
+ * the rows' id colour (`fileRenamed`) and the rest of the id from `muted`, each moved only as far
+ * as it takes to read 4.5:1 on the band.
+ */
+function deriveQuestionInks(
+  band: string,
+  theme: Pick<AppTheme, "fileModified" | "fileRenamed" | "muted">,
+) {
+  return {
+    questionBand: band,
+    questionVerb: ensureMinimumContrast(theme.fileModified, band),
+    questionIdUnique: ensureMinimumContrast(theme.fileRenamed, band),
+    questionIdRest: ensureMinimumContrast(theme.muted, band),
+  };
+}
+
 /** Return the strongest readable row tint that stays visibly apart from the word-emphasis tint. */
 function readableSeparatedRowBackground(
   tintColor: string,
@@ -306,11 +323,14 @@ function buildDerivedTheme({
     fileRenamed: badgeModified,
     fileModified: badgeModified,
     fileUntracked: badgeAdded,
-    questionBand: deriveQuestionBand(
-      badgeModified,
-      neutralPanel,
-      textForeground,
-      isLightSurface ? "light" : "dark",
+    ...deriveQuestionInks(
+      deriveQuestionBand(
+        badgeModified,
+        neutralPanel,
+        textForeground,
+        isLightSurface ? "light" : "dark",
+      ),
+      { fileModified: badgeModified, fileRenamed: badgeModified, muted: mutedForeground },
     ),
     syntaxTheme,
     ...(syntaxScopeOverrides ? { syntaxScopeOverrides } : {}),
@@ -523,7 +543,7 @@ function buildCustomTheme(customTheme: NamedCustomThemeConfig) {
     noteBackground: customTheme.noteBackground ?? baseTheme.noteBackground,
     noteTitleBackground: customTheme.noteTitleBackground ?? baseTheme.noteTitleBackground,
     noteTitleText: customTheme.noteTitleText ?? baseTheme.noteTitleText,
-    questionBand:
+    ...deriveQuestionInks(
       customTheme.panel || customTheme.text || customTheme.fileModified
         ? deriveQuestionBand(
             customTheme.fileModified ?? baseTheme.fileModified,
@@ -533,6 +553,12 @@ function buildCustomTheme(customTheme: NamedCustomThemeConfig) {
             relativeLuminance(customTheme.panel ?? baseTheme.panel) > 0.45 ? "light" : "dark",
           )
         : baseTheme.questionBand,
+      {
+        fileModified: customTheme.fileModified ?? baseTheme.fileModified,
+        fileRenamed: customTheme.fileRenamed ?? baseTheme.fileRenamed,
+        muted: customTheme.muted ?? baseTheme.muted,
+      },
+    ),
     // Keep the source-accurate base theme and pass exact TextMate selectors through unchanged.
     // The diff highlighter registers that derived palette with Pierre by content hash.
     syntaxTheme: baseTheme.syntaxTheme,

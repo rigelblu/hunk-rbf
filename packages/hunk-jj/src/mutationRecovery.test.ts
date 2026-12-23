@@ -706,6 +706,7 @@ for (const kind of ["undo", "redo"] as const)
         },
         recoveryQuestion: {
           subject: "describe commit zskonqns",
+          changeIds: [],
           jjWarnings: ["Warning: Test warning."],
         },
         change: {
@@ -903,6 +904,39 @@ if (at >= 0 && args[at + 1] === ${JSON.stringify(third)} && args[at + 2] === "op
     expect((await readTestQuestion(repo, cap, "undo")).headline).toBe(
       `Undo describe commit ${change} "first"?`,
     );
+  },
+  60_000,
+);
+
+nativeTest(
+  "question: each named change id carries where it sits and how many letters are unique",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    // A bookmark named like the root commit's id puts two readable ids in one description.
+    repo.run(["bookmark", "create", "0".repeat(40), "-r", "@"]);
+    const ids = ["root()", "@"].map((revset) => {
+      const [shown, unique] = repo
+        .run([
+          "--ignore-working-copy",
+          "log",
+          "-r",
+          revset,
+          "--no-graph",
+          "-T",
+          'change_id.shortest(8) ++ " " ++ change_id.shortest()',
+        ])
+        .split(" ") as [string, string];
+      return { shown, uniqueLength: unique.length };
+    });
+    const { projection } = await prepareTestRecovery(repo, cap, "undo");
+    expect(
+      projection.changeIds?.map(({ start, length, uniqueLength }) => ({
+        shown: projection.headline.slice(start, start + length),
+        uniqueLength,
+      })),
+    ).toEqual(ids);
+    for (const { uniqueLength } of projection.changeIds!) expect(uniqueLength).toBeGreaterThan(0);
   },
   60_000,
 );

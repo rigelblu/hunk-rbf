@@ -657,6 +657,54 @@ describe("themes", () => {
     expect(failures).toEqual([]);
   });
 
+  test("the question's verb and change ids read on the band in every built-in theme", () => {
+    const failures = availableThemes(undefined, null).flatMap((theme) =>
+      themeContrastFailures(
+        (["questionVerb", "questionIdUnique", "questionIdRest"] as const).map((role) => ({
+          label: `${theme.id} ${role}`,
+          foreground: theme[role],
+          background: theme.questionBand,
+        })),
+      ),
+    );
+
+    expect(failures).toEqual([]);
+  });
+
+  test("the question's inks come from fileModified, fileRenamed and muted, moved only to 4.5:1", () => {
+    const [dawn, moon] = availableThemes(
+      [
+        {
+          id: "dawn",
+          base: "rose-pine-dawn",
+          panel: "#fffaf3",
+          text: "#575279",
+          muted: "#797593",
+          fileRenamed: "#9fceaa",
+          fileModified: "#D3B21D",
+        },
+        {
+          id: "moon",
+          base: "rose-pine-moon",
+          panel: "#28253c",
+          text: "#e0def4",
+          muted: "#85819e",
+          fileRenamed: "#9bced6",
+          fileModified: "#f6c177",
+        },
+      ],
+      null,
+    ).slice(-2);
+    const inks = (theme: typeof dawn) => [
+      theme!.questionVerb,
+      theme!.questionIdUnique,
+      theme!.questionIdRest,
+    ];
+
+    expect(inks(dawn)).toEqual(["#7f6b11", "#59735f", "#6d6984"]);
+    expect(inks(moon)).toEqual(["#f6c177", "#9bced6", "#a5a2b7"]);
+  });
+
   test("question band mixes fileModified into the footer, 15% in light and 12% in dark", () => {
     const [dawn, moon] = availableThemes(
       [

@@ -39,6 +39,12 @@ export interface AppTheme {
   fileUntracked: string;
   /** Pale band behind a footer question that waits on Enter; the question text stays readable on it. */
   questionBand: string;
+  /** The question's `Undo` or `Redo`, readable on the band. */
+  questionVerb: string;
+  /** A change id's unique letters in the question, readable on the band. */
+  questionIdUnique: string;
+  /** The rest of that change id, dimmer and readable on the band. */
+  questionIdRest: string;
   noteBorder: string;
   noteBackground: string;
   noteTitleBackground: string;

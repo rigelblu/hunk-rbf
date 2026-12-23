@@ -12,11 +12,15 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-12-23 - feat (ux) | spot Undo or Redo, and the letters that name each commit, at a glance in the question: the verb bold in the band's colour, each change id's unique part bold the way jj log marks it, every colour readable on the band (#hk-35)
+
 - 2026-12-14 - feat (ux) | see which change Undo or Redo will take back, with JJ's warnings, and say yes with Enter first, so a stray `u` or a held key can't undo anything (#hk-35)
 
 - 2026-10-29 - feat (ux) | undo or redo a JJ operation from Commit, with quiet success and inline problems; refuse unrecorded or unreadable files (#hk-35)
 
 ## 🟠⋯ Added for Technical Users
+
+- 2026-12-23 - feat (technical) | read where each change id sits in an Undo/Redo question's headline, and how many of its letters are unique, from the optional `changeIds` on `ExtensionVcsMutationProjection`, still extension API 34 (#hk-35)
 
 - 2026-10-27 - feat (technical) | use provider-selected Undo/Redo requests through the existing mutation lifecycle in extension API 34 (#hk-35)
 
