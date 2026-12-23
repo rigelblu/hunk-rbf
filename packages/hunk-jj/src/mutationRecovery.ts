@@ -70,8 +70,13 @@ function createRecoveryKind<Kind extends "undo" | "redo">(kind: Kind): JjMutatio
       // so it gets the same refusal as unrecorded edits.
       if (kind === "undo" && proof.targetIsSnapshot) return { refused: "Error: Nothing to undo" };
       const question = dryRun.recoveryQuestion;
+      const changeIds = question?.changeIds.map((id) => ({
+        ...id,
+        start: id.start + `${label} `.length,
+      }));
       return {
         headline: `${label} ${question?.subject ?? proof.targetDescription}?`,
+        ...(changeIds?.length ? { changeIds } : {}),
         notes: [],
         warnings: [
           ...conflictedRevisionWarnings(dryRun.change),

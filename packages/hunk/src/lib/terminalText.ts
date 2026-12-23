@@ -14,6 +14,9 @@ const sevenBitControlStrings =
   /\x1b(?:\][\s\S]*?(?:\x07|\x1b\\|\x9c)|[PX^_][\s\S]*?(?:\x1b\\|\x9c)|\[[0-?]*[ -/]*[@-~])/g;
 const c1ControlStrings = /[\x90\x98\x9d\x9e\x9f][\s\S]*?(?:\x07|\x1b\\|\x9c)/g;
 const c1Csi = /\x9b[0-?]*[ -/]*[@-~]/g;
+// Whole sequences go first, in this order, so their payloads never survive as loose text.
+const controlSequencePasses = [sevenBitControlStrings, c1ControlStrings, c1Csi];
+const controlsExceptNewlinesAndTabs = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 const preservedStyleTokenDelimiters = /[\u{f0000}\u{f0001}]/gu;
 const preservedStyleTokens = /\u{f0000}(\d+)\u{f0001}/gu;
 
@@ -32,7 +35,7 @@ export function sanitizeTerminalText(
 
   const controlCharacters = preserveNewlines
     ? preserveTabs
-      ? /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g
+      ? controlsExceptNewlinesAndTabs
       : /[\x00-\x09\x0b-\x1f\x7f-\x9f]/g
     : preserveTabs
       ? /[\x00-\x08\x0a-\x1f\x7f-\x9f]/g
@@ -52,10 +55,9 @@ export function sanitizeTerminalText(
   // an internal token that later restores an ANSI sequence at the wrong location.
   const tokenSafeText = preserveAnsiStyle ? text.replace(preservedStyleTokenDelimiters, "") : text;
 
-  const sanitized = tokenSafeText
-    .replace(sevenBitControlStrings, preserveStyle)
-    .replace(c1ControlStrings, "")
-    .replace(c1Csi, "")
+  // Only a seven-bit style sequence can be preserved; every other match is dropped.
+  const sanitized = controlSequencePasses
+    .reduce((kept, pattern) => kept.replace(pattern, preserveStyle), tokenSafeText)
     .replace(controlCharacters, "");
 
   if (preservedStyles.length === 0) {
@@ -71,6 +73,25 @@ export function sanitizeTerminalText(
     preservedStyleTokens,
     (_token, index: string) => preservedStyles[Number(index)] ?? "",
   );
+}
+
+/**
+ * List the positions of `text` that `sanitizeTerminalText` keeps with its default options, so a
+ * caller can carry facts about the raw characters onto the sanitized ones.
+ */
+export function sanitizedTextPositions(text: string) {
+  let kept = text;
+  let positions = Array.from({ length: text.length }, (_, at) => at);
+  for (const pattern of [...controlSequencePasses, controlsExceptNewlinesAndTabs]) {
+    const dropped = new Set<number>();
+    const next = kept.replace(pattern, (match: string, at: number) => {
+      for (let i = at; i < at + match.length; i++) dropped.add(i);
+      return "";
+    });
+    positions = positions.filter((_, i) => !dropped.has(i));
+    kept = next;
+  }
+  return positions;
 }
 
 /** Sanitize a single terminal row or cell where newlines must never be preserved. */

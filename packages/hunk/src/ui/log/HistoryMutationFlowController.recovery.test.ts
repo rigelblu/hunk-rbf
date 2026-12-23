@@ -10,6 +10,7 @@ import { createTestRevisionSourcePanelController } from "../../../../../test/hel
 import { resolveTheme } from "../themes";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 import { recoveryDockLayout } from "./HistoryOperationView";
+import { questionRuns } from "./questionStyle";
 const fixtures: Array<{
   flow: HistoryMutationFlowController;
   controller: Awaited<ReturnType<typeof createTestRevisionSourcePanelController>>;
@@ -722,4 +723,64 @@ test("successful refresh does not hide a native recovery failure", async () => {
   expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", refreshFailed: false });
   expect(recoveryDockLayout(f.flow, f.frame()).lines.join(" ")).toContain("native recovery failed");
   expect(f.applied).toEqual(["test-1"]);
+});
+
+/** Ask with `headline` and list each footer line beside its styled runs. */
+async function styleTestHeadline(headline: string) {
+  const f = await createRecoveryTestFlow();
+  const prepare = f.runtime.prepare;
+  f.runtime.prepare = async (request, signal) => {
+    const ready = await prepare(request, signal);
+    if (ready.kind !== "ready") return ready;
+    ready.prepared.projection = {
+      headline,
+      changeIds: ["zskonqns", "uynomktk"]
+        .filter((id) => headline.includes(id))
+        .map((id) => ({ start: headline.indexOf(id), length: 8, uniqueLength: 2 })),
+      notes: [],
+      warnings: ["Warning: Test warning."],
+      named: [],
+    };
+    return ready;
+  };
+  await f.flow.beginSources("undo");
+  const layout = recoveryDockLayout(f.flow, f.frame(90));
+  return layout.lines.map((line, index) => [
+    line,
+    questionRuns(line, line, layout.questionRoles[index])
+      .filter((run) => run.role)
+      .map((run) => `${run.role}:${run.text}`),
+  ]);
+}
+
+test("a headline of two lines is styled on the lines that are drawn", async () => {
+  for (const newline of ["\n", "\r\n"])
+    expect(
+      await styleTestHeadline(`Undo commit zskonqns "a"${newline}commit uynomktk "b"?`),
+    ).toEqual([
+      ['Undo commit zskonqns "a"', ["verb:Undo", "idUnique:zs", "idRest:konqns"]],
+      ['commit uynomktk "b"?', ["idUnique:uy", "idRest:nomktk"]],
+      ["Warning: Test warning.", []],
+    ]);
+});
+
+test("a headline that opens on a blank line puts the verb on the line that reads it", async () => {
+  expect(await styleTestHeadline("   \nUndo zskonqns?")).toEqual([
+    ["", []],
+    ["Undo zskonqns?", ["verb:Undo", "idUnique:zs", "idRest:konqns"]],
+    ["Warning: Test warning.", []],
+  ]);
+});
+
+test("a control sequence running across the headline's newline is removed whole", async () => {
+  // Cut at the newline, the opening half would survive sanitizing as loose text.
+  expect(
+    await styleTestHeadline('Undo commit zskonqns "a \x1b]0;t\ncommit gone\x07" and uynomktk "b"?'),
+  ).toEqual([
+    [
+      'Undo commit zskonqns "a " and uynomktk "b"?',
+      ["verb:Undo", "idUnique:zs", "idRest:konqns", "idUnique:uy", "idRest:nomktk"],
+    ],
+    ["Warning: Test warning.", []],
+  ]);
 });

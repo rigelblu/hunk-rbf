@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { formatTerminalPath, sanitizeTerminalSpans, sanitizeTerminalText } from "./terminalText";
+import {
+  formatTerminalPath,
+  sanitizedTextPositions,
+  sanitizeTerminalSpans,
+  sanitizeTerminalText,
+} from "./terminalText";
 
 const OSC52_CLIPBOARD = "\x1b]52;c;SGVsbG8=\x07";
 const OSC_ST = "\x1b]8;;https://example.test\x1b\\";
@@ -134,5 +139,21 @@ describe("sanitizeTerminalText", () => {
       { text: "before", fg: "#fff" },
       { text: "after", bg: "#000" },
     ]);
+  });
+});
+
+describe("sanitizedTextPositions", () => {
+  test("keeps exactly the characters sanitizing keeps, newlines and tabs included", () => {
+    for (const text of [
+      "plain\ttext\nhere",
+      "a\x1b]0;title\x07b\x1b[31mc\x1b[0m",
+      "a\x1b]0;open\nclosed\x07b\r\n",
+      "a\x90device\x9cb\x9b1mc\x1bPq\x1b\\d\x00\x7f",
+    ])
+      expect(
+        sanitizedTextPositions(text)
+          .map((at) => text[at])
+          .join(""),
+      ).toBe(sanitizeTerminalText(text));
   });
 });

@@ -1,4 +1,5 @@
 /** Draw the retained source/destination docks and shared mutation confirmation/result slot. */
+import { TextAttributes } from "@opentui/core";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
@@ -12,7 +13,7 @@ import {
 import { fitText, measureTextWidth, wrapText } from "../lib/text";
 import { resolveModalGeometry } from "../lib/modalGeometry";
 import { layoutDialogActionRows } from "../lib/dialogActions";
-import { sanitizeTerminalLine } from "../../lib/terminalText";
+import { sanitizeTerminalLine, sanitizeTerminalText } from "../../lib/terminalText";
 import {
   mutationConfirmationLines,
   mutationResultLines,
@@ -20,6 +21,7 @@ import {
   mutationSafeLines,
   HISTORY_BUSY_NOTICE,
 } from "./mutationPresentation";
+import { questionLineRoles, questionRuns, type QuestionRoles } from "./questionStyle";
 
 /** Reflow a factual notice and optional dismissal without adding operation chrome. */
 export function historyResultNoticeLayout(text: string, terminalWidth: number) {
@@ -195,6 +197,7 @@ export function recoveryDockLayout(
     s.providerText,
     ...(s.refreshFailed && !s.reason && !s.providerText ? ["History couldn’t be refreshed."] : []),
   ];
+  const question = asking && !tooSmall ? s.prepared!.projection : null;
   const messages = attention
     ? mutationOutcomeLines(s.result, diagnostics)
     : preparing
@@ -202,16 +205,28 @@ export function recoveryDockLayout(
       : asking
         ? tooSmall
           ? ["Resize to continue."]
-          : [s.prepared!.projection.headline, ...s.prepared!.projection.warnings]
+          : s.prepared!.projection.warnings
         : [];
-  const all = (attention ? messages : mutationSafeLines(messages))
-    .filter(Boolean)
-    .flatMap((line) => wrapText(line, width));
+  const wrapMessages = (texts: readonly string[]) =>
+    texts.filter(Boolean).flatMap((line) => wrapText(line, width));
+  // The headline is sanitized whole, so a control sequence cannot survive in halves across its
+  // lines, and these wrapped lines are both what the footer draws and what takes the styling.
+  const headlineLines = question
+    ? wrapMessages(mutationSafeLines([sanitizeTerminalText(question.headline)]))
+    : [];
+  const all = [
+    ...headlineLines,
+    ...wrapMessages(attention ? messages : mutationSafeLines(messages)),
+  ];
   const actionRows = layoutDialogActionRows(actions, width, 0);
   // A clean run takes no rows, and a result already words its own problems.
   const busy = (preparing || asking) && flow.getNotice() === HISTORY_BUSY_NOTICE;
   const body = dockBody(all, s.scroll, frame, actionRows.length + (busy ? 1 : 0));
   const lines = busy ? [...body.lines, fitText(HISTORY_BUSY_NOTICE, width, "…")] : body.lines;
+  // The headline leads the messages, so its lines are the first ones.
+  const questionRoles = question
+    ? questionLineRoles(question, headlineLines).slice(body.top, body.top + body.bodyRows)
+    : [];
   return {
     ...body,
     lines,
@@ -220,6 +235,7 @@ export function recoveryDockLayout(
     rows: lines.length + actionRows.length,
     /** How many leading lines are the question, which sit on the band; a scroll hint never does. */
     questionRows: asking && !tooSmall ? body.lines.length - (body.overflow ? 1 : 0) : 0,
+    questionRoles,
     tooSmall,
     destinationHint: null,
     inlineHint: false,
@@ -730,7 +746,31 @@ export function HistoryOperationView({
               }}
             >
               <text fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
-                {fitText(line, width, "…")}
+                {questionRuns(
+                  fitText(line, width, "…"),
+                  line,
+                  (("questionRoles" in layout ? layout.questionRoles : []) as QuestionRoles[])[
+                    index
+                  ],
+                ).map(({ text, role }, run) =>
+                  role ? (
+                    <span
+                      key={run}
+                      fg={
+                        {
+                          verb: theme.questionVerb,
+                          idUnique: theme.questionIdUnique,
+                          idRest: theme.questionIdRest,
+                        }[role]
+                      }
+                      attributes={role === "idRest" ? TextAttributes.NONE : TextAttributes.BOLD}
+                    >
+                      {text}
+                    </span>
+                  ) : (
+                    text
+                  ),
+                )}
               </text>
             </box>
           ) : (
