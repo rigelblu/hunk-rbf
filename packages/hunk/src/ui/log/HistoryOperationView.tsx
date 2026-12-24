@@ -338,6 +338,7 @@ export function abandonDockLayout(
     actions,
     actionRows,
     rows: body.lines.length + actionRows.length,
+    questionRows: ready ? body.lines.length - (body.overflow ? 1 : 0) : 0,
     tooSmall,
     destinationHint: null,
     inlineHint: false,
