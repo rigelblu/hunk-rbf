@@ -12,6 +12,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-12-24 - feat (ux) | read history in your theme's colors on every row: the graph line, workspace and bookmark names, times, `(elided revisions)` and `⧉` no longer fade into the background or the highlight (#hk-112)
+
 - 2026-12-23 - feat (ux) | tell changes apart at a glance in history and Abandon's caption: each change id's unique letters bold the way jj log marks them, and every id readable on its row in any theme (#hk-106)
 
 - 2026-12-23 - feat (ux) | spot Undo or Redo, and the letters that name each commit, at a glance in the question: the verb bold in the band's colour, each change id's unique part bold the way jj log marks it, every colour readable on the band (#hk-35)

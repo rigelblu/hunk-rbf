@@ -10,9 +10,14 @@ import { act } from "react";
 import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-helpers";
 import { contrastRatio } from "../lib/color";
 import { createTestExtensionSession } from "../../../../../test/helpers/extension-session";
+import {
+  TEST_DARK_HISTORY_THEME,
+  TEST_LIGHT_HISTORY_THEME,
+} from "../../../../../test/helpers/history-theme";
 import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import { createInteractiveSessionInitialization } from "../../core/session/initialization";
 import type {
+  ExtensionVcsHistoryCommit,
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
@@ -24,6 +29,7 @@ import { LogController } from "./controller";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 import { squashDockLayout } from "./HistoryOperationView";
+import { resolveSquashRolePalette } from "./colorPolicy";
 import { resolveTheme } from "../themes";
 
 /** Settle controller input, React commits and terminal geometry after a gesture. */
@@ -56,13 +62,17 @@ async function createTestOperationHistory(
     customThemes?: InteractiveHistoryRuntime["customThemes"];
     displayIds?: string[];
     uniqueLength?: number;
+    /** Change one row's provider fields, such as its names or provider-drawn graph. */
+    revise?: (commit: ExtensionVcsHistoryCommit, index: number) => ExtensionVcsHistoryCommit;
+    /** Open in the provider's own graph, which jj style draws. */
+    nativeGraph?: boolean;
     autoRefresh?: boolean;
     watch?: Pick<InteractiveHistoryRuntime, "historyWatchPlan" | "historyWatchSignature">;
   } = {},
 ) {
   let refreshFailure = false;
   let historyReadCount = 0;
-  let commits = Array.from({ length: count }, (_, index) => ({
+  let commits: ExtensionVcsHistoryCommit[] = Array.from({ length: count }, (_, index) => ({
     revisionId:
       index === 0 && options.sourceRevisionId
         ? options.sourceRevisionId
@@ -84,10 +94,14 @@ async function createTestOperationHistory(
     decorations:
       index === 0 && options.sourceRef ? [{ kind: "ref" as const, label: options.sourceRef }] : [],
   }));
+  if (options.revise) commits = commits.map(options.revise);
   const originalIds = commits.map((commit) => commit.revisionId);
   const makeSource = () => {
     const entries = [...commits];
     return {
+      ...(options.nativeGraph
+        ? { graphStyle: "native" as const, graphSnapshotId: "snapshot" }
+        : {}),
       ...(options.editableQuery ? { expression: "all()" } : {}),
       ...(options.boundedScope
         ? { scope: { kind: "bounded" as const, boundaryRevisionId: "boundary" } }
@@ -138,6 +152,7 @@ async function createTestOperationHistory(
     },
     source: makeSource(),
     providerId: "test",
+    initialGraphView: options.nativeGraph,
     providerName: "Test",
     repoRoot: "test-repo",
     notices: [],
@@ -3282,15 +3297,7 @@ async function clickTestOperationMenuItem(
 /** The colors of one rose-pine light and dark pair, and what each row state should draw. */
 const TEST_CHANGE_ID_THEMES = [
   {
-    theme: {
-      id: "test-dawn",
-      base: "rose-pine-dawn",
-      background: "#faf4ed",
-      selectedHunk: "#dad4d3",
-      fileRenamed: "#9fceaa",
-      muted: "#797593",
-      text: "#575279",
-    },
+    theme: TEST_LIGHT_HISTORY_THEME,
     rows: {
       ordinary: ["#5b7561", "#716d89"],
       highlighted: ["#4b6150", "#5d5a71"],
@@ -3299,15 +3306,7 @@ const TEST_CHANGE_ID_THEMES = [
     },
   },
   {
-    theme: {
-      id: "test-moon",
-      base: "rose-pine-moon",
-      background: "#232136",
-      selectedHunk: "#4f4b66",
-      fileRenamed: "#9bced6",
-      muted: "#85819e",
-      text: "#e0def4",
-    },
+    theme: TEST_DARK_HISTORY_THEME,
     rows: {
       ordinary: ["#9bced6", "#8b87a3"],
       highlighted: ["#9bced6", "#c0bdcd"],
@@ -3467,4 +3466,383 @@ for (const { theme, rows } of TEST_CHANGE_ID_THEMES)
       } finally {
         await f.close();
       }
+    });
+
+const TEST_LONG_NAME = "a-workspace-name-long-enough-to-spill-onto-a-third-line-of-its-own-row";
+
+/**
+ * Give rows every kind of part history draws: names, a third line, a cut parent or JJ's elided
+ * line, and an empty change.
+ */
+function reviseTestHistoryCommit(native: boolean) {
+  return (commit: ExtensionVcsHistoryCommit, index: number): ExtensionVcsHistoryCommit => ({
+    ...commit,
+    decorations: [
+      { kind: "ref", label: index === 1 ? TEST_LONG_NAME : `ws-${index}` },
+      { kind: "tag", label: `v${index}` },
+    ],
+    ...(index === 3 ? { isEmpty: true, subject: "(no description set)" } : {}),
+    ...(native
+      ? {
+          nativeGraph: {
+            body: ["○  ", "│  ", "│  "] as [string, string, string],
+            after: ["~  (elided revisions)"],
+          },
+        }
+      : index === 1
+        ? {
+            parentRevisionIds: ["f".repeat(40)],
+            graphParentRevisionIds: [],
+            graphCutoffParentRevisionIds: ["f".repeat(40)],
+          }
+        : {}),
+  });
+}
+
+/** Mount five rows of one theme and view, in color, with every history operation available. */
+async function createTestThemedHistory(
+  theme: string,
+  view: "timeline" | "graph" | "jj style" = "timeline",
+  width = 100,
+) {
+  const f = await createTestOperationHistory(width, 50, 5, false, 0, {
+    color: true,
+    theme,
+    customThemes: [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME],
+    nativeGraph: view === "jj style",
+    revise: reviseTestHistoryCommit(view === "jj style"),
+  });
+  f.runtime.mutations!.availability = async () => ({
+    kind: "supported",
+    providerVersion: "test",
+    kinds: ["abandon", "squash", "rebase"],
+  });
+  if (view === "graph") await act(async () => f.controller.togglePresentation("graph"));
+  await f.frame();
+  return f;
+}
+
+/** Return the cells of the screen lines history draws, between the blank lines around them. */
+function readTestHistory(setup: Awaited<ReturnType<typeof testRender>>) {
+  const lines = setup.captureSpans().lines.map((line) =>
+    line.spans.flatMap((span) =>
+      [...span.text].map((char) => ({
+        char,
+        fg: capturedTestColorToHex(span.fg)!,
+        bg: capturedTestColorToHex(span.bg)!,
+      })),
+    ),
+  );
+  const blank = (line: (typeof lines)[number]) => line.every((cell) => cell.char === " ");
+  const start = lines.findIndex((line, y) => y > 0 && blank(line)) + 1;
+  const end = lines.findIndex((line, y) => y > start && blank(line));
+  return lines.slice(start, end).map((cells) => ({
+    cells,
+    text: cells.map((cell) => cell.char).join(""),
+  }));
+}
+
+/** Return the ink of the first cell of `text` on one history line. */
+function readTestInk(line: ReturnType<typeof readTestHistory>[number], text: string) {
+  const at = line.text.indexOf(text);
+  if (at < 0) throw new Error(`Missing ${JSON.stringify(text)} in ${JSON.stringify(line.text)}`);
+  return line.cells[at]!.fg;
+}
+
+/** Return the history line that holds `text`, and its position. */
+function findTestLine(history: ReturnType<typeof readTestHistory>, text: string) {
+  const at = history.findIndex((line) => line.text.includes(text));
+  if (at < 0) throw new Error(`Missing ${JSON.stringify(text)}`);
+  return { line: history[at]!, at };
+}
+
+/** What each part draws on each kind of row, in the light and dark test themes. */
+const TEST_ROW_INKS = [
+  {
+    theme: TEST_LIGHT_HISTORY_THEME.id,
+    dayHeading: "#5b7561",
+    elided: "#677274",
+    rows: {
+      marked: { graph: "#7b878a", name: "#546d5a", copy: "#89838c", time: "#68657e" },
+      range: {
+        graph: "#7f8c8e",
+        name: "#59735f",
+        copy: "#8c8790",
+        time: "#6d6984",
+        rail: "#55939d",
+      },
+      highlighted: {
+        graph: "#6d787b",
+        name: "#4b6150",
+        copy: "#7a767d",
+        time: "#5d5a71",
+        rail: "#4a7f89",
+      },
+      ordinary: { graph: "#839093", name: "#5b7561", copy: "#928c95", time: "#716d89" },
+    },
+  },
+  {
+    theme: TEST_DARK_HISTORY_THEME.id,
+    dayHeading: "#9bced6",
+    elided: "#838d8f",
+    rows: {
+      marked: { graph: "#768183", name: "#5cc1a3", copy: "#7e7d8e", time: "#9d9ab1" },
+      range: {
+        graph: "#6c787a",
+        name: "#5cc1a3",
+        copy: "#757486",
+        time: "#9490aa",
+        rail: "#9bced6",
+      },
+      highlighted: {
+        graph: "#969ea0",
+        name: "#7eceb6",
+        copy: "#9c9ba8",
+        time: "#c0bdcd",
+        rail: "#9bced6",
+      },
+      ordinary: { graph: "#636f72", name: "#5cc1a3", copy: "#6c6b7e", time: "#8b87a3" },
+    },
+  },
+] as const;
+
+for (const inks of TEST_ROW_INKS)
+  for (const view of ["timeline", "jj style"] as const)
+    test(`each part takes its row's color (${inks.theme}, ${view})`, async () => {
+      const f = await createTestThemedHistory(inks.theme, view);
+      try {
+        // Row 0 stays marked, row 2 starts a range, and row 3 ends it under the highlight.
+        await f.key("m");
+        await f.key("down");
+        await f.key("down");
+        await f.key("shift+down");
+        const history = readTestHistory(f.setup);
+        for (const [row, kind] of [
+          [0, "marked"],
+          [2, "range"],
+          [3, "highlighted"],
+          [4, "ordinary"],
+        ] as const) {
+          const expected: {
+            graph: string;
+            name: string;
+            copy: string;
+            time: string;
+            rail?: string;
+          } = inks.rows[kind];
+          const { line: top, at } = findTestLine(history, String(row + 1).repeat(8));
+          const below = history[at + 1]!;
+          const node = below.text.match(/[│|]/)![0];
+          expect([kind, readTestInk(below, node)]).toEqual([kind, expected.graph]);
+          expect([
+            kind,
+            readTestInk(below, `ws-${row}`),
+            readTestInk(below, `v${row}`),
+            readTestInk(below, "Test"),
+          ]).toEqual([kind, expected.name, expected.name, expected.name]);
+          expect([kind, readTestInk(below, "·"), readTestInk(top, "⧉")]).toEqual([
+            kind,
+            expected.copy,
+            expected.copy,
+          ]);
+          const time = below.text.slice(below.text.indexOf("· ") + 2).split(" ")[0]!;
+          expect([kind, readTestInk(below, time)]).toEqual([kind, expected.time]);
+          if (expected.rail) expect([kind, readTestInk(top, "|")]).toEqual([kind, expected.rail]);
+        }
+        if (view === "timeline") {
+          const { line } = findTestLine(history, "Commits on");
+          expect(readTestInk(line, "Commits")).toBe(inks.dayHeading);
+        } else {
+          const { line } = findTestLine(history, "(elided revisions)");
+          expect([readTestInk(line, "~"), readTestInk(line, "elided")]).toEqual([
+            inks.rows.ordinary.graph,
+            inks.elided,
+          ]);
+        }
+      } finally {
+        await f.close();
+      }
+    });
+
+for (const inks of TEST_ROW_INKS)
+  test(`a cutoff under the highlighted row keeps the ordinary graph color (${inks.theme})`, async () => {
+    const f = await createTestThemedHistory(inks.theme);
+    try {
+      await f.key("down");
+      const history = readTestHistory(f.setup);
+      const { line, at } = findTestLine(history, TEST_LONG_NAME);
+      expect(readTestInk(line, "│")).toBe(inks.rows.highlighted.graph);
+      expect(readTestInk(history[at + 1]!, "~")).toBe(inks.rows.ordinary.graph);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("a lane joining under the highlighted row's cutoff keeps the ordinary graph colors", async () => {
+  const id = (row: number) => `${String(row).repeat(8)}${"a".repeat(32)}`;
+  const cut = "f".repeat(40);
+  // Two lanes outlive the second row's cut parent, so both move left under it.
+  const f = await createTestOperationHistory(100, 50, 4, false, 0, {
+    color: true,
+    theme: TEST_LIGHT_HISTORY_THEME.id,
+    customThemes: [TEST_LIGHT_HISTORY_THEME],
+    revise: (commit, index) =>
+      index === 0
+        ? { ...commit, parentRevisionIds: [id(2), id(3), id(4)] }
+        : index === 1
+          ? {
+              ...commit,
+              parentRevisionIds: [cut],
+              graphParentRevisionIds: [],
+              graphCutoffParentRevisionIds: [cut],
+            }
+          : commit,
+  });
+  try {
+    await act(async () => f.controller.togglePresentation("graph"));
+    await f.key("down");
+    const history = readTestHistory(f.setup);
+    // The cutoff `~` sits two lines under the row's first, and the joining line under that.
+    const line = history[findTestLine(history, "22222222").at + 3]!;
+    const at = line.text.indexOf("│╯│╯");
+    expect(at).toBeGreaterThanOrEqual(0);
+    // The second lane's theme color is too faint, and differs again on the highlight.
+    expect([line.cells[at]!.fg, line.cells[at + 2]!.fg]).toEqual(["#56949f", "#74967c"]);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const inks of TEST_ROW_INKS)
+  test(`elided words cut short keep the text color (${inks.theme})`, async () => {
+    const f = await createTestThemedHistory(inks.theme, "jj style", 40);
+    try {
+      const { line } = findTestLine(readTestHistory(f.setup), "(el");
+      expect(line.text).not.toContain("(elided revisions)");
+      expect([readTestInk(line, "~"), readTestInk(line, "(el")]).toEqual([
+        inks.rows.ordinary.graph,
+        inks.elided,
+      ]);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("a chosen Rebase source and the destination marker read on the highlight", async () => {
+  const f = await createTestThemedHistory(TEST_LIGHT_HISTORY_THEME.id);
+  try {
+    await f.key("down");
+    await f.key("R");
+    expect(readTestInk(findTestLine(readTestHistory(f.setup), "22222222").line, "✓")).toBe(
+      "#4a7f89",
+    );
+    await f.key("enter");
+    expect(readTestInk(findTestLine(readTestHistory(f.setup), "22222222").line, ">")).toBe(
+      "#4a7f89",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test("a refused destination's third-line names stay dimmed and readable", async () => {
+  const f = await createTestThemedHistory(TEST_DARK_HISTORY_THEME.id);
+  try {
+    await f.key("down");
+    await f.key("R");
+    await f.key("enter");
+    const { line } = findTestLine(readTestHistory(f.setup), TEST_LONG_NAME);
+    expect(readTestInk(line, TEST_LONG_NAME)).toBe("#9c99b0");
+  } finally {
+    await f.close();
+  }
+});
+
+test("operation labels read on the highlight and From and Into keep their colors", async () => {
+  // Plain text is 3.90:1 on this theme's highlight.
+  const theme = resolveTheme("poimandres", null);
+  for (const [keys, label] of [
+    [["m"], "Selected"],
+    [["a"], "Abandon"],
+    [["R", "enter"], "[source]"],
+    [["R", "enter", "down"], "[destination]"],
+    [["S"], "From"],
+    [["S", "down"], "Into"],
+  ] as const) {
+    const f = await createTestThemedHistory(theme.id);
+    try {
+      await f.key("down");
+      for (const key of keys) await f.key(key);
+      const { line } = findTestLine(readTestHistory(f.setup), ` ${label} History`);
+      const cell = line.cells[line.text.indexOf(label)]!;
+      expect([label, contrastRatio(cell.fg, cell.bg) >= 4.5]).toEqual([label, true]);
+      if (label === "From" || label === "Into")
+        expect(cell.fg).toBe(
+          resolveSquashRolePalette(
+            theme,
+            label === "From" ? "from" : "into",
+            cell.bg,
+          ).fg.toLowerCase(),
+        );
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+for (const id of ["poimandres", "everforest-light"])
+  test(`the highlighted title reads (${id})`, async () => {
+    const f = await createTestThemedHistory(id);
+    try {
+      const { line } = findTestLine(readTestHistory(f.setup), "History subject 0");
+      const cell = line.cells[line.text.indexOf("History subject 0")]!;
+      expect(cell.bg).toBe(resolveTheme(id, null).selectedHunk.toLowerCase());
+      expect(contrastRatio(cell.fg, cell.bg)).toBeGreaterThanOrEqual(4.5);
+    } finally {
+      await f.close();
+    }
+  });
+
+/** The keys that put each kind of row and each operation on screen. */
+const TEST_HISTORY_STATES = [
+  ["marked and range rows", ["m", "down", "down", "shift+down"]],
+  ["Abandon", ["down", "a"]],
+  ["Rebase sources", ["down", "R"]],
+  ["Rebase destination on the source", ["down", "R", "enter"]],
+  ["Rebase destination", ["down", "R", "enter", "down"]],
+  ["Squash", ["down", "S"]],
+  ["Squash destination", ["down", "S", "down"]],
+] as const;
+
+/** The states that highlight the long-named second row and refuse it, dimming its third line. */
+const TEST_REFUSING_STATES: readonly (typeof TEST_HISTORY_STATES)[number][0][] = [
+  "Rebase destination on the source",
+  "Squash",
+];
+
+for (const theme of [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME])
+  for (const view of ["timeline", "graph", "jj style"] as const)
+    test(`every cell of history reads (${theme.id}, ${view})`, async () => {
+      const failures = new Set<string>();
+      for (const [state, keys] of TEST_HISTORY_STATES) {
+        const f = await createTestThemedHistory(theme.id, view);
+        try {
+          for (const key of keys) await f.key(key);
+          const history = readTestHistory(f.setup);
+          findTestLine(history, "55555555");
+          for (const { cells, text } of history) {
+            const dimmed =
+              TEST_REFUSING_STATES.includes(state) && text.includes(TEST_LONG_NAME.slice(0, 20));
+            for (const { char, fg, bg } of cells) {
+              if (char === " ") continue;
+              const floor = /[\p{L}\p{N}]/u.test(char) && !dimmed ? 4.5 : 3;
+              if (contrastRatio(fg, bg) < floor)
+                failures.add(`${state}: ${fg} on ${bg} in ${JSON.stringify(text.trim())}`);
+            }
+          }
+        } finally {
+          await f.close();
+        }
+      }
+      expect([...failures]).toEqual([]);
     });

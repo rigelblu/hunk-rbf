@@ -186,6 +186,8 @@ export class HistoryMutationFlowController
                         : []),
                     ],
               muted:
+                // Abandon picks no destination, so it refuses no row.
+                this.snapshot.operation !== "abandon" &&
                 frame.highlighted?.revisionId === commit.revisionId &&
                 Boolean(this.destinationRefusal(commit)),
             },

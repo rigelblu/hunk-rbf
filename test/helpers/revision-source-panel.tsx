@@ -130,7 +130,7 @@ export function TestRevisionSourcePanel({
             onToggle={() => {
               selection.toggle(visit, index);
             }}
-            theme={theme}
+            color={theme.accent}
           />
           <text>Revision {row.commit.revisionId}</text>
         </box>
