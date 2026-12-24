@@ -215,14 +215,14 @@ export function RevisionSourceMark({
   height = 1,
   onToggle,
   onMouseGesture,
-  theme,
+  color,
 }: {
   selected: boolean;
   editable: boolean;
   height?: number;
   onToggle: () => void;
   onMouseGesture?: () => void;
-  theme: AppTheme;
+  color: string;
 }) {
   return (
     <box
@@ -233,7 +233,7 @@ export function RevisionSourceMark({
         if (editable && event.button === MouseButton.LEFT) onToggle();
       }}
     >
-      <text style={{ height: 1 }} fg={theme.accent}>
+      <text style={{ height: 1 }} fg={color}>
         {selected ? "✓   " : "    "}
       </text>
     </box>

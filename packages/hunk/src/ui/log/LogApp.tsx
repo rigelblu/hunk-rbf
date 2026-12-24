@@ -37,7 +37,6 @@ import {
   type ViewPreferenceQuitScheduler,
 } from "../hooks/useViewPreferenceQuitController";
 import { fitText, measureTextWidth, wrapText } from "../lib/text";
-import { blendHex } from "../lib/color";
 import { DialogActionRow } from "../components/chrome/ConfirmDialog";
 import { planHistorySelectionFooter } from "./historySelectionFooter";
 import { handleViewPreferenceQuitPromptKey } from "../lib/viewPreferenceQuitKeys";
@@ -102,6 +101,7 @@ import {
 } from "./HistoryMutationFlowController";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { RevisionSourceMark } from "./RevisionSourcePanel";
+import { planHistoryRowColors } from "./rowPalette";
 import { historyScopeText } from "../history/staticProjection";
 
 /** Reserve the review-range rail and Rebase-only focus marker before revision rows. */
@@ -116,9 +116,27 @@ function hasModifier(key: KeyEvent) {
   return key.ctrl || key.shift || key.option || key.meta || key.super || key.hyper;
 }
 
-/** Render graph cells with stable semantic colors from the active Hunk theme. */
-function HistoryGraphLine({ text, colors }: { text: string; colors: readonly string[] }) {
+/** Render graph cells in their lane colors, and the words JJ writes on a graph line as text. */
+function HistoryGraphLine({
+  text,
+  colors,
+  textColor,
+}: {
+  text: string;
+  colors: readonly string[];
+  textColor: string;
+}) {
   if (colors.length === 1) {
+    // Words start at the first `(`. A narrow screen can cut `(elided revisions)` before its end.
+    const wordsAt = text.indexOf("(");
+    if (wordsAt >= 0) {
+      return (
+        <text style={{ height: 1, flexShrink: 0 }}>
+          <span fg={colors[0]}>{text.slice(0, wordsAt)}</span>
+          <span fg={textColor}>{text.slice(wordsAt)}</span>
+        </text>
+      );
+    }
     return (
       <text style={{ height: 1, flexShrink: 0 }} fg={colors[0]}>
         {text}
@@ -237,6 +255,14 @@ export function LogApp({
     snapshot.presentation.graph && snapshot.graphStyle !== "native"
       ? logPalette.graphLanes
       : [logPalette.timeline];
+  // Day headings and the graph lines under a row sit on the ordinary background.
+  const betweenRows = planHistoryRowColors({
+    theme,
+    palette: logPalette,
+    graphColors,
+    band: "none",
+    color: useColor,
+  });
   const selection = controller.getSelection();
   const parentRow = selection?.oldest;
   const scopeText = historyScopeText(
@@ -1656,14 +1682,21 @@ export function LogApp({
               });
             };
             const sourceSelected = operationMark?.tags.includes("from");
-            const rowBackground =
-              index === snapshot.selected
-                ? theme.selectedHunk
-                : useColor && (persistentSelected || sourceSelected)
-                  ? blendHex(theme.selectedHunk, theme.background, 0.4)
-                  : selected
-                    ? blendHex(theme.selectedHunk, theme.background, 0.2)
-                    : theme.background;
+            const rowColors = planHistoryRowColors({
+              theme,
+              palette: logPalette,
+              graphColors,
+              band:
+                index === snapshot.selected
+                  ? "highlighted"
+                  : useColor && (persistentSelected || sourceSelected)
+                    ? "marked"
+                    : selected
+                      ? "range"
+                      : "none",
+              color: useColor,
+            });
+            const rowBackground = rowColors.background;
             const squashRole =
               operation.operation === "squash"
                 ? operationMark?.tags.find((tag) => tag === "from" || tag === "into")
@@ -1692,7 +1725,10 @@ export function LogApp({
             const rolePalette = squashRole
               ? resolveSquashRolePalette(theme, squashRole, rowBackground, useColor)
               : undefined;
-            const titlePalette = resolveHistoryTitlePalette(theme, rowBackground, useColor);
+            const titlePalette = {
+              ...resolveHistoryTitlePalette(theme, rowBackground, useColor),
+              text: rowColors.text,
+            };
             const idColors = resolveChangeIdColors(logPalette, rowBackground);
             return (
               <box
@@ -1724,18 +1760,18 @@ export function LogApp({
                       }}
                     >
                       <text>
-                        <span fg={logPalette.timeline}>
+                        <span fg={betweenRows.palette.timeline}>
                           {snapshot.presentation.unicode ? "○─" : "o-"}
                         </span>
-                        <span fg={logPalette.separator}> </span>
-                        <span fg={logPalette.dayHeading}>
+                        <span fg={betweenRows.palette.separator}> </span>
+                        <span fg={betweenRows.palette.dayHeading}>
                           {fitText(
                             formatHistoryDay(row.commit.authoredAt),
                             Math.max(1, terminal.width - markColumnWidth - 5),
                           )}
                         </span>
                       </text>
-                      <text fg={logPalette.timeline}>
+                      <text fg={betweenRows.palette.timeline}>
                         {snapshot.presentation.unicode ? "│" : "|"}
                       </text>
                     </box>
@@ -1788,7 +1824,7 @@ export function LogApp({
                       }}
                     >
                       <text
-                        fg={theme.accent}
+                        fg={rowColors.accent}
                       >{`${operation.operation === "rebase" && operation.visit && index === snapshot.selected ? ">" : " "}${selected && (snapshot.selectionAnchor !== null || snapshot.visualSelectionActive) ? "|" : " "}`}</text>
                     </box>
                     {operation.visit && operation.operation === "rebase" ? (
@@ -1802,7 +1838,7 @@ export function LogApp({
                           !statusLineState.prompt
                         }
                         height={projected.textRowCount}
-                        theme={theme}
+                        color={rowColors.accent}
                         onMouseGesture={() => {
                           lastClick.current = { index: -1, at: 0 };
                         }}
@@ -1820,10 +1856,22 @@ export function LogApp({
                           flexDirection: "column",
                         }}
                       >
-                        <HistoryGraphLine text={projected.graph} colors={graphColors} />
-                        <HistoryGraphLine text={projected.continuation} colors={graphColors} />
+                        <HistoryGraphLine
+                          text={projected.graph}
+                          colors={rowColors.graphColors}
+                          textColor={rowColors.graphText}
+                        />
+                        <HistoryGraphLine
+                          text={projected.continuation}
+                          colors={rowColors.graphColors}
+                          textColor={rowColors.graphText}
+                        />
                         {projected.textRowCount === 3 ? (
-                          <HistoryGraphLine text={projected.convergence} colors={graphColors} />
+                          <HistoryGraphLine
+                            text={projected.convergence}
+                            colors={rowColors.graphColors}
+                            textColor={rowColors.graphText}
+                          />
                         ) : null}
                       </box>
                     ) : null}
@@ -1836,11 +1884,11 @@ export function LogApp({
                     >
                       <box style={{ width: projected.textWidth, height: 1, flexDirection: "row" }}>
                         <box style={{ width: projected.leftWidth, height: 1 }}>
-                          <text fg={theme.text} style={{ height: 1 }}>
+                          <text fg={rowColors.text} style={{ height: 1 }}>
                             {membership ? (
                               <>
                                 <span
-                                  fg={rolePalette?.fg ?? theme.text}
+                                  fg={rolePalette?.fg ?? rowColors.text}
                                   attributes={TextAttributes.BOLD}
                                 >
                                   {membership}
@@ -1871,7 +1919,7 @@ export function LogApp({
                             revisionColor={idColors.unique}
                             restColor={idColors.rest}
                             uniqueLength={projected.displayIdUniqueLength}
-                            copyColor={logPalette.copyAction}
+                            copyColor={rowColors.palette.copyAction}
                             copyIcon={projected.copyIcon}
                             onRevisionClick={() => {
                               clearTransientNotice();
@@ -1911,9 +1959,9 @@ export function LogApp({
                             author={projected.author}
                             strikethrough={abandonPreview}
                             relativeTime={projected.relativeTime}
-                            authorColor={logPalette.author}
-                            separatorColor={logPalette.separator}
-                            relativeTimeColor={logPalette.relativeTime}
+                            authorColor={rowColors.palette.author}
+                            separatorColor={rowColors.palette.separator}
+                            relativeTimeColor={rowColors.palette.relativeTime}
                           />
                         </box>
                         {projected.metadataGap ? (
@@ -1922,7 +1970,7 @@ export function LogApp({
                         {projected.inlineRefLine ? (
                           <text
                             style={{ width: measureTextWidth(projected.inlineRefLine), height: 1 }}
-                            fg={logPalette.decoration}
+                            fg={rowColors.palette.decoration}
                             attributes={contentAttributes}
                           >
                             {projected.inlineRefLine}
@@ -1936,7 +1984,7 @@ export function LogApp({
                             style={{ width: projected.secondaryWidth, height: 1 }}
                             onMouseUp={handleRevisionMouseUp}
                           >
-                            <text fg={logPalette.decoration} attributes={contentAttributes}>
+                            <text fg={rowColors.palette.decoration} attributes={contentAttributes}>
                               {projected.secondary}
                             </text>
                           </box>
@@ -1945,7 +1993,7 @@ export function LogApp({
                       {projected.textRowCount === 3 ? (
                         <text
                           style={{ width: projected.textWidth, height: 1 }}
-                          fg={operationMark?.muted ? theme.muted : logPalette.decoration}
+                          fg={operationMark?.muted ? rowColors.muted : rowColors.palette.decoration}
                           attributes={projected.refLine ? contentAttributes : TextAttributes.NONE}
                         >
                           {projected.refLine || " "}
@@ -1966,14 +2014,24 @@ export function LogApp({
                       <HistoryGraphLine
                         key={`after-${afterIndex}`}
                         text={line}
-                        colors={graphColors}
+                        colors={betweenRows.graphColors}
+                        textColor={betweenRows.graphText}
                       />
                     ))}
                     {projected.cutoffs.map((line, cut) => (
-                      <HistoryGraphLine key={cut} text={line} colors={graphColors} />
+                      <HistoryGraphLine
+                        key={cut}
+                        text={line}
+                        colors={betweenRows.graphColors}
+                        textColor={betweenRows.graphText}
+                      />
                     ))}
                     {projected.cutoffConvergence ? (
-                      <HistoryGraphLine text={projected.cutoffConvergence} colors={graphColors} />
+                      <HistoryGraphLine
+                        text={projected.cutoffConvergence}
+                        colors={betweenRows.graphColors}
+                        textColor={betweenRows.graphText}
+                      />
                     ) : null}
                   </box>
                 </box>

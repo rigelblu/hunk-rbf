@@ -243,6 +243,8 @@ theme = "github-dark-dimmed"
 
 History retains its existing startup behavior for complete appearance pairs: it selects the configured dark member. Press `t` to inspect or change the active history theme. Color suppression, including `--color never`, still applies.
 
+History keeps your theme's colors and lightens or darkens only the ones too faint to read where they're drawn, up to 4.5:1 for text and 3:1 for the graph and marks, so a faint color can look a little different there than in review. The highlight stays your theme's `selectedHunk`, and a color that already reads is drawn exactly as you set it.
+
 # 🔵⋯ Use the terminal palette
 
 Set `theme = "terminal"` or pass `--theme terminal` to draw from the terminal's foreground, background, and ANSI palette. Palette notifications and window resizes refresh those colors during the session, including changes between two palettes with the same light/dark mode. Terminals that do not answer color queries use a bounded xterm-style fallback palette.
