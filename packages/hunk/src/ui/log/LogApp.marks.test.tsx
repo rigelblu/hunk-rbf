@@ -519,6 +519,134 @@ for (const themeId of ["nord", "github-light-default"] as const)
     }
   });
 
+/** Open history that can abandon, and read how its screen rows are drawn. */
+async function createTestAbandonBand(themeId: string, width = 80, height = 24, color = true) {
+  const f = await createTestOperationHistory(width, height, 12, false, 0, {
+    color,
+    theme: themeId,
+  });
+  f.runtime.mutations!.availability = async () => ({
+    kind: "supported",
+    providerVersion: "test",
+    kinds: ["abandon"],
+  });
+  const theme = resolveTheme(themeId, null);
+  const rows = () =>
+    f.setup.captureSpans().lines.map((line) => ({
+      text: line.spans
+        .map((span) => span.text)
+        .join("")
+        .trim(),
+      backgrounds: new Set(line.spans.map((span) => capturedTestColorToHex(span.bg)!)),
+      attributes: new Set(line.spans.map((span) => span.attributes)),
+    }));
+  const rowOf = (text: string) => rows().find((row) => row.text.includes(text));
+  return {
+    ...f,
+    theme,
+    bandRows: () =>
+      rows()
+        .filter((row) => row.backgrounds.has(theme.questionBand))
+        .map((row) => row.text),
+    backgroundsOf: (text: string) => rowOf(text)?.backgrounds,
+    attributesOf: (text: string) => rowOf(text)?.attributes,
+  };
+}
+
+for (const themeId of ["nord", "github-light-default"] as const)
+  test(`Abandon's question sits on the band, and no other state of its footer does (${themeId})`, async () => {
+    const f = await createTestAbandonBand(themeId);
+    const mutations = f.runtime.mutations!;
+    const { prepare, apply } = mutations;
+    let releasePrepare!: () => void;
+    let releaseApply!: () => void;
+    const prepareHeld = new Promise<void>((resolve) => (releasePrepare = resolve));
+    const applyHeld = new Promise<void>((resolve) => (releaseApply = resolve));
+    mutations.prepare = async (request, signal) => {
+      await prepareHeld;
+      return prepare(request, signal);
+    };
+    mutations.apply = async (...args) => {
+      await applyHeld;
+      return apply(...args);
+    };
+    const panel = new Set([f.theme.panel]);
+    try {
+      expect(f.theme.questionBand).not.toBe(f.theme.panel);
+      await f.key("a");
+      expect(f.flow.getSnapshot().phase).toBe("preparing");
+      // `Preparing…` waits out a short delay, so a quick check never flashes it.
+      await act(async () => {
+        await Bun.sleep(450);
+      });
+      await f.frame();
+      expect(f.backgroundsOf("Preparing…")).toEqual(panel);
+      expect(f.backgroundsOf("Esc Cancel")).toEqual(panel);
+      expect(f.bandRows()).toEqual([]);
+
+      await act(async () => releasePrepare());
+      await f.frame();
+      expect(f.bandRows()).toEqual(["1 revision will be abandoned."]);
+      expect(f.backgroundsOf("1 revision will be abandoned.")).toEqual(
+        new Set([f.theme.questionBand]),
+      );
+      expect(f.backgroundsOf("Enter Abandon")).toEqual(panel);
+
+      await f.key("enter");
+      expect(f.flow.getSnapshot().phase).toBe("applying");
+      expect(f.backgroundsOf("Running action")).toEqual(panel);
+      expect(f.bandRows()).toEqual([]);
+
+      await act(async () => releaseApply());
+      await f.frame();
+      expect(f.flow.getSnapshot().phase).toBe("result");
+      expect(f.backgroundsOf("Test process did not start")).toEqual(panel);
+      expect(f.bandRows()).toEqual([]);
+    } finally {
+      releasePrepare();
+      releaseApply();
+      await f.close();
+    }
+  });
+
+test("Abandon's question keeps the band at 32x12 and has none a column or a row smaller", async () => {
+  for (const [width, height, fits] of [
+    [32, 12, true],
+    [31, 12, false],
+    [32, 11, false],
+  ] as const) {
+    const f = await createTestAbandonBand("nord", width, height);
+    try {
+      await f.key("a");
+      if (fits) {
+        expect(f.bandRows()).toEqual(["1 revision will be abandoned."]);
+        expect(f.backgroundsOf("1 revision will be abandoned.")).toEqual(
+          new Set([f.theme.questionBand]),
+        );
+        expect(f.backgroundsOf("Enter Abandon")).toEqual(new Set([f.theme.panel]));
+      } else {
+        expect(f.backgroundsOf("Resize to continue.")).toEqual(new Set([f.theme.panel]));
+        expect(f.bandRows()).toEqual([]);
+      }
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test("Abandon's question is drawn as plainly as its key row with color off", async () => {
+  const f = await createTestAbandonBand("github-light-default", 80, 24, false);
+  try {
+    await f.key("a");
+    expect(f.backgroundsOf("1 revision will be abandoned.")).toEqual(
+      f.backgroundsOf("Enter Abandon")!,
+    );
+    expect(f.attributesOf("1 revision will be abandoned.")).toEqual(new Set([TextAttributes.NONE]));
+  } finally {
+    await f.close();
+  }
+});
+
 for (const [themeId, color] of [
   ["nord", true],
   ["github-light-default", true],

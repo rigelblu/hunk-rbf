@@ -133,7 +133,7 @@ export function monochromeLogTheme(theme: AppTheme, terminalMode: ThemeMode): Ap
     noteBackground: background,
     noteTitleBackground: selection,
     noteTitleText: foreground,
-    // Without color the `?` and the key line carry the question, on the plain background.
+    // Without color the words and the key line carry the question, on the plain background.
     questionBand: background,
     questionVerb: foreground,
     questionIdUnique: foreground,
