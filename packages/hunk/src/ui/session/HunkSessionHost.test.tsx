@@ -8,14 +8,25 @@ import { act } from "react";
 import { createTestVcsAppBootstrap } from "../../../../../test/helpers/app-bootstrap";
 import { createTestDiffFile } from "../../../../../test/helpers/diff-helpers";
 import { createTestExtensionSession } from "../../../../../test/helpers/extension-session";
+import {
+  TEST_DARK_HISTORY_THEME,
+  TEST_LIGHT_HISTORY_THEME,
+} from "../../../../../test/helpers/history-theme";
+import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-helpers";
 import { persistedViewPreferencesFromOptions } from "../../core/run/config";
+import type { TerminalThemeMode } from "../../core/theme/detection";
 import { setDetectedTerminalColors } from "../../core/theme/terminalColors";
+import {
+  isThemePairPreference,
+  resolveThemePreference,
+  type ThemePreference,
+} from "../../core/themePreference";
 import { createEmptyExtensionLoadResult } from "../../extensions/types";
 import type { ExtensionVcsMutationPrepared } from "../../extension-api/types";
 import type { InteractiveHistoryRuntime } from "../history/types";
 import { LogController } from "../log/controller";
 import { PreviousInputs } from "./previousInputs";
-import { availableThemes } from "../themes";
+import { availableThemes, resolveTheme } from "../themes";
 import {
   HunkSessionHost,
   type HistorySurfaceRoute,
@@ -1488,5 +1499,279 @@ test("raw interrupt during inspection planning yields to host cancellation and a
   } finally {
     await act(async () => setup.renderer.destroy());
     await history.controller.close();
+  }
+});
+
+const TEST_HISTORY_PAIR = {
+  light: TEST_LIGHT_HISTORY_THEME.id,
+  dark: TEST_DARK_HISTORY_THEME.id,
+};
+
+/** Stand in for macOS appearance, through the two sources production passes to the host. */
+function createTestMacOSAppearance(initial: TerminalThemeMode | null) {
+  let mode = initial;
+  let listener: ((mode: TerminalThemeMode) => void) | undefined;
+  return {
+    resolve: () => mode,
+    subscribe: (onMode: (mode: TerminalThemeMode) => void) => {
+      listener = onMode;
+      return { dispose: () => void (listener = undefined) };
+    },
+    async switchTo(setup: Awaited<ReturnType<typeof testRender>>, next: TerminalThemeMode) {
+      mode = next;
+      await act(async () => listener?.(next));
+      await settle(setup);
+    },
+  };
+}
+
+/** Open colored history in the session host as `hunk log` configures it for one theme setting. */
+async function openThemedTestHistory({
+  mode,
+  preference = TEST_HISTORY_PAIR,
+}: {
+  mode: TerminalThemeMode | null;
+  preference?: ThemePreference;
+}) {
+  const history = await createHistoryRoute(
+    Array.from({ length: 30 }, (_, index) => `History row ${index}`),
+  );
+  const { runtime } = history;
+  enableSourceSelectionTestMutations(history);
+  runtime.promptSaveViewPreferences = true;
+  runtime.input = { ...runtime.input, color: "always" };
+  // History startup resolves the setting with no appearance, which gives a pair's dark member.
+  const initialTheme = isThemePairPreference(preference)
+    ? resolveThemePreference(preference, null)
+    : preference;
+  runtime.initialViewPreferences = persistedViewPreferencesFromOptions({ theme: initialTheme });
+  runtime.initialization = {
+    theme: {
+      initialTheme,
+      configuredPreference: preference,
+      customThemes: [
+        TEST_LIGHT_HISTORY_THEME,
+        TEST_DARK_HISTORY_THEME,
+        { id: "test-third", label: "Third", background: "#102030" },
+      ],
+    },
+    viewPreferences: runtime.initialViewPreferences,
+  };
+  const appearance = createTestMacOSAppearance(mode);
+  const requests: Array<{ themeId?: string; themeMode?: string }> = [];
+  const quit = mock(() => undefined);
+  const setup = await testRender(
+    <HunkSessionHost
+      initialRoute={history}
+      initialization={runtime.initialization}
+      externalQuitSignal={new AbortController().signal}
+      onQuit={quit}
+      systemAppearanceResolver={appearance.resolve}
+      systemAppearanceSubscriber={appearance.subscribe}
+      deps={{
+        prepareReview: (async (request: { themeId?: string; themeMode?: string }) => {
+          requests.push(request);
+          const bootstrap = createTestVcsAppBootstrap({
+            changesetId: "themed-review",
+            files: [createTestDiffFile({ id: "review.ts", path: "review.ts" })],
+          });
+          bootstrap.extensions = runtime.extensionSession.current;
+          return { bootstrap, initialization: runtime.initialization, borrowsExtensions: true };
+        }) as never,
+        createReviewRuntime: (() => ({
+          hostClient: undefined,
+          reviewProducer: undefined,
+          stop: () => undefined,
+        })) as never,
+      }}
+    />,
+    { width: 100, height: 24 },
+  );
+  await settle(setup);
+  return {
+    setup,
+    appearance,
+    requests,
+    quit,
+    /** Send keys one at a time, then let the screen settle. */
+    async press(...keys: string[]) {
+      for (const key of keys) {
+        await act(async () => {
+          if (key === "up" || key === "down") setup.mockInput.pressArrow(key);
+          else if (key === "enter") setup.mockInput.pressEnter();
+          else setup.mockInput.pressKey(key);
+        });
+        await setup.renderOnce();
+      }
+      await settle(setup);
+    },
+    async close() {
+      await act(async () => setup.renderer.destroy());
+      await history.controller.close();
+    },
+  };
+}
+
+/** Read the background down the right edge, which no dialog reaches. */
+function readTestBackground(setup: Awaited<ReturnType<typeof testRender>>) {
+  const counts = new Map<string, number>();
+  for (const line of setup.captureSpans().lines) {
+    const bg = capturedTestColorToHex(line.spans.at(-1)!.bg)!;
+    counts.set(bg, (counts.get(bg) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1])[0]![0];
+}
+
+test("quit prompt stays closed after a switch, or after the light member history opened in is accepted", async () => {
+  for (const accept of [false, true]) {
+    const f = await openThemedTestHistory({ mode: "light" });
+    try {
+      if (accept) await f.press("t", "enter");
+      else await f.appearance.switchTo(f.setup, "dark");
+      await f.press("q");
+      expect(f.setup.captureCharFrame()).not.toContain("Save view preferences?");
+      expect(f.quit).toHaveBeenCalledTimes(1);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test("quit prompt offers the dark member accepted in history opened in light", async () => {
+  const f = await openThemedTestHistory({ mode: "light" });
+  try {
+    await f.press("t", "down", "enter", "q");
+    const frame = f.setup.captureCharFrame();
+    expect(frame).toContain("Save view preferences?");
+    expect(frame).toContain(`- theme = "${TEST_HISTORY_PAIR.light}"`);
+    expect(frame).toContain(`+ theme = "${TEST_HISTORY_PAIR.dark}"`);
+    expect(f.quit).not.toHaveBeenCalled();
+  } finally {
+    await f.close();
+  }
+});
+
+/** Read every cell's character and colors, so a color kept from the other theme shows up. */
+function readTestScreen(setup: Awaited<ReturnType<typeof testRender>>) {
+  return setup
+    .captureSpans()
+    .lines.map((line) =>
+      line.spans.flatMap((span) =>
+        [...span.text].map(
+          (char) =>
+            `${char} ${capturedTestColorToHex(span.fg)} on ${capturedTestColorToHex(span.bg)}`,
+        ),
+      ),
+    );
+}
+
+test("history follows macOS, and a switch leaves it as if opened in that appearance", async () => {
+  // Each step keeps what the one before did: a mark, then a scrolled list, then an open Rebase.
+  const steps = [
+    { keys: ["m", "down", "down"], shows: "History row 2" },
+    { keys: Array<string>(20).fill("down"), shows: "History row 22" },
+    { keys: ["R", "enter", "up"], shows: "Choose rebase destination" },
+  ];
+  const backgrounds = {
+    light: TEST_LIGHT_HISTORY_THEME.background,
+    dark: TEST_DARK_HISTORY_THEME.background,
+  };
+  const switched = await openThemedTestHistory({ mode: "light" });
+  const fresh = {
+    light: await openThemedTestHistory({ mode: "light" }),
+    dark: await openThemedTestHistory({ mode: "dark" }),
+  };
+  try {
+    expect(readTestBackground(switched.setup)).toBe(backgrounds.light);
+    for (const step of steps) {
+      for (const f of [switched, fresh.light, fresh.dark]) await f.press(...step.keys);
+      expect(switched.setup.captureCharFrame()).toContain(step.shows);
+      for (const mode of ["dark", "light"] as const) {
+        await switched.appearance.switchTo(switched.setup, mode);
+        expect(readTestBackground(switched.setup)).toBe(backgrounds[mode]);
+        expect(readTestScreen(switched.setup)).toEqual(readTestScreen(fresh[mode].setup));
+      }
+    }
+  } finally {
+    for (const f of [switched, fresh.light, fresh.dark]) await f.close();
+  }
+});
+
+for (const preference of ["auto", "system"] as const)
+  test(`history follows macOS between the default themes under \`${preference}\``, async () => {
+    const light = resolveTheme("github-light-default", null).background;
+    const dark = resolveTheme("github-dark-default", null).background;
+    const f = await openThemedTestHistory({ mode: "light", preference });
+    try {
+      expect(readTestBackground(f.setup)).toBe(light);
+      await f.appearance.switchTo(f.setup, "dark");
+      expect(readTestBackground(f.setup)).toBe(dark);
+      await f.appearance.switchTo(f.setup, "light");
+      expect(readTestBackground(f.setup)).toBe(light);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("history follows macOS only through the terminal's report where macOS can't be read", async () => {
+  const f = await openThemedTestHistory({ mode: null });
+  try {
+    expect(readTestBackground(f.setup)).toBe(TEST_DARK_HISTORY_THEME.background);
+    await act(async () => void f.setup.renderer.emit(CliRenderEvents.THEME_MODE, "light"));
+    await settle(f.setup);
+    expect(readTestBackground(f.setup)).toBe(TEST_LIGHT_HISTORY_THEME.background);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a chosen theme wins over every switch: one named theme, or a theme picked in history", async () => {
+  // `--theme <id>` reaches the host as a one-theme setting, as config's scalar does.
+  const chosen = [
+    { preference: TEST_DARK_HISTORY_THEME.id, keys: [] },
+    { preference: TEST_HISTORY_PAIR, keys: ["t", "down", "enter"] },
+  ];
+  for (const { preference, keys } of chosen) {
+    const f = await openThemedTestHistory({ mode: "light", preference });
+    try {
+      await f.press(...keys);
+      for (const mode of ["dark", "light"] as const) {
+        await f.appearance.switchTo(f.setup, mode);
+        expect(readTestBackground(f.setup)).toBe(TEST_DARK_HISTORY_THEME.background);
+      }
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test("a chosen theme wins while previewed, and Esc returns to the member macOS shows now", async () => {
+  const f = await openThemedTestHistory({ mode: "light" });
+  try {
+    await f.press("t", "down", "down");
+    expect(readTestBackground(f.setup)).toBe("#102030");
+    await f.appearance.switchTo(f.setup, "dark");
+    expect(readTestBackground(f.setup)).toBe("#102030");
+    await pressSessionTestEscape(f.setup);
+    expect(readTestBackground(f.setup)).toBe(TEST_DARK_HISTORY_THEME.background);
+  } finally {
+    await f.close();
+  }
+});
+
+test("returning from a review shows the member macOS switched to, and the review got no theme", async () => {
+  const f = await openThemedTestHistory({ mode: "dark" });
+  try {
+    await f.press("enter");
+    expect(f.setup.captureCharFrame()).toContain("review.ts");
+    // No pick and no `--theme`, so the review resolves the setting itself and keeps following.
+    expect(f.requests).toEqual([expect.objectContaining({ themeMode: "dark" })]);
+    expect(f.requests[0]!.themeId).toBeUndefined();
+    await f.appearance.switchTo(f.setup, "light");
+    await f.press("q");
+    expect(f.setup.captureCharFrame()).toContain("Test history");
+    expect(readTestBackground(f.setup)).toBe(TEST_LIGHT_HISTORY_THEME.background);
+  } finally {
+    await f.close();
   }
 });

@@ -351,6 +351,7 @@ describe("history bootstrap cursor ownership", () => {
       expect(bootstrap.initialization).toEqual({
         theme: {
           initialTheme: "github-dark-dimmed",
+          configuredPreference: "github-dark-dimmed",
           customThemes: [],
         },
         viewPreferences: bootstrap.initialViewPreferences,
@@ -608,6 +609,14 @@ describe("history theme configuration scope", () => {
       repo: "",
       cli: undefined,
       expected: "nord",
+      preference: { light: "github-light", dark: "nord" },
+    },
+    {
+      name: "explicit auto over a pair",
+      user: 'theme = { light = "github-light", dark = "nord" }',
+      repo: "",
+      cli: "auto",
+      expected: "auto",
     },
     { name: "default", user: "", repo: "", cli: undefined, expected: "github-dark-default" },
   ]) {
@@ -659,6 +668,10 @@ describe("history theme configuration scope", () => {
         try {
           expect(bootstrap.input.theme).toBe(scenario.expected);
           expect(bootstrap.initialization.theme.initialTheme).toBe(scenario.expected);
+          // The unresolved setting travels beside it, so the session host can follow macOS.
+          expect(bootstrap.initialization.theme.configuredPreference).toEqual(
+            scenario.preference ?? scenario.expected,
+          );
           expect(bootstrap.initialViewPreferences.theme).toBe(scenario.expected);
         } finally {
           await bootstrap.close();
@@ -728,7 +741,11 @@ describe("history Graph view configuration", () => {
       expect(enabled.initialGraphView).toBe(true);
       // The session host does not own the graph flag, so the initialization carries no trace of it.
       expect(enabled.initialization).toEqual({
-        theme: { initialTheme: "github-dark-default", customThemes: [] },
+        theme: {
+          initialTheme: "github-dark-default",
+          configuredPreference: "github-dark-default",
+          customThemes: [],
+        },
         viewPreferences: enabled.viewPreferences,
         historyAutoRefreshEnabled: false,
       });

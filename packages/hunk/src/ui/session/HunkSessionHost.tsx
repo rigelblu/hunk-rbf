@@ -13,6 +13,7 @@ import type { StartupNotice } from "../../core/process/startupNotice";
 import type { AppBootstrap } from "../../core/bootstrap";
 import type { PersistedViewPreferences } from "../../core/run/config";
 import type { InteractiveSessionInitialization } from "../../core/session/initialization";
+import { resolveThemePreference } from "../../core/themePreference";
 import type {
   resolveSystemAppearanceMode,
   subscribeToSystemAppearanceMode,
@@ -197,13 +198,15 @@ export function HunkSessionHost({
     (deps.createPreviousInputs ?? (() => new PreviousInputs()))(),
   );
   const [themeController] = useState(() => {
-    // A review launch shows macOS appearance from its first frame. History startup keeps its own
-    // theme resolution, and the tracking below still records the live mode for reviews it opens.
-    const systemMode =
-      initialRoute.kind === "review" ? (systemAppearanceResolver?.() ?? null) : null;
+    const systemMode = systemAppearanceResolver?.() ?? null;
+    const { configuredPreference, initialTheme } = initialization.theme;
+    const initialThemeMode =
+      systemMode ?? initialization.theme.initialThemeMode ?? renderer.themeMode;
     return new ThemeController({
       ...initialization.theme,
-      initialThemeMode: systemMode ?? initialization.theme.initialThemeMode ?? renderer.themeMode,
+      // The launch theme is the one on screen, since the quit prompt compares against it.
+      initialTheme: resolveThemePreference(configuredPreference, initialThemeMode) ?? initialTheme,
+      initialThemeMode,
       systemAppearanceResolved: systemMode !== null,
     });
   });
@@ -537,6 +540,7 @@ export function HunkSessionHost({
       onAutoRefreshEnabledChange={setAutoRefreshEnabled}
       refreshOnMountGeneration={historyReturnGeneration}
       themeController={themeController}
+      configuredThemePreference={initialization.theme.configuredPreference}
       previousInputs={previousInputs}
       {...(claimInterrupt ? { claimInterrupt } : {})}
     />

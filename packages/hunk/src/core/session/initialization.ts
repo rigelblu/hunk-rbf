@@ -1,11 +1,14 @@
 import type { TerminalThemeMode } from "../theme/detection";
 import type { NamedCustomThemeConfig } from "../../extension-api/types";
 import type { PersistedViewPreferences } from "../run/config";
+import type { ThemePreference } from "../themePreference";
 
 /** Theme inputs finalized during startup and retained for every surface in one session. */
 export interface SessionThemeInitialization {
   initialTheme?: string;
   initialThemeMode?: TerminalThemeMode;
+  /** The theme setting before it is resolved, for a surface that follows light and dark. */
+  configuredPreference?: ThemePreference;
   customThemes: readonly NamedCustomThemeConfig[];
 }
 
@@ -37,6 +40,9 @@ export function createInteractiveSessionInitialization({
     theme: {
       ...(theme.initialTheme === undefined ? {} : { initialTheme: theme.initialTheme }),
       ...(theme.initialThemeMode === undefined ? {} : { initialThemeMode: theme.initialThemeMode }),
+      ...(theme.configuredPreference === undefined
+        ? {}
+        : { configuredPreference: theme.configuredPreference }),
       customThemes: theme.customThemes ?? [],
     },
     viewPreferences,

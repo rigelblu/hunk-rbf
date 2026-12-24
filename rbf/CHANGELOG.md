@@ -36,6 +36,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-24 - fix (ux) | keep `hunk log` in my light or dark theme when macOS switches appearance, as `hunk diff` does — before, it always opened in the dark one and stayed there (#hk-162)
+
 - 2026-12-14 - fix (ux) | press `u` in history right after a Redo, or after a new change that follows an Undo, and have it run instead of refusing with "JJ's recorded recovery does not match its target." (#hk-140)
 
 - 2026-12-13 - fix (ux) | see the new commit auto-refresh found, or every revision the revset editor's Reset brings back, when they fit on screen, instead of blank rows below and revisions hidden above (#hk-155)
