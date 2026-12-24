@@ -41,6 +41,7 @@ import { DialogActionRow } from "../components/chrome/ConfirmDialog";
 import { planHistorySelectionFooter } from "./historySelectionFooter";
 import { handleViewPreferenceQuitPromptKey } from "../lib/viewPreferenceQuitKeys";
 import type { ThemeController } from "../theme/controller";
+import type { ThemePreference } from "../../core/themePreference";
 import type { PreviousInputs } from "../session/previousInputs";
 import { StatusLine } from "../statusLine/StatusLine";
 import type { StatusItem } from "../statusLine/types";
@@ -177,6 +178,7 @@ export function LogApp({
   onAutoRefreshEnabledChange,
   refreshOnMountGeneration,
   themeController,
+  configuredThemePreference,
   useColor,
   quitScheduler,
   previousInputs,
@@ -194,6 +196,8 @@ export function LogApp({
   onAutoRefreshEnabledChange: (enabled: boolean) => void;
   refreshOnMountGeneration: number;
   themeController: ThemeController;
+  /** Unresolved theme setting, which follows live appearance until the session picks a theme. */
+  configuredThemePreference?: ThemePreference;
   useColor: boolean;
   quitScheduler?: ViewPreferenceQuitScheduler;
   /** Session-lifetime list of applied revsets the editor offers again. */
@@ -238,6 +242,7 @@ export function LogApp({
   const quitRequestCaptured = useRef(false);
   const pendingExitCode = useRef<number | undefined>(undefined);
   const themeSelector = useThemeSelectorController({
+    configuredThemePreference,
     onTransientNotice: setTransientNotice,
     themeController,
     transparentBackground: false,

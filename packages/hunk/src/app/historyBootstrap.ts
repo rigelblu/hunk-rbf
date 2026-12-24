@@ -270,8 +270,8 @@ export async function loadHistoryBootstrap({
     throw error;
   }
 
-  // History startup never queries terminal appearance, so a light/dark pair falls back to its
-  // dark member; scalar themes pass through, so `auto` and `system` still follow the renderer.
+  // History startup never queries terminal appearance, so `--static` prints a pair's dark member.
+  // The interactive session host resolves the unresolved setting against the appearance it reads.
   const resolvedTheme = isThemePairPreference(configuredOptions.theme)
     ? resolveThemePreference(configuredOptions.theme, null)
     : configuredOptions.theme;
@@ -293,6 +293,7 @@ export async function loadHistoryBootstrap({
     initialization: createInteractiveSessionInitialization({
       theme: {
         initialTheme: resolvedTheme,
+        configuredPreference: configuredOptions.theme,
         customThemes: sessionThemes.themes,
       },
       viewPreferences: initialViewPreferences,
