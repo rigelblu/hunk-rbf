@@ -1,7 +1,7 @@
 /**
- * Mark which characters of the Undo/Redo question are drawn apart: its verb, and each change id's
- * unique letters and remainder. Roles follow the text through wrapping and truncation, so styling
- * never changes what the question says.
+ * Mark which characters of the Undo/Redo question and of Abandon's caption are drawn apart: the
+ * question's verb, and each change id's unique letters and remainder. Roles follow the text through
+ * wrapping and truncation, so styling never changes what either one says.
  */
 import type { ExtensionVcsMutationProjection } from "../../extension-api/types";
 import { sanitizedTextPositions } from "../../lib/terminalText";
@@ -59,6 +59,18 @@ export function questionLineRoles(
       while (next < kept.length && headline[kept[next]!] !== line[i]) next++;
       return roles[kept[next++] ?? -1];
     }),
+  );
+}
+
+/** Give the change id that starts at `start` of a caption its two roles, or none without a count. */
+export function changeIdCaptionRoles(
+  start: number,
+  length: number,
+  uniqueLength?: number,
+): QuestionRoles {
+  if (!uniqueLength) return [];
+  return Array.from({ length: start + length }, (_, at) =>
+    at < start ? undefined : at < start + uniqueLength ? "idUnique" : "idRest",
   );
 }
 

@@ -40,6 +40,7 @@ export interface LogResponsiveRow {
   relativeTime: string;
   metadata: string;
   displayId: string;
+  displayIdUniqueLength?: number;
   copyIcon: string;
   secondary: string;
 }
@@ -280,6 +281,11 @@ export function projectResponsiveLogRow({
     relativeTime: fittedRelativeTime,
     metadata,
     displayId,
+    // A shortened id's truncation mark is never one of the unique letters.
+    displayIdUniqueLength:
+      row.commit.displayIdUniqueLength && displayId !== safeId
+        ? Math.min(row.commit.displayIdUniqueLength, displayId.length - 1)
+        : row.commit.displayIdUniqueLength,
     copyIcon,
     secondary,
     nativeAfter,

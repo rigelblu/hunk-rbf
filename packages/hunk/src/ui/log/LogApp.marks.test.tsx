@@ -52,7 +52,10 @@ async function createTestOperationHistory(
     sourceRevisionId?: string;
     divergentSource?: boolean;
     keybindings?: InteractiveHistoryRuntime["keybindings"];
-    theme?: "nord" | "github-light-default";
+    theme?: string;
+    customThemes?: InteractiveHistoryRuntime["customThemes"];
+    displayIds?: string[];
+    uniqueLength?: number;
     autoRefresh?: boolean;
     watch?: Pick<InteractiveHistoryRuntime, "historyWatchPlan" | "historyWatchSignature">;
   } = {},
@@ -64,7 +67,10 @@ async function createTestOperationHistory(
       index === 0 && options.sourceRevisionId
         ? options.sourceRevisionId
         : `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
-    displayId: options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8),
+    displayId:
+      options.displayIds?.[index] ??
+      (options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8)),
+    displayIdUniqueLength: options.uniqueLength,
     logicalId: `change-${options.divergentSource && index === 1 ? 0 : index}`,
     isImmutable: immutableDestination && index === 1,
     parentRevisionIds: [],
@@ -135,7 +141,7 @@ async function createTestOperationHistory(
     providerName: "Test",
     repoRoot: "test-repo",
     notices: [],
-    customThemes: [],
+    customThemes: options.customThemes ?? [],
     keybindings: options.keybindings ?? {},
     initialViewPreferences: preferences,
     promptSaveViewPreferences: false,
@@ -193,7 +199,12 @@ async function createTestOperationHistory(
       autoRefreshEnabled={options.autoRefresh ?? false}
       onAutoRefreshEnabledChange={() => {}}
       refreshOnMountGeneration={0}
-      themeController={new ThemeController({ initialTheme: options.theme ?? "nord" })}
+      themeController={
+        new ThemeController({
+          initialTheme: options.theme ?? "nord",
+          customThemes: runtime.customThemes,
+        })
+      }
       useColor={options.color ?? false}
     />,
     { width, height, exitOnCtrlC: false },
@@ -3267,3 +3278,193 @@ async function clickTestOperationMenuItem(
   }
   throw new Error(`Menu item not reachable: ${label}`);
 }
+
+/** The colors of one rose-pine light and dark pair, and what each row state should draw. */
+const TEST_CHANGE_ID_THEMES = [
+  {
+    theme: {
+      id: "test-dawn",
+      base: "rose-pine-dawn",
+      background: "#faf4ed",
+      selectedHunk: "#dad4d3",
+      fileRenamed: "#9fceaa",
+      muted: "#797593",
+      text: "#575279",
+    },
+    rows: {
+      ordinary: ["#5b7561", "#716d89"],
+      highlighted: ["#4b6150", "#5d5a71"],
+      marked: ["#546d5a", "#68657e"],
+      range: ["#59735f", "#6d6984"],
+    },
+  },
+  {
+    theme: {
+      id: "test-moon",
+      base: "rose-pine-moon",
+      background: "#232136",
+      selectedHunk: "#4f4b66",
+      fileRenamed: "#9bced6",
+      muted: "#85819e",
+      text: "#e0def4",
+    },
+    rows: {
+      ordinary: ["#9bced6", "#8b87a3"],
+      highlighted: ["#9bced6", "#c0bdcd"],
+      marked: ["#9bced6", "#9d9ab1"],
+      range: ["#9bced6", "#9490aa"],
+    },
+  },
+] as const;
+
+const TEST_CHANGE_IDS = ["uuwpsmww", "kkrstxyz", "qqzopnml", "mmnklrst"];
+
+/** Read the ink, weight and strike of the history span whose text is exactly `text`. */
+function readTestSpan(setup: Awaited<ReturnType<typeof testRender>>, text: string) {
+  // The Abandon caption repeats the id above the rows.
+  const spans = setup
+    .captureSpans()
+    .lines.filter((line) => !line.spans.some((span) => span.text.includes("Abandon ·")))
+    .flatMap((line) => line.spans);
+  const span = spans.find((candidate) => candidate.text === text);
+  if (!span) throw new Error(`Missing ${JSON.stringify(text)}`);
+  return {
+    fg: capturedTestColorToHex(span.fg),
+    bg: capturedTestColorToHex(span.bg),
+    bold: Boolean(span.attributes & TextAttributes.BOLD),
+    struck: Boolean(span.attributes & TextAttributes.STRIKETHROUGH),
+  };
+}
+
+/** List the Abandon caption's characters with the ink and weight each is drawn in. */
+function readTestCaption(setup: Awaited<ReturnType<typeof testRender>>) {
+  const line = setup.captureSpans().lines.find((candidate) =>
+    candidate.spans
+      .map((span) => span.text)
+      .join("")
+      .startsWith(" Abandon ·"),
+  );
+  if (!line) throw new Error("Missing the Abandon caption");
+  const cells = line.spans.flatMap((span) =>
+    [...span.text].map((char) => ({
+      char,
+      fg: capturedTestColorToHex(span.fg),
+      bold: Boolean(span.attributes & TextAttributes.BOLD),
+    })),
+  );
+  const text = cells
+    .map((cell) => cell.char)
+    .join("")
+    .trimEnd();
+  return { text: text.slice(1), cells: cells.slice(1, text.length) };
+}
+
+for (const { theme, rows } of TEST_CHANGE_ID_THEMES)
+  test(`rows mark and read each change id's unique letters (${theme.id})`, async () => {
+    const f = await createTestOperationHistory(80, 24, 4, false, 0, {
+      color: true,
+      theme: theme.id,
+      customThemes: [theme],
+      displayIds: TEST_CHANGE_IDS,
+      uniqueLength: 3,
+    });
+    try {
+      // Row 0 stays marked, row 1 joins a range, and row 2 ends it under the highlight.
+      await f.key("m");
+      await f.key("down");
+      await f.key("shift+down");
+      for (const [index, state] of (
+        ["marked", "range", "highlighted", "ordinary"] as const
+      ).entries()) {
+        const id = TEST_CHANGE_IDS[index]!;
+        const [unique, rest] = rows[state];
+        expect(readTestSpan(f.setup, id.slice(0, 3))).toMatchObject({ fg: unique, bold: true });
+        expect(readTestSpan(f.setup, id.slice(3))).toMatchObject({ fg: rest, bold: false });
+      }
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const { theme } of TEST_CHANGE_ID_THEMES)
+  test(`a git id stays one readable color (${theme.id})`, async () => {
+    const f = await createTestOperationHistory(80, 24, 2, false, 0, {
+      color: true,
+      theme: theme.id,
+      customThemes: [theme],
+      displayIds: ["0d5c0965", "7ab31f02"],
+    });
+    try {
+      for (const id of ["0d5c0965", "7ab31f02"]) {
+        const span = readTestSpan(f.setup, id);
+        expect(span.bold).toBe(false);
+        expect(contrastRatio(span.fg!, span.bg!)).toBeGreaterThanOrEqual(4.5);
+      }
+    } finally {
+      await f.close();
+    }
+  });
+
+test("a row keeps its unique letters under an abandon preview", async () => {
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+    displayIds: TEST_CHANGE_IDS,
+    uniqueLength: 3,
+  });
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["abandon"],
+    });
+    await f.key("a");
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    expect(readTestSpan(f.setup, "uuw")).toMatchObject({ bold: true, struck: true });
+    expect(readTestSpan(f.setup, "psmww")).toMatchObject({ bold: false, struck: true });
+    expect(readTestSpan(f.setup, "kkr")).toMatchObject({ bold: true, struck: false });
+  } finally {
+    await f.close();
+  }
+});
+
+for (const { theme, rows } of TEST_CHANGE_ID_THEMES)
+  for (const [width, color] of [
+    [80, true],
+    [18, true],
+    [80, false],
+  ] as const)
+    test(`the abandon caption marks its change id (${theme.id}, ${width} wide, color ${color})`, async () => {
+      const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+        color,
+        theme: theme.id,
+        customThemes: [theme],
+        displayIds: TEST_CHANGE_IDS,
+        uniqueLength: 3,
+        sourceRevisionId: `0d5c0965${"a".repeat(32)}`,
+      });
+      try {
+        f.runtime.mutations!.availability = async () => ({
+          kind: "supported",
+          providerVersion: "test",
+          kinds: ["abandon"],
+        });
+        await f.key("a");
+        const { text, cells } = readTestCaption(f.setup);
+        const full = "Abandon · uuwpsmww / 0d5c0965 · History subject 0";
+        expect(text).toBe(width === 18 ? "Abandon · uuwps…" : full);
+        // Without color every ink is the plain foreground, and bold alone marks the id.
+        const plain = cells[0]!.fg;
+        const ink = (hex: string) => (color ? hex : plain);
+        const start = "Abandon · ".length;
+        const [unique, rest] = rows.ordinary;
+        expect(cells.map(({ fg, bold }) => ({ fg, bold }))).toEqual(
+          cells.map(({ char }, at) => {
+            if (at >= start && at < start + 3) return { fg: ink(unique), bold: true };
+            if (at >= start + 3 && at < start + 8 && char !== "…")
+              return { fg: ink(rest), bold: false };
+            return { fg: ink(theme.text), bold: true };
+          }),
+        );
+      } finally {
+        await f.close();
+      }
+    });

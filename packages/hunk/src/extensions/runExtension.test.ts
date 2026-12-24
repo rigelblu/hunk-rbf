@@ -1463,6 +1463,60 @@ describe("toInternalVcsAdapter history boundary", () => {
     );
   });
 
+  test("drops a bad displayIdUniqueLength and still loads the commit", async () => {
+    const values = [0, -1, 2.5, Number.NaN, "3", 9, 1, 8];
+    const registry = createEmptyExtensionRegistry();
+    const issues: ExtensionLoadIssue[] = [];
+    runExtensionFactory({
+      metadata: bundledMetadata("boundary-vcs"),
+      registry,
+      issues,
+      factory: (hunk) => {
+        hunk.registerVcsAdapter({
+          id: "boundary-vcs",
+          name: "Boundary VCS",
+          detect: () => null,
+          history: {
+            open: () => ({
+              read: async () => ({
+                commits: values.map((value, index) => ({
+                  revisionId: String(index + 1).repeat(40),
+                  displayId: "abcdefgh",
+                  displayIdUniqueLength: value as number,
+                  parentRevisionIds: [],
+                  subject: "Subject",
+                  authorName: "Ada",
+                  authoredAt: "2026-01-01T00:00:00Z",
+                  decorations: [],
+                })),
+                done: true,
+              }),
+              close() {},
+            }),
+            planReview: (selected) => ({ kind: "revision-show", revisionId: selected.revisionId }),
+          },
+        });
+      },
+    });
+
+    expect(issues).toEqual([]);
+    const source = await registry.vcsAdapters[0]!.adapter.history!.open({}, { cwd: "/repo" });
+    const result = await source.read({ limit: 10 });
+    await source.close();
+
+    expect(result.commits.map((commit) => commit.displayIdUniqueLength)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      1,
+      8,
+    ]);
+    expect("displayIdUniqueLength" in result.commits[0]!).toBe(false);
+  });
+
   test("preserves validated isEmpty true and false through real extension registration and history source", async () => {
     let getterReads = 0;
     const baseCommit = {

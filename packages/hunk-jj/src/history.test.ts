@@ -153,6 +153,7 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "k",
     ];
     for (const encoded of ['"unterminated', "false", "{}", "[]"]) {
       fields[14] = encoded;
@@ -332,11 +333,13 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "kk",
     ].join("\0");
     expect(parseJjHistory(raw)).toEqual([
       {
         revisionId: "a".repeat(40),
         displayId: "kkkkkkkk",
+        displayIdUniqueLength: 2,
         logicalId: "k".repeat(32),
         parentRevisionIds: ["b".repeat(40), "c".repeat(40)],
         subject: "Subject",
@@ -381,6 +384,7 @@ describe("Jujutsu history production", () => {
       "true",
       "",
       "false",
+      "a",
     ].join("\0");
     const parsed = parseJjHistory(raw, false, true)[0]!;
     expect(parsed.parentRevisionIds).toEqual(["b".repeat(40)]);
@@ -406,10 +410,34 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "a",
     ].join("\0");
     const parsed = parseJjHistory(raw, true)[0]!;
     expect(parsed.parentRevisionIds).toEqual(["b".repeat(40)]);
     expect(parsed.isEmpty).toBe(false);
+  });
+
+  test("marks no more of a change id than it shows", () => {
+    const raw = [
+      "a".repeat(40),
+      "aaaaaaaa",
+      "k".repeat(32),
+      "",
+      "Ada",
+      "",
+      "2026-01-01T00:00:00+00:00",
+      "Commit\n",
+      "0",
+      "",
+      "",
+      "",
+      "",
+      "false",
+      "",
+      "false",
+      "a".repeat(10),
+    ].join("\0");
+    expect(parseJjHistory(raw)[0]!.displayIdUniqueLength).toBe(8);
   });
 
   test("strictly parses literal true and false for isEmpty and rejects invalid values", () => {
@@ -431,14 +459,15 @@ describe("Jujutsu history production", () => {
         emptyValue,
         "",
         "false",
+        "a",
       ].join("\0");
 
     expect(parseJjHistory(makeRaw("true"))[0]!.isEmpty).toBe(true);
     expect(parseJjHistory(makeRaw("false"))[0]!.isEmpty).toBe(false);
     expect(parseJjHistory(makeRaw("false"))[0]!.isImmutable).toBe(false);
-    const immutableRaw = makeRaw("false").replace(/false$/, "true");
+    const immutableRaw = makeRaw("false").replace(/false\0a$/, "true\0a");
     expect(parseJjHistory(immutableRaw)[0]!.isImmutable).toBe(true);
-    expect(() => parseJjHistory(makeRaw("false").replace(/false$/, "1"))).toThrow(
+    expect(() => parseJjHistory(makeRaw("false").replace(/false\0a$/, "1\0a"))).toThrow(
       "Jujutsu returned an invalid history record.",
     );
 
@@ -498,13 +527,13 @@ printf '%s\\0%s\\0%s\\0%s\\0' "Ada" "" "2026-01-01T00:00:00+00:00" "First split"
 printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "0" "" "" "" ""
 printf 'tr'
 sleep 0.02
-printf 'ue\\0\\0false\\0'
+printf 'ue\\0\\0false\\0a\\0'
 printf '%s\\0%s\\0%s\\0%s\\0' "${"b".repeat(40)}" "bbbbbbbb" "${"k".repeat(32)}" "${"a".repeat(40)}"
 printf '%s\\0%s\\0%s\\0%s\\0' "Ada" "" "2026-01-02T00:00:00+00:00" "Second split"
 printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "0" "" "" "" ""
 printf 'fal'
 sleep 0.02
-printf 'se\\0\\0true\\0'
+printf 'se\\0\\0true\\0b\\0'
 `;
     writeFileSync(executable, script);
     chmodSync(executable, 0o755);
@@ -1233,6 +1262,40 @@ exit 0
   });
 });
 
+describe("change id marking", () => {
+  jjTest("sends jj's own count of unique letters, in flat and native reads", async () => {
+    const repo = createJjOnlyTestRepo();
+    jj(repo, "describe", "-m", "First");
+    jj(repo, "describe", "-m", "Second");
+    // Describing again from the earlier operation leaves one change with two commits.
+    jj(repo, "describe", "--at-op=@-", "-m", "Divergent");
+
+    for (const graphStyle of ["default", "native"] as const) {
+      const source = await openJjHistory({ all: true }, { cwd: repo, graphStyle });
+      try {
+        const { commits } = await source.read({ limit: 20 });
+        expect(new Set(commits.map((commit) => commit.displayId)).size).toBeLessThan(
+          commits.length,
+        );
+        for (const commit of commits) {
+          const marked = jj(
+            repo,
+            "log",
+            "--no-graph",
+            "-r",
+            commit.revisionId,
+            "-T",
+            "change_id.shortest()",
+          );
+          expect(commit.displayIdUniqueLength).toBe(marked.length);
+        }
+      } finally {
+        await source.close();
+      }
+    }
+  });
+});
+
 describe("HK-98 native history presentation", () => {
   jjTest("streams native graph rows with 3 body prefixes and after rows", async () => {
     const repo = createJjOnlyTestRepo();
@@ -1428,7 +1491,7 @@ const args=process.argv.slice(2);
 if(args.includes("root")){console.log(process.cwd());process.exit(0);}
 if(args.includes("config")){console.log("fixture=true");process.exit(0);}
 for(let i=1;i<=50;i++){
- const record=[i.toString(16).padStart(40,"0"),"abcd1234","logical","",JSON.stringify("Ada"),JSON.stringify("ada@example.invalid"),"2026-01-01T00:00:00Z",JSON.stringify("subject"),"0","","","","","false","","false"].join("\\0");
+ const record=[i.toString(16).padStart(40,"0"),"abcd1234","logical","",JSON.stringify("Ada"),JSON.stringify("ada@example.invalid"),"2026-01-01T00:00:00Z",JSON.stringify("subject"),"0","","","","","false","","false","abcd"].join("\\0");
  process.stdout.write("@  \\x02HUNK:B1\\x1e"+record+"\\x1eHUNK:E1\\x03\\n|  \\x02HUNK:B2\\x1e\\x1eHUNK:E2\\x03\\n|  \\x02HUNK:B3\\x1e\\x1eHUNK:E3\\x03\\n");
  for(let n=0;n<30;n++)process.stdout.write("|".repeat(4096)+"\\n");
 }
@@ -1442,7 +1505,7 @@ for(let i=1;i<=50;i++){
     graphSnapshotId: "snapshot",
     template: "unused",
     nativeTemplate: "unused",
-    fieldsPerCommit: 16,
+    fieldsPerCommit: 17,
   };
   const source = await openJjHistory({ all: true }, options, prepared, "native");
   const commits = [];

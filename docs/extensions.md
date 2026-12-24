@@ -706,6 +706,13 @@ JJ reports whole-revision emptiness against auto-merged parents, independently o
 path-filtered review views. Git leaves the field omitted. External extensions must not adopt this
 candidate contract before an authorized integration.
 
+API version 34 adds optional `displayIdUniqueLength?: number` history metadata: how many leading
+characters of `displayId` your tool marks as the unique part. Hunk draws those bold and never works
+the number out itself. It describes marking only, not a promise that typing those characters names one
+revision (a divergent change needs more). Send a whole number from 1 to the length of `displayId`, or
+omit it; Hunk ignores any other value and still loads the commit. JJ sends the length of
+`change_id.shortest()`, at most the eight characters shown. Git omits it, so its ids keep one color.
+
 Every source must emit commits in **child-before-parent topological order**. If both a child and one
 of its parents are included, the child appears first. This invariant spans the source's complete
 lifetime: page boundaries do not reset it, and a parent returned on one page cannot be followed by
