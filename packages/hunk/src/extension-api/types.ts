@@ -804,6 +804,14 @@ export type ExtensionVcsHistoryDecoration =
 export interface ExtensionVcsHistoryCommit {
   revisionId: string;
   displayId: string;
+  /**
+   * How many leading characters of `displayId` the provider's own tool marks as the unique part.
+   *
+   * It is a fact about marking, not a promise that typing them is enough: a divergent change needs
+   * more. Omit it when the tool marks none. A whole number from 1 to the length of `displayId`;
+   * Hunk ignores anything else. Added in API 34.
+   */
+  displayIdUniqueLength?: number;
   parentRevisionIds: string[];
   /**
    * Parent ids used only for graph topology when traversal filters omit intermediate commits.

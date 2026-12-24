@@ -263,6 +263,18 @@ describe("responsive log layout", () => {
   });
 });
 
+test("a shortened id's truncation mark is not one of its unique letters", () => {
+  const long = { ...commit, displayId: "a".repeat(20), displayIdUniqueLength: 20 };
+  const projected = projectResponsiveLogRow({
+    row: { ...row, commit: long },
+    presentation,
+    width: 30,
+    now,
+  });
+  expect(projected.displayId.endsWith("…")).toBe(true);
+  expect(projected.displayIdUniqueLength).toBe(projected.displayId.length - 1);
+});
+
 describe("known-empty responsive titles", () => {
   test("preserves the whole marker at actual six, seven, eight, and nine-cell consumer budgets", () => {
     const emptyRow = planHistoryPage([

@@ -373,6 +373,7 @@ function normalizeHistoryCommit(value: unknown): ExtensionVcsHistoryCommit {
   const snapshot = snapshotProperties(value, [
     "revisionId",
     "displayId",
+    "displayIdUniqueLength",
     "parentRevisionIds",
     "graphParentRevisionIds",
     "graphCutoffParentRevisionIds",
@@ -499,9 +500,18 @@ function normalizeHistoryCommit(value: unknown): ExtensionVcsHistoryCommit {
     return { kind, label };
   });
 
+  const uniqueLength = snapshot.displayIdUniqueLength;
+
   return {
     revisionId,
     displayId,
+    // Marking is decoration, so a bad count costs the marking and not the commit.
+    ...(typeof uniqueLength === "number" &&
+    Number.isInteger(uniqueLength) &&
+    uniqueLength >= 1 &&
+    uniqueLength <= displayId.length
+      ? { displayIdUniqueLength: uniqueLength }
+      : {}),
     parentRevisionIds,
     ...(graphParentRevisionIds ? { graphParentRevisionIds } : {}),
     ...(graphCutoffParentRevisionIds ? { graphCutoffParentRevisionIds } : {}),

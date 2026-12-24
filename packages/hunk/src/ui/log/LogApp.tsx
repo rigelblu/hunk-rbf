@@ -68,12 +68,14 @@ import {
 import { ParentSelectorDialog } from "./ParentSelectorDialog";
 import {
   monochromeLogTheme,
+  resolveChangeIdColors,
   resolveInteractiveLogPalette,
   resolveSquashRolePalette,
 } from "./colorPolicy";
 import { formatHistoryTitle, splitHistoryTitle } from "../history/title";
 import { resolveHistoryTitlePalette } from "../history/titlePalette";
 import { formatHistoryDay } from "./formatting";
+import { changeIdCaptionRoles, questionRuns } from "./questionStyle";
 import { LOG_DAY_HEADER_HEIGHT } from "./geometry";
 import { projectResponsiveLogRow, resolveLogViewportBodyHeight } from "./responsiveLayout";
 import { historyQueryViewRows, planHistoryQueryView } from "./historyQueryView";
@@ -323,18 +325,32 @@ export function LogApp({
     (operation.phase !== "result" || (!operation.result && operation.sources[0]!.isImmutable))
       ? operation.sources[0]!
       : null;
+  const abandonPrefix = "Abandon · ";
+  const abandonChangeId = capturedAbandonSource
+    ? sanitizeTerminalLine(capturedAbandonSource.displayId).slice(0, 8)
+    : "";
   const abandonIdentity = capturedAbandonSource
-    ? `Abandon · ${sanitizeTerminalLine(capturedAbandonSource.displayId).slice(0, 8)} / ${sanitizeTerminalLine(capturedAbandonSource.revisionId).slice(0, 8)}`
+    ? `${abandonPrefix}${abandonChangeId} / ${sanitizeTerminalLine(capturedAbandonSource.revisionId).slice(0, 8)}`
     : "Abandon";
   const contextWidth = Math.max(1, terminal.width - 2);
   // Keep both captured IDs when the graph row scrolls away; the title yields first.
-  const abandonContext = fitText(
+  const abandonCaption =
     capturedAbandonSource && contextWidth > measureTextWidth(abandonIdentity) + 3
       ? `${abandonIdentity} · ${capturedAbandonSource.subject || "(no description)"}`
-      : abandonIdentity,
-    contextWidth,
-    "…",
-  );
+      : abandonIdentity;
+  const abandonContext = fitText(abandonCaption, contextWidth, "…");
+  const abandonRuns = capturedAbandonSource
+    ? questionRuns(
+        abandonContext,
+        abandonCaption,
+        changeIdCaptionRoles(
+          abandonPrefix.length,
+          abandonChangeId.length,
+          capturedAbandonSource.displayIdUniqueLength,
+        ),
+      )
+    : null;
+  const captionIdColors = resolveChangeIdColors(logPalette, theme.background);
   const actionContext = squashContext || Boolean(capturedAbandonSource);
   const historyContextLines = [
     ...(squashContext
@@ -1513,7 +1529,29 @@ export function LogApp({
               fg={actionContext && index === 0 ? theme.text : theme.muted}
               style={{ height: 1 }}
             >
-              {actionContext && index === 0 ? <b>{line}</b> : line}
+              {actionContext && index === 0 ? (
+                abandonRuns ? (
+                  abandonRuns.map((run, at) =>
+                    run.role ? (
+                      <span
+                        key={at}
+                        fg={captionIdColors[run.role === "idUnique" ? "unique" : "rest"]}
+                        attributes={
+                          run.role === "idUnique" ? TextAttributes.BOLD : TextAttributes.NONE
+                        }
+                      >
+                        {run.text}
+                      </span>
+                    ) : (
+                      <b key={at}>{run.text}</b>
+                    ),
+                  )
+                ) : (
+                  <b>{line}</b>
+                )
+              ) : (
+                line
+              )}
             </text>
           ))}
         </box>
@@ -1655,6 +1693,7 @@ export function LogApp({
               ? resolveSquashRolePalette(theme, squashRole, rowBackground, useColor)
               : undefined;
             const titlePalette = resolveHistoryTitlePalette(theme, rowBackground, useColor);
+            const idColors = resolveChangeIdColors(logPalette, rowBackground);
             return (
               <box
                 key={row.commit.revisionId}
@@ -1829,7 +1868,9 @@ export function LogApp({
                           <RevisionIdControl
                             displayRevision={projected.displayId}
                             strikethrough={abandonPreview}
-                            revisionColor={logPalette.commitId}
+                            revisionColor={idColors.unique}
+                            restColor={idColors.rest}
+                            uniqueLength={projected.displayIdUniqueLength}
                             copyColor={logPalette.copyAction}
                             copyIcon={projected.copyIcon}
                             onRevisionClick={() => {

@@ -30,6 +30,7 @@ describe("interactive log color policy", () => {
       relativeTime: selected.muted,
       decoration: selected.addedSignColor,
       commitId: selected.fileRenamed,
+      commitIdRest: selected.muted,
       copyAction: selected.copyAction,
       graphLanes: [
         selected.accent,

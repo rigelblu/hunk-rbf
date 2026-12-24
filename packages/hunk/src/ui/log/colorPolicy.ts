@@ -18,6 +18,8 @@ export interface InteractiveLogPalette {
   relativeTime: string;
   decoration: string;
   commitId: string;
+  /** The letters of a change id after its unique part. */
+  commitIdRest: string;
   copyAction: string;
   graphLanes: readonly string[];
 }
@@ -32,6 +34,7 @@ export function resolveInteractiveLogPalette(theme: AppTheme): InteractiveLogPal
     relativeTime: theme.muted,
     decoration: theme.addedSignColor,
     commitId: theme.fileRenamed,
+    commitIdRest: theme.muted,
     copyAction: theme.copyAction,
     graphLanes: [
       theme.accent,
@@ -40,6 +43,17 @@ export function resolveInteractiveLogPalette(theme: AppTheme): InteractiveLogPal
       theme.fileRenamed,
       theme.noteBorder,
     ],
+  };
+}
+
+/** Return both change id colors, each raised until it reads at 4.5:1 on `background`. */
+export function resolveChangeIdColors(
+  palette: Pick<InteractiveLogPalette, "commitId" | "commitIdRest">,
+  background: string,
+) {
+  return {
+    unique: ensureMinimumContrast(palette.commitId, background, 4.5),
+    rest: ensureMinimumContrast(palette.commitIdRest, background, 4.5),
   };
 }
 

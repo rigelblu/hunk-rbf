@@ -12,6 +12,8 @@ export function RevisionIdControl({
   onCopy,
   primaryMouseOnly = false,
   strikethrough = false,
+  uniqueLength,
+  restColor = revisionColor,
 }: {
   displayRevision: string;
   revisionColor: string;
@@ -23,6 +25,9 @@ export function RevisionIdControl({
   onCopy: () => void;
   primaryMouseOnly?: boolean;
   strikethrough?: boolean;
+  /** Draw this many leading characters bold in `revisionColor`, and the others in `restColor`. */
+  uniqueLength?: number;
+  restColor?: string;
 }) {
   const activate = (event: TuiMouseEvent, action: () => void) => {
     event.stopPropagation();
@@ -43,7 +48,16 @@ export function RevisionIdControl({
           activate(event, onRevisionClick ?? onCopy);
         }}
       >
-        {displayRevision}
+        {uniqueLength ? (
+          <>
+            <span fg={revisionColor} attributes={TextAttributes.BOLD}>
+              {displayRevision.slice(0, uniqueLength)}
+            </span>
+            <span fg={restColor}>{displayRevision.slice(uniqueLength)}</span>
+          </>
+        ) : (
+          displayRevision
+        )}
       </text>
       <text
         fg={copyColor}

@@ -18,7 +18,7 @@ import { runAbortableCommand } from "@hunk/vcs/async-process";
 import { normalizePathForOS } from "@hunk/vcs/path";
 import { NativeHistoryParser } from "./nativeHistoryParser";
 
-const HISTORY_FIELDS_PER_COMMIT = 16;
+const HISTORY_FIELDS_PER_COMMIT = 17;
 const REF_SEPARATOR = "\x1f";
 const FULL_COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DISPLAY_ID_PATTERN = /^[a-z0-9]{4,64}$/;
@@ -43,6 +43,7 @@ const JJ_HISTORY_TEMPLATE =
     'if(empty, "true", "false")',
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
+    "change_id.shortest()",
   ].join(' ++ "\\0" ++ ') + ' ++ "\\0"';
 
 /** Emits distinguished native graph body records and escaped machine fields. */
@@ -68,6 +69,7 @@ function buildNativeHistoryTemplate(
     'if(empty, "true", "false")',
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
+    "change_id.shortest()",
   ];
   if (input?.kind === "expression" && fieldsPerCommit > HISTORY_FIELDS_PER_COMMIT) {
     const selected = `(${input.expression}) | root()`;
@@ -475,6 +477,7 @@ export function parseJjHistory(
     const emptyField = fields[offset + 13]!;
     const workspaceNames = fields[offset + 14]!;
     const immutableField = fields[offset + 15]!;
+    const shortestChangeId = fields[offset + 16]!;
 
     if (
       !FULL_COMMIT_ID_PATTERN.test(revisionId) ||
@@ -523,6 +526,8 @@ export function parseJjHistory(
     commits.push({
       revisionId,
       displayId,
+      // A prefix longer than the drawn id marks all of it.
+      displayIdUniqueLength: Math.min(shortestChangeId.length, displayId.length),
       parentRevisionIds: permittedParents,
       ...(graphCutoffParentRevisionIds.length ? { graphCutoffParentRevisionIds } : {}),
       ...(omitGraphParents ? { graphParentRevisionIds: [] } : {}),
