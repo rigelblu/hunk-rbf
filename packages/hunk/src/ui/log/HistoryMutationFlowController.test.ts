@@ -1029,7 +1029,7 @@ test("Abandon is ready inline; Enter dispatches once and Esc cancels without dis
   expect(prepared.request).toEqual({ kind: "abandon", sources: [{ revisionId: "A" }] });
   expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
   const view = abandonDockLayout(f.flow, f.frame());
-  expect(view.lines).toEqual(["1 revision will be abandoned."]);
+  expect(view.lines).toEqual(['Abandon A "A"?']);
   expect(view.actions.map((a) => a.id)).toEqual(["abandon", "cancel"]);
   f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
   await tickTestFlow();

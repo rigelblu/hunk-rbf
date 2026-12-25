@@ -36,6 +36,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-24 - improve (ux) | see Abandon's footer question on the same pale band as Undo and Redo's, so one kind of question has one look (#hk-160)
 
+- 2026-12-25 - improve (ux) | see which revision Abandon will remove in its footer question, as Undo's question names its change: `Abandon yxsxwuko "fix: try a shorter answer"?` (#hk-160)
+
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
 ## 🟠⋯ Fixed for End Users

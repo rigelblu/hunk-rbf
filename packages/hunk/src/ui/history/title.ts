@@ -5,7 +5,8 @@ import { fitText } from "../lib/text";
 const emptyMarker = "(empty)";
 /** Cells a complete known-empty marker occupies before its title. */
 export const HISTORY_EMPTY_MARKER_WIDTH = emptyMarker.length;
-const descriptionPlaceholder = "(no description set)";
+/** The subject a provider gives a revision that has no description. */
+export const HISTORY_NO_DESCRIPTION = "(no description set)";
 
 export type HistoryTitleRole = "empty" | "undescribed" | "text";
 export interface HistoryTitleSpan {
@@ -29,8 +30,8 @@ export function splitHistoryTitle(
       offset += 1;
     }
   }
-  if (commit.subject === descriptionPlaceholder && offset < title.length) {
-    const length = Math.min(descriptionPlaceholder.length, title.length - offset);
+  if (commit.subject === HISTORY_NO_DESCRIPTION && offset < title.length) {
+    const length = Math.min(HISTORY_NO_DESCRIPTION.length, title.length - offset);
     spans.push({ text: title.slice(offset, offset + length), role: "undescribed" });
     offset += length;
   }
