@@ -2205,6 +2205,48 @@ describe("HK-94.4 configured startup appearance", () => {
       );
     }
 
+  for (const view of ["timeline", "graph", "jj"])
+    (Bun.which("jj") ? test : test.skip)(
+      `HK-94.5 starts ${view} with dates and decorations as configured, each on its own`,
+      async () => {
+        const { cwd, env, configPath } = createHk944PtyTestRepo();
+        const bookmark = Bun.spawnSync(["jj", "bookmark", "create", "shown-bookmark", "-r", "@"], {
+          cwd,
+          env: { ...process.env, ...env },
+        });
+        expect(bookmark.exitCode, bookmark.stderr.toString()).toBe(0);
+        for (const [date, decorations] of [
+          [false, true],
+          [true, false],
+        ] as const) {
+          writeFileSync(
+            configPath,
+            `history_view = "${view}"\nhistory_show_date = ${date}\nhistory_show_decorations = ${decorations}\nprompt_save_view_preferences = false\n`,
+          );
+          const session = await harness.launchHunk({
+            args: ["log", "--vcs", "jj", "--no-extensions"],
+            cwd,
+            env,
+            cols: 100,
+            rows: 24,
+          });
+          try {
+            const first = await session.waitForText(/Current merge/, { timeout: 15_000 });
+            expect(/just now|\d+ (?:second|minute)s? ago/.test(first), first).toBe(date);
+            expect(first.includes("shown-bookmark"), first).toBe(decorations);
+            expect(first.includes("Commits on")).toBe(view === "timeline");
+            await session.press("f10");
+            await session.press("right");
+            const menu = await session.waitForText(/Show decorations/, { timeout: 5_000 });
+            expect(menu).toContain(`[${date ? "x" : " "}] Show date`);
+            expect(menu).toContain(`[${decorations ? "x" : " "}] Show decorations`);
+          } finally {
+            session.close();
+          }
+        }
+      },
+    );
+
   (Bun.which("jj") ? test : test.skip)(
     "HK-94.4 retains session author/native state through refresh, Apply, Reset and review return",
     async () => {

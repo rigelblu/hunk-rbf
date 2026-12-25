@@ -373,8 +373,8 @@ export class LogController {
         graph: runtime.initialGraphView ?? false,
         unicode: !runtime.input.ascii && process.env.TERM !== "dumb",
         author: runtime.initialShowAuthor ?? true,
-        date: true,
-        decorations: true,
+        date: runtime.initialShowDate ?? true,
+        decorations: runtime.initialShowDecorations ?? true,
         workspaceNames: runtime.initialViewPreferences.historyWorkspaceNames ?? true,
       },
     };

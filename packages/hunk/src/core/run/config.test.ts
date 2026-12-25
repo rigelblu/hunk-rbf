@@ -134,6 +134,46 @@ describe("HK-94.4 startup appearance", () => {
     expect(result.startupNotices).toHaveLength(2);
   });
 
+  test("HK-94.5 layers date and decoration visibility apart, and says which value it ignored", () => {
+    const fixture = createAppearanceConfigTest();
+    const read = () => {
+      const { input, startupNotices } = fixture.resolve();
+      return {
+        shown: [input.options.historyShowDate, input.options.historyShowDecorations],
+        notices: startupNotices?.map((notice) => notice.message) ?? [],
+      };
+    };
+    expect(read()).toEqual({ shown: [true, true], notices: [] });
+    for (const date of [true, false])
+      for (const decorations of [true, false]) {
+        writeFileSync(
+          fixture.userPath,
+          `history_show_date = ${date}\nhistory_show_decorations = ${decorations}\n`,
+        );
+        writeFileSync(fixture.repoPath, "");
+        expect(read()).toEqual({ shown: [date, decorations], notices: [] });
+        writeFileSync(fixture.repoPath, `history_show_date = ${!date}\n`);
+        expect(read()).toEqual({ shown: [!date, decorations], notices: [] });
+        writeFileSync(
+          fixture.repoPath,
+          'history_show_date = "no"\nhistory_show_decorations = 0\n[show]\nhistory_show_date = true\n',
+        );
+        expect(read()).toEqual({
+          shown: [date, decorations],
+          notices: [
+            "Ignored history_show_date: use a boolean.",
+            "Ignored history_show_decorations: use a boolean.",
+          ],
+        });
+      }
+    expect(
+      persistedViewPreferencesFromOptions({
+        historyShowDate: false,
+        historyShowDecorations: false,
+      }),
+    ).toEqual(persistedViewPreferencesFromOptions({}));
+  });
+
   test("HK-94.4 command and pager tables cannot override root appearance or persist it", () => {
     const fixture = createAppearanceConfigTest();
     const original =
