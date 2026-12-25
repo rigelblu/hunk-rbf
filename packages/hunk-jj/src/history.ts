@@ -24,6 +24,15 @@ const FULL_COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DISPLAY_ID_PATTERN = /^[a-z0-9]{4,64}(?:\/[0-9]+)?$/;
 const ROOT_COMMIT_ID_PATTERN = /^0+$/;
 
+/**
+ * Answers `unknown` for the emptiness of every workspace's `@`. History reads with
+ * --ignore-working-copy, and no command here can record another workspace's edits, so jj's answer
+ * can be stale there. Ask the revset: `working_copies` names nothing once one workspace is left,
+ * even when that workspace isn't the one Hunk runs in.
+ */
+const WORKING_COPY_SAFE_EMPTY_FIELD =
+  'if(self.contained_in("working_copies()"), "unknown", if(empty, "true", "false"))';
+
 /** Emits stable machine fields without consulting a user's log template. */
 const JJ_HISTORY_TEMPLATE =
   [
@@ -40,7 +49,7 @@ const JJ_HISTORY_TEMPLATE =
     'remote_bookmarks.map(|r| r.name() ++ "@" ++ r.remote()).join("\\x1f")',
     'local_tags.map(|r| r.name()).join("\\x1f")',
     'remote_tags.map(|r| r.name() ++ "@" ++ r.remote()).join("\\x1f")',
-    'if(empty, "true", "false")',
+    WORKING_COPY_SAFE_EMPTY_FIELD,
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
     'if(divergent, "true", "false")',
@@ -67,7 +76,7 @@ function buildNativeHistoryTemplate(
     'remote_bookmarks.map(|r| stringify(r.name() ++ "@" ++ r.remote()).escape_json()).join("\\x1f")',
     'local_tags.map(|r| stringify(r.name()).escape_json()).join("\\x1f")',
     'remote_tags.map(|r| stringify(r.name() ++ "@" ++ r.remote()).escape_json()).join("\\x1f")',
-    'if(empty, "true", "false")',
+    WORKING_COPY_SAFE_EMPTY_FIELD,
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
     'if(divergent, "true", "false")',
@@ -487,7 +496,7 @@ export function parseJjHistory(
       !DISPLAY_ID_PATTERN.test(displayId) ||
       !logicalId ||
       !authoredAt ||
-      (emptyField !== "true" && emptyField !== "false") ||
+      (emptyField !== "true" && emptyField !== "false" && emptyField !== "unknown") ||
       (immutableField !== "true" && immutableField !== "false") ||
       (divergentField !== "true" && divergentField !== "false") ||
       displayId.includes("/") !== (divergentField === "true")
@@ -542,7 +551,7 @@ export function parseJjHistory(
       authoredAt,
       decorations,
       logicalId,
-      isEmpty: emptyField === "true",
+      ...(emptyField === "unknown" ? {} : { isEmpty: emptyField === "true" }),
       isImmutable: immutableField === "true",
       isDivergent: divergentField === "true",
     });

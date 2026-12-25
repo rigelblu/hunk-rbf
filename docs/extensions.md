@@ -698,13 +698,14 @@ Jujutsu change id); Hunk treats it as metadata and continues to key graph and re
 immutable `revisionId`. A `head` decoration carries an optional `attachedLocalBranch`; use that field
 rather than embedding an arrow or branch identity in its display label.
 
-API version 30 adds optional `isEmpty?: boolean` history metadata.
-`true` means the provider knows the revision contributes no changes; `false` means known nonempty;
-omission means unknown. The provider owns comparison semantics. Hunk validates Boolean values and
-uses the fact only for display titles; semantic subjects, bodies, and identifiers stay unchanged.
-JJ reports whole-revision emptiness against auto-merged parents, independently of first-parent or
-path-filtered review views. Git leaves the field omitted. External extensions must not adopt this
-candidate contract before an authorized integration.
+API version 30 adds optional `isEmpty?: boolean` history metadata. Detect the field by presence,
+not by API version: `true` means the provider knows the revision contributes no changes; `false`
+means known nonempty; `undefined` means unknown. The provider owns comparison semantics, and omits
+the field for a working copy whose edits it can't know. The bundled JJ provider omits it for every
+workspace's `@`, because history reads without recording working-copy edits. Hunk validates Boolean
+values and uses the fact only for display titles; semantic subjects, bodies, and identifiers stay
+unchanged. JJ reports whole-revision emptiness against auto-merged parents, independently of
+first-parent or path-filtered review views. Git leaves the field omitted.
 
 API version 37 adds optional `isDivergent?: boolean` history metadata. `true` means the provider
 knows this logical change has multiple native versions; `false` means known nondivergent; omission

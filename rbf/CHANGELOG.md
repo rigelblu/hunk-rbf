@@ -14,6 +14,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-25 - change (BREAKING technical) | tell from `hunk.apiVersion` 38 that a `rebase` mutation request no longer carries `skipEmptied`: a revision the move empties stays, as in JJ (#hk-122, #hk-124)
 
+- 2026-11-16 - fix (BREAKING technical) | expect no `isEmpty` on a working-copy commit from the JJ provider: detect the field by presence and read `undefined` as unknown (#hk-91.2)
+
 ## 🟠⋯ Added for End Users
 
 - 2026-11-11 - feat (ux) | copy a revision ID during a rebase and see `Copied <change ID>` on the Rebase line, while the destination I chose stays put (#hk-46.5)
@@ -171,6 +173,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
 - 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
+
+- 2026-11-16 - fix (ux) | trust `(empty)` while an agent edits: committed revisions with no changes keep it, and working copies — mine and every other workspace's `@` — no longer show it, because history can't see their unrecorded edits (#hk-91.2)
 
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 

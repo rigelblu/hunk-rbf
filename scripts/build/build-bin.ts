@@ -65,7 +65,8 @@ if (import.meta.main) {
       "build",
       "--compile",
       "--no-compile-autoload-bunfig",
-      // External extensions resolve their installed dependencies through package.json.
+      // Keep package.json autoloading on: without it, the compiled binary can't resolve an
+      // external extension's installed dependencies. compiled-headless-native-lib.test.ts checks it.
       "--compile-autoload-package-json",
       ...(target ? [`--target=${target}`] : []),
       path.join(HUNK_SOURCE_ROOT, "main.tsx"),
