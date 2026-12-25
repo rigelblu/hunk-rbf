@@ -7,6 +7,18 @@ import { settleMutationProcessGroup, signalMutationProcessGroup } from "./mutati
 
 const TERMINATION_GRACE_MS = 250;
 
+/**
+ * Reports whether Bun's terminal exit status means reading the editor's terminal failed.
+ * Bun reports 1 for any read failure. Linux fails the read with EIO once the last process holding
+ * the terminal closes it, after every byte has arrived, so there 1 is the normal close; Bun passes
+ * no errno that could tell a real read failure apart from it. Bun sends only 0 or 1, so on Linux
+ * nothing it reports today counts as a read error; any other status would.
+ */
+export function isTerminalReadError(status: number, platform: NodeJS.Platform): boolean {
+  if (platform === "linux") return status !== 0 && status !== 1;
+  return status !== 0;
+}
+
 /** Proxy the session's terminal to an owned PTY and settle cancellation before provider readback. */
 export async function runHandedOverMutationProcess(
   invocation: ExtensionVcsMutationInvocation,
@@ -97,7 +109,7 @@ export async function runHandedOverMutationProcess(
         },
         exit: (_terminal, status) => {
           ended = true;
-          if (status !== 0)
+          if (isTerminalReadError(status, process.platform))
             recordSignalFailure(new Error("The editor terminal closed with a read error."));
           terminalEnded();
         },
