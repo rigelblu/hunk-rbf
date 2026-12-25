@@ -14,8 +14,8 @@
  */
 import {
   supportsDescribeProfile,
-  JJ_DESCRIBE_VERSION,
-  JJ_DESCRIBE_PROFILE_ID,
+  describeProfileId,
+  supportsDescribePlatform,
 } from "./mutationDescribeProfile";
 import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -123,6 +123,12 @@ const OPERATION_TEMPLATE =
   '"{\\"o\\":\\"" ++ id ++ "\\",\\"s\\":" ++ snapshot ++ ",\\"d\\":" ++ description.escape_json() ++ ' +
   '",\\"a\\":" ++ attributes.escape_json() ++ ",\\"p\\":[" ++ ' +
   'parents.map(|p| "\\"" ++ p.id() ++ "\\"").join(",") ++ "]}\\n"';
+
+/**
+ * JJ 0.48 stopped exporting bookmarks to Git from a command run with `--ignore-working-copy`. The
+ * next plain command exports them first, as an operation with exactly this description.
+ */
+const REF_EXPORT_DESCRIPTION = "export git refs";
 
 /** A commit's id, change id, its unique letters and first description line, as one JSON object. */
 const COMMIT_NAME_TEMPLATE =
@@ -716,6 +722,10 @@ function samePending(left: PendingRead, right: PendingRead): boolean {
  * import of Git refs or of Git's HEAD and a merge of the log. An operation is
  * the run's own only when the runner recognises it: a snapshot, or the
  * command itself, whose description begins with the subcommand word.
+ *
+ * An export of Git refs this run made for an earlier command is left out: it
+ * moves no revision or bookmark, and listed as another writer's it would
+ * turn a clean result into one nobody can vouch for.
  */
 async function readOperations(
   session: JjSession,
@@ -779,8 +789,9 @@ async function readOperations(
   const order = [...reached.keys()];
   return recorded
     .sort((left, right) => order.indexOf(right.o) - order.indexOf(left.o))
-    .map((record) => {
+    .flatMap((record) => {
       const carriesToken = record.a.includes(`hunk.attempt=${token}`) && record.p.length <= 1;
+      if (carriesToken && !record.s && record.d === REF_EXPORT_DESCRIPTION) return [];
       return {
         operationId: record.o,
         description: record.d,
@@ -809,7 +820,8 @@ async function editorOperationChainMatches(
     operations.some((operation) => !operation.isOwn)
   )
     return false;
-  const records = parseJsonLines<{ o: string; p: string[] }>(
+  // The two edges, the export of Git refs JJ may put before them, and where they started.
+  const records = parseJsonLines<{ o: string; d: string; p: string[] }>(
     await readJj(session, [
       "--at-op",
       after,
@@ -817,7 +829,7 @@ async function editorOperationChainMatches(
       "log",
       "--no-graph",
       "-n",
-      "3",
+      "4",
       "-T",
       OPERATION_TEMPLATE,
     ]),
@@ -835,6 +847,10 @@ async function editorOperationChainMatches(
       return false;
     cursor = record.p[0]!;
   }
+  // `readOperations` lists every operation but the run's own export, so only that one can be left here.
+  const first = byId.get(cursor);
+  if (cursor !== before && first?.d === REF_EXPORT_DESCRIPTION && first.p.length === 1)
+    cursor = first.p[0]!;
   return cursor === before;
 }
 
@@ -2026,8 +2042,7 @@ export function createJjMutationCapability({
             descriptionWork: work,
             preserveOperationHeads: true,
           };
-          if (!supportsDescribeProfile(JJ_DESCRIBE_VERSION, process.platform))
-            throw new JjDescribeContentError();
+          if (!supportsDescribePlatform(process.platform)) throw new JjDescribeContentError();
           const providerVersion = await readJjVersion(session);
           if (!supportsDescribeProfile(providerVersion, process.platform))
             throw new JjDescribeContentError();
@@ -2083,7 +2098,7 @@ export function createJjMutationCapability({
               observation = {
                 observationId: randomUUID(),
                 providerVersion,
-                profileId: JJ_DESCRIBE_PROFILE_ID,
+                profileId: describeProfileId(providerVersion),
                 operationId,
                 revision: toPublicRevision(revision),
               };
@@ -2208,7 +2223,7 @@ export function createJjMutationCapability({
       } as Extract<ExtensionVcsMutationRequest, { kind: "describe" | "describe-editor" }>;
       // Where no version is admitted, not even the version check runs: a platform without process
       // groups could never prove that its command closed.
-      if (!supportsDescribeProfile(JJ_DESCRIBE_VERSION, process.platform))
+      if (!supportsDescribePlatform(process.platform))
         return {
           kind: "refused",
           code: "description-profile-unsupported",

@@ -180,6 +180,35 @@ for (const target of ["@", "@--"])
     }
 
 nativeTest(
+  "an editor save counts as this command's alone when JJ first exports an earlier command's bookmark",
+  async () => {
+    const repo = createTestEditorRepo("changed\n");
+    // JJ 0.48 leaves this bookmark out of Git until the next plain command, which is the editor's.
+    repo.jj("--ignore-working-copy", "bookmark", "create", "late", "-r", "@-");
+    const source = repo.ref("@");
+    const read = await repo.host.descriptions!.read(source);
+    if (read.kind !== "read") throw new Error(`read ${read.kind}`);
+    const prepared = await repo.host.prepare({
+      kind: "describe-editor",
+      source,
+      originalObservationId: read.observation.observationId,
+    });
+    if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+    const result = await repo.host.apply(
+      prepared.prepared.handleId,
+      new AbortController().signal,
+      repo.handoff,
+    );
+    expect(result).toMatchObject({
+      kind: "ran",
+      verdict: { outcome: "completed", headline: "Description saved." },
+    });
+    await repo.host.close();
+  },
+  60_000,
+);
+
+nativeTest(
   "ancestor editor rewrite preserves merged descendants, ordered parents and local bookmarks",
   async () => {
     const repo = createTestEditorRepo("edited ancestor café\n\nfull body\n");

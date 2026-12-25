@@ -301,6 +301,30 @@ nativeTest(
 );
 
 nativeTest(
+  "Undo takes back an earlier command's bookmark, and never says so before it's gone",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const bookmarks = () => repo.run(["--ignore-working-copy", "bookmark", "list"]);
+    repo.run(["--ignore-working-copy", "bookmark", "create", "late", "-r", "@"]);
+    const runUndo = async () => {
+      const undo = await prepareTestRecovery(repo, cap, "undo");
+      const result = await cap.apply(undo.handleId, repo.execution, { cwd: repo.dir });
+      if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+      return result.verdict.outcome;
+    };
+    // JJ 0.48 exports the bookmark to Git first, and that export is all this Undo takes back.
+    if ((await runUndo()) !== "completed") {
+      expect(bookmarks()).toContain("late");
+      expect(await runUndo()).toBe("completed");
+    }
+    expect(bookmarks()).toBe("");
+    expect(repo.description()).toBe("third");
+  },
+  60_000,
+);
+
+nativeTest(
   "recovery snapshot: a later snapshot refuses even with an earlier one below a describe",
   async () => {
     const repo = createTestRepo();
