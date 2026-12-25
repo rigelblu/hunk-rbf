@@ -168,10 +168,14 @@ async function requestHunkSessionQuit(
       // A command-triggered repaint can consume input sent during its handoff. Retry only while the
       // app remains live and no prompt is visible, keeping teardown condition-driven and bounded.
       if (quitAttempts < 3 && Date.now() - lastQuitAttemptAt >= 100) {
-        proc.stdin.write("q");
-        await proc.stdin.flush();
         quitAttempts += 1;
         lastQuitAttemptAt = Date.now();
+        try {
+          proc.stdin.write("q");
+          await proc.stdin.flush();
+        } catch {
+          // The app quit after the check above. The next check reads its exit code.
+        }
       }
       return null;
     },
