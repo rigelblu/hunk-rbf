@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,9 @@ const initialConfigHome = process.env.XDG_CONFIG_HOME;
 const initialJjConfig = process.env.JJ_CONFIG;
 const jjTest = Bun.which("jj") ? test : test.skip;
 const unixTest = process.platform === "win32" ? test.skip : test;
+// Most cases build a real jj repo with several jj runs; on Windows CI one alone passed Bun's 5 s
+// default. The same limit as `scripts/test/run-test-suite.ts`.
+setDefaultTimeout(30_000);
 
 /** Create a real JJ-only workspace without a colocated `.git` directory. */
 function createJjOnlyTestRepo() {
@@ -100,46 +103,42 @@ describe("Jujutsu history production", () => {
     },
   );
 
-  jjTest(
-    "HK-92 decodes exact workspace names including machine delimiters",
-    async () => {
-      const repo = createJjOnlyTestRepo();
-      jj(repo, "describe", "-m", "Named workspace current");
-      const currentId = jj(repo, "log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
-      const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-encoded-names-")));
-      tempDirs.push(peerRoot);
-      const names = [
-        "team one",
-        "日本語",
-        "line\nbreak",
-        "escape\u001bwork",
-        "unit\u001fseparator",
-        'quoted"name',
-        "comma,name",
-      ];
-      for (const [index, name] of names.entries()) {
-        const peer = join(peerRoot, String(index));
-        jj(repo, "workspace", "add", "--name", name, "-r", currentId, peer);
-        jj(peer, "edit", currentId);
-      }
-      const source = await openJjHistory({ all: true }, { cwd: repo });
-      try {
-        const page = await source.read({ limit: 20 });
-        expect(page.commits).toHaveLength(1);
-        expect(
-          page.commits[0]!.decorations.filter((entry) => entry.kind === "ref").map(
-            (entry) => entry.label,
-          ),
-        ).toEqual(["default", ...names].sort().map((name) => `@${name}`));
-      } finally {
-        await source.close();
-      }
-      await expect(
-        getJjHistoryWatchSignature({ revision: "no-such-HK92-bookmark" }, { cwd: repo }),
-      ).rejects.toThrow();
-    },
-    20_000,
-  );
+  jjTest("HK-92 decodes exact workspace names including machine delimiters", async () => {
+    const repo = createJjOnlyTestRepo();
+    jj(repo, "describe", "-m", "Named workspace current");
+    const currentId = jj(repo, "log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
+    const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-encoded-names-")));
+    tempDirs.push(peerRoot);
+    const names = [
+      "team one",
+      "日本語",
+      "line\nbreak",
+      "escape\u001bwork",
+      "unit\u001fseparator",
+      'quoted"name',
+      "comma,name",
+    ];
+    for (const [index, name] of names.entries()) {
+      const peer = join(peerRoot, String(index));
+      jj(repo, "workspace", "add", "--name", name, "-r", currentId, peer);
+      jj(peer, "edit", currentId);
+    }
+    const source = await openJjHistory({ all: true }, { cwd: repo });
+    try {
+      const page = await source.read({ limit: 20 });
+      expect(page.commits).toHaveLength(1);
+      expect(
+        page.commits[0]!.decorations.filter((entry) => entry.kind === "ref").map(
+          (entry) => entry.label,
+        ),
+      ).toEqual(["default", ...names].sort().map((name) => `@${name}`));
+    } finally {
+      await source.close();
+    }
+    await expect(
+      getJjHistoryWatchSignature({ revision: "no-such-HK92-bookmark" }, { cwd: repo }),
+    ).rejects.toThrow();
+  });
 
   test("HK-92 rejects malformed encoded membership without accepting old arity", () => {
     const fields = [
@@ -178,90 +177,86 @@ describe("Jujutsu history production", () => {
     );
   });
 
-  jjTest(
-    "HK-92 emits multi-workspace heads and watches pointer-only movement",
-    async () => {
-      const repo = createJjOnlyTestRepo();
-      writeFileSync(join(repo, "history.txt"), "ancestor\n");
-      jj(repo, "commit", "-m", "Ancestor");
-      writeFileSync(join(repo, "history.txt"), "current\n");
-      jj(repo, "describe", "-m", "Current");
-      jj(repo, "bookmark", "create", "current", "-r", "@");
-      jj(repo, "bookmark", "create", "ancestor", "-r", "@-");
-      const adapter = createJjVcsAdapter().history!;
-      const load = async () => {
-        const source = await adapter.open({ all: true }, { cwd: repo });
-        try {
-          const commits = [];
-          for (;;) {
-            const page = await source.read({ limit: 1 });
-            commits.push(...page.commits);
-            if (page.done) return commits;
-          }
-        } finally {
-          await source.close();
+  jjTest("HK-92 emits multi-workspace heads and watches pointer-only movement", async () => {
+    const repo = createJjOnlyTestRepo();
+    writeFileSync(join(repo, "history.txt"), "ancestor\n");
+    jj(repo, "commit", "-m", "Ancestor");
+    writeFileSync(join(repo, "history.txt"), "current\n");
+    jj(repo, "describe", "-m", "Current");
+    jj(repo, "bookmark", "create", "current", "-r", "@");
+    jj(repo, "bookmark", "create", "ancestor", "-r", "@-");
+    const adapter = createJjVcsAdapter().history!;
+    const load = async () => {
+      const source = await adapter.open({ all: true }, { cwd: repo });
+      try {
+        const commits = [];
+        for (;;) {
+          const page = await source.read({ limit: 1 });
+          commits.push(...page.commits);
+          if (page.done) return commits;
         }
-      };
-      const singleton = await load();
-      const currentId = singleton.find((commit) => commit.subject === "Current")!.revisionId;
-      const ancestorId = singleton.find((commit) => commit.subject === "Ancestor")!.revisionId;
-      expect(
-        singleton.flatMap((commit) => commit.decorations).filter((ref) => ref.kind === "ref"),
-      ).toEqual([]);
-      expect(singleton[0]!.decorations).toContainEqual({ kind: "head", label: "@" });
-      const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-workspaces-")));
-      tempDirs.push(peerRoot);
-      for (const name of ["zeta", "alpha"]) {
-        const peer = join(peerRoot, name);
-        jj(repo, "workspace", "add", "--name", name, "-r", currentId, peer);
-        jj(peer, "edit", currentId);
+      } finally {
+        await source.close();
       }
-      const before = await load();
-      expect(before.find((commit) => commit.revisionId === currentId)!.decorations).toEqual([
-        { kind: "head", label: "@" },
-        { kind: "ref", label: "@alpha", workspaceName: "alpha" },
-        { kind: "ref", label: "@default", workspaceName: "default" },
-        { kind: "ref", label: "@zeta", workspaceName: "zeta" },
-        { kind: "local-branch", label: "current" },
-      ]);
-      expect(before.find((commit) => commit.revisionId === ancestorId)!.decorations).toEqual([
-        { kind: "local-branch", label: "ancestor" },
-      ]);
-      const beforeSignature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
-      jj(join(peerRoot, "zeta"), "edit", ancestorId);
-      const afterSignature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
-      const after = await load();
-      expect(afterSignature).not.toBe(beforeSignature);
-      expect(
-        after
-          .find((commit) => commit.revisionId === currentId)!
-          .decorations.filter((ref) => ref.kind === "ref"),
-      ).toEqual([
-        { kind: "ref", label: "@alpha", workspaceName: "alpha" },
-        { kind: "ref", label: "@default", workspaceName: "default" },
-      ]);
-      expect(after.find((commit) => commit.revisionId === ancestorId)!.decorations).toContainEqual({
-        kind: "ref",
-        label: "@zeta",
-        workspaceName: "zeta",
-      });
-      // Moving a workspace's `@` moves its name and which commit withholds `isEmpty`.
-      expect(before.find((commit) => commit.revisionId === ancestorId)!.isEmpty).toBe(false);
-      expect("isEmpty" in after.find((commit) => commit.revisionId === ancestorId)!).toBe(false);
-      expect("isEmpty" in after.find((commit) => commit.revisionId === currentId)!).toBe(false);
-      const withoutWorkspaceFacts = (commits: typeof before) =>
-        commits.map(({ isEmpty: _isEmpty, ...commit }) => ({
-          ...commit,
-          decorations: commit.decorations.filter((ref) => ref.kind !== "ref"),
-        }));
-      expect(withoutWorkspaceFacts(after)).toEqual(withoutWorkspaceFacts(before));
-      jj(repo, "workspace", "forget", "alpha", "zeta");
-      expect(
-        (await load()).flatMap((commit) => commit.decorations).filter((ref) => ref.kind === "ref"),
-      ).toEqual([]);
-    },
-    20_000,
-  );
+    };
+    const singleton = await load();
+    const currentId = singleton.find((commit) => commit.subject === "Current")!.revisionId;
+    const ancestorId = singleton.find((commit) => commit.subject === "Ancestor")!.revisionId;
+    expect(
+      singleton.flatMap((commit) => commit.decorations).filter((ref) => ref.kind === "ref"),
+    ).toEqual([]);
+    expect(singleton[0]!.decorations).toContainEqual({ kind: "head", label: "@" });
+    const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-workspaces-")));
+    tempDirs.push(peerRoot);
+    for (const name of ["zeta", "alpha"]) {
+      const peer = join(peerRoot, name);
+      jj(repo, "workspace", "add", "--name", name, "-r", currentId, peer);
+      jj(peer, "edit", currentId);
+    }
+    const before = await load();
+    expect(before.find((commit) => commit.revisionId === currentId)!.decorations).toEqual([
+      { kind: "head", label: "@" },
+      { kind: "ref", label: "@alpha", workspaceName: "alpha" },
+      { kind: "ref", label: "@default", workspaceName: "default" },
+      { kind: "ref", label: "@zeta", workspaceName: "zeta" },
+      { kind: "local-branch", label: "current" },
+    ]);
+    expect(before.find((commit) => commit.revisionId === ancestorId)!.decorations).toEqual([
+      { kind: "local-branch", label: "ancestor" },
+    ]);
+    const beforeSignature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
+    jj(join(peerRoot, "zeta"), "edit", ancestorId);
+    const afterSignature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
+    const after = await load();
+    expect(afterSignature).not.toBe(beforeSignature);
+    expect(
+      after
+        .find((commit) => commit.revisionId === currentId)!
+        .decorations.filter((ref) => ref.kind === "ref"),
+    ).toEqual([
+      { kind: "ref", label: "@alpha", workspaceName: "alpha" },
+      { kind: "ref", label: "@default", workspaceName: "default" },
+    ]);
+    expect(after.find((commit) => commit.revisionId === ancestorId)!.decorations).toContainEqual({
+      kind: "ref",
+      label: "@zeta",
+      workspaceName: "zeta",
+    });
+    // Moving a workspace's `@` moves its name and which commit withholds `isEmpty`.
+    expect(before.find((commit) => commit.revisionId === ancestorId)!.isEmpty).toBe(false);
+    expect("isEmpty" in after.find((commit) => commit.revisionId === ancestorId)!).toBe(false);
+    expect("isEmpty" in after.find((commit) => commit.revisionId === currentId)!).toBe(false);
+    const withoutWorkspaceFacts = (commits: typeof before) =>
+      commits.map(({ isEmpty: _isEmpty, ...commit }) => ({
+        ...commit,
+        decorations: commit.decorations.filter((ref) => ref.kind !== "ref"),
+      }));
+    expect(withoutWorkspaceFacts(after)).toEqual(withoutWorkspaceFacts(before));
+    jj(repo, "workspace", "forget", "alpha", "zeta");
+    expect(
+      (await load()).flatMap((commit) => commit.decorations).filter((ref) => ref.kind === "ref"),
+    ).toEqual([]);
+  });
 
   unixTest("cancels provider range planning without blocking the renderer", async () => {
     const temp = mkdtempSync(join(tmpdir(), "hunk-jj-range-cancel-"));
@@ -554,52 +549,47 @@ describe("Jujutsu history production", () => {
         }
       }
     },
-    20_000,
   );
 
-  jjTest(
-    "omits isEmpty for working copies with unrecorded edits in every workspace",
-    async () => {
-      const repo = createJjOnlyTestRepo();
-      writeFileSync(join(repo, "base.txt"), "base\n");
-      jj(repo, "commit", "-m", "Changed revision");
-      jj(repo, "describe", "-m", "Old empty revision");
-      jj(repo, "new");
-      const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wc-peer-")));
-      tempDirs.push(peerRoot);
-      const peer = join(peerRoot, "agent");
-      jj(repo, "workspace", "add", "--name", "agent", peer);
-      writeFileSync(join(repo, "default-edit.txt"), "edit\n");
-      writeFileSync(join(peer, "agent-edit.txt"), "edit\n");
-      expect(
-        jj(
-          repo,
-          "--ignore-working-copy",
-          "log",
-          "--no-graph",
-          "-r",
-          "default@ | agent@",
-          "-T",
-          'if(empty, "true", "false") ++ "\n"',
-        ),
-      ).toBe("true\ntrue\n");
+  jjTest("omits isEmpty for working copies with unrecorded edits in every workspace", async () => {
+    const repo = createJjOnlyTestRepo();
+    writeFileSync(join(repo, "base.txt"), "base\n");
+    jj(repo, "commit", "-m", "Changed revision");
+    jj(repo, "describe", "-m", "Old empty revision");
+    jj(repo, "new");
+    const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wc-peer-")));
+    tempDirs.push(peerRoot);
+    const peer = join(peerRoot, "agent");
+    jj(repo, "workspace", "add", "--name", "agent", peer);
+    writeFileSync(join(repo, "default-edit.txt"), "edit\n");
+    writeFileSync(join(peer, "agent-edit.txt"), "edit\n");
+    expect(
+      jj(
+        repo,
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        "default@ | agent@",
+        "-T",
+        'if(empty, "true", "false") ++ "\n"',
+      ),
+    ).toBe("true\ntrue\n");
 
-      const source = await openJjHistory({ all: true }, { cwd: repo });
-      try {
-        const page = await source.read({ limit: 10 });
-        const bySubject = (subject: string) =>
-          page.commits.filter((commit) => commit.subject === subject);
-        const workingCopies = bySubject("(no description set)");
-        expect(workingCopies).toHaveLength(2);
-        for (const commit of workingCopies) expect("isEmpty" in commit).toBe(false);
-        expect(bySubject("Old empty revision")[0]!.isEmpty).toBe(true);
-        expect(bySubject("Changed revision")[0]!.isEmpty).toBe(false);
-      } finally {
-        await source.close();
-      }
-    },
-    20_000,
-  );
+    const source = await openJjHistory({ all: true }, { cwd: repo });
+    try {
+      const page = await source.read({ limit: 10 });
+      const bySubject = (subject: string) =>
+        page.commits.filter((commit) => commit.subject === subject);
+      const workingCopies = bySubject("(no description set)");
+      expect(workingCopies).toHaveLength(2);
+      for (const commit of workingCopies) expect("isEmpty" in commit).toBe(false);
+      expect(bySubject("Old empty revision")[0]!.isEmpty).toBe(true);
+      expect(bySubject("Changed revision")[0]!.isEmpty).toBe(false);
+    } finally {
+      await source.close();
+    }
+  });
 
   test("rejects truncated history records missing expected fields", () => {
     const fields = [
@@ -704,77 +694,73 @@ printf 'se\\0\\0true\\0false\\0b\\0'
     }
   });
 
-  jjTest(
-    "streams bounded child-before-parent pages from a JJ-only repository",
-    async () => {
-      const repo = createJjOnlyTestRepo();
-      expect(existsSync(join(repo, ".git"))).toBe(false);
-      writeFileSync(join(repo, "history.txt"), "one\n");
-      jj(repo, "commit", "-m", "First commit");
-      writeFileSync(join(repo, "history.txt"), "two\n");
-      jj(repo, "commit", "-m", "Second commit\n\nDetailed body.");
-      jj(repo, "bookmark", "create", "main", "-r", "@-");
-      jj(repo, "tag", "set", "v1.0.0", "-r", "@-");
+  jjTest("streams bounded child-before-parent pages from a JJ-only repository", async () => {
+    const repo = createJjOnlyTestRepo();
+    expect(existsSync(join(repo, ".git"))).toBe(false);
+    writeFileSync(join(repo, "history.txt"), "one\n");
+    jj(repo, "commit", "-m", "First commit");
+    writeFileSync(join(repo, "history.txt"), "two\n");
+    jj(repo, "commit", "-m", "Second commit\n\nDetailed body.");
+    jj(repo, "bookmark", "create", "main", "-r", "@-");
+    jj(repo, "tag", "set", "v1.0.0", "-r", "@-");
 
-      const source = await openJjHistory({ maxCount: 4 }, { cwd: repo });
-      const commits = [];
-      for (;;) {
-        const page = await source.read({ limit: 1 });
-        expect(page.commits.length).toBeLessThanOrEqual(1);
-        commits.push(...page.commits);
-        if (page.done) break;
+    const source = await openJjHistory({ maxCount: 4 }, { cwd: repo });
+    const commits = [];
+    for (;;) {
+      const page = await source.read({ limit: 1 });
+      expect(page.commits.length).toBeLessThanOrEqual(1);
+      commits.push(...page.commits);
+      if (page.done) break;
+    }
+    await source.close();
+
+    expect(commits.map((commit) => commit.subject)).toEqual([
+      "(no description set)",
+      "Second commit",
+      "First commit",
+    ]);
+    expect(commits.map((commit) => commit.isEmpty)).toEqual([undefined, false, false]);
+    expect(commits[1]!.body).toBe("Detailed body.");
+    expect(commits[1]!.displayId).toMatch(/^[k-z]{8}$/);
+    expect(commits[1]!.logicalId).toMatch(/^[k-z]{32}$/);
+    expect(commits[1]!.decorations).toContainEqual({ kind: "local-branch", label: "main" });
+    expect(commits[1]!.decorations).toContainEqual({ kind: "tag", label: "v1.0.0" });
+    for (let index = 0; index < commits.length; index += 1) {
+      for (const parent of commits[index]!.parentRevisionIds) {
+        const parentIndex = commits.findIndex((commit) => commit.revisionId === parent);
+        if (parentIndex >= 0) expect(parentIndex).toBeGreaterThan(index);
       }
-      await source.close();
+    }
 
-      expect(commits.map((commit) => commit.subject)).toEqual([
-        "(no description set)",
-        "Second commit",
-        "First commit",
-      ]);
-      expect(commits.map((commit) => commit.isEmpty)).toEqual([undefined, false, false]);
-      expect(commits[1]!.body).toBe("Detailed body.");
-      expect(commits[1]!.displayId).toMatch(/^[k-z]{8}$/);
-      expect(commits[1]!.logicalId).toMatch(/^[k-z]{32}$/);
-      expect(commits[1]!.decorations).toContainEqual({ kind: "local-branch", label: "main" });
-      expect(commits[1]!.decorations).toContainEqual({ kind: "tag", label: "v1.0.0" });
-      for (let index = 0; index < commits.length; index += 1) {
-        for (const parent of commits[index]!.parentRevisionIds) {
-          const parentIndex = commits.findIndex((commit) => commit.revisionId === parent);
-          if (parentIndex >= 0) expect(parentIndex).toBeGreaterThan(index);
-        }
-      }
+    const filtered = await openJjHistory({ pathspecs: ["history.txt"] }, { cwd: repo });
+    const filteredPage = await filtered.read({ limit: 4 });
+    await filtered.close();
+    expect(filteredPage.commits.map((commit) => commit.isEmpty)).toEqual([false, false]);
+    const filteredWithParent = filteredPage.commits.find(
+      (commit) => commit.parentRevisionIds.length > 0,
+    );
+    expect(filteredWithParent?.parentRevisionIds).toHaveLength(1);
+    expect(filteredWithParent?.graphParentRevisionIds).toEqual([]);
 
-      const filtered = await openJjHistory({ pathspecs: ["history.txt"] }, { cwd: repo });
-      const filteredPage = await filtered.read({ limit: 4 });
-      await filtered.close();
-      expect(filteredPage.commits.map((commit) => commit.isEmpty)).toEqual([false, false]);
-      const filteredWithParent = filteredPage.commits.find(
-        (commit) => commit.parentRevisionIds.length > 0,
-      );
-      expect(filteredWithParent?.parentRevisionIds).toHaveLength(1);
-      expect(filteredWithParent?.graphParentRevisionIds).toEqual([]);
+    const cancelled = await openJjHistory({}, { cwd: repo });
+    const abort = new AbortController();
+    abort.abort(new Error("cancel fixture"));
+    await expect(cancelled.read({ limit: 1, signal: abort.signal })).rejects.toThrow(
+      "cancel fixture",
+    );
+    await cancelled.close();
 
-      const cancelled = await openJjHistory({}, { cwd: repo });
-      const abort = new AbortController();
-      abort.abort(new Error("cancel fixture"));
-      await expect(cancelled.read({ limit: 1, signal: abort.signal })).rejects.toThrow(
-        "cancel fixture",
-      );
-      await cancelled.close();
-
-      jj(repo, "config", "set", "--repo", "template-aliases.commit_id", '"wrong"');
-      const rangePlan = await createJjVcsAdapter().history!.planRangeReview!(
-        { newestCommit: commits[1]!, oldestCommit: commits[2]! },
-        { cwd: repo },
-      );
-      expect(rangePlan).toMatchObject({
-        kind: "revision-range",
-        toRevisionId: commits[1]!.revisionId,
-      });
-      expect(rangePlan.kind === "revision-range" && rangePlan.fromRevisionId).toMatch(/^0+$/);
-    },
-    20_000,
-  );
+    jj(repo, "config", "set", "--repo", "template-aliases.commit_id", '"wrong"');
+    const rangePlan = await createJjVcsAdapter().history!.planRangeReview!(
+      { newestCommit: commits[1]!, oldestCommit: commits[2]! },
+      { cwd: repo },
+    );
+    expect(rangePlan).toMatchObject({
+      kind: "revision-range",
+      toRevisionId: commits[1]!.revisionId,
+    });
+    expect(rangePlan.kind === "revision-range" && rangePlan.fromRevisionId).toMatch(/^0+$/);
+  });
 
   test("HK-92.2 caps workspace refs so a commit stays within 256 decorations", () => {
     const fields = [
@@ -829,67 +815,63 @@ printf 'se\\0\\0true\\0false\\0b\\0'
     expect(many.slice(-2).map((entry) => entry.label)).toEqual(["main", "feature"]);
   });
 
-  jjTest(
-    "HK-92.2 reads history with jj's log word-wrap on",
-    async () => {
-      const configRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wrap-config-")));
-      tempDirs.push(configRoot);
-      const configPath = join(configRoot, "config.toml");
-      writeFileSync(configPath, "[ui]\nlog-word-wrap = true\n");
-      process.env.JJ_CONFIG = configPath;
+  jjTest("HK-92.2 reads history with jj's log word-wrap on", async () => {
+    const configRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wrap-config-")));
+    tempDirs.push(configRoot);
+    const configPath = join(configRoot, "config.toml");
+    writeFileSync(configPath, "[ui]\nlog-word-wrap = true\n");
+    process.env.JJ_CONFIG = configPath;
 
-      const repo = createJjOnlyTestRepo();
-      writeFileSync(join(repo, "base.txt"), "base\n");
-      jj(repo, "commit", "-m", "Base");
-      const base = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
-      writeFileSync(join(repo, "left.txt"), "left\n");
-      jj(repo, "commit", "-m", "Left");
-      const left = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
-      jj(repo, "new", base);
-      writeFileSync(join(repo, "right.txt"), "right\n");
-      jj(repo, "commit", "-m", "Right");
-      const right = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
-      jj(repo, "new", left, right, "-m", "Merge left and right");
-      const merge = jj(repo, "log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
-      jj(repo, "new");
-      const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wrap-peers-")));
-      tempDirs.push(peerRoot);
-      jj(repo, "workspace", "add", "--name", "fix flaky login test", join(peerRoot, "fix"));
-      const shared = jj(repo, "log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
-      for (let index = 1; index <= 8; index += 1) {
-        const peer = join(peerRoot, String(index));
-        jj(repo, "workspace", "add", "--name", `review agent ${index}`, "-r", shared, peer);
-        jj(peer, "edit", shared);
-      }
+    const repo = createJjOnlyTestRepo();
+    writeFileSync(join(repo, "base.txt"), "base\n");
+    jj(repo, "commit", "-m", "Base");
+    const base = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
+    writeFileSync(join(repo, "left.txt"), "left\n");
+    jj(repo, "commit", "-m", "Left");
+    const left = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
+    jj(repo, "new", base);
+    writeFileSync(join(repo, "right.txt"), "right\n");
+    jj(repo, "commit", "-m", "Right");
+    const right = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
+    jj(repo, "new", left, right, "-m", "Merge left and right");
+    const merge = jj(repo, "log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
+    jj(repo, "new");
+    const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wrap-peers-")));
+    tempDirs.push(peerRoot);
+    jj(repo, "workspace", "add", "--name", "fix flaky login test", join(peerRoot, "fix"));
+    const shared = jj(repo, "log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
+    for (let index = 1; index <= 8; index += 1) {
+      const peer = join(peerRoot, String(index));
+      jj(repo, "workspace", "add", "--name", `review agent ${index}`, "-r", shared, peer);
+      jj(peer, "edit", shared);
+    }
 
-      const source = await openJjHistory({ all: true }, { cwd: repo });
-      try {
-        const page = await source.read({ limit: 20 });
-        const labels = page.commits.flatMap((commit) =>
-          commit.decorations.filter((entry) => entry.kind === "ref").map((entry) => entry.label),
-        );
-        expect(labels).toEqual(
-          expect.arrayContaining(["@fix flaky login test", "@review agent 8", "@default"]),
-        );
-        expect(page.commits.find((commit) => commit.revisionId === merge)).toMatchObject({
-          parentRevisionIds: [left, right],
-          authorName: "Ada Lovelace",
-        });
-      } finally {
-        await source.close();
-      }
-      const review = await loadJjReviewCommits(shared, { cwd: repo });
-      expect(review[0]?.revisionId).toBe(shared);
-      const signature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
-      expect(await getJjHistoryWatchSignature({ all: true }, { cwd: repo })).toBe(signature);
-      for (const graphStyle of ["default", "native"] as const) {
-        expect(buildJjHistoryArgs({ all: true }, undefined, graphStyle)).toEqual(
-          expect.arrayContaining(["--config", "ui.log-word-wrap=false"]),
-        );
-      }
-    },
-    30_000,
-  );
+    const source = await openJjHistory({ all: true }, { cwd: repo });
+    try {
+      const page = await source.read({ limit: 20 });
+      const labels = page.commits.flatMap((commit) =>
+        commit.decorations.filter((entry) => entry.kind === "ref").map((entry) => entry.label),
+      );
+      expect(labels).toEqual(
+        expect.arrayContaining(["@fix flaky login test", "@review agent 8", "@default"]),
+      );
+      expect(page.commits.find((commit) => commit.revisionId === merge)).toMatchObject({
+        parentRevisionIds: [left, right],
+        authorName: "Ada Lovelace",
+      });
+    } finally {
+      await source.close();
+    }
+    const review = await loadJjReviewCommits(shared, { cwd: repo });
+    expect(review[0]?.revisionId).toBe(shared);
+    const signature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
+    expect(await getJjHistoryWatchSignature({ all: true }, { cwd: repo })).toBe(signature);
+    for (const graphStyle of ["default", "native"] as const) {
+      expect(buildJjHistoryArgs({ all: true }, undefined, graphStyle)).toEqual(
+        expect.arrayContaining(["--config", "ui.log-word-wrap=false"]),
+      );
+    }
+  });
 });
 
 /** Create old-based and protected independent work around a configured mainline. */
@@ -962,7 +944,6 @@ describe("HK-93 focused JJ history", () => {
       const widePages = await readHk93TestHistory(f.repo, {}, 256);
       expect(widePages).toEqual(result);
     },
-    20_000,
   );
 
   jjTest("HK-93 boundary outcomes distinguish fallback from invalid configuration", async () => {
@@ -1750,7 +1731,6 @@ describe("native graph real JJ correspondence", () => {
         }
       }
     },
-    30_000,
   );
 
   jjTest("accepts 5000-character metadata and refuses drift after candidate open", async () => {
