@@ -28,6 +28,7 @@ import {
   HISTORY_REFRESH_FAILURE,
   mutationSafeLines,
   HISTORY_BUSY_NOTICE,
+  splitOutcomeLines,
 } from "./mutationPresentation";
 import { HISTORY_NO_DESCRIPTION } from "../history/title";
 import { questionLineRoles, questionRuns, type QuestionRoles } from "./questionStyle";
@@ -275,22 +276,23 @@ export function recoveryDockLayout(
   };
 }
 
-/** Keep Abandon's captured target, current outcome and recovery actions beside history. */
+/** Keep captured Abandon/Split targets and current diagnostics beside history. */
 export function abandonDockLayout(
   flow: HistoryOperationViewFlow,
   frame: HistoryMutationModalFrame,
 ) {
   const s = flow.getSnapshot();
   const width = Math.max(1, frame.terminalWidth - 2);
+  const split = s.operation === "split";
   const result = s.phase === "result";
   const actual = result && s.result?.kind === "ran";
   const tooSmall = historyOperationTooSmall(frame, false, actual);
   const ready =
     !tooSmall &&
     s.phase === "confirmation" &&
-    s.prepared?.request.kind === "abandon" &&
-    (flow.abandonTargetReady?.() ?? true);
-  const question = ready && s.sources[0] ? abandonQuestion(s.sources[0]) : null;
+    s.prepared?.request.kind === (split ? "split" : "abandon") &&
+    (split || (flow.abandonTargetReady?.() ?? true));
+  const question = ready && !split && s.sources[0] ? abandonQuestion(s.sources[0]) : null;
   const close = () =>
     result ? flow.closeResult(s.attempt) : void flow.cancelVisit(s.visit!, s.attempt);
   const review = () => {
@@ -313,9 +315,9 @@ export function abandonDockLayout(
           ...(ready
             ? [
                 {
-                  id: "abandon",
+                  id: split ? "split" : "abandon",
                   keyLabel: "Enter",
-                  label: "Abandon",
+                  label: split ? "Split" : "Abandon",
                   run: () => {
                     // A resize can precede React's next paint and leave an old mouse target mounted.
                     if (!historyOperationTooSmall(frame, false)) flow.apply(s.visit!, s.attempt);
@@ -349,21 +351,38 @@ export function abandonDockLayout(
       : s.phase === "applying"
         ? [s.reason || "Running action…"]
         : s.phase === "preparing"
-          ? [s.reason || (s.checkingVisible ? "Preparing…" : "")]
-          : question
-            ? []
+          ? [s.reason || (s.checkingVisible ? (split ? "Checking split…" : "Preparing…") : "")]
+          : ready
+            ? split
+              ? [s.reason, ...mutationConfirmationLines(s.prepared!)]
+              : []
             : result && s.result
-              ? [
-                  ...(s.result.kind === "ran"
-                    ? mutationOutcomeLines(s.result, [s.reason, s.providerText], s.operation).map(
-                        (line, index) =>
-                          index === 0 && s.refreshFailed && !s.reason
-                            ? `${line} History couldn’t be refreshed.`
-                            : line,
-                      )
-                    : mutationOutcomeLines(s.result, [s.reason, s.providerText], s.operation)),
-                ]
-              : [s.reason];
+              ? split
+                ? splitOutcomeLines(
+                    s.result,
+                    [
+                      s.reason,
+                      s.providerText,
+                      s.selectionNotice ?? "",
+                      ...(s.prepared?.projection.warnings.filter((warning) =>
+                        /conflict|visible revision/.test(warning),
+                      ) ?? []),
+                    ],
+                    s.refreshFailed && Boolean(s.providerText),
+                  )
+                : [
+                    ...(s.result.kind === "ran"
+                      ? mutationOutcomeLines(s.result, [s.reason, s.providerText], s.operation).map(
+                          (line, index) =>
+                            index === 0 && s.refreshFailed && !s.reason
+                              ? `${line} History couldn’t be refreshed.`
+                              : line,
+                        )
+                      : mutationOutcomeLines(s.result, [s.reason, s.providerText], s.operation)),
+                  ]
+              : split
+                ? [s.reason, s.providerText]
+                : [s.reason];
   const headlineLines = question ? wrapQuestion(question.headline, width) : [];
   const all = [
     ...headlineLines,
@@ -780,6 +799,7 @@ export function planHistoryOperationOverlay(
   const toggleRows = layoutDialogActionRows(toggleActions, innerWidth);
   const raw = [
     ...(s.reason ? mutationSafeLines([s.reason]) : []),
+    ...(s.phase === "result" && s.selectionNotice ? [s.selectionNotice] : []),
     ...(busy
       ? s.reason
         ? []
@@ -943,12 +963,12 @@ export function HistoryOperationView({
   if (
     recovery ||
     (s.operation === "squash" && ["destination", "preparing", "result"].includes(s.phase)) ||
-    (s.operation === "abandon" &&
+    ((s.operation === "abandon" || s.operation === "split") &&
       ["confirmation", "preparing", "applying", "result"].includes(s.phase))
   ) {
     const layout = recovery
       ? recoveryDockLayout(flow, frame)
-      : s.operation === "abandon"
+      : s.operation !== "squash"
         ? abandonDockLayout(flow, frame)
         : squashDockLayout(flow, frame);
     return (
@@ -964,12 +984,14 @@ export function HistoryOperationView({
         onMouseScroll={(event) => {
           event.stopPropagation();
           const direction = event.scroll?.direction;
-          if (layout.overflow && (direction === "up" || direction === "down"))
+          // Split can receive a burst before React paints the preceding wheel event.
+          const current = s.operation === "split" ? abandonDockLayout(flow, frame) : layout;
+          if (current.overflow && (direction === "up" || direction === "down"))
             flow.updateView(
               {
                 scroll: Math.min(
-                  layout.maxScroll,
-                  Math.max(0, layout.top + (direction === "up" ? -1 : 1)),
+                  current.maxScroll,
+                  Math.max(0, current.top + (direction === "up" ? -1 : 1)),
                 ),
               },
               s,
@@ -979,7 +1001,7 @@ export function HistoryOperationView({
         {"intoReserved" in layout && layout.intoReserved ? (
           <SquashIntoPin flow={flow} frame={frame} pin={layout.intoPin} width={width} />
         ) : null}
-        {s.phase === "result" && s.operation !== "abandon" && !recovery ? (
+        {s.phase === "result" && s.operation === "squash" ? (
           <>
             <text fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
               Squash

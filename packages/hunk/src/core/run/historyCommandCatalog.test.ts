@@ -37,4 +37,15 @@ describe("history command catalog", () => {
       }
     }
   });
+
+  test("keeps Split a host-only unbound Commit command", () => {
+    expect(historyCommandCatalogEntry("hunk.history.splitRevision")).toMatchObject({
+      title: "Split revision…",
+      defaultKeys: [],
+      locus: "host-only",
+      publicToExtensions: false,
+      group: "commit",
+      helpSection: "Commit",
+    });
+  });
 });

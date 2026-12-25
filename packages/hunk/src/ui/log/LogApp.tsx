@@ -86,6 +86,7 @@ import {
   resolveInteractiveLogPalette,
   resolveOperationRolePalette,
 } from "./colorPolicy";
+import { mutationSafeLines } from "./mutationPresentation";
 import { splitHistoryTitle, planHistoryTitlePrefix } from "../history/title";
 import { resolveHistoryTitlePalette } from "../history/titlePalette";
 import { formatHistoryDay } from "./formatting";
@@ -593,7 +594,9 @@ export function LogApp({
     : null;
   const captionIdColors = resolveChangeIdColors(logPalette, theme.background);
   const rebaseContext = Boolean(desiredRebasePresentation);
-  const actionContext = squashContext || Boolean(capturedAbandonSource) || rebaseContext;
+  const splitContext = operationDocked && operation.operation === "split";
+  const actionContext =
+    squashContext || Boolean(capturedAbandonSource) || rebaseContext || splitContext;
   const rebaseLine = !rebaseContext
     ? ""
     : operation.phase === "result"
@@ -605,25 +608,33 @@ export function LogApp({
   const historyContextLines = [
     ...(rebaseContext
       ? [rebaseLine]
-      : squashContext
-        ? ["Squash"]
-        : operationDocked && operation.operation === "abandon"
-          ? [
-              operation.phase === "result"
-                ? operation.result
-                  ? "Abandon · Result"
-                  : capturedAbandonSource
-                    ? abandonContext
-                    : "Cannot abandon"
-                : abandonContext,
-            ]
-          : operationDocked && operation.operation === "describe"
-            ? ["Edit summary"]
-            : selectionFooter
-              ? wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
-              : []),
-    ...(operation.operation === "abandon" && operation.refreshFailed
+      : splitContext
+        ? ["Split"]
+        : squashContext
+          ? ["Squash"]
+          : operationDocked && operation.operation === "abandon"
+            ? [
+                operation.phase === "result"
+                  ? operation.result
+                    ? "Abandon · Result"
+                    : capturedAbandonSource
+                      ? abandonContext
+                      : "Cannot abandon"
+                  : abandonContext,
+              ]
+            : operationDocked && operation.operation === "describe"
+              ? ["Edit summary"]
+              : selectionFooter
+                ? wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
+                : []),
+    ...(["abandon", "split"].includes(operation.operation ?? "") && operation.refreshFailed
       ? ["History out of date"]
+      : []),
+    ...(operation.operation === "split" && operation.refreshFailed && !operation.modal
+      ? [
+          ...mutationSafeLines([operation.reason, operation.providerText]).filter(Boolean),
+          "Refresh history before changing it again.",
+        ]
       : []),
   ];
   // Reuse the query's trailing breathing row for context instead of adding another blank row.
@@ -768,6 +779,7 @@ export function LogApp({
     copyRevision(copy.text, copy.shownId);
   };
   const openSelected = async (parentRevisionId?: string, pending = false) => {
+    if (operations.getSnapshot().operation === "split" && operations.getSnapshot().modal) return;
     if (reviewPending.current && !pending) return;
     reviewPending.current = true;
     interactionActive.current = true;
@@ -854,6 +866,7 @@ export function LogApp({
     closeSaveConfigPrompt: closeLogSaveConfigPrompt,
   };
   const requestOpenSelected = async () => {
+    if (operations.getSnapshot().operation === "split" && operations.getSnapshot().modal) return;
     if (reviewPending.current) return;
     reviewPending.current = true;
     reviewQuitEnabled.current = false;
@@ -1150,6 +1163,9 @@ export function LogApp({
     "hunk.history.abandon": () => {
       void operations.beginSources("abandon");
     },
+    "hunk.history.splitRevision": () => {
+      void operations.beginSplit();
+    },
     "hunk.history.clearSelection": () => void controller.clearReviewRange(),
     "hunk.history.toggleRevisionSelection": () => {
       const expected =
@@ -1338,6 +1354,7 @@ export function LogApp({
       commandItem("hunk.history.rebase"),
       commandItem("hunk.history.create"),
       commandItem("hunk.history.createBetween"),
+      commandItem("hunk.history.splitRevision"),
       { kind: "separator" },
       commandItem("hunk.history.openSelection"),
       commandItem("hunk.history.copyRevision"),
@@ -1917,7 +1934,8 @@ export function LogApp({
    * or a chosen destination, so it ends no operation and never asks to leave a summary draft.
    * During a Rebase destination step with no room for the destination's pin (the terminal size
    * and the focused entry's height decide), it does nothing at all; the layout pass rejoins a view
-   * scrolled away earlier, so no destination is ever scrolled away without its pin.
+   * scrolled away earlier, so no destination is ever scrolled away without its pin. Split's caption
+   * doesn't name its revision, so for the same reason it does nothing until Split has a result.
    */
   const scrollHistory = (event: TuiMouseEvent) => {
     if (!activity.active) {
@@ -1932,6 +1950,7 @@ export function LogApp({
       event.stopPropagation();
       return;
     }
+    if (current.operation === "split" && current.modal && current.phase !== "result") return;
     menu.closeMenu();
     const direction = event.scroll?.direction;
     const delta = direction === "up" ? -3 : direction === "down" ? 3 : 0;
@@ -2200,7 +2219,11 @@ export function LogApp({
               if (!activity.active || operations.getSnapshot().find || operations.isFindOpening())
                 return;
               if (holdClickWhileOpening(isPlainClick(event))) return;
-              if (event.button !== MouseButton.LEFT) return;
+              if (
+                event.button !== MouseButton.LEFT ||
+                (operations.getSnapshot().operation === "split" && operations.getSnapshot().modal)
+              )
+                return;
               clearTransientNotice();
               if (event.modifiers.ctrl) {
                 lastClick.current = { revisionId: null, at: 0 };
@@ -2363,6 +2386,11 @@ export function LogApp({
                     return;
                   // The control reports only plain left clicks here.
                   if (holdClickWhileOpening(true)) return;
+                  if (
+                    operations.getSnapshot().operation === "split" &&
+                    operations.getSnapshot().modal
+                  )
+                    return;
                   clearTransientNotice();
                   selectCapturedRow(() => {
                     if (!operations.getSnapshot().visit) void openSelected();
@@ -2464,7 +2492,8 @@ export function LogApp({
                           operations.getSnapshot().find ||
                           operations.isFindOpening() ||
                           operation.modal?.presentation === "overlay" ||
-                          holdClickWhileOpening(isPlainClick(event))
+                          holdClickWhileOpening(isPlainClick(event)) ||
+                          (operation.operation === "split" && Boolean(operation.modal))
                         )
                           return;
                         if (

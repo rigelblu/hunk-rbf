@@ -8313,3 +8313,196 @@ describe("keys pressed while an operation opens", () => {
     }
   });
 });
+
+for (const width of [42, 80, 120])
+  test(`Split stays inline and locks keyboard, primary mouse and menu inspection at${width}`, async () => {
+    const f = await createTestOperationHistory(width, 24, 3);
+    try {
+      f.runtime.mutations!.availability = async () => ({
+        kind: "supported",
+        providerVersion: "test",
+        kinds: ["split"],
+      });
+      const prepare = f.runtime.mutations!.prepare;
+      f.runtime.mutations!.prepare = async (request, signal) => {
+        const result = await prepare(request, signal);
+        if (result.kind === "ready")
+          result.prepared.projection = {
+            headline: "Split revision",
+            named: [],
+            warnings: [],
+            notes: [
+              "Creates an original first part and a new second part.",
+              "Choose first-part content in your JJ editor.",
+              "JJ also opens an editor for the descriptions.",
+              "Descendants move onto the second part.",
+            ],
+          };
+        return result;
+      };
+      await f.key("f10");
+      await f.click("Commit");
+      let text = await f.click("Split revision…");
+      expect(text).toMatch(/\n Split\s*\n/);
+      expect(text).toContain("11111111");
+      expect(text).toContain("Enter Split");
+      expect(text).toContain("Esc Cancel");
+      expect(text).not.toMatch(/Details|Inspect|Apply|Confirm split/);
+      for (const key of ["down", "i", "m", "tab"]) await f.key(key);
+      await f.click("History subject 1");
+      await f.click("22222222");
+      await f.click("History subject 2");
+      await f.click("History subject 2");
+      expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(f.originalIds[0]);
+      expect(f.controller.getSnapshot().marks).toHaveLength(0);
+      expect(f.outcomes).toHaveLength(0);
+      await f.key("f10");
+      await f.click("Navigate");
+      await f.key("escape");
+      expect(f.outcomes).toHaveLength(0);
+      await act(async () => f.setup.resize(28, 11));
+      text = await f.frame();
+      expect(text).toContain("Resize to continue.");
+      expect(text).not.toContain("Enter Split");
+      await f.key("enter");
+      expect(f.applied).toHaveLength(0);
+      await act(async () => f.setup.resize(width, 24));
+      await f.frame();
+      await f.click("Esc Cancel", undefined, MouseButton.RIGHT);
+      expect(f.flow.getSnapshot().phase).toBe("confirmation");
+      await f.click("Esc Cancel");
+      expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", reason: "", result: null });
+      expect(f.applied).toHaveLength(0);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("Split clean completion immediately restores keyboard browsing and notice dismissal", async () => {
+  const f = await createTestOperationHistory(80, 24, 3);
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["split"],
+    });
+    f.runtime.mutations!.apply = async (handle) => {
+      f.applied.push(handle);
+      return {
+        kind: "ran",
+        process: {
+          started: true,
+          exitCode: 0,
+          signal: null,
+          wasInterrupted: false,
+          terminal: "handed-over",
+          terminalRestored: true,
+          text: "",
+        },
+        change: {
+          kind: "read",
+          value: {
+            revisions: [],
+            bookmarks: [],
+            operations: [
+              { operationId: "split", description: "split", isOwn: true, isSnapshot: false },
+            ],
+          },
+        },
+        verdict: {
+          outcome: "completed",
+          headline: "Split completed",
+          notes: [],
+          warnings: [],
+          named: [],
+          selectAfter: { revisionId: f.originalIds[0]! },
+        },
+        isWorkingCopyStale: false,
+      };
+    };
+    await act(async () => {
+      await f.flow.beginSplit();
+    });
+    await f.frame();
+    await f.key("enter");
+    expect(f.flow.getSnapshot()).toMatchObject({
+      phase: "idle",
+      modal: null,
+      resultNotice: "1 revision was split.",
+    });
+    await f.key("escape");
+    expect(f.flow.getSnapshot().resultNotice).toBeNull();
+    await f.key("down");
+    expect(f.controller.getSnapshot().selected).toBe(1);
+    await f.key("enter");
+    expect(f.outcomes.at(-1)?.kind).toBe("open-review");
+  } finally {
+    await f.close();
+  }
+});
+
+test("Split brings back a source the wheel scrolled away, holds it there, and Cancel restores the scrolled view", async () => {
+  const f = await createTestOperationHistory(80, 24, 40);
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["split"],
+    });
+    for (let turn = 0; turn < 10; turn++)
+      await act(async () => f.setup.mockMouse.scroll(4, 6, "down"));
+    const before = f.controller.getSnapshot();
+    const scrolled = await f.frame();
+    expect(before.detachedView).not.toBeNull();
+    expect(scrolled).not.toContain("History subject 0 ");
+    await act(async () => {
+      await f.flow.beginSplit();
+    });
+    const ready = await f.frame();
+    expect(ready).toContain("Enter Split");
+    expect(ready).toContain("History subject 0");
+    await act(async () => f.setup.mockMouse.scroll(4, 6, "down"));
+    expect(await f.frame()).toBe(ready);
+    await f.key("escape");
+    expect(f.controller.getSnapshot().detachedView).toEqual(before.detachedView);
+    expect(await f.frame()).toBe(scrolled);
+    expect(f.applied).toHaveLength(0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Split reveals its offscreen marked source and Cancel restores the invocation viewport", async () => {
+  const f = await createTestOperationHistory(80, 24, 40);
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["split"],
+    });
+    await f.key("m");
+    await f.key("end");
+    const before = f.controller.getSnapshot();
+    expect(before.selected).toBe(39);
+    expect(await f.frame()).not.toContain("History subject 0 ");
+    await act(async () => {
+      await f.flow.beginSplit();
+    });
+    let text = await f.frame();
+    expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(f.originalIds[0]);
+    expect(text).toContain("History subject 0");
+    expect(text).not.toMatch(/\n Split ·|11111111 \/ 11111111/);
+    await f.key("escape");
+    text = await f.frame();
+    expect(f.controller.getSnapshot()).toMatchObject({
+      selected: before.selected,
+      top: before.top,
+      entryScroll: before.entryScroll,
+      marks: before.marks,
+    });
+    expect(text).toContain("History subject 39");
+    expect(f.applied).toHaveLength(0);
+  } finally {
+    await f.close();
+  }
+});

@@ -1037,7 +1037,8 @@ describe("interactive hunk log", () => {
       args: ["log", "--color", "never", "--no-extensions"],
       cwd,
       cols: 100,
-      rows: 20,
+      // Tall enough for the whole Commit menu; its last entry is the one clicked here.
+      rows: 24,
     });
     try {
       await session.waitForText(/Merge side/, { timeout: 15_000 });

@@ -2502,7 +2502,7 @@ export function createJjMutationCapability({
             reason: isDescribe
               ? "The description effects could not be read safely."
               : error instanceof JjReadError
-                ? error.message
+                ? [...new Set([error.message, error.providerText].filter(Boolean))].join("\n")
                 : String(error),
           };
         }
@@ -2526,7 +2526,10 @@ export function createJjMutationCapability({
         // Two rewriting commands that collide both exit 0, so only a second working-copy read shows a stale one.
         let workingCopyDiagnostic: string | undefined;
         const after = await readPendingFiles(readingBack, headOperationId).catch((error) => {
-          workingCopyDiagnostic = String(error);
+          workingCopyDiagnostic =
+            commandWord === "split" && error instanceof JjReadError
+              ? [...new Set([error.message, error.providerText].filter(Boolean))].join("\n")
+              : String(error);
           return null;
         });
         let recoveryVerificationDiagnostic: string | undefined;
@@ -2785,7 +2788,9 @@ export function createJjMutationCapability({
         if (abandonVerificationDiagnostic)
           verdict.notes.push(`Abandon verification: ${abandonVerificationDiagnostic}`);
         if (
-          (commandWord === "abandon" || running.recovery !== undefined) &&
+          (commandWord === "abandon" ||
+            commandWord === "split" ||
+            running.recovery !== undefined) &&
           (!after || (after.files.kind === "unknown" && !after.isStale))
         ) {
           verdict.warnings.push("Hunk couldn’t check whether the working copy is current.");

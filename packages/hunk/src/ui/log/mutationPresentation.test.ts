@@ -1,4 +1,5 @@
 import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
+import { splitKind } from "../../../../hunk-jj/src/mutationSplit";
 import type {
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationRevision,
@@ -7,8 +8,11 @@ import { expect, test } from "bun:test";
 import type { ExtensionVcsMutationResult } from "../../extension-api/types";
 import {
   cleanSquashResultNotice,
+  cleanSplitResultNotice,
+  splitOutcomeLines,
   cleanAbandonResultNotice,
   mutationEffectKey,
+  mutationConfirmationLines,
   mutationResultLines,
   mutationOutcomeLines,
   squashOutcomePresentation,
@@ -182,6 +186,129 @@ function createTestNoticeReceipt(count = 1, includeInto = false) {
   };
   return { prepared, result: createTestCleanSquashResult(prepared) };
 }
+
+/** Keep actual Split endpoints distinct from stale preparation and divergent siblings. */
+function createTestSplitPresentation() {
+  const { prepared, result } = createTestNoticeReceipt();
+  const source = { ...prepared.facts.revisions[0]!, description: "Stale source description" };
+  prepared.request = { kind: "split", source };
+  prepared.isInteractive = true;
+  prepared.facts = { ...prepared.facts, revisions: [source] };
+  prepared.projection = {
+    headline: "Split this revision",
+    warnings: [],
+    notes: [],
+    named: [{ label: "Source", revision: source }],
+  };
+  const first = {
+    ...source,
+    revisionId: "exact-first",
+    description: "Actual first\nSecond line",
+    isEmpty: true,
+  };
+  const second = {
+    ...source,
+    revisionId: "exact-second",
+    logicalId: "second-logical",
+    description: "Actual second",
+    parents: [first],
+  };
+  result.verdict = {
+    outcome: "completed",
+    headline: "Revision split",
+    notes: [],
+    warnings: [],
+    named: [
+      { label: "First part", revision: first },
+      { label: "Second part", revision: second },
+    ],
+  };
+  result.change = {
+    kind: "read",
+    value: {
+      revisions: [
+        {
+          logicalId: source.logicalId,
+          before: [source],
+          after: [first, { ...source, revisionId: "divergent", description: "Other version" }],
+        },
+        { logicalId: second.logicalId, before: [], after: [second] },
+      ],
+      bookmarks: [],
+      operations: [
+        { operationId: "snapshot", description: "snapshot", isOwn: true, isSnapshot: true },
+        { operationId: "split-op", description: "split", isOwn: true, isSnapshot: false },
+      ],
+    },
+  };
+  result.process.terminal = "handed-over";
+  result.process.text = "Command output was shown in the terminal and was not captured.";
+  return { prepared, result };
+}
+
+test("Split preflight leads with the empty warning while pending working-copy content keeps the editor path", () => {
+  const { prepared } = createTestSplitPresentation();
+  if (prepared.request.kind !== "split") throw new Error("Expected Split request");
+  const source = { ...prepared.facts.revisions[0]!, isEmpty: true, isWorkingCopy: true };
+  const emptyWarning =
+    "This revision has no changes. Both parts will be empty, and JJ opens no diff editor.";
+  const contentEditor = "Choose first-part content in your JJ editor.";
+  for (const pending of [false, true]) {
+    prepared.facts = {
+      ...prepared.facts,
+      revisions: [source],
+      files: pending ? { kind: "pending", paths: ["a.txt"] } : { kind: "clean" },
+    };
+    const projection = splitKind.project({
+      request: prepared.request,
+      facts: prepared.facts,
+      plan: { args: [], preview: "facts-only", interactive: true },
+      dryRun: null,
+    });
+    if ("refused" in projection) throw new Error(projection.refused);
+    prepared.projection = projection;
+    const lines = mutationConfirmationLines(prepared);
+    if (pending) {
+      expect(lines[0]).toBe("Creates an original first part and a new second part.");
+      expect(lines).toContain(contentEditor);
+      expect(lines).not.toContain(emptyWarning);
+      expect(lines.slice(-2)).toEqual(["Pending changes:", "a.txt"]);
+    } else {
+      expect(lines[0]).toBe(emptyWarning);
+      expect(lines[1]).toBe("Creates an original first part and a new second part.");
+      expect(lines).not.toContain(contentEditor);
+    }
+  }
+});
+
+test("Split omits endpoint inventories while preserving native empties and diagnostics", () => {
+  const { prepared, result } = createTestSplitPresentation();
+  result.verdict.warnings = ["No content was selected for the first part."];
+  result.verdict.notes = [
+    "Second is a child of first.",
+    "1 descendant rebased; no bookmarks changed.",
+    "Both revisions were kept.",
+  ];
+  result.process.exitCode = 7;
+  const lines = mutationResultLines(result, prepared, true);
+  expect(lines[0]).toBe("1 revision was split, but JJ reported an error.");
+  expect(lines).toContain("No content was selected for the first part.");
+  expect(lines).toContain("Both revisions were kept.");
+  expect(lines).toContain("Command output was shown in the terminal and was not captured.");
+  expect(lines.join("\n")).not.toMatch(
+    /First part:|Second part:|Before |After |Change |Bookmark |Operation |revert|descendant rebased/,
+  );
+  expect(mutationConfirmationLines(prepared).join("\n")).not.toContain("combined description");
+});
+
+test("Split attributes foreign snapshots without exposing stale endpoints", () => {
+  const { prepared, result } = createTestSplitPresentation();
+  if (result.change.kind !== "read") throw new Error("Expected readback");
+  result.change.value.operations[0]!.isOwn = false;
+  const lines = mutationResultLines(result, prepared, true);
+  expect(lines).toContain("Another writer recorded changes while this action ran.");
+  expect(lines.join("\n")).not.toContain("Stale source description");
+});
 for (const count of [1, 4])
   test(`clean notice counts ${count} effective sources, excludes Into and descendants`, () => {
     const { prepared, result } = createTestNoticeReceipt(count, true);
@@ -826,3 +953,63 @@ for (const fact of [
     expect(view.lines).toContain("JJ could not read the repository.");
     expect(view.lines).not.toContain("Error: Couldn’t verify squash.");
   });
+
+test("Split clean notice excludes foreign writers, conflicts, divergence and process uncertainty, and accepts JJ's own snapshot", () => {
+  const { prepared, result } = createTestSplitPresentation();
+  if (result.change.kind !== "read") throw Error("readback");
+  result.verdict.selectAfter = { revisionId: "exact-first" };
+  result.change.value.operations.shift();
+  result.change.value.revisions[0]!.after[0]!.isEmpty = false;
+  expect(cleanSplitResultNotice(result, prepared)).toBe("1 revision was split.");
+  for (const property of ["hasConflict", "isDivergent"] as const) {
+    result.change.value.revisions[0]!.after[0]![property] = true;
+    expect(cleanSplitResultNotice(result, prepared)).toBeNull();
+    result.change.value.revisions[0]!.after[0]![property] = false;
+  }
+  for (const isOwn of [true, false]) {
+    result.change.value.operations.push({
+      operationId: "snapshot",
+      description: "snapshot",
+      isOwn,
+      isSnapshot: true,
+    });
+    expect(cleanSplitResultNotice(result, prepared)).toBe(isOwn ? "1 revision was split." : null);
+    result.change.value.operations.pop();
+  }
+  result.process.wasInterrupted = true;
+  expect(cleanSplitResultNotice(result, prepared)).toBeNull();
+  result.process.wasInterrupted = false;
+  result.process.terminalRestored = false;
+  expect(cleanSplitResultNotice(result, prepared)).toBeNull();
+});
+
+test("Split unread comparison retains actual diagnostic and guidance even with a zero exit", () => {
+  const { prepared, result } = createTestSplitPresentation();
+  result.change = {
+    kind: "unread",
+    reason: "JJ could not read the repository.\nACTUAL_READBACK_ERROR",
+  };
+  result.process.text = "";
+  expect(mutationResultLines(result, prepared, true)).toEqual([
+    "Hunk couldn’t verify the result.",
+    "JJ could not read the repository.",
+    "ACTUAL_READBACK_ERROR",
+    "Check history before starting another mutation.",
+  ]);
+});
+
+test("Split reports known refresh failure and captured working-copy permission guidance", () => {
+  const { result } = createTestSplitPresentation();
+  expect(splitOutcomeLines(result, ["ACTUAL_REFRESH_ERROR"], true)).toContain(
+    "1 revision was split. History couldn’t be refreshed.",
+  );
+  result.process.exitCode = 1;
+  result.process.text = "Failed to lock .jj/working_copy: Permission denied (os error 13)";
+  expect(splitOutcomeLines(result)).toContain(
+    "Fix the working-copy permission error before changing history again.",
+  );
+  result.process.text = "Command output was shown in the terminal and was not captured.";
+  expect(splitOutcomeLines(result).join("\n")).not.toContain(
+    "Fix the working-copy permission error",
+  );
+});

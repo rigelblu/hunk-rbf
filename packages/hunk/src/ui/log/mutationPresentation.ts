@@ -134,6 +134,16 @@ export function mutationConfirmationLines(
   full = false,
   toggleLines?: readonly string[],
 ) {
+  if (prepared.request.kind === "split")
+    return mutationSafeLines([
+      ...prepared.projection.warnings,
+      ...prepared.projection.notes,
+      ...(prepared.facts.files.kind === "pending"
+        ? ["Pending changes:", ...prepared.facts.files.paths]
+        : prepared.facts.files.kind === "unknown"
+          ? [`Pending changes could not be read: ${prepared.facts.files.reason}`]
+          : []),
+    ]);
   const isCreation = prepared.request.kind === "create";
   const lines = [
     prepared.projection.headline,
@@ -194,6 +204,97 @@ export function isCleanRecoveryResult(result: ExtensionVcsMutationResult | null)
   );
 }
 
+/** Admit the ordinary Split notice only after actual native effects settle cleanly. */
+export function cleanSplitResultNotice(
+  result: ExtensionVcsMutationResult | null,
+  prepared: ExtensionVcsMutationPrepared | null,
+): string | null {
+  if (
+    prepared?.request.kind !== "split" ||
+    result?.kind !== "ran" ||
+    result.verdict.outcome !== "completed" ||
+    result.change.kind !== "read" ||
+    result.isWorkingCopyStale ||
+    !result.process.started ||
+    result.process.exitCode !== 0 ||
+    result.process.signal ||
+    result.process.wasInterrupted ||
+    !result.process.terminalRestored ||
+    result.verdict.warnings.length ||
+    prepared.projection.warnings.length ||
+    !result.verdict.selectAfter
+  )
+    return null;
+  const change = result.change.value;
+  if (
+    !change.operations.some((op) => op.isOwn && !op.isSnapshot) ||
+    change.operations.some((op) => !op.isOwn) ||
+    change.revisions.some((entry) => entry.after.some((r) => r.hasConflict || r.isDivergent)) ||
+    change.bookmarks.some((bookmark) => bookmark.isConflicted) ||
+    result.verdict.named.some((named) =>
+      change.revisions.some((entry) =>
+        entry.after.some(
+          (revision) => revision.revisionId === named.revision.revisionId && revision.isEmpty,
+        ),
+      ),
+    ) ||
+    result.verdict.notes.some(
+      (note) =>
+        note !== "Second is a child of first." &&
+        note !== "The working copy is now the second part." &&
+        !/^(?:No descendants|\d+ descendants?) rebased; .+\.$/.test(note),
+    )
+  )
+    return null;
+  return "1 revision was split.";
+}
+/** Present Split's actual effect and diagnostics without exposing internal inventories. */
+export function splitOutcomeLines(
+  result: ExtensionVcsMutationResult | null,
+  diagnostics: readonly string[] = [],
+  refreshFailed = false,
+) {
+  if (result?.kind !== "ran") return mutationOutcomeLines(result, diagnostics);
+  const unread = result.change.kind === "unread";
+  const commandError = result.process.exitCode !== 0 || Boolean(result.process.signal);
+  const headline = unread
+    ? "Hunk couldn’t verify the result."
+    : result.verdict.outcome === "completed"
+      ? refreshFailed
+        ? "1 revision was split. History couldn’t be refreshed."
+        : commandError
+          ? "1 revision was split, but JJ reported an error."
+          : "1 revision was split."
+      : result.verdict.outcome === "failed"
+        ? "Split failed."
+        : result.verdict.headline;
+  const lines = mutationOutcomeLines(result, diagnostics).filter(
+    (line, index) =>
+      index !== 0 &&
+      !(unread && line === "Check history before starting another mutation.") &&
+      line !== "Second is a child of first." &&
+      line !== "The working copy is now the second part." &&
+      line !== "The revision was not split." &&
+      line !== "JJ did not exit cleanly after it recorded the split." &&
+      !/^(?:No descendants|\d+ descendants?) rebased;/.test(line),
+  );
+  if (result.verdict.warnings.includes("The source revision was empty.")) {
+    const index = lines.indexOf("The source revision was empty.");
+    if (index >= 0) lines[index] = "The source revision was empty. Both parts are empty.";
+  }
+  if (result.change.kind === "read") {
+    if (result.change.value.revisions.some((entry) => entry.after.some((r) => r.hasConflict)))
+      lines.push("The result contains conflicts. Splitting does not resolve them.");
+    if (result.change.value.revisions.some((entry) => entry.after.some((r) => r.isDivergent)))
+      lines.push(
+        "The result contains divergent revisions. Check history before starting another mutation.",
+      );
+  }
+  if (/permission denied/i.test(result.process.text) && /working.copy/i.test(result.process.text))
+    lines.push("Fix the working-copy permission error before changing history again.");
+  if (unread) lines.push("Check history before starting another mutation.");
+  return mutationSafeLines([...new Set([headline, ...lines].filter(Boolean))]);
+}
 /** Summarize only a fully observed clean Squash; the controller separately settles refresh and cleanup. */
 export function cleanSquashResultNotice(
   result: ExtensionVcsMutationResult | null,
@@ -574,6 +675,7 @@ export function mutationResultLines(
   prepared: ExtensionVcsMutationPrepared | null,
   full = false,
 ) {
+  if (prepared?.request.kind === "split") return splitOutcomeLines(result);
   if (!prepared || prepared.request.kind === "squash" || prepared.request.kind === "abandon")
     return mutationOutcomeLines(result, [], prepared?.request.kind);
   if (!result || result.kind === "not-run") return mutationOutcomeLines(result);

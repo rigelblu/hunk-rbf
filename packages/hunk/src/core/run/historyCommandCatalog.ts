@@ -414,6 +414,16 @@ const HISTORY_COMMANDS = [
     helpSection: "Commit",
   },
   {
+    id: "hunk.history.splitRevision",
+    title: "Split revision…",
+    category: "history",
+    defaultKeys: [],
+    locus: "host-only",
+    publicToExtensions: false,
+    group: "commit",
+    helpSection: "Commit",
+  },
+  {
     id: "hunk.history.abandon",
     title: "Abandon revision…",
     category: "history",

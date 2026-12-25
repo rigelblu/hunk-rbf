@@ -199,7 +199,7 @@ async function createTestFlow(
       options?.availability ??
       (async () => ({
         kind: "supported",
-        kinds: ["squash", "rebase", "create"],
+        kinds: ["squash", "rebase", "create", "split"],
         providerVersion: "test",
       })),
     prepare: async (request) => ({ kind: "ready", prepared: prepareTest(request) }),
@@ -500,6 +500,299 @@ test("Find Back waits for late cursor cleanup and never leaks a result into a la
   f.flow.chooseDestinationSearch(visit, attempt);
   expect(f.flow.getSnapshot().foundDestination).toBeNull();
 });
+
+test("Split opens inline ready confirmation and cancel restores invocation without changing selection", async () => {
+  const f = await createTestFlow();
+  await f.controller.queueRevisionSelection();
+  await f.controller.select(1, 20);
+  expect(await f.flow.beginSplit()).toBe(true);
+  await tickTestFlow();
+  const s = f.flow.getSnapshot();
+  expect(s.phase).toBe("confirmation");
+  expect(s.request).toMatchObject({ kind: "split", source: { revisionId: "A" } });
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  expect(s.focus).toBe(0);
+  expect(s.modal?.presentation).toBe("docked");
+  const actions = abandonDockLayout(f.flow, f.frame()).actions;
+  expect(actions.map((action) => action.id)).toEqual(["split", "cancel"]);
+  actions[1]!.run();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  expect(f.disposed).toEqual([s.prepared!.handleId]);
+  expect(f.applied).toEqual([]);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("B");
+  expect(f.controller.getSnapshot().marks.map((mark) => mark.mark.revisionId)).toEqual(["A"]);
+});
+
+test("Split preparation is quiet then labelled and early input cannot queue execution or retarget", async () => {
+  const f = await createTestFlow();
+  const gate = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  f.runtime.prepare = () => gate.promise;
+  await f.flow.beginSplit();
+  await tickTestFlow();
+  const pending = f.flow.getSnapshot();
+  expect(abandonDockLayout(f.flow, f.frame()).lines).toEqual([]);
+  for (const name of ["enter", "down", "i", "tab", "m"])
+    expect(f.flow.handleKey({ name } as KeyEvent, f.frame())).toBe(true);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  await Bun.sleep(420);
+  expect(abandonDockLayout(f.flow, f.frame()).lines).toEqual(["Checking split…"]);
+  gate.resolve({ kind: "ready", prepared: f.prepareTest(pending.request!) });
+  await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  f.flow.updateView({ details: true });
+  expect(f.flow.getSnapshot().details).toBe(false);
+  for (const [width, height] of [
+    [31, 12],
+    [42, 11],
+  ]) {
+    expect(abandonDockLayout(f.flow, f.frame(width, height)).lines).toEqual([
+      "Resize to continue.",
+    ]);
+    f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame(width, height));
+  }
+  expect(f.applied).toEqual([]);
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", reason: "", prepared: null });
+});
+
+test("Split scrolls all seventeen message rows with fixed controls at42x18", async () => {
+  const f = await createTestFlow();
+  f.runtime.prepare = async () => ({
+    kind: "refused",
+    reason: Array.from({ length: 17 }, (_, i) => `Diagnostic ${i + 1}`).join("\n"),
+  });
+  await f.flow.beginSplit();
+  await tickTestFlow();
+  const frame = { ...f.frame(42, 18), historyHeaderRows: 3 };
+  let layout = abandonDockLayout(f.flow, frame);
+  expect(layout.bodyRows).toBe(5);
+  expect(layout.lines.at(-1)).toBe("PgUp/PgDn · 1–5/17");
+  for (let i = 0; i < 3; i++) f.flow.handleKey({ name: "pagedown" } as KeyEvent, frame);
+  layout = abandonDockLayout(f.flow, frame);
+  expect(layout.lines.at(-1)).toBe("PgUp/PgDn · 13–17/17");
+  expect(layout.lines[0]).toBe("Diagnostic 13");
+  expect(layout.actions.map((action) => action.keyLabel)).toEqual(["Esc"]);
+});
+
+test("Split refuses a singleton review range instead of inferring a source", async () => {
+  const f = await createTestFlow();
+  f.controller.beginVisualSelection();
+  expect(f.controller.getSelection()?.count).toBe(1);
+  expect(await f.flow.beginSplit()).toBe(false);
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  expect(f.flow.getSnapshot().reason).toContain("review range");
+  expect(f.applied).toEqual([]);
+});
+
+test("Split explicit singleton wins an unrelated range and freezes before availability", async () => {
+  const f = await createTestFlow();
+  f.controller.toggleMark(0);
+  await f.controller.select(2, 20, { extend: true });
+  const available = deferredTestFlow<Awaited<ReturnType<HistoryMutationRuntime["availability"]>>>();
+  f.runtime.availability = () => available.promise;
+  const entering = f.flow.beginSplit();
+  await tickTestFlow();
+  await f.controller.select(1, 20);
+  available.resolve({ kind: "supported", kinds: ["split"], providerVersion: "test" });
+  expect(await entering).toBe(true);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().request).toMatchObject({
+    kind: "split",
+    source: { revisionId: "A" },
+  });
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["A"]);
+});
+
+test("Split reserves its visit before settlement and cannot enter twice", async () => {
+  const f = await createTestFlow();
+  const settled = deferredTestFlow<void>();
+  const navigation = jest.spyOn(f.controller, "settleNavigation").mockReturnValue(settled.promise);
+  const entering = f.flow.beginSplit();
+  expect(f.flow.getSnapshot().visit).not.toBeNull();
+  expect(await f.flow.beginSplit()).toBe(false);
+  settled.resolve();
+  await entering;
+  navigation.mockRestore();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+});
+
+test("Split multiple explicit sources refuse without retargeting", async () => {
+  const f = await createTestFlow();
+  f.controller.toggleMark(0);
+  f.controller.toggleMark(2);
+  expect(await f.flow.beginSplit()).toBe(false);
+  expect(f.flow.getSnapshot().reason).toContain("exactly one");
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  expect(f.controller.getSnapshot().marks).toHaveLength(2);
+});
+
+for (const reason of ["checking", "refresh-failed", "unresolved"] as const)
+  test(`Split ${reason} selection refuses as a whole`, async () => {
+    const f = await createTestFlow();
+    const targets = jest.spyOn(f.controller, "getOperationTargets").mockReturnValue({
+      kind: "blocked",
+      reason,
+      unresolved: [],
+    });
+    expect(await f.flow.beginSplit()).toBe(false);
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(f.applied).toEqual([]);
+    targets.mockRestore();
+  });
+
+test("Split cancellation disposes a late ready handle and never opens destination", async () => {
+  const f = await createTestFlow();
+  const preparing = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  let request!: ExtensionVcsMutationRequest;
+  f.runtime.prepare = (next) => {
+    request = next;
+    return preparing.promise;
+  };
+  await f.flow.beginSplit();
+  const visit = f.flow.getSnapshot().visit!;
+  const cancelling = f.flow.cancelVisit(visit);
+  const prepared = f.prepareTest(request);
+  preparing.resolve({ kind: "ready", prepared });
+  await cancelling;
+  expect(f.disposed).toEqual([prepared.handleId]);
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().visit).toBeNull();
+});
+
+test("Split provider refusal ends its singleton visit and retains actual diagnostic without Details", async () => {
+  const f = await createTestFlow();
+  f.runtime.prepare = async () => ({
+    kind: "refused",
+    reason: "Cannot split",
+    providerText: "native reason",
+  });
+  await f.flow.beginSplit();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({
+    phase: "result",
+    visit: null,
+    reason: "Cannot split",
+  });
+  expect(abandonDockLayout(f.flow, f.frame()).lines.join("\n")).toContain("native reason");
+});
+
+/** Supply observed Split focus independently of the provider's pure verdict tests. */
+function createTestSplitFocusResult(target = "C"): ExtensionVcsMutationResult {
+  return {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "handed-over",
+      terminalRestored: true,
+      text: "not captured",
+    },
+    change: { kind: "read", value: { revisions: [], bookmarks: [], operations: [] } },
+    verdict: {
+      outcome: "completed",
+      headline: "Revision split",
+      notes: [],
+      warnings: [],
+      named: [],
+      selectAfter: { revisionId: target },
+    },
+    isWorkingCopyStale: false,
+  };
+}
+
+test("Split successful refresh selects first and closing its result cannot Apply again", async () => {
+  const f = await createTestFlow();
+  let applied = 0;
+  f.runtime.apply = async () => {
+    applied++;
+    return createTestSplitFocusResult();
+  };
+  await f.flow.beginSplit();
+  await tickTestFlow();
+  const s = f.flow.getSnapshot();
+  f.flow.apply(s.visit!, s.attempt);
+  f.flow.apply(s.visit!, s.attempt);
+  await tickTestFlow();
+  expect(applied).toBe(1);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+  expect(f.flow.getSnapshot().operation).toBe("split");
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((action) => action.id)).toEqual([
+    "cancel",
+  ]);
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", result: null, prepared: null });
+  expect("openResult" in f.flow).toBe(false);
+  f.flow.apply(s.visit!, s.attempt);
+  expect(applied).toBe(1);
+});
+
+test("a cancelled Squash visit cannot reopen a closed Split result", async () => {
+  const f = await createTestFlow();
+  f.runtime.apply = async () => createTestSplitFocusResult();
+  await f.flow.beginSplit();
+  await tickTestFlow();
+  const s = f.flow.getSnapshot();
+  f.flow.apply(s.visit!, s.attempt);
+  await tickTestFlow();
+  f.flow.closeResult();
+  await f.flow.beginSources("squash");
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", result: null, prepared: null });
+  expect("openResult" in f.flow).toBe(false);
+});
+
+for (const target of ["C", "outside"])
+  for (const closeBeforeRetry of [false, true])
+    test(`Split recovery refresh applies exact first hint or retains outside-view notice (${target}, close ${closeBeforeRetry})`, async () => {
+      const f = await createTestFlow();
+      let applied = 0;
+      f.runtime.apply = async () => {
+        applied++;
+        return createTestSplitFocusResult(target);
+      };
+      const original = f.controller.refreshAfterMutation.bind(f.controller);
+      let refreshes = 0;
+      f.controller.refreshAfterMutation = async (...args) =>
+        ++refreshes === 1 ? false : original(...args);
+      await f.flow.beginSplit();
+      await tickTestFlow();
+      const s = f.flow.getSnapshot();
+      f.flow.apply(s.visit!, s.attempt);
+      await tickTestFlow();
+      expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+      if (closeBeforeRetry) {
+        f.flow.closeResult();
+        expect(f.flow.getSnapshot()).toMatchObject({
+          phase: "idle",
+          result: null,
+          prepared: null,
+          request: null,
+          sources: [],
+        });
+        expect(await f.flow.beginSplit()).toBe(false);
+      }
+      await f.flow.retryRefresh();
+      expect(f.flow.getSnapshot().refreshFailed).toBe(false);
+      expect(applied).toBe(1);
+      if (target === "C") expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+      else if (closeBeforeRetry)
+        expect(f.controller.getSnapshot().notice).toContain("outside this history view");
+      else {
+        expect(abandonDockLayout(f.flow, f.frame()).lines.join("\n")).toContain(
+          "first part is outside",
+        );
+        f.flow.closeResult();
+        expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", result: null, prepared: null });
+      }
+    });
 
 test("R opens destination directly on single selected mark or highlight with source caption", async () => {
   const f = await createTestFlow();

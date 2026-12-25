@@ -105,7 +105,8 @@ One known consequence: the upstream `install.sh` already-current check reduces t
 # 🔵⋯ Scroll and move through history
 
 In `hunk log`, the mouse wheel or trackpad scrolls history three rows per event and never moves
-the highlight, in ordinary history and during an operation alike. The highlight may scroll out of
+the highlight, in ordinary history and during an operation alike. While Split waits for Enter,
+history stays where it is. The highlight may scroll out of
 view; Enter, copy and the operation keys still act on it. **↑/↓** and **PgUp/PgDn** move the
 highlight from where it is, one row or one page, and scroll it back into view. A wheel turn never
 ends an operation, closes a result or asks to leave a summary draft.
@@ -576,7 +577,19 @@ Rows, IDs and graph lines stay in the view you chose while an operation runs.
 
 ## 🟠⋯ Your selection after history refreshes
 
-Refresh preserves exact selection IDs first. A unique logical change can follow a rewrite only under complete, unlimited, unfiltered history with unchanged traversal scope. Missing or ambiguous intent remains unresolved. Selections are process-local. Automatic refresh waits during an operation. The shared provider runtime owns freshness, editor terminal handoff and actual readback. Unix supports interactive execution; Windows refuses it before execution. Providers without mutation capability report Squash/Rebase unavailable.
+Refresh preserves exact selection IDs first. A unique logical change can follow a rewrite only under complete, unlimited, unfiltered history with unchanged traversal scope. Missing or ambiguous intent remains unresolved. Selections are process-local. Automatic refresh waits during an operation. The shared provider runtime owns freshness, editor terminal handoff and actual readback. Unix supports interactive execution; Windows refuses it before execution. Providers without mutation capability report these actions unavailable.
+
+# 🔵⋯ Split one revision
+
+In JJ history, choose **Commit → Split revision…** to turn one mixed revision into two. Hunk takes the one revision you selected with **m**, or the highlighted one. It has no key of its own: bind `hunk.history.splitRevision` under `[keybindings]` if you want one.
+
+- **Enter Split** hands the terminal to the diff editor and then the description editor you set up in JJ. **Esc Cancel** goes back to the view you had, and nothing changes
+- **What you choose in the editor stays in the original revision.** The rest becomes a new revision on top of it. If you split your working copy, `@` moves to the second one
+- A clean split ends with **1 revision was split.**, with the first part highlighted
+- An error, a conflict or an empty part stays on screen with what JJ said, until **Esc Close**
+- **r Retry refresh** shows when history couldn't be read again. It never runs the split twice. **u** undoes a split
+
+Hunk refuses a revision that can't be changed, a review range and an unresolved selection, and says why. On Windows it refuses to open the editors. It needs jj 0.46.0 or newer.
 
 # 🔵⋯ Recognize JJ's graph in history
 

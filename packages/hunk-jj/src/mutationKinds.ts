@@ -13,6 +13,7 @@ import { describeEditorKind } from "./mutationDescribeEditor";
 import type { JjMutationKind } from "./mutationKind";
 import { undoKind, redoKind } from "./mutationRecovery";
 import { rebaseKind } from "./mutationRebase";
+import { splitKind } from "./mutationSplit";
 import { squashKind } from "./mutationSquash";
 
 export const JJ_MUTATION_KINDS: {
@@ -24,6 +25,7 @@ export const JJ_MUTATION_KINDS: {
   "describe-editor": describeEditorKind,
   rebase: rebaseKind,
   redo: redoKind,
+  split: splitKind,
   squash: squashKind,
   undo: undoKind,
 };

@@ -65,9 +65,9 @@ describe("PTY pager", () => {
 
       // CI can surface the pager header before the first page is fully ready to consume keys.
       await session.waitIdle({ timeout: 200 });
-      await session.press("space");
-      const paged = await harness.waitForSnapshot(
+      const paged = await harness.pressAndWaitForSnapshot(
         session,
+        "space",
         (text) => text.includes("before_23"),
         5_000,
       );
