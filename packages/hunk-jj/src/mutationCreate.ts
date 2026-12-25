@@ -89,7 +89,8 @@ function recognizedCreation(
 /**
  * Describe actual or preview changes, keeping conflicts and bookmark consequences explicit.
  * A conflict or divergence that was there before isn't news, and neither is one that a new
- * revision takes over from the conflicted target it starts on.
+ * revision takes over from its only parent. A merge can add conflicts of its own to a parent's,
+ * and JJ doesn't say which is which, so a conflicted merge is always reported.
  */
 function creationEffects(
   change: ExtensionVcsMutationChange,
@@ -120,7 +121,8 @@ function creationEffects(
           a.hasConflict &&
           !(
             r.before.length === 0 &&
-            a.parents.some((parent) => conflictedTargets.has(parent.revisionId))
+            a.parents.length === 1 &&
+            conflictedTargets.has(a.parents[0]!.revisionId)
           ),
       ),
   );

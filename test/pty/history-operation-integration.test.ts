@@ -1800,7 +1800,11 @@ describe("real revision creation PTY", () => {
           "id",
         );
         session.writeRaw("  \r");
-        await session.waitForText(/\[After\]/);
+        // The burst ends on the screen it began on. So wait for a later key's answer, which only
+        // comes once the burst has been read, and never while a creation runs.
+        await session.click("A source");
+        session.writeRaw(" ");
+        await session.waitForText(/Choose another revision\./);
         expect(await session.text()).not.toContain("[Before]");
         expect(await session.text()).not.toMatch(
           /Enter Create|Created revision|Create revision at|Confirm create/,

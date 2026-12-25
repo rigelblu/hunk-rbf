@@ -290,16 +290,11 @@ function isRoutineCreationHeadline(headline: string) {
 }
 
 /**
- * Resume browsing only after the provider proves a clean actual creation and checkout.
- * The provider's warnings and notes say what needs attention, so a result that stays on screen
- * always has a line to read.
+ * Resume browsing only after the provider proves a clean actual creation and checkout. Every
+ * reason to stay instead has a line in `creationOutcomeLines`.
  */
-export function isCleanCreationResult(
-  result: ExtensionVcsMutationResult | null,
-  prepared: ExtensionVcsMutationPrepared | null,
-): boolean {
+export function isCleanCreationResult(result: ExtensionVcsMutationResult | null): boolean {
   if (
-    prepared?.request.kind !== "create" ||
     result?.kind !== "ran" ||
     result.verdict.outcome !== "completed" ||
     !result.verdict.selectAfter ||
@@ -345,22 +340,32 @@ export function creationOutcomeLines(
     result.process.wasInterrupted
   )
     return mutationOutcomeLines(result, diagnostics);
+  const notes = result.verdict.notes.filter(
+    (note) =>
+      note !== "Started editing the new revision." &&
+      note !== "Kept your current logical working copy." &&
+      !/^\d+ existing revisions? rewritten\.$/.test(note),
+  );
+  const said = [...notes, ...result.verdict.warnings];
+  // A bookmark the provider moved without a word about it would leave the result without a line.
+  const unsaid = result.change.value.bookmarks.filter(
+    (bookmark) => !bookmark.followsRevision && !said.some((line) => line.includes(bookmark.name)),
+  );
   const presentation = {
     ...result,
     verdict: {
       ...result.verdict,
       headline: isRoutineCreationHeadline(result.verdict.headline) ? "" : result.verdict.headline,
-      notes: result.verdict.notes.filter(
-        (note) =>
-          note !== "Started editing the new revision." &&
-          note !== "Kept your current logical working copy." &&
-          !/^\d+ existing revisions? rewritten\.$/.test(note),
-      ),
+      notes: [...notes, ...unsaid.map((bookmark) => `Bookmark ${bookmark.name} changed.`)],
     },
   };
-  return mutationOutcomeLines(presentation, diagnostics).filter(
+  const lines = mutationOutcomeLines(presentation, diagnostics).filter(
     (line) => line !== "JJ recorded your pending file changes first.",
   );
+  // A result that isn't clean stays on screen, so then even the routine words beat an empty one.
+  return lines.length || isCleanCreationResult(result)
+    ? lines
+    : mutationOutcomeLines(result, diagnostics);
 }
 
 /** Show the current outcome and actual errors without constructing an operation report. */
