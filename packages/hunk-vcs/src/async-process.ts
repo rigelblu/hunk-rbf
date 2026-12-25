@@ -1,3 +1,6 @@
+import { settleMutationProcessGroup } from "./process-group";
+import { decodeStrictUtf8 } from "./utf8";
+
 const DEFAULT_TERMINATION_GRACE_MS = 250;
 
 export interface AsyncCommandResult {
@@ -14,11 +17,24 @@ export async function runAbortableCommand(
     env,
     signal,
     terminationGraceMs = DEFAULT_TERMINATION_GRACE_MS,
+    stdin,
+    strictUtf8 = false,
+    requireSettlement = false,
+    onSpawn,
+    onJoined,
   }: {
     cwd: string;
     env?: Record<string, string | undefined>;
     signal?: AbortSignal;
     terminationGraceMs?: number;
+    /** Literal bytes for a provider's nonintegrating preview; omission preserves ignored stdin. */
+    stdin?: Uint8Array;
+    strictUtf8?: boolean;
+    /** Require process-group closure before treating this read as settled. */
+    requireSettlement?: boolean;
+    onSpawn?: (pid: number) => void;
+    /** Reports resource joins separately from decoding or command success. */
+    onJoined?: (closed: boolean) => void;
   },
 ): Promise<AsyncCommandResult> {
   signal?.throwIfAborted();
@@ -27,11 +43,31 @@ export async function runAbortableCommand(
     cwd,
     env,
     detached: ownsProcessGroup,
-    stdin: "ignore",
+    stdin: stdin === undefined ? "ignore" : "pipe",
     stdout: "pipe",
     stderr: "pipe",
   });
 
+  onSpawn?.(proc.pid);
+  // Collect streams immediately so a child cannot block on a full output pipe.
+  const stdoutTask = new Response(proc.stdout).arrayBuffer();
+  const stderrTask = new Response(proc.stderr).arrayBuffer();
+  const inputTask = (async () => {
+    if (stdin === undefined || !proc.stdin) return;
+    try {
+      for (let offset = 0; offset < stdin.length; ) {
+        const written = await proc.stdin.write(stdin.subarray(offset, offset + 65_536));
+        if (written <= 0) throw new Error("Native input did not advance.");
+        offset += written;
+        await proc.stdin.flush();
+      }
+    } finally {
+      await proc.stdin.end();
+    }
+  })();
+  // Join below even if the child rejects input before its output is collected.
+  void inputTask.catch(() => undefined);
+  let resourcesClosed = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   let terminating = false;
   const treeTerminationTasks: Promise<unknown>[] = [];
@@ -78,13 +114,17 @@ export async function runAbortableCommand(
   if (signal?.aborted) abort();
 
   try {
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
+    const exitCode = await proc.exited;
+    if (requireSettlement && ownsProcessGroup) {
+      await settleMutationProcessGroup(proc.pid, "Native process cleanup is unconfirmed.");
+    }
+    const [stdoutBytes, stderrBytes] = await Promise.all([stdoutTask, stderrTask]);
+    await inputTask;
+    resourcesClosed = !requireSettlement || ownsProcessGroup;
     signal?.throwIfAborted();
-    return { stdout, stderr, exitCode };
+    const decode = (bytes: ArrayBuffer) =>
+      strictUtf8 ? decodeStrictUtf8(new Uint8Array(bytes)) : new TextDecoder().decode(bytes);
+    return { stdout: decode(stdoutBytes), stderr: decode(stderrBytes), exitCode };
   } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
     throw error;
@@ -93,6 +133,22 @@ export async function runAbortableCommand(
     if (killTimer) clearTimeout(killTimer);
     // `proc.exited` also reaps a child terminated during stream collection. Windows
     // tree-kill helpers are awaited as well so cancellation leaves no owned processes.
-    await Promise.all([proc.exited.catch(() => undefined), ...treeTerminationTasks]);
+    await Promise.allSettled([
+      proc.exited,
+      stdoutTask,
+      stderrTask,
+      inputTask,
+      ...treeTerminationTasks,
+    ]);
+    // Cancellation still needs positive group closure; a timeout or an exited leader is insufficient.
+    if (requireSettlement && ownsProcessGroup && !resourcesClosed) {
+      try {
+        await settleMutationProcessGroup(proc.pid, "Native process cleanup is unconfirmed.");
+        resourcesClosed = true;
+      } catch {
+        resourcesClosed = false;
+      }
+    }
+    onJoined?.(resourcesClosed);
   }
 }

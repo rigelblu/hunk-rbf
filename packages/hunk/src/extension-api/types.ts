@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 34;
+export const HUNK_EXTENSION_API_VERSION = 35;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -1285,7 +1285,14 @@ export interface ExtensionVcsOperations {
  */
 
 /** Kinds of history change a provider may offer. */
-export type ExtensionVcsMutationKind = "abandon" | "squash" | "rebase" | "split" | "undo" | "redo";
+export type ExtensionVcsMutationKind =
+  | "abandon"
+  | "describe"
+  | "squash"
+  | "rebase"
+  | "split"
+  | "undo"
+  | "redo";
 
 /** Names one revision. `revisionId` is the exact version (a JJ commit id); `logicalId` survives rewrites (a JJ change id). */
 export interface ExtensionVcsMutationRevisionRef {
@@ -1315,6 +1322,123 @@ export interface ExtensionVcsMutationRevision extends ExtensionVcsMutationRevisi
   isRoot: boolean;
   bookmarks: ExtensionVcsMutationBookmark[];
 }
+
+/** Reads exact descriptions and binds literal captured input in API 35. */
+export type ExtensionVcsDescriptionReadSettlement =
+  | {
+      kind: "settled";
+      readId: string;
+      proof:
+        | { kind: "not-started" }
+        | {
+            kind: "closed";
+            children: "closed";
+            streams: "collected";
+            tasks: "joined";
+            callbacks: "revoked";
+          };
+    }
+  | { kind: "unknown"; readId: string; reason: string };
+
+export interface ExtensionVcsDescriptionReadContext extends ExtensionVcsLoadContext {
+  readId: string;
+}
+
+export interface ExtensionVcsDescriptionReadCompletion {
+  readId: string;
+  commandStarted: boolean;
+  // True when interruption was requested after a native command started.
+  wasInterrupted: boolean;
+  settlement: ExtensionVcsDescriptionReadSettlement;
+}
+
+export interface ExtensionVcsDescriptionObservation {
+  // Opaque, disposable, scoped to this provider session and repository/workspace.
+  observationId: string;
+  providerVersion: string;
+  profileId: string;
+  operationId: string;
+  // Includes the complete strict-decoded raw description, including empty text.
+  revision: ExtensionVcsMutationRevision;
+}
+
+export type ExtensionVcsDescriptionReadResult =
+  | {
+      kind: "read";
+      observation: ExtensionVcsDescriptionObservation;
+      completion: ExtensionVcsDescriptionReadCompletion & { settlement: { kind: "settled" } };
+    }
+  | {
+      kind: "stale";
+      reason: string;
+      current?: ExtensionVcsMutationRevisionRef;
+      completion: ExtensionVcsDescriptionReadCompletion;
+    }
+  | { kind: "unsupported"; reason: string; completion: ExtensionVcsDescriptionReadCompletion }
+  | {
+      kind: "failed";
+      code: "read-failed" | "invalid-encoding" | "busy";
+      reason: string;
+      completion: ExtensionVcsDescriptionReadCompletion;
+    }
+  | { kind: "cancelled"; completion: ExtensionVcsDescriptionReadCompletion };
+
+export interface ExtensionVcsDescriptionReader {
+  read(
+    source: ExtensionVcsMutationRevisionRef,
+    context: ExtensionVcsDescriptionReadContext,
+  ): Promise<ExtensionVcsDescriptionReadResult>;
+  settle(
+    readId: string,
+    context: ExtensionVcsLoadContext,
+  ): Promise<ExtensionVcsDescriptionReadSettlement>;
+  dispose(observationId: string): void | Promise<void>;
+}
+
+export interface ExtensionVcsDescribeRequest {
+  kind: "describe";
+  source: ExtensionVcsMutationRevisionRef;
+  originalObservationId: string;
+  // Literal submitted text. Empty means clear, never absence.
+  description: string;
+}
+
+export interface ExtensionVcsMutationInputReceipt {
+  encoding: "utf-8";
+  byteLength: number;
+  sha256: string;
+}
+
+export interface ExtensionVcsMutationUtf8Input {
+  encoding: "utf-8";
+  text: string;
+}
+
+export interface ExtensionVcsMutationInputOutcome {
+  encoding: "utf-8";
+  expectedBytes: number;
+  writtenBytes: number;
+  write: "not-attempted" | "complete" | "partial" | "error";
+  close: "not-opened" | "closed" | "error" | "unknown";
+  wasInterrupted: boolean;
+  errorCode?: "write-failed" | "close-failed" | "cancelled";
+}
+
+export type ExtensionVcsDescribeReadback =
+  | {
+      kind: "read";
+      operationId: string;
+      revision: ExtensionVcsMutationRevision;
+      comparison: "exact" | "native-normalized" | "different";
+      normalization?: "trailing-newline-added";
+    }
+  | { kind: "unread"; reason: string };
+
+export type ExtensionVcsDescribePreparationCode =
+  | "description-stale"
+  | "description-observation-invalid"
+  | "description-input-invalid"
+  | "description-profile-unsupported";
 
 /** Working-copy file changes the provider has not recorded yet. Read without moving the current operation. */
 export type ExtensionVcsMutationFileState =
@@ -1391,7 +1515,8 @@ export type ExtensionVcsMutationRequest =
     }
   | { kind: "split"; source: ExtensionVcsMutationRevisionRef }
   | { kind: "undo" }
-  | { kind: "redo" };
+  | { kind: "redo" }
+  | ExtensionVcsDescribeRequest;
 
 /** A revision the kind wants called out. `label` is the text the user reads: "Source", "Destination", "First part". */
 export interface ExtensionVcsMutationNamedRevision {
@@ -1448,6 +1573,8 @@ export interface ExtensionVcsMutationPrepared {
   projection: ExtensionVcsMutationProjection;
   /** The composed description, for a kind that writes one. An empty string means "no description". */
   description?: string;
+  /** Literal input receipt; required for captured Describe. */
+  stdin?: ExtensionVcsMutationInputReceipt;
   /** Apply hands the terminal to the provider's command. */
   isInteractive: boolean;
 }
@@ -1464,17 +1591,19 @@ export type ExtensionVcsMutationPreparation =
       providerText?: string;
       isWorkingCopyStale?: boolean;
       facts?: ExtensionVcsMutationFacts;
+      code?: ExtensionVcsDescribePreparationCode;
     }
   | { kind: "cancelled" };
 
 /** The command the host runs for Apply. */
-export interface ExtensionVcsMutationInvocation {
+export type ExtensionVcsMutationInvocation = {
   executable: string;
   args: string[];
   cwd: string;
-  /** captured: Hunk keeps the terminal. handed-over: the command and its editors own it until they exit. */
-  terminal: "captured" | "handed-over";
-}
+} & (
+  | { terminal: "captured"; stdin?: ExtensionVcsMutationUtf8Input }
+  | { terminal: "handed-over"; stdin?: never }
+);
 
 /** How the command ended. */
 export interface ExtensionVcsMutationProcessOutcome {
@@ -1487,6 +1616,13 @@ export interface ExtensionVcsMutationProcessOutcome {
   terminal: "captured" | "handed-over";
   /** False when Hunk could not take the terminal back cleanly. */
   terminalRestored: boolean;
+  /** Captured-input settlement; required whenever stdin was requested. */
+  stdin?: ExtensionVcsMutationInputOutcome;
+  /** Validation refused before spawn; native start errors remain distinct. */
+  startFailure?: {
+    kind: "input-validation";
+    code: "invalid-encoding" | "payload-mismatch" | "wrong-terminal";
+  };
   /** The command's own diagnostic text. Untrusted. */
   text: string;
 }
@@ -1510,7 +1646,18 @@ export type ExtensionVcsMutationResult =
   /** stale-handle: the handle is unknown, already used or disposed. */
   | { kind: "not-run"; reason: "cancelled" | "stale-handle" }
   /** The command could not be started. Nothing ran. */
-  | { kind: "not-run"; reason: "start-failed"; text: string }
+  | {
+      kind: "not-run";
+      reason: "start-failed";
+      text: string;
+      stdin?: ExtensionVcsMutationInputOutcome;
+    }
+  | {
+      kind: "not-run";
+      reason: "input-invalid";
+      code: "invalid-encoding" | "payload-mismatch" | "wrong-terminal";
+      text: string;
+    }
   /** The final check found a different preview. `refreshed` is the new preparation, for the flow to show. */
   | {
       kind: "not-run";
@@ -1525,6 +1672,8 @@ export type ExtensionVcsMutationResult =
   | {
       kind: "ran";
       process: ExtensionVcsMutationProcessOutcome;
+      /** Required for a started Describe, even when no operation was recorded. */
+      description?: ExtensionVcsDescribeReadback;
       /** What was read back, or why it could not be read. */
       change:
         | { kind: "read"; value: ExtensionVcsMutationChange }
@@ -1536,6 +1685,8 @@ export type ExtensionVcsMutationResult =
 
 /** Local history changes a provider can prepare and apply. Optional on an adapter. */
 export interface ExtensionVcsMutationCapability {
+  /** Optional exact raw descriptions; absence preserves existing adapters. */
+  descriptions?: ExtensionVcsDescriptionReader;
   availability(
     context: ExtensionVcsLoadContext,
   ): Promise<
@@ -1570,7 +1721,7 @@ export interface ExtensionVcsAdapter {
   operations?: ExtensionVcsOperations;
   /** Optional static/interactive history enumeration capability. */
   history?: ExtensionVcsHistoryCapability;
-  /** Optional local history changes. Added in API 33; targetless Undo/Redo added in API 34. */
+  /** Optional local history changes. API 33 adds mutations, API 34 adds targetless recovery, API 35 adds captured Describe. */
   mutations?: ExtensionVcsMutationCapability;
   /**
    * Where this adapter sits in detection order; higher is consulted first.

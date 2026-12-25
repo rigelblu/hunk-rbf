@@ -26,6 +26,10 @@
       "types": "./src/path.ts",
       "import": "./src/path.ts"
     },
+    "./process-group": {
+      "types": "./src/process-group.ts",
+      "import": "./src/process-group.ts"
+    },
     "./review-info": {
       "types": "./src/review-info.ts",
       "import": "./src/review-info.ts"
@@ -33,6 +37,10 @@
     "./source": {
       "types": "./src/source.ts",
       "import": "./src/source.ts"
+    },
+    "./utf8": {
+      "types": "./src/utf8.ts",
+      "import": "./src/utf8.ts"
     }
   },
   "engines": {

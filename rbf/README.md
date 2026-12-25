@@ -80,6 +80,37 @@ Use `hunk log --vcs jj --all` for full visible ancestry, or pass a revision/revs
 to inspect its ancestry. Those explicit requests keep their previous behavior. Git and
 Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 release; installation and remote publication remain pending.
 
+# 🔵⋯ Edit a JJ summary in history (unreleased source)
+
+Highlight a mutable revision and press **e**, or choose **Commit > Edit summary…**. Type directly
+in its first-line field; marks and review ranges do not choose the target. The existing separator
+and every remaining character of the description are retained. A failed description read never
+opens a blank writable field. This source candidate requires macOS and JJ 0.46.0.
+
+**Enter Save** becomes available only after the exact draft and its effects have been checked.
+Typing stays quiet, with fixed shortcut positions. Native effects and raw readback are checked
+internally. Resizing below 60×16 keeps the draft and disables Save. Typing or pressing Enter
+during a check never queues a Save.
+
+**Ctrl+U Clear** clears only the summary; **Ctrl+Y Recover** restores its last cleared text at the
+caret. Arrow/Home/End, Shift selection and local Undo/Redo edit the draft. A multiline paste is
+rejected as a whole. While the field is focused, letters such as **e**, **E** and **q** are text.
+**Esc Cancel**, a menu command or navigating elsewhere protects a changed draft with **Keep
+editing** and **Discard**. Keep returns to the exact draft; Discard performs the requested
+navigation or quit without saving it.
+
+A changed revision keeps the draft and disables Save. **F3 Retry** reads the unique current
+version of the same captured change, keeping your typed summary, caret, selection, Clear buffer
+and local Undo/Redo. It then checks a new Save against the current description body. Retry never
+saves automatically. Missing, ambiguous or changing versions stay refused inline. Successful Save
+refreshes history and shows a compact notice; actual refusals or exceptional outcomes stay inline
+with their available recovery and Close actions. Refresh never replays a started Save.
+**Esc Hide** during Save leaves settlement running; **Ctrl+C Interrupt** requests interruption.
+The shared File-menu Undo/Redo handles completed native operations.
+
+The separate configured full-description editor action is approved as HK-44 and is not enabled
+by this source candidate. No installation or release is included in this note.
+
 # 🔵⋯ Abandon one JJ revision from history
 
 In interactive JJ history, press **a** or choose **Commit > Abandon revision…** to remove one revision

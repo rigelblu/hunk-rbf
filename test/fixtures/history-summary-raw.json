@@ -1,0 +1,54 @@
+[
+  {
+    "case": "empty",
+    "raw": ""
+  },
+  {
+    "case": "no-delimiter",
+    "raw": "Summary"
+  },
+  {
+    "case": "terminal-lf",
+    "raw": "Summary\n"
+  },
+  {
+    "case": "trailing-blanks",
+    "raw": "Summary\n\n\n"
+  },
+  {
+    "case": "leading-blank",
+    "raw": "\n\nBody\n"
+  },
+  {
+    "case": "blank-only",
+    "raw": "\n \n\n"
+  },
+  {
+    "case": "spaces",
+    "raw": "  Summary  \n\n  Body  \n"
+  },
+  {
+    "case": "crlf",
+    "raw": "Summary\r\n\r\nBody\r\n"
+  },
+  {
+    "case": "mixed",
+    "raw": "Summary\r\n\nBody\rmore\n"
+  },
+  {
+    "case": "standalone-cr",
+    "raw": "Summary\rBody\r"
+  },
+  {
+    "case": "unicode",
+    "raw": "R\u00e9sum\u00e9 \ud83e\udeb5 \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\n\nBody \u2026\n"
+  },
+  {
+    "case": "literal-controls",
+    "raw": "Summary '$value' `literal` \\\t\u001b\n\nBody\u0000\n"
+  },
+  {
+    "case": "loaded-unicode-separators",
+    "raw": "Summary\nline\nparagraph\n\nBody\n"
+  }
+]

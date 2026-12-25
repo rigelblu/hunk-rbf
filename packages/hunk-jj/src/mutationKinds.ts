@@ -7,6 +7,7 @@
  */
 import type { ExtensionVcsMutationKind } from "hunkdiff/extension";
 import { abandonKind } from "./mutationAbandon";
+import { describeKind } from "./mutationDescribe";
 import type { JjMutationKind } from "./mutationKind";
 import { undoKind, redoKind } from "./mutationRecovery";
 import { rebaseKind } from "./mutationRebase";
@@ -16,6 +17,7 @@ export const JJ_MUTATION_KINDS: {
   readonly [Kind in ExtensionVcsMutationKind]?: JjMutationKind<Kind>;
 } = {
   abandon: abandonKind,
+  describe: describeKind,
   rebase: rebaseKind,
   redo: redoKind,
   squash: squashKind,
