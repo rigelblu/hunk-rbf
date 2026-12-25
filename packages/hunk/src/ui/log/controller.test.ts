@@ -16,6 +16,8 @@ type TestHistoryEntry =
       authoredAt?: string;
       decorations?: HistoryCommit["decorations"];
       isDivergent?: boolean;
+      parentRevisionIds?: readonly string[];
+      graphCutoffParentRevisionIds?: readonly string[];
     };
 
 function createTestRuntime(
@@ -30,10 +32,11 @@ function createTestRuntime(
     let cursor = 0;
     return {
       async read({ limit }: { limit: number; signal?: AbortSignal }) {
+        const start = cursor;
         const selected = entries.slice(cursor, cursor + Math.min(limit, pageSize));
         cursor += selected.length;
         return {
-          commits: selected.map((entry) => {
+          commits: selected.map((entry, offset) => {
             const commit =
               typeof entry === "string"
                 ? {
@@ -41,15 +44,27 @@ function createTestRuntime(
                     subject: entry,
                     authoredAt: undefined,
                     decorations: undefined,
+                    parentRevisionIds: undefined,
                   }
                 : entry;
+            const nextEntry = entries[start + offset + 1];
+            const nextRevisionId =
+              typeof nextEntry === "string" ? nextEntry : nextEntry?.revisionId;
             return {
               revisionId: commit.revisionId,
               displayId: commit.revisionId.slice(0, 8),
-              parentRevisionIds: [],
+              parentRevisionIds:
+                commit.parentRevisionIds !== undefined
+                  ? [...commit.parentRevisionIds]
+                  : nextRevisionId
+                    ? [nextRevisionId]
+                    : [],
               subject: commit.subject ?? commit.revisionId,
               ...(commit.logicalId ? { logicalId: commit.logicalId } : {}),
               ...(commit.isDivergent ? { isDivergent: true } : {}),
+              ...("graphCutoffParentRevisionIds" in commit && commit.graphCutoffParentRevisionIds
+                ? { graphCutoffParentRevisionIds: [...commit.graphCutoffParentRevisionIds] }
+                : {}),
               authorName: "Ada",
               authoredAt: commit.authoredAt ?? "2026-01-01T00:00:00Z",
               decorations: commit.decorations ?? [],
@@ -4449,3 +4464,842 @@ for (const cancellation of ["none", "signal", "guard"] as const)
       await controller.close();
     }
   });
+
+describe("HK-93.2 range-chain refusal and partial-candidate viewport fill", () => {
+  test("allows extending along one parent chain and refuses interleaved branch rows", async () => {
+    const { runtime } = createTestRuntime([
+      { revisionId: "feature-2", parentRevisionIds: ["feature-1"] },
+      { revisionId: "feature-1", parentRevisionIds: ["main"] },
+      { revisionId: "protected", parentRevisionIds: ["main"] },
+      { revisionId: "main", parentRevisionIds: [] },
+    ]);
+    const controller = new LogController(runtime);
+    try {
+      while (!controller.getSnapshot().historyDone) await controller.loadMore();
+
+      controller.beginVisualSelection();
+      await controller.move(1, 10, { extend: true });
+      expect(controller.getSelection()).toMatchObject({ newestIndex: 0, oldestIndex: 1, count: 2 });
+      await controller.move(1, 10, { extend: true });
+      expect(controller.getSelection()).toMatchObject({ newestIndex: 0, oldestIndex: 1, count: 2 });
+      expect(controller.getSnapshot().notice).toBe(
+        "Multi-commit selection is unavailable when history traversal can hide or interleave commits.",
+      );
+
+      await controller.select(1, 10);
+      controller.beginVisualSelection();
+      await controller.move(1, 10, { extend: true });
+      expect(controller.getSnapshot()).toMatchObject({
+        selected: 1,
+        selectionAnchor: null,
+        visualSelectionActive: false,
+        notice:
+          "Multi-commit selection is unavailable when history traversal can hide or interleave commits.",
+      });
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("refuses interleaved extension across a page boundary without moving selection", async () => {
+    const { runtime } = createTestRuntime([
+      { revisionId: "feature-1", parentRevisionIds: ["main"] },
+      { revisionId: "feature-0", parentRevisionIds: ["main"] },
+      { revisionId: "protected", parentRevisionIds: ["main"] },
+      { revisionId: "main", parentRevisionIds: [] },
+    ]);
+    const controller = new LogController(runtime);
+    try {
+      await controller.loadMore();
+      expect(controller.getSnapshot().rows).toHaveLength(2);
+      await controller.select(2, 10, { extend: true });
+      expect(controller.getSnapshot().selected).toBe(0);
+      expect(controller.getSnapshot().selectionAnchor).toBeNull();
+      expect(controller.getSnapshot().notice).toBe(
+        "Multi-commit selection is unavailable when history traversal can hide or interleave commits.",
+      );
+
+      const paged = createTestRuntime([
+        { revisionId: "c0", parentRevisionIds: ["c1"] },
+        { revisionId: "c1", parentRevisionIds: ["main"] },
+        { revisionId: "branch", parentRevisionIds: ["main"] },
+        { revisionId: "main", parentRevisionIds: [] },
+      ]);
+      const pagedController = new LogController(paged.runtime);
+      try {
+        await pagedController.loadMore();
+        expect(pagedController.getSnapshot().rows).toHaveLength(2);
+        await pagedController.select(2, 10, { extend: true });
+        expect(pagedController.getSnapshot().selected).toBe(0);
+        expect(pagedController.getSnapshot().selectionAnchor).toBeNull();
+        expect(pagedController.getSnapshot().notice).toBe(
+          "Multi-commit selection is unavailable when history traversal can hide or interleave commits.",
+        );
+      } finally {
+        await pagedController.close();
+      }
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("stages another candidate page on refresh when holding the reading offset above row 0 leaves blank rows below", async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `commit-${index}`);
+    const makePagedSource = (onRead?: () => void): HistoryRuntime["source"] => {
+      let cursor = 0;
+      return {
+        async read() {
+          onRead?.();
+          const slice = ids.slice(cursor, cursor + 5);
+          cursor += slice.length;
+          return {
+            commits: slice.map((id, offset) => ({
+              revisionId: id,
+              displayId: id.slice(0, 8),
+              parentRevisionIds:
+                cursor - slice.length + offset + 1 < ids.length
+                  ? [ids[cursor - slice.length + offset + 1]!]
+                  : [],
+              subject: id,
+              authorName: "Ada",
+              authoredAt: "2026-01-01T00:00:00Z",
+              decorations: [],
+            })),
+            done: cursor >= ids.length,
+          };
+        },
+        async close() {},
+      };
+    };
+    let candidateReads = 0;
+    const { runtime } = createTestRuntime([]);
+    runtime.source = makePagedSource();
+    runtime.reopenSource = async () =>
+      makePagedSource(() => {
+        candidateReads += 1;
+      });
+    const controller = new LogController(runtime);
+    try {
+      controller.togglePresentation("graph");
+      while (!controller.getSnapshot().historyDone) await controller.loadMore();
+      controller.setViewport(80, 12);
+      await controller.select(6, 12);
+      await controller.select(4, 12);
+      const before = controller.planViewport(12);
+      expect(before.top).toBeGreaterThan(0);
+      expect(before.usedHeight).toBe(12);
+
+      expect(await controller.refresh()).toBe(true);
+      expect(candidateReads).toBe(2);
+      const after = controller.planViewport(12);
+      expect(after.selectedRowOffset).toBe(before.selectedRowOffset);
+      expect(after.usedHeight).toBe(12);
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("fills partial candidate pages on refresh at top 0 without draining on odd bodyHeight", async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `top-${index}`);
+    const makeSmallPagedSource = (onRead?: () => void): HistoryRuntime["source"] => {
+      let cursor = 0;
+      return {
+        async read() {
+          onRead?.();
+          const slice = ids.slice(cursor, cursor + 2);
+          cursor += slice.length;
+          return {
+            commits: slice.map((id, offset) => ({
+              revisionId: id,
+              displayId: id.slice(0, 8),
+              parentRevisionIds:
+                cursor - slice.length + offset + 1 < ids.length
+                  ? [ids[cursor - slice.length + offset + 1]!]
+                  : [],
+              subject: id,
+              authorName: "Ada",
+              authoredAt: "2026-01-01T00:00:00Z",
+              decorations: [],
+            })),
+            done: cursor >= ids.length,
+          };
+        },
+        async close() {},
+      };
+    };
+    let topZeroReads = 0;
+    const { runtime } = createTestRuntime([]);
+    runtime.source = makeSmallPagedSource();
+    runtime.reopenSource = async () =>
+      makeSmallPagedSource(() => {
+        topZeroReads += 1;
+      });
+    const controller = new LogController(runtime);
+    try {
+      controller.togglePresentation("graph");
+      controller.setViewport(80, 12);
+      while (!controller.getSnapshot().historyDone) await controller.loadMore();
+      expect(await controller.refresh()).toBe(true);
+      expect(topZeroReads).toBe(3);
+      expect(controller.planViewport(12).usedHeight).toBe(12);
+    } finally {
+      await controller.close();
+    }
+
+    const manyIds = Array.from({ length: 500 }, (_, index) => `odd-${index}`);
+    let defaultReads = 0;
+    const makeLargeSource = (style: "native" | "default"): HistoryRuntime["source"] => {
+      let cursor = 0;
+      const source: HistoryRuntime["source"] = {
+        graphStyle: style,
+        graphSnapshotId: "snap-odd",
+        openGraph: async (next) => makeLargeSource(next),
+        async read() {
+          if (style === "default") defaultReads += 1;
+          const slice = manyIds.slice(cursor, cursor + 50);
+          cursor += slice.length;
+          return {
+            commits: slice.map((id, offset) => ({
+              revisionId: id,
+              displayId: id.slice(0, 8),
+              parentRevisionIds:
+                cursor - slice.length + offset + 1 < manyIds.length
+                  ? [manyIds[cursor - slice.length + offset + 1]!]
+                  : [],
+              subject: id,
+              authorName: "Ada",
+              authoredAt: "2026-01-01T00:00:00Z",
+              decorations: [],
+              ...(style === "native"
+                ? {
+                    nativeGraph: {
+                      body: ["@  ", "│  ", "│  "] as [string, string, string],
+                      after: [],
+                    },
+                  }
+                : {}),
+            })),
+            done: cursor >= manyIds.length,
+          };
+        },
+        async close() {},
+      };
+      return source;
+    };
+    const oddRuntime = createTestRuntime([]).runtime;
+    oddRuntime.source = makeLargeSource("default");
+    const oddController = new LogController(oddRuntime);
+    try {
+      oddController.setViewport(80, 21);
+      await oddController.loadMore();
+      oddController.toggleNativeGraph();
+      await settleTestGraph(oddController);
+      expect(oddController.getSnapshot().graphStyle).toBe("native");
+      await oddController.select(12, 21);
+      expect(oddController.planViewport(21).top).toBeGreaterThan(0);
+      defaultReads = 0;
+      oddController.toggleNativeGraph();
+      await settleTestGraph(oddController);
+      expect(oddController.getSnapshot().graphStyle).toBe("default");
+      expect(defaultReads).toBeLessThanOrEqual(2);
+      expect(oddController.getSnapshot().historyDone).toBeFalse();
+    } finally {
+      await oddController.close();
+    }
+  });
+
+  test("refresh drops a range that became interleaved and visual mode recovers cleanly", async () => {
+    let phase = 0;
+    const makeCommits = () =>
+      phase === 0
+        ? [
+            { revisionId: "f2", parentRevisionIds: ["f1"] },
+            { revisionId: "f1", parentRevisionIds: ["main"] },
+            { revisionId: "main", parentRevisionIds: [] },
+          ]
+        : [
+            { revisionId: "f2", parentRevisionIds: ["f1"] },
+            { revisionId: "interleaved", parentRevisionIds: ["main"] },
+            { revisionId: "f1", parentRevisionIds: ["main"] },
+            { revisionId: "main", parentRevisionIds: [] },
+          ];
+    const makeSource = (): HistoryRuntime["source"] => {
+      let done = false;
+      return {
+        async read() {
+          if (done) return { commits: [], done: true };
+          done = true;
+          return {
+            commits: makeCommits().map((entry) => ({
+              revisionId: entry.revisionId,
+              displayId: entry.revisionId,
+              parentRevisionIds: entry.parentRevisionIds,
+              subject: entry.revisionId,
+              authorName: "Ada",
+              authoredAt: "2026-01-01T00:00:00Z",
+              decorations: [],
+            })),
+            done: true,
+          };
+        },
+        async close() {},
+      };
+    };
+    const { runtime } = createTestRuntime([]);
+    runtime.source = makeSource();
+    runtime.reopenSource = async () => makeSource();
+    const controller = new LogController(runtime);
+    try {
+      await controller.loadMore();
+      controller.beginVisualSelection();
+      await controller.move(1, 10, { extend: true });
+      expect(controller.getSelection()).toMatchObject({ newestIndex: 0, oldestIndex: 1, count: 2 });
+
+      phase = 1;
+      expect(await controller.refresh()).toBe(true);
+      expect(controller.getSnapshot().selectionAnchor).toBeNull();
+      expect(controller.getSnapshot().visualSelectionActive).toBeFalse();
+      expect(controller.getSelection()).toMatchObject({ count: 1 });
+
+      controller.beginVisualSelection();
+      expect(controller.getSnapshot().visualSelectionActive).toBeTrue();
+      expect(controller.getSnapshot().selectionAnchor).toBe(controller.getSnapshot().selected);
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("cross-page refused extension leaves entryScroll, detachedView, and selectionAnchor intact", async () => {
+    const { runtime } = createTestRuntime([
+      { revisionId: "c0", parentRevisionIds: ["c1"] },
+      {
+        revisionId: "c1",
+        parentRevisionIds: ["main", "h1", "h2"],
+        graphCutoffParentRevisionIds: ["h1", "h2"],
+      },
+      { revisionId: "branch", parentRevisionIds: ["main"] },
+      { revisionId: "main", parentRevisionIds: [] },
+    ]);
+    const controller = new LogController(runtime);
+    try {
+      controller.setViewport(80, 2);
+      await controller.loadMore();
+      await controller.move(1, 2, { extend: true });
+      controller.scrollView(1, 2);
+      expect(controller.getSnapshot().entryScroll).toBe(1);
+      const observedBefore = controller.getSnapshot();
+      const observedAnchors: Array<number | null> = [];
+      const unsubscribe = controller.subscribe(() => {
+        observedAnchors.push(controller.getSnapshot().selectionAnchor);
+      });
+      await controller.select(2, 2, { extend: true });
+      unsubscribe();
+      expect(controller.getSnapshot().selectionAnchor).toBe(0);
+      expect(controller.getSnapshot().selected).toBe(1);
+      expect(controller.getSnapshot().entryScroll).toBe(observedBefore.entryScroll);
+      expect(controller.getSnapshot().notice).toBe(
+        "Multi-commit selection is unavailable when history traversal can hide or interleave commits.",
+      );
+      expect(observedAnchors.every((value) => value === 0)).toBeTrue();
+
+      const detached = createTestRuntime([
+        { revisionId: "d0", parentRevisionIds: ["d1"] },
+        { revisionId: "d1", parentRevisionIds: ["main"] },
+        { revisionId: "branch", parentRevisionIds: ["main"] },
+        { revisionId: "main", parentRevisionIds: [] },
+      ]);
+      const detachedController = new LogController(detached.runtime);
+      try {
+        detachedController.setViewport(80, 2);
+        await detachedController.loadMore();
+        await detachedController.move(1, 2, { extend: true });
+        detachedController.scrollView(-2, 2);
+        const beforeDetached = detachedController.getSnapshot();
+        expect(beforeDetached.detachedView).not.toBeNull();
+        await detachedController.select(2, 2, { extend: true });
+        expect(detachedController.getSnapshot().detachedView).toEqual(beforeDetached.detachedView);
+        expect(detachedController.getSnapshot().selectionAnchor).toBe(0);
+        expect(detachedController.getSnapshot().selected).toBe(1);
+      } finally {
+        await detachedController.close();
+      }
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("range keys pressed while a jump loads extend from where it lands", async () => {
+    const entries = [
+      { revisionId: "other", parentRevisionIds: [] },
+      { revisionId: "b3", parentRevisionIds: ["b2"] },
+      { revisionId: "b2", parentRevisionIds: ["b1"] },
+      { revisionId: "b1", parentRevisionIds: [] },
+    ];
+    const range = async (keys: (controller: LogController) => Promise<unknown>) => {
+      const controller = new LogController(createTestRuntime(entries, [], 1).runtime);
+      try {
+        await controller.loadMore();
+        expect(controller.getSnapshot().rows).toHaveLength(1);
+        const settled = keys(controller);
+        // The highlight still waits on the first row, so the keys really raced the load.
+        expect(controller.getSnapshot().selected).toBe(0);
+        await settled;
+        await controller.settleNavigation();
+        const { selected, selectionAnchor, notice } = controller.getSnapshot();
+        return { selected, selectionAnchor, refused: Boolean(notice) };
+      } finally {
+        await controller.close();
+      }
+    };
+    const down = { selected: 3, selectionAnchor: 1, refused: false };
+    expect(
+      await range((log) => {
+        void log.move(1, 10);
+        void log.move(1, 10, { extend: true });
+        return log.move(1, 10, { extend: true });
+      }),
+    ).toEqual(down);
+    expect(
+      await range((log) => {
+        void log.move(1, 10);
+        return log.select(3, 10, { extend: true });
+      }),
+    ).toEqual(down);
+    // End and Find learn their row only once everything is loaded.
+    const up = { selected: 2, selectionAnchor: 3, refused: false };
+    expect(
+      await range((log) => {
+        void log.last(10);
+        return log.move(-1, 10, { extend: true });
+      }),
+    ).toEqual(up);
+    expect(
+      await range((log) => {
+        void log.search("b1", 1, 10);
+        return log.move(-1, 10, { extend: true });
+      }),
+    ).toEqual(up);
+    // A plain key replaces the jump and the range waiting for it.
+    expect(
+      await range((log) => {
+        const replaced = [log.last(10), log.move(1, 10, { extend: true })];
+        return Promise.all([log.first(10), ...replaced]);
+      }),
+    ).toEqual({ selected: 0, selectionAnchor: null, refused: false });
+  });
+
+  test("a range refused after a jump leaves the highlight, and a mark, where the jump lands", async () => {
+    const controller = new LogController(
+      createTestRuntime(
+        ["a", "b", "c", "d"].map((revisionId) => ({ revisionId, parentRevisionIds: ["main"] })),
+        [],
+        1,
+      ).runtime,
+    );
+    try {
+      await controller.loadMore();
+      void controller.move(2, 10);
+      void controller.move(1, 10, { extend: true });
+      void controller.move(-1, 10, { extend: true });
+      expect(await controller.queueRevisionSelection()).toBe("changed");
+      expect(controller.getSnapshot()).toMatchObject({
+        selected: 2,
+        selectionAnchor: null,
+        marks: [{ revisionId: "c" }],
+      });
+      expect(controller.getSnapshot().notice).toContain("Multi-commit selection is unavailable");
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("Esc drops range keys that still wait for rows and lets the jump land", async () => {
+    const entries = [
+      { revisionId: "a", parentRevisionIds: ["b"] },
+      { revisionId: "b", parentRevisionIds: ["c"] },
+      { revisionId: "c", parentRevisionIds: [] },
+    ];
+    for (const jump of [true, false]) {
+      const controller = new LogController(createTestRuntime(entries, [], 1).runtime);
+      try {
+        await controller.loadMore();
+        const work = [
+          ...(jump ? [controller.move(1, 10)] : []),
+          controller.move(1, 10, { extend: true }),
+        ];
+        expect(controller.isNavigating()).toBeTrue();
+        expect(
+          isHistoryCommandEnabled("hunk.history.clearSelection", controller.getSnapshot()),
+        ).toBeTrue();
+        // Without a jump, let the range key start loading its own row first.
+        if (!jump) await Promise.resolve();
+        expect(controller.clearReviewRange()).toBeTrue();
+        await Promise.all(work);
+        expect(controller.getSnapshot()).toMatchObject({
+          selected: jump ? 1 : 0,
+          selectionAnchor: null,
+          rangeWaiting: false,
+        });
+        expect(controller.isNavigating()).toBeFalse();
+        await controller.move(1, 10);
+        expect(controller.getSnapshot().selected).toBe(jump ? 2 : 1);
+      } finally {
+        await controller.close();
+      }
+    }
+  });
+
+  test("a failed load or a Find without a match keeps its message and drops waiting range keys", async () => {
+    const entries = [
+      { revisionId: "a", parentRevisionIds: ["b"] },
+      { revisionId: "b", parentRevisionIds: ["c"] },
+      { revisionId: "c", parentRevisionIds: [] },
+    ];
+    for (const [message, jump, selected] of [
+      ["offline", (log: LogController) => log.move(2, 10), 1],
+      ["offline", (log: LogController) => log.last(10), 1],
+      ["No match for zzz", (log: LogController) => log.search("zzz", 1, 10), 0],
+    ] as const) {
+      const { runtime } = createTestRuntime(entries);
+      const read = runtime.source.read;
+      let reads = 0;
+      runtime.source.read = async (options) => {
+        if (message === "offline" && ++reads > 1) throw new Error("offline");
+        return read(options);
+      };
+      const controller = new LogController(runtime);
+      try {
+        await controller.loadMore();
+        expect(controller.getSnapshot().rows).toHaveLength(2);
+        void jump(controller);
+        // Run anyway, this key would show a range of the two loaded rows.
+        await controller.select(selected === 0 ? 1 : 0, 10, { extend: true });
+        expect(controller.getSnapshot()).toMatchObject({
+          selected,
+          selectionAnchor: null,
+          notice: message,
+          rangeWaiting: false,
+        });
+      } finally {
+        await controller.close();
+      }
+    }
+  });
+
+  test("history stays busy between a jump and its waiting range key", async () => {
+    const controller = new LogController(
+      createTestRuntime(
+        [
+          { revisionId: "a", parentRevisionIds: ["b"] },
+          { revisionId: "b", parentRevisionIds: ["c"] },
+          { revisionId: "c", parentRevisionIds: [] },
+        ],
+        [],
+        1,
+      ).runtime,
+    );
+    try {
+      await controller.loadMore();
+      let landed: boolean | undefined;
+      const jump = controller.move(1, 10).then(() => {
+        landed = controller.isNavigating();
+      });
+      const extended = controller.move(1, 10, { extend: true });
+      await jump;
+      expect(landed).toBeTrue();
+      await extended;
+      expect(controller.getSnapshot()).toMatchObject({ selected: 2, selectionAnchor: 1 });
+      expect(controller.isNavigating()).toBeFalse();
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("a mark pressed while a range key waits goes to the row the range ends on", async () => {
+    const controller = new LogController(
+      createTestRuntime([
+        { revisionId: "a", parentRevisionIds: ["b"] },
+        { revisionId: "b", parentRevisionIds: ["c"] },
+        { revisionId: "c", parentRevisionIds: [] },
+      ]).runtime,
+    );
+    try {
+      await controller.loadMore();
+      void controller.select(2, 10, { extend: true });
+      expect(controller.getSnapshot().selected).toBe(0);
+      expect(await controller.queueRevisionSelection()).toBe("changed");
+      expect(controller.getSnapshot()).toMatchObject({ selected: 2, marks: [{ revisionId: "c" }] });
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("any other navigation drops waiting range keys at once, so Esc has nothing to clear", async () => {
+    const hidden = Array.from({ length: 30 }, (_, index) => `hidden-${index}`);
+    const actions: Array<[string, (log: LogController) => unknown]> = [
+      ["page inside a tall entry", (log) => log.page(1, 10)],
+      ["End", (log) => log.last(10)],
+      ["next match", (log) => log.findMatch(1, 10)],
+      ["Find with nothing typed", (log) => (log.setSearch(""), log.findMatch(1, 10))],
+      ["a plain key", (log) => log.first(10)],
+      ["a review range", (log) => log.beginVisualSelection()],
+    ];
+    for (const [name, act] of actions) {
+      const controller = new LogController(
+        createTestRuntime(
+          [
+            {
+              revisionId: "a",
+              parentRevisionIds: ["b", ...hidden],
+              graphCutoffParentRevisionIds: hidden,
+            },
+            { revisionId: "b", parentRevisionIds: [] },
+          ],
+          [],
+          1,
+        ).runtime,
+      );
+      try {
+        await controller.loadMore();
+        controller.setSearch("b");
+        const waiting = controller.move(1, 10, { extend: true });
+        expect(controller.getSnapshot().rangeWaiting, name).toBeTrue();
+        const next = act(controller);
+        expect(controller.getSnapshot().rangeWaiting, name).toBeFalse();
+        await Promise.all([waiting, next]);
+        expect(controller.isNavigating(), name).toBeFalse();
+        if (name !== "a review range")
+          expect(controller.getSnapshot().selectionAnchor, name).toBeNull();
+      } finally {
+        await controller.close();
+      }
+    }
+  });
+
+  test("a page key at either end still replaces a jump that is loading", async () => {
+    const { runtime } = createTestRuntime(["a", "b", "c", "d", "e", "f"]);
+    const controller = new LogController(runtime);
+    try {
+      await controller.loadMore();
+      const jump = controller.last(10);
+      await controller.page(-1, 10);
+      await jump;
+      expect(controller.getSnapshot().selected).toBe(0);
+
+      await controller.last(10);
+      expect(controller.getSnapshot().selected).toBe(5);
+      // Nothing is above the first row, but the page key still replaces a waiting range key.
+      const waiting = createTestRuntime(
+        [
+          { revisionId: "a", parentRevisionIds: ["b"] },
+          { revisionId: "b", parentRevisionIds: [] },
+        ],
+        [],
+        1,
+      );
+      const first = new LogController(waiting.runtime);
+      await first.loadMore();
+      const range = first.move(1, 10, { extend: true });
+      await Promise.all([first.page(-1, 10), range]);
+      expect(first.getSnapshot()).toMatchObject({ selected: 0, selectionAnchor: null });
+      await first.close();
+
+      const up = controller.move(-4, 10);
+      await controller.page(1, 10);
+      await up;
+      expect(controller.getSnapshot().selected).toBe(5);
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test("repeated pageDown and halfPageDown at EOF hold maximum entryScroll on cutoff and nativeGraph rows", async () => {
+    const cutoffs = Array.from({ length: 22 }, (_, index) => `hidden-${index}`);
+    const { runtime } = createTestRuntime([
+      {
+        revisionId: "only",
+        parentRevisionIds: cutoffs,
+        graphCutoffParentRevisionIds: cutoffs,
+      },
+    ]);
+    const controller = new LogController(runtime);
+    try {
+      controller.togglePresentation("graph");
+      await controller.loadMore();
+      expect(controller.getSnapshot().historyDone).toBeTrue();
+      await controller.page(1, 10);
+      expect(controller.getSnapshot().entryScroll).toBe(10);
+      await controller.page(1, 10);
+      expect(controller.getSnapshot().entryScroll).toBe(14);
+      await controller.page(1, 10);
+      expect(controller.getSnapshot().entryScroll).toBe(14);
+      await controller.halfPage(1, 10);
+      expect(controller.getSnapshot().entryScroll).toBe(14);
+      await controller.page(-1, 10);
+      expect(controller.getSnapshot().entryScroll).toBe(4);
+      await controller.page(-1, 10);
+      expect(controller.getSnapshot().entryScroll).toBe(0);
+      await controller.page(-1, 10);
+      expect(controller.getSnapshot().entryScroll).toBe(0);
+    } finally {
+      await controller.close();
+    }
+
+    const nativeRuntime = createTestRuntime([]).runtime;
+    nativeRuntime.initialGraphView = true;
+    let done = false;
+    nativeRuntime.source = {
+      graphStyle: "native",
+      async read() {
+        if (done) return { commits: [], done: true };
+        done = true;
+        return {
+          commits: [
+            {
+              revisionId: "native-only",
+              displayId: "native-o",
+              parentRevisionIds: [],
+              subject: "Native body only",
+              authorName: "Ada",
+              authoredAt: "2026-01-01T00:00:00Z",
+              decorations: [],
+              nativeGraph: { body: ["@  ", "│  ", "│  "], after: [] },
+            },
+          ],
+          done: true,
+        };
+      },
+      async close() {},
+    };
+    const nativeController = new LogController(nativeRuntime);
+    try {
+      nativeController.setViewport(80, 2);
+      await nativeController.loadMore();
+      await nativeController.halfPage(1, 2);
+      expect(nativeController.getSnapshot().entryScroll).toBe(1);
+      await nativeController.halfPage(1, 2);
+      expect(nativeController.getSnapshot().entryScroll).toBe(1);
+    } finally {
+      await nativeController.close();
+    }
+  });
+
+  test("refresh stages another page to keep a detached view near page 1 EOF from jumping up", async () => {
+    const ids = Array.from({ length: 20 }, (_, index) => `d-${index}`);
+    const makeSource = (onRead?: () => void): HistoryRuntime["source"] => {
+      let cursor = 0;
+      return {
+        async read() {
+          onRead?.();
+          const slice = ids.slice(cursor, cursor + 10);
+          cursor += slice.length;
+          return {
+            commits: slice.map((id, offset) => ({
+              revisionId: id,
+              displayId: id,
+              parentRevisionIds:
+                cursor - slice.length + offset + 1 < ids.length
+                  ? [ids[cursor - slice.length + offset + 1]!]
+                  : [],
+              subject: id,
+              authorName: "Ada",
+              authoredAt: "2026-01-01T00:00:00Z",
+              decorations: [],
+            })),
+            done: cursor >= ids.length,
+          };
+        },
+        async close() {},
+      };
+    };
+    let reopenReads = 0;
+    const { runtime } = createTestRuntime([]);
+    runtime.source = makeSource();
+    runtime.reopenSource = async () =>
+      makeSource(() => {
+        reopenReads += 1;
+      });
+    const controller = new LogController(runtime);
+    try {
+      controller.togglePresentation("graph");
+      controller.setViewport(80, 12);
+      while (!controller.getSnapshot().historyDone) await controller.loadMore();
+      controller.scrollView(18, 12);
+      expect(controller.getSnapshot().detachedView?.revisionId).toBe("d-9");
+      expect(controller.planViewport(12).top).toBe(9);
+
+      expect(await controller.refresh()).toBe(true);
+      expect(reopenReads).toBe(2);
+      expect(controller.getSnapshot().detachedView?.revisionId).toBe("d-9");
+      expect(controller.planViewport(12).top).toBe(9);
+
+      reopenReads = 0;
+      controller.scrollView(-9, 12);
+      expect(controller.getSnapshot().detachedView).toMatchObject({
+        revisionId: "d-4",
+        offset: 1,
+      });
+      expect(controller.planViewport(12)).toMatchObject({ top: 4, topClip: 1 });
+      expect(await controller.refresh()).toBe(true);
+      expect(reopenReads).toBe(2);
+      expect(controller.planViewport(12)).toMatchObject({ top: 4, topClip: 1 });
+    } finally {
+      await controller.close();
+    }
+
+    let shrunken = false;
+    let shrinkReads = 0;
+    const shrinkIds = Array.from({ length: 100 }, (_, index) => `s-${index}`);
+    const makeShrinkSource = (trackReads: boolean): HistoryRuntime["source"] => {
+      let cursor = 0;
+      return {
+        async read() {
+          if (trackReads) shrinkReads += 1;
+          const slice = shrinkIds.slice(cursor, cursor + 20);
+          cursor += slice.length;
+          return {
+            commits: slice.map((id, offset) => ({
+              revisionId: id,
+              displayId: id,
+              parentRevisionIds:
+                id === "s-2" && !shrunken
+                  ? ["s-3", "h1", "h2", "h3", "h4"]
+                  : cursor - slice.length + offset + 1 < shrinkIds.length
+                    ? [shrinkIds[cursor - slice.length + offset + 1]!]
+                    : [],
+              ...(id === "s-2" && !shrunken
+                ? { graphCutoffParentRevisionIds: ["h1", "h2", "h3", "h4"] }
+                : {}),
+              subject: id,
+              authorName: "Ada",
+              authoredAt: "2026-01-01T00:00:00Z",
+              decorations: [],
+            })),
+            done: cursor >= shrinkIds.length,
+          };
+        },
+        async close() {},
+      };
+    };
+    const shrinkRuntime = createTestRuntime([]).runtime;
+    shrinkRuntime.source = makeShrinkSource(false);
+    shrinkRuntime.reopenSource = async () => makeShrinkSource(true);
+    const shrinkController = new LogController(shrinkRuntime);
+    try {
+      shrinkController.togglePresentation("graph");
+      shrinkController.setViewport(80, 12);
+      await shrinkController.loadMore();
+      shrinkController.scrollView(8, 12);
+      expect(shrinkController.getSnapshot().detachedView).toMatchObject({
+        revisionId: "s-2",
+        offset: 4,
+      });
+      shrunken = true;
+      expect(await shrinkController.refresh()).toBe(true);
+      expect(shrinkReads).toBe(1);
+      expect(shrinkController.getSnapshot().historyDone).toBeFalse();
+    } finally {
+      await shrinkController.close();
+    }
+  });
+});

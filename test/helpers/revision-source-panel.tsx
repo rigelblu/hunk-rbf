@@ -8,11 +8,11 @@ import type { ExtensionVcsHistoryCommit } from "../../packages/hunk/src/extensio
 /** Load three deterministic revisions through the actual history controller. */
 export async function createTestRevisionSourcePanelController(
   revisions: () => ExtensionVcsHistoryCommit[] | Promise<ExtensionVcsHistoryCommit[]> = () =>
-    ["A", "B", "C"].map((revisionId) => ({
+    ["A", "B", "C"].map((revisionId, index, list) => ({
       revisionId,
       displayId: revisionId,
       subject: revisionId,
-      parentRevisionIds: [],
+      parentRevisionIds: index + 1 < list.length ? [list[index + 1]!] : [],
       authorName: "Test",
       authoredAt: "2026-10-14T00:00:00Z",
       decorations: [],

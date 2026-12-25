@@ -50,6 +50,26 @@ export function historyFiltersCanHideIntermediateCommits(input: HistoryRuntime["
   );
 }
 
+const MULTI_COMMIT_SELECTION_REFUSAL_NOTICE =
+  "Multi-commit selection is unavailable when history traversal can hide or interleave commits.";
+
+/** Tell whether every row between two is the parent of the one above it, so a range is one line. */
+export function rowsFormParentChain(
+  rows: readonly HistoryGraphRow[],
+  firstIndex: number,
+  secondIndex: number,
+) {
+  const newest = Math.min(firstIndex, secondIndex);
+  const oldest = Math.max(firstIndex, secondIndex);
+  if (newest < 0 || oldest >= rows.length) return false;
+  for (let index = newest; index < oldest; index += 1) {
+    const child = rows[index]!.commit;
+    const parent = rows[index + 1]!.commit;
+    if (!child.parentRevisionIds.includes(parent.revisionId)) return false;
+  }
+  return true;
+}
+
 /**
  * Return whether the query in force can hide or interleave commits between adjacent rows. An
  * applied expression always can, whatever the provider reports, so the guard reads the accepted
@@ -129,6 +149,8 @@ export interface LogSnapshot {
   marks: readonly RevisionMarkResolution[];
   /** Ordinary selection inputs waiting for their accepted navigation/identity boundary. */
   pendingMarkEdits?: number;
+  /** Range keys wait for rows to load, so Esc has something to clear before a range shows. */
+  rangeWaiting?: boolean;
   markStatus: RevisionMarkStatus;
   rows: readonly HistoryGraphRow[];
   selected: number;
@@ -238,6 +260,8 @@ export class LogController {
   private refreshPromise: Promise<boolean> | null = null;
   private refreshCandidate: HistoryRefreshCandidate | null = null;
   private navigationTarget: number | null = null;
+  /** Range keys that wait for rows, and whether one of them is loading its own row now. */
+  private waitingRange: { keys: number; loading: boolean } | null = null;
   private navigationPromise: Promise<void> | null = null;
   private navigationWaiters = new Set<() => void>();
   private selectionGeneration = 0;
@@ -324,7 +348,7 @@ export class LogController {
   quiesce() {
     if (this.pausePromise) return this.pausePromise;
     this.admissionOpen = false;
-    this.selectionGeneration += 1;
+    this.beginRequest();
     this.navigationTarget = null;
     this.queryToken += 1;
     this.queryCandidate?.abort.abort();
@@ -354,6 +378,7 @@ export class LogController {
       }
     })();
     this.pausePromise = settling;
+    this.publishDroppedRange(true);
     void settling.finally(() => {
       if (this.pausePromise === settling) this.pausePromise = null;
     });
@@ -382,7 +407,7 @@ export class LogController {
 
   /** Report navigation that has been requested but has not reached its row yet. */
   isNavigating() {
-    return this.navigationTarget !== null;
+    return this.navigationTarget !== null || this.waitingRange !== null;
   }
 
   /** Subscribe one mounted surface to controller changes. */
@@ -404,6 +429,7 @@ export class LogController {
       ...patch,
       sourceTransitionPending,
       queryTransitionPending,
+      rangeWaiting: this.waitingRange !== null,
     };
     this.operationGeneration += 1;
     for (const listener of this.listeners) {
@@ -454,6 +480,7 @@ export class LogController {
             this.snapshot.graphStyle === "native"
               ? `Could not load more history: ${rawMessage.replace(/[.!?]$/, "")}. Loaded revisions kept.`
               : sanitizeTerminalLine(rawMessage);
+          this.waitingRange = null;
           this.publish({
             historyDone: true,
             notice: sanitizeTerminalLine(notice),
@@ -728,26 +755,102 @@ export class LogController {
 
   /** Select a target, optionally extending a contiguous range from the current focus. */
   select(index: number, viewportBodyHeight: number, { extend = false }: { extend?: boolean } = {}) {
+    const unloaded = index >= this.snapshot.rows.length && !this.snapshot.historyDone;
+    if (extend && (unloaded || this.isNavigating()))
+      return this.extendWhenLoaded(() => index, viewportBodyHeight);
+    return this.performSelect(index, viewportBodyHeight, extend);
+  }
+
+  /**
+   * Start a request that replaces the current one, along with any range keys waiting for it. The
+   * caller publishes that once its own state is complete, through `publishDroppedRange` when it
+   * has nothing else to publish.
+   */
+  private beginRequest() {
+    this.waitingRange = null;
+    return ++this.selectionGeneration;
+  }
+
+  /** Tell subscribers that no range key waits any more, unless they already know. */
+  private publishDroppedRange(transitionOnly = false) {
+    if (this.snapshot.rangeWaiting && !this.waitingRange) this.publish({}, transitionOnly);
+  }
+
+  /**
+   * Extend a range once its rows are loaded and any jump before it has landed, as if the keys had
+   * come slowly. A plain navigation replaces the jump and its range keys. Esc, a failed load and a
+   * Find without a match drop only the range keys.
+   */
+  private extendWhenLoaded(target: () => number, viewportBodyHeight: number) {
+    if (!this.admissionOpen) return Promise.resolve();
+    if (!this.isNavigating()) {
+      this.beginRequest();
+      this.clearNotice();
+    }
+    const range = (this.waitingRange ??= { keys: 0, loading: false });
+    range.keys += 1;
+    const run = async () => {
+      try {
+        if (this.closed || this.waitingRange !== range) return;
+        range.loading = true;
+        await this.performSelect(target(), viewportBodyHeight, true, true);
+      } finally {
+        range.keys -= 1;
+        if (range.keys === 0 && this.waitingRange === range) {
+          this.waitingRange = null;
+          this.publish({});
+        }
+      }
+    };
+    const extending = this.trackNavigation(
+      (this.navigationPromise ?? Promise.resolve()).then(run, run),
+    );
+    this.publish({});
+    return extending;
+  }
+
+  /** Select a row as a request of its own, or as a later step (`continues`) of the current one. */
+  private performSelect(
+    index: number,
+    viewportBodyHeight: number,
+    extend: boolean,
+    continues = false,
+  ): Promise<void> {
     if (!this.admissionOpen) return Promise.resolve();
     this.userNavigationListener?.();
-    this.clearNotice();
+    // A later step keeps what the request already reported, such as a page that failed to load.
+    if (!continues) this.clearNotice();
     this.viewportAnchorOffset = null;
     if (extend && historyInputCanHideIntermediateCommits(this.acceptedInput)) {
-      this.setNotice(
-        "Multi-commit selection is unavailable when history traversal can hide or interleave commits.",
-      );
+      this.setNotice(MULTI_COMMIT_SELECTION_REFUSAL_NOTICE);
       return Promise.resolve();
     }
     this.viewportBodyHeight = Math.max(1, viewportBodyHeight);
     const target = Math.max(0, index);
     const anchor = extend ? (this.snapshot.selectionAnchor ?? this.snapshot.selected) : null;
-    const requestGeneration = ++this.selectionGeneration;
-    this.publish({
-      entryScroll: 0,
-      detachedView: null,
-      selectionAnchor: anchor,
-      ...(!extend ? { visualSelectionActive: false } : {}),
-    });
+    if (anchor !== null && this.snapshot.rows.length > 0) {
+      const loadedTarget = Math.max(0, Math.min(this.snapshot.rows.length - 1, target));
+      if (!rowsFormParentChain(this.snapshot.rows, anchor, loadedTarget)) {
+        if (
+          this.snapshot.selectionAnchor === null ||
+          this.snapshot.selectionAnchor === this.snapshot.selected
+        ) {
+          this.publish({ selectionAnchor: null, visualSelectionActive: false });
+        }
+        this.setNotice(MULTI_COMMIT_SELECTION_REFUSAL_NOTICE);
+        return Promise.resolve();
+      }
+    }
+    const requestGeneration = continues ? this.selectionGeneration : this.beginRequest();
+    const deferExtendPublish = extend && target >= this.snapshot.rows.length;
+    if (!deferExtendPublish) {
+      this.publish({
+        entryScroll: 0,
+        detachedView: null,
+        selectionAnchor: anchor,
+        ...(!extend ? { visualSelectionActive: false } : {}),
+      });
+    }
     this.navigationTarget = target;
     const navigation = (async () => {
       while (
@@ -761,7 +864,26 @@ export class LogController {
       }
       if (this.closed || !this.admissionOpen || requestGeneration !== this.selectionGeneration)
         return;
+      if (extend && continues && !this.waitingRange) {
+        this.navigationTarget = null;
+        return;
+      }
       const selected = Math.max(0, Math.min(this.snapshot.rows.length - 1, target));
+      if (
+        anchor !== null &&
+        this.snapshot.rows.length > 0 &&
+        !rowsFormParentChain(this.snapshot.rows, anchor, selected)
+      ) {
+        if (
+          this.snapshot.selectionAnchor === null ||
+          this.snapshot.selectionAnchor === this.snapshot.selected
+        ) {
+          this.publish({ selectionAnchor: null, visualSelectionActive: false });
+        }
+        this.setNotice(MULTI_COMMIT_SELECTION_REFUSAL_NOTICE);
+        if (this.navigationTarget === target) this.navigationTarget = null;
+        return;
+      }
       // The wheel may have scrolled the old row while this one was loading.
       this.publish({
         selected,
@@ -782,7 +904,7 @@ export class LogController {
       }).entries.length;
       this.prefetchNear(target, visibleCount);
     })();
-    return this.trackNavigation(navigation);
+    return continues ? navigation : this.trackNavigation(navigation);
   }
 
   /**
@@ -849,7 +971,7 @@ export class LogController {
     // A refresh while the operation was open may have rewritten or dropped the scrolled view's top.
     const detachedView = this.keptDetachedView(this.snapshot.rows, view.detachedView);
     if (index >= 0) {
-      this.selectionGeneration += 1;
+      this.beginRequest();
       this.navigationTarget = null;
       this.setNavigationPromise(null);
       this.publish({
@@ -880,7 +1002,7 @@ export class LogController {
       this.rejoinSelection(this.viewportBodyHeight);
       return true;
     }
-    this.selectionGeneration += 1;
+    this.beginRequest();
     this.navigationTarget = null;
     this.setNavigationPromise(null);
     // A jump to another row is navigation: it fills normally, never inheriting the old row's line.
@@ -909,14 +1031,12 @@ export class LogController {
     if (!this.admissionOpen) return;
     this.clearNotice();
     if (historyInputCanHideIntermediateCommits(this.acceptedInput)) {
-      this.setNotice(
-        "Multi-commit selection is unavailable when history traversal can hide or interleave commits.",
-      );
+      this.setNotice(MULTI_COMMIT_SELECTION_REFUSAL_NOTICE);
       return;
     }
     const hasSelectedRow = Boolean(this.snapshot.rows[this.snapshot.selected]);
     if (!hasSelectedRow && !this.refreshPromise) return;
-    this.selectionGeneration += 1;
+    this.beginRequest();
     this.navigationTarget = null;
     this.setNavigationPromise(null);
     this.publish({
@@ -964,7 +1084,9 @@ export class LogController {
     const navigation = this.selectionGeneration;
     const revisionId = expected
       ? expected.revisionId
-      : this.snapshot.rows[this.navigationTarget ?? this.snapshot.selected]?.commit.revisionId;
+      : this.waitingRange
+        ? undefined
+        : this.snapshot.rows[this.navigationTarget ?? this.snapshot.selected]?.commit.revisionId;
     return () => {
       if (this.closed) return null;
       const identity =
@@ -1079,12 +1201,16 @@ export class LogController {
 
   /** Clear only the review range, preserving independent revision intent and focus. */
   clearReviewRange() {
-    if (
-      this.closed ||
-      (this.snapshot.selectionAnchor === null && !this.snapshot.visualSelectionActive)
-    )
-      return false;
-    this.selectionGeneration += 1;
+    if (this.closed) return false;
+    const hasRange = this.snapshot.selectionAnchor !== null || this.snapshot.visualSelectionActive;
+    if (!hasRange && !this.waitingRange) return false;
+    if (!hasRange && !this.waitingRange?.loading) {
+      // Range keys that still wait for a jump go away; the jump itself lands.
+      this.waitingRange = null;
+      this.publish({});
+      return true;
+    }
+    this.beginRequest();
     this.navigationTarget = null;
     this.setNavigationPromise(null);
     this.publish({ selectionAnchor: null, visualSelectionActive: false });
@@ -1094,13 +1220,14 @@ export class LogController {
   /** Clear marks and any range without moving the focus or reading position. */
   clearSelection() {
     if (
+      !this.waitingRange &&
       this.snapshot.marks.length === 0 &&
       this.snapshot.selectionAnchor === null &&
       !this.snapshot.visualSelectionActive
     )
       return false;
     this.markGeneration += 1;
-    this.selectionGeneration += 1;
+    this.beginRequest();
     this.navigationTarget = null;
     this.setNavigationPromise(null);
     this.publish({
@@ -1142,6 +1269,8 @@ export class LogController {
   }
 
   move(delta: number, viewportBodyHeight: number, options: { extend?: boolean } = {}) {
+    if (options.extend && this.isNavigating())
+      return this.extendWhenLoaded(() => this.snapshot.selected + delta, viewportBodyHeight);
     return this.select(
       (this.navigationTarget ?? this.snapshot.selected) + delta,
       viewportBodyHeight,
@@ -1155,9 +1284,10 @@ export class LogController {
     this.userNavigationListener?.();
     if (!this.shiftEntryScroll(delta, viewportBodyHeight)) return false;
     // A page key is navigation, so it replaces a jump that is still loading.
-    this.selectionGeneration += 1;
+    this.beginRequest();
     this.navigationTarget = null;
     this.setNavigationPromise(null);
+    this.publishDroppedRange();
     return true;
   }
 
@@ -1194,6 +1324,17 @@ export class LogController {
       )
     )
       return Promise.resolve();
+    // At either end a page key only scrolls the entry, so it must not reset that scroll. A jump
+    // still loading isn't at an end yet.
+    if (
+      !this.isNavigating() &&
+      !this.snapshot.detachedView &&
+      ((delta > 0 &&
+        this.snapshot.historyDone &&
+        this.snapshot.selected >= this.snapshot.rows.length - 1) ||
+        (delta < 0 && this.snapshot.selected <= 0))
+    )
+      return Promise.resolve();
     const visibleCount = planLogViewportGeometry({
       ...this.entryDimensions(),
       rows: this.snapshot.rows,
@@ -1217,10 +1358,11 @@ export class LogController {
   /** Resolve the last row only while this remains the latest navigation request. */
   last(viewportBodyHeight: number) {
     if (!this.admissionOpen) return Promise.resolve();
-    const requestGeneration = ++this.selectionGeneration;
+    const requestGeneration = this.beginRequest();
     this.viewportBodyHeight = Math.max(1, viewportBodyHeight);
     this.navigationTarget = this.snapshot.selected;
-    return this.trackNavigation(
+    this.clearNotice();
+    const jump = this.trackNavigation(
       (async () => {
         while (
           !this.snapshot.historyDone &&
@@ -1229,9 +1371,16 @@ export class LogController {
         )
           await this.loadMore();
         if (this.closed || requestGeneration !== this.selectionGeneration) return;
-        await this.select(this.snapshot.rows.length - 1, this.viewportBodyHeight);
+        await this.performSelect(
+          this.snapshot.rows.length - 1,
+          this.viewportBodyHeight,
+          false,
+          true,
+        );
       })(),
     );
+    this.publishDroppedRange();
+    return jump;
   }
 
   /** Replace the repeatable query without filtering topology; the host prompt owns editing. */
@@ -1252,15 +1401,16 @@ export class LogController {
     if (!this.admissionOpen) return Promise.resolve();
     this.viewportAnchorOffset = null;
     const needle = this.snapshot.search.toLocaleLowerCase();
-    const requestGeneration = ++this.selectionGeneration;
+    const requestGeneration = this.beginRequest();
     if (!needle) {
       this.navigationTarget = null;
       this.setNavigationPromise(null);
+      this.publishDroppedRange();
       return Promise.resolve();
     }
     this.viewportBodyHeight = Math.max(1, viewportHeight);
     this.navigationTarget = this.snapshot.selected;
-    return this.trackNavigation(
+    const jump = this.trackNavigation(
       (async () => {
         while (
           !this.snapshot.historyDone &&
@@ -1301,9 +1451,12 @@ export class LogController {
           }
         }
         this.navigationTarget = null;
+        this.waitingRange = null;
         this.setNotice(`No match for ${this.snapshot.search}`);
       })(),
     );
+    this.publishDroppedRange();
+    return jump;
   }
 
   private clearNotice() {
@@ -1512,7 +1665,7 @@ export class LogController {
           done,
           request.graph,
         );
-        if (!done && needsMoreBelow) {
+        if (!done && geometry.entries.length > 0 && needsMoreBelow) {
           needsPage = true;
           continue;
         }
@@ -1808,7 +1961,10 @@ export class LogController {
           : selectedIndex >= 0
             ? selectedIndex
             : Math.max(0, anchorIndex);
-        const anchor = selectedIndex >= 0 && anchorIndex >= 0 ? anchorIndex : null;
+        const anchor =
+          selectedIndex >= 0 && anchorIndex >= 0 && rowsFormParentChain(rows, anchorIndex, selected)
+            ? anchorIndex
+            : null;
         const hasSelection = Boolean(rows[selected]);
         const visualSelectionActive =
           hasSelection && current.visualSelectionActive && (!anchorIdentity || anchor !== null);
@@ -1824,7 +1980,7 @@ export class LogController {
           selectedIndex >= 0,
           historyDone,
         );
-        if (!historyDone && needsMoreBelow) {
+        if (!historyDone && geometry.entries.length > 0 && needsMoreBelow) {
           needsPage = true;
           continue;
         }
@@ -2125,7 +2281,7 @@ export class LogController {
         mode,
         ...(opened.expression !== undefined ? { expression: opened.expression } : {}),
       };
-      this.selectionGeneration += 1;
+      this.beginRequest();
       this.markGeneration += 1;
       this.navigationTarget = null;
       this.setNavigationPromise(null);
@@ -2228,7 +2384,7 @@ export class LogController {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.generation += 1;
-    this.selectionGeneration += 1;
+    this.beginRequest();
     this.navigationTarget = null;
     this.abort.abort();
     this.graphCandidate?.abort.abort();

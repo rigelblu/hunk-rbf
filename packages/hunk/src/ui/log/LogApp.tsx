@@ -640,7 +640,6 @@ export function LogApp({
     const room = Math.max(
       0,
       terminal.height -
-        scopeLines.length -
         queryRows -
         selectionFooter.actionRows.length -
         resultNoticeRows -
@@ -671,7 +670,8 @@ export function LogApp({
       );
     selectionStatusLines.push(...visible);
   }
-  if (resultNotice || (operationDocked && operation.operation === "describe")) {
+  if (scopeLines.length > 0) {
+    const reservedRows = resultNotice ? 5 : 5 - (replacesStatus || selectionFooter ? 1 : 0);
     // Yield repeated launch context before required actions or the complete focused entry.
     const scopeBudget = Math.max(
       0,
@@ -682,9 +682,16 @@ export function LogApp({
         (selectionFooter?.actionRows.length ?? 0) -
         selectionStatusLines.length -
         historyContextLines.length -
-        5,
+        reservedRows,
     );
-    scopeLines = scopeLines.slice(0, scopeBudget);
+    const visibleScope = scopeLines.slice(0, scopeBudget);
+    if (visibleScope.length && scopeLines.length > visibleScope.length)
+      visibleScope[visibleScope.length - 1] = fitText(
+        scopeLines.slice(visibleScope.length - 1).join(" "),
+        Math.max(1, terminal.width - 2),
+        "…",
+      );
+    scopeLines = visibleScope;
   }
   const markColumnWidth = LOG_FOCUS_CELLS_WIDTH;
   const rowProjectionWidth = terminal.width;
@@ -867,6 +874,11 @@ export function LogApp({
   const queryGeneration = snapshot.query?.generation ?? 0;
   const watchedQueryGeneration = useRef(queryGeneration);
   const watchPaused = useRef(false);
+  const watchPlanKey = runtime.historyWatchPlan ? JSON.stringify(runtime.historyWatchPlan) : "";
+  const watchedPlanKey = useRef(watchPlanKey);
+  /** The last signature read, and the one the rows on screen are known to be at least as new as. */
+  const lastWatchSignature = useRef<string | undefined>(undefined);
+  const shownWatchSignature = useRef<string | undefined>(undefined);
   const [editor, setEditor] = useState<RevsetEditorState | null>(null);
   // Keys in one stdin chunk read the draft the previous key wrote without waiting for a render.
   // Opening and closing commit synchronously so those keys reach the correct native field.
@@ -1387,10 +1399,16 @@ export function LogApp({
    */
   const automaticRefresh = useCallback(
     async (shouldApply: () => boolean, signal: AbortSignal) => {
+      const signature = lastWatchSignature.current;
+      let applied: boolean;
       if (!operations.getSnapshot().refreshFailed)
-        return controller.refreshAfterMutation(shouldApply, [], signal);
-      await operations.retryRefresh(undefined, shouldApply);
-      return !operations.getSnapshot().refreshFailed;
+        applied = await controller.refreshAfterMutation(shouldApply, [], signal);
+      else {
+        await operations.retryRefresh(undefined, shouldApply);
+        applied = !operations.getSnapshot().refreshFailed;
+      }
+      if (applied) shownWatchSignature.current = signature;
+      return applied;
     },
     [controller, operations],
   );
@@ -1400,6 +1418,8 @@ export function LogApp({
     // for a restart caused by an Apply.
     const queryRestart = watchedQueryGeneration.current !== queryGeneration;
     watchedQueryGeneration.current = queryGeneration;
+    const planRestart = watchedPlanKey.current !== watchPlanKey;
+    watchedPlanKey.current = watchPlanKey;
     // Rows loaded before a repository switch paused this history can be out of date when it resumes.
     const resumed = activity.active && watchPaused.current;
     watchPaused.current = !activity.active;
@@ -1441,28 +1461,44 @@ export function LogApp({
       controller.setNotice("History changed; refresh will run when the current interaction ends.");
       return new Promise<boolean>((resolve) => deferredRefreshResolvers.current.push(resolve));
     };
+    const readSignature = async (signal: AbortSignal) => {
+      const signature = await trackHistoryWatch(() => runtime.historyWatchSignature!(signal));
+      if (!closed) lastWatchSignature.current = signature;
+      return signature;
+    };
     const start = async () => {
       try {
         // Cover changes after the return read pins its rows with a pre-load watch baseline.
         let baseline: { signature: string } | { error: unknown };
         try {
           baseline = {
-            signature: await trackHistoryWatch(() => runtime.historyWatchSignature!(abort.signal)),
+            signature: await readSignature(abort.signal),
           };
         } catch (error) {
           // A failed watch probe must not skip the independent return-from-review refresh.
           baseline = { error };
         }
         if (closed) return;
-        // A new accepted query restarts the watch without a refresh: Apply already read it.
-        const rowsMayBeOld = resumed || (refreshOnMountGeneration > 0 && !queryRestart);
+        // A new accepted query restarts the watch without a refresh: Apply already read it. New
+        // watch targets restart it too, and history may have changed while nothing watched them.
+        const changedUnwatched =
+          planRestart &&
+          !queryRestart &&
+          "signature" in baseline &&
+          baseline.signature !== shownWatchSignature.current;
+        const rowsMayBeOld =
+          resumed ||
+          changedUnwatched ||
+          (refreshOnMountGeneration > 0 && !queryRestart && !planRestart);
+        if (!rowsMayBeOld && "signature" in baseline)
+          shownWatchSignature.current = baseline.signature;
         const refreshedOnReturn = rowsMayBeOld ? await refreshWhenIdle() : true;
         if ("error" in baseline) throw baseline.error;
         const initialSignature = refreshedOnReturn ? baseline.signature : undefined;
         if (closed) return;
         watchController = createWatchController({
           initialSignature,
-          getSignature: (signal) => trackHistoryWatch(() => runtime.historyWatchSignature!(signal)),
+          getSignature: readSignature,
           createEventSource: createWatchEventSource(runtime.historyWatchPlan!),
           refresh: refreshWhenIdle,
           reportError: (error) => {
@@ -1507,6 +1543,7 @@ export function LogApp({
     refreshOnMountGeneration,
     queryGeneration,
     automaticRefresh,
+    watchPlanKey,
     runtime,
   ]);
 

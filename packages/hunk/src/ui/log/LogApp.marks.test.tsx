@@ -89,13 +89,15 @@ async function createTestOperationHistory(
   const sourceIndex = options.sourceIndex ?? 0;
   let refreshFailure = false;
   let historyReadCount = 0;
+  const generatedRevisionIds = Array.from({ length: count }, (_, index) =>
+    index === sourceIndex && options.sourceRevisionId
+      ? options.sourceRevisionId
+      : `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+  );
   let commits: ExtensionVcsHistoryCommit[] =
     options.commits ??
     Array.from({ length: count }, (_, index) => ({
-      revisionId:
-        index === sourceIndex && options.sourceRevisionId
-          ? options.sourceRevisionId
-          : `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+      revisionId: generatedRevisionIds[index]!,
       displayId:
         options.displayIds?.[index] ??
         (options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8)),
@@ -117,7 +119,7 @@ async function createTestOperationHistory(
             },
           }
         : {}),
-      parentRevisionIds: [],
+      parentRevisionIds: index + 1 < count ? [generatedRevisionIds[index + 1]!] : [],
       subject:
         (index === sourceIndex || (options.divergentSource && index === 1)) &&
         options.sourceSubject !== undefined
@@ -5706,8 +5708,9 @@ for (const [width, line] of [
     const f = await createTestOperationHistory(width, 24, 3, false, 0, {
       sourceGraph: "○  ",
       commits: [
-        nativeTestCommit(0),
+        nativeTestCommit(0, { parentRevisionIds: [`${"2".repeat(8)}${"a".repeat(32)}`] }),
         nativeTestCommit(1, {
+          parentRevisionIds: [`${"3".repeat(8)}${"a".repeat(32)}`],
           decorations: [
             { kind: "head", label: "@" },
             { kind: "ref", label: "@default", workspaceName: "default" },

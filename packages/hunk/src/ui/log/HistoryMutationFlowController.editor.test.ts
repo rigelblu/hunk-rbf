@@ -33,13 +33,13 @@ async function waitTestEditor(predicate: () => boolean) {
 
 /** Supply only the provider boundary; keep real history selection, visits, refresh and layouts. */
 async function createTestEditorFlow() {
-  const commits = ["A", "B"].map((id) => ({
+  const commits = ["A", "B"].map((id, index, list) => ({
     revisionId: `exact-${id}`,
     isImmutable: false,
     logicalId: `change-${id}`,
     displayId: id,
     subject: id,
-    parentRevisionIds: [],
+    parentRevisionIds: index + 1 < list.length ? [`exact-${list[index + 1]!}`] : [],
     authorName: "Test",
     authoredAt: "2026-10-29T00:00:00Z",
     decorations: [],
