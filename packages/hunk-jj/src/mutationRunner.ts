@@ -133,6 +133,9 @@ const REF_EXPORT_DESCRIPTION = "export git refs";
 /** A commit's id, change id, its unique letters and first description line, as one JSON object. */
 const COMMIT_NAME_TEMPLATE =
   '"{\\"c\\":\\"" ++ commit_id ++ "\\",\\"g\\":\\"" ++ change_id.shortest(8) ++ "\\",\\"u\\":\\"" ++ change_id.shortest() ++ "\\",\\"d\\":" ++ description.first_line().escape_json() ++ "}\\n"';
+/** The number history's row puts behind a divergent change id, for a commit that has a row. */
+const ROW_NUMBER_TEMPLATE =
+  'if(hidden, "", "{\\"c\\":\\"" ++ commit_id ++ "\\",\\"n\\":\\"" ++ if(divergent, "/" ++ change_offset) ++ "\\"}\\n")';
 /** A commit id as JJ writes it into an operation's description. */
 const COMMIT_ID_IN_DESCRIPTION = /\b[0-9a-f]{40}\b/g;
 /** Most commit ids named per question; a description naming more keeps the rest short. */
@@ -1313,15 +1316,72 @@ async function readCommitNames(
 }
 
 /**
+ * Find the number each named commit's row has in history when its change is divergent.
+ *
+ * A question names commits as they were before the operation, and JJ numbers a change's versions
+ * anew after each one. So the number is that of the row the user sees: the commit's own while it's
+ * visible, and otherwise that of the one version the operation made of it.
+ */
+async function readRowNumbers(
+  session: JjSession,
+  commitIds: readonly string[],
+  { operationId, change }: { operationId: string; change: ExtensionVcsMutationChange },
+): Promise<Map<string, string>> {
+  const madeOf = (id: string) => {
+    const entry = change.revisions.find(({ after }) => after.some((r) => r.revisionId === id));
+    const only = (from: (typeof change.revisions)[number]["after"], other: typeof from) => {
+      const left = from.filter((r) => !other.some((o) => o.revisionId === r.revisionId));
+      return left.length === 1 ? left[0]!.revisionId : undefined;
+    };
+    return entry && only(entry.after, entry.before) === id
+      ? only(entry.before, entry.after)
+      : undefined;
+  };
+  const rows = new Map(
+    commitIds.map((id) => [id, [id, madeOf(id)].filter((row) => row !== undefined)]),
+  );
+  const wanted = [...new Set([...rows.values()].flat())];
+  if (wanted.length === 0) return new Map();
+  try {
+    const output = await readJj(session, [
+      "--at-op",
+      operationId,
+      "log",
+      "--no-graph",
+      "-r",
+      wanted.map((id) => `present(commit_id(${id}))`).join(" | "),
+      "-T",
+      ROW_NUMBER_TEMPLATE,
+    ]);
+    const numbers = new Map(
+      parseJsonLines<{ c: string; n: string }>(output).map(({ c, n }) => [c, n] as const),
+    );
+    return new Map(
+      [...rows].map(([id, own]) => [
+        id,
+        numbers.get(own.find((row) => numbers.has(row)) ?? "") ?? "",
+      ]),
+    );
+  } catch (error) {
+    if (session.signal?.aborted) throw error;
+    return new Map();
+  }
+}
+
+/**
  * Word what a recovery would take back in JJ's own description of the operation, with each
  * commit id replaced by that revision's change id and first line. An Undo or Redo leaves the
  * repository as the operation it restored left it, and its description names only that operation,
  * so naming follows the chain to the operation whose effect comes back or goes away. When one
  * can't be read, the last description read stands, so naming never refuses a verified recovery.
  * An operation id still in that description, or a commit id nothing can read, keeps its first 12
- * characters.
+ * characters. A version of a divergent change also gets its row's number.
  */
-async function nameRecoveryOperation(session: JjSession, operation: { o: string; d: string }) {
+async function nameRecoveryOperation(
+  session: JjSession,
+  operation: { o: string; d: string },
+  current: { operationId: string; change: ExtensionVcsMutationChange },
+) {
   let named = operation;
   const seen = new Set([named.o]);
   for (let hop = 0; hop < MAX_RESTORE_HOPS; hop++) {
@@ -1345,6 +1405,7 @@ async function nameRecoveryOperation(session: JjSession, operation: { o: string;
   const names = await readCommitNames(session, ids, `${named.o}-`);
   const missed = ids.filter((id) => !names.has(id));
   for (const [id, name] of await readCommitNames(session, missed, named.o)) names.set(id, name);
+  const numbers = await readRowNumbers(session, [...names.keys()], current);
   const changeIds: NonNullable<ExtensionVcsMutationProjection["changeIds"]> = [];
   let shift = 0;
   // Operation ids are cut first, so a commit's quoted first line is never edited.
@@ -1352,11 +1413,14 @@ async function nameRecoveryOperation(session: JjSession, operation: { o: string;
     .replace(OPERATION_ID_IN_DESCRIPTION, "operation $1")
     .replace(COMMIT_ID_IN_DESCRIPTION, (id, at: number) => {
       const name = names.get(id);
-      const text = name?.text ?? id.slice(0, 12);
+      const number = numbers.get(id) ?? "";
+      const text = name
+        ? name.text.slice(0, name.length) + number + name.text.slice(name.length)
+        : id.slice(0, 12);
       if (name)
         changeIds.push({
           start: at + shift,
-          length: name.length,
+          length: name.length + number.length,
           uniqueLength: name.uniqueLength,
         });
       shift += text.length - id.length;
@@ -1434,10 +1498,11 @@ async function runDryRun(
       : undefined;
   const recoveryQuestion = recovery
     ? {
-        ...(await nameRecoveryOperation(session, {
-          o: recovery.targetOperationId,
-          d: recovery.targetDescription,
-        })),
+        ...(await nameRecoveryOperation(
+          session,
+          { o: recovery.targetOperationId, d: recovery.targetDescription },
+          { operationId: facts.operationId, change },
+        )),
         jjWarnings: text.match(/^Warning: [^\r\n]+$/gm) ?? [],
       }
     : undefined;
