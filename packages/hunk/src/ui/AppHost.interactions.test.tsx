@@ -4654,6 +4654,49 @@ describe("App interactions", () => {
     }
   });
 
+  test("saving wrap in a review keeps the configured light and dark pair", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "hunk-review-theme-pair-"));
+    const configPath = join(directory, "config.toml");
+    const pair = 'theme = { light = "catppuccin-latte", dark = "nord" }\n';
+    writeFileSync(configPath, pair);
+    const bootstrap = createSingleFileBootstrap();
+    bootstrap.configuredThemePreference = { light: "catppuccin-latte", dark: "nord" };
+    bootstrap.initialTheme = "nord";
+    bootstrap.initialThemeMode = "dark";
+    bootstrap.viewPreferencesConfigPath = configPath;
+    const setup = await testRender(<AppHost bootstrap={bootstrap} onQuit={() => undefined} />, {
+      width: 180,
+      height: 24,
+    });
+
+    try {
+      await flush(setup);
+      await act(async () => {
+        await setup.mockInput.typeText("w");
+      });
+      await flush(setup);
+      await act(async () => {
+        await setup.mockInput.typeText("q");
+      });
+      const prompt = await waitForFrame(setup, (nextFrame) =>
+        nextFrame.includes("Save view preferences?"),
+      );
+      expect(prompt).toContain("+ wrap_lines = true");
+      expect(prompt).not.toContain("+ theme");
+      await act(async () => {
+        await setup.mockInput.typeText("s");
+      });
+      await waitForFrame(setup, (nextFrame) => nextFrame.includes("Saved view preferences"));
+
+      expect(readFileSync(configPath, "utf8")).toBe(`${pair}wrap_lines = true\n`);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+    }
+  });
+
   test("quit skips the save prompt when configured not to ask", async () => {
     const quit = mock(() => undefined);
     const bootstrap = createSingleFileBootstrap();

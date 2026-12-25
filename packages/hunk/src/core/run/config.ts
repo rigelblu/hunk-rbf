@@ -1337,9 +1337,15 @@ export function diffPersistedViewPreferences(
   return changes;
 }
 
-/** Persist accepted in-app view preferences to the selected Hunk config file. */
+/**
+ * Persist the view preferences that differ from `previous` to the selected Hunk config file.
+ *
+ * Unchanged keys keep whatever the file says. A session knows its launch theme only as one id, so
+ * writing it back would replace a configured light and dark pair.
+ */
 export function saveGlobalViewPreferences(
-  preferences: PersistedViewPreferences,
+  previous: PersistedViewPreferences,
+  next: PersistedViewPreferences,
   {
     configPath: configuredPath,
     env = process.env,
@@ -1348,8 +1354,8 @@ export function saveGlobalViewPreferences(
   const configPath = resolveWritableConfigPath(configuredPath, env);
   let nextSource = readConfigSource(configPath);
   for (const key of PERSISTED_VIEW_PREFERENCE_KEYS) {
-    const value = key.value(preferences);
-    if (value !== undefined) {
+    const value = key.value(next);
+    if (value !== undefined && value !== key.value(previous)) {
       nextSource = upsertTopLevelTomlValue(nextSource, key.configKey, value);
     }
   }

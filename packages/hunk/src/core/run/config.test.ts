@@ -206,6 +206,7 @@ describe("config persistence", () => {
     );
 
     const savedPath = saveGlobalViewPreferences(
+      persistedViewPreferencesFromOptions({ theme: "github-dark-default", cursorLine: "off" }),
       {
         mode: "unified",
         theme: "dracula",
@@ -239,6 +240,23 @@ describe("config persistence", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  test("keeps the configured light and dark pair unless the theme itself changed", () => {
+    const home = createTempDir("hunk-save-config-home-");
+    const configPath = join(home, ".config", "hunk", "config.toml");
+    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
+    const pair = 'theme = { light = "catppuccin-latte", dark = "nord" }';
+    writeFileSync(configPath, `${pair}\nwrap_lines = false\n`);
+    // A session knows the pair only as the theme it launched in.
+    const launched = persistedViewPreferencesFromOptions({ theme: "nord" });
+    const wrapped = { ...launched, wrapLines: true };
+
+    saveGlobalViewPreferences(launched, wrapped, { configPath });
+    expect(readFileSync(configPath, "utf8")).toBe(`${pair}\nwrap_lines = true\n`);
+
+    saveGlobalViewPreferences(wrapped, { ...wrapped, theme: "dracula" }, { configPath });
+    expect(readFileSync(configPath, "utf8")).toBe('theme = "dracula"\nwrap_lines = true\n');
   });
 
   test("writes the view preferences prompt setting without disturbing tables", () => {
@@ -1906,7 +1924,7 @@ test("workspace visibility defaults on, layers config, and persists through the 
   expect(diffPersistedViewPreferences(base, hidden)).toEqual([
     { configKey: "history_workspace_names", previousValue: "true", nextValue: "false" },
   ]);
-  saveGlobalViewPreferences(hidden, { configPath });
+  saveGlobalViewPreferences(base, hidden, { configPath });
   expect(resolve().input.options.historyWorkspaceNames).toBe(false);
   expect(readFileSync(configPath, "utf8")).toContain("history_workspace_names = false");
 });
