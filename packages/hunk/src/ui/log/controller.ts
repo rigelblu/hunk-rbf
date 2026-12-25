@@ -544,7 +544,9 @@ export class LogController {
       !changedPresentation
     )
       return;
-    this.viewportAnchorOffset = this.planViewport().selectedRowOffset;
+    // Keep the line through a size too small for it, so the next size gives it back. Navigation
+    // clears it.
+    this.viewportAnchorOffset ??= this.planViewport().selectedRowOffset;
     this.viewportWidth = safeWidth;
     this.rebasePresentation = rebase;
     this.clampViewport(safeHeight);

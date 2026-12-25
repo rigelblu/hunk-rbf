@@ -186,6 +186,20 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
+- 2026-11-23 - fix | see my jj history, and `hunk show`, when jj's log word-wrap is on, even with spaces in a workspace name or a merge in view (#hk-92.2)
+
+- 2026-11-23 - fix | open jj history in a repository with a workspace whose name is only whitespace (#hk-92.2)
+
+- 2026-11-23 - fix | open jj history when 256 or more workspaces share a commit; the names that don't fit show as `+N workspaces` (#hk-92.2)
+
+- 2026-11-23 - fix (ux) | tell which revision is current in a narrow history pane: the summary keeps `(@…)` or `(main…)` instead of `(…)` or `(mai…)` (#hk-92.2)
+
+- 2026-11-23 - fix (ux) | see the end of history fill the screen when the terminal grows there, with no jump on the next redraw, keep my place everywhere else, and page by the commits on screen (#hk-92.2)
+
+- 2026-11-23 - fix | quit a review an agent reloaded without a prompt to save workspace names I never changed (#hk-92.2)
+
+- 2026-11-23 - fix (doc) | know that auto-refresh can miss a workspace move until its fix lands, and that `Ctrl+R` catches it (#hk-92.2)
+
 - 2026-11-23 - fix (ux) | see each bookmark and tag once in jj history, with a remote copy only where it points somewhere else, `??` on a conflicted bookmark, and names quoted the way jj quotes them (#hk-116)
 
 - 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
@@ -227,6 +241,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 ## 🟠⋯ Fixed for Technical Users
 
 - 2026-12-10 - fix (technical) | send Hunk SIGINT while a JJ command such as JJ's editor has the terminal, and Hunk keeps working even when the system won't let Hunk pass the signal on to that command: it takes the terminal back once that command ends (#hk-50.5)
+
+- 2026-11-23 - fix (technical) | expect the bundled JJ provider to send at most 256 decorations per commit, ending a long workspace-name group with one `+N workspaces` ref whose `workspaceName` is the first omitted workspace, not a workspace head of its own (#hk-92.2)
 
 - 2026-11-16 - fix (doc technical) | declare the API version my extension really needs for syntax paint (28), and know that only `watchSignature` receives a cancellation signal (#hk-85.4)
 

@@ -1947,6 +1947,100 @@ test("workspace metadata is snapshotted once, retained on refs and rejected on o
   }
 });
 
+test("HK-92.2 decoration cap: a commit may carry 256 decorations, not 257", async () => {
+  const open = (count: number) =>
+    toInternalVcsAdapter({
+      id: "workspace-test",
+      name: "Workspace test",
+      detect: () => null,
+      history: {
+        open: () => ({
+          read: async () =>
+            ({
+              commits: [
+                {
+                  revisionId: "a".repeat(40),
+                  displayId: "aaaaaaaa",
+                  parentRevisionIds: [],
+                  subject: "Workspace",
+                  authorName: "Ada",
+                  authoredAt: "2026-01-01T00:00:00Z",
+                  decorations: Array.from({ length: count }, (_, index) => ({
+                    kind: "ref",
+                    label: `@w${index}`,
+                    workspaceName: `w${index}`,
+                  })),
+                },
+              ],
+              done: true,
+            }) as never,
+          close() {},
+        }),
+        planReview: (selected) => ({ kind: "revision-show", revisionId: selected.revisionId }),
+      },
+    }).history!.open({}, { cwd: process.cwd() });
+  const accepted = await open(256);
+  try {
+    expect((await accepted.read({ limit: 1 })).commits[0]!.decorations).toHaveLength(256);
+  } finally {
+    await accepted.close();
+  }
+  const rejected = await open(257);
+  try {
+    await expect(rejected.read({ limit: 1 })).rejects.toThrow(/more values than allowed/);
+  } finally {
+    await rejected.close();
+  }
+});
+
+test("HK-92.2 accepts a workspace name that is only whitespace", async () => {
+  // jj accepts these names and refuses only ""; a blank name must not fail the history page.
+  const open = (decorations: unknown) =>
+    toInternalVcsAdapter({
+      id: "workspace-test",
+      name: "Workspace test",
+      detect: () => null,
+      history: {
+        open: () => ({
+          read: async () =>
+            ({
+              commits: [
+                {
+                  revisionId: "a".repeat(40),
+                  displayId: "aaaaaaaa",
+                  parentRevisionIds: [],
+                  subject: "Workspace",
+                  authorName: "Ada",
+                  authoredAt: "2026-01-01T00:00:00Z",
+                  decorations,
+                },
+              ],
+              done: true,
+            }) as never,
+          close() {},
+        }),
+        planReview: (selected) => ({ kind: "revision-show", revisionId: selected.revisionId }),
+      },
+    }).history!.open({}, { cwd: process.cwd() });
+  for (const name of [" ", "\t", "\u00a0"]) {
+    const source = await open([{ kind: "ref", label: `@${name}`, workspaceName: name }]);
+    try {
+      const page = await source.read({ limit: 1 });
+      expect(page.commits[0]!.decorations[0]).toMatchObject({ kind: "ref", workspaceName: name });
+    } finally {
+      await source.close();
+    }
+  }
+  for (const workspaceName of ["", false]) {
+    const invalid = await open([{ kind: "ref", label: "@peer", workspaceName }]);
+    try {
+      await expect(invalid.read({ limit: 1 })).rejects.toThrow(/workspace/);
+    } finally {
+      await invalid.close();
+    }
+  }
+});
+
 /** Build an adapter whose history callbacks count calls and record the inputs they receive. */
 function createHk191TestAdapter(
   options: { acceptsExpression?: unknown; source?: Record<string, unknown> } = {},

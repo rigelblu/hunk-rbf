@@ -289,6 +289,35 @@ describe("useViewPreferenceQuitController", () => {
     }
   });
 
+  test("HK-92.2 saves only the setting the prompt lists", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "hunk-view-controller-changed-"));
+    const configPath = join(directory, "config.toml");
+    writeFileSync(configPath, 'theme = "auto"\n');
+    const quit = createTestQuitScheduler();
+    const harness = await renderController({
+      configPath,
+      quitScheduler: quit.scheduler,
+      currentPreferences: createTestPreferences({ historyWorkspaceNames: true }),
+    });
+
+    try {
+      await harness.update({
+        currentPreferences: createTestPreferences({ historyWorkspaceNames: false }),
+      });
+      await act(async () => harness.controller().requestQuit());
+      expect(harness.controller().changedViewPreferences).toEqual([
+        { configKey: "history_workspace_names", previousValue: "true", nextValue: "false" },
+      ]);
+      await act(async () => harness.controller().saveViewPreferencesAndQuit());
+      expect(readFileSync(configPath, "utf8")).toBe(
+        'theme = "auto"\nhistory_workspace_names = false\n',
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+      await destroyController(harness);
+    }
+  });
+
   test("locks persistence and quit actions after scheduling one successful quit", async () => {
     const directory = mkdtempSync(join(tmpdir(), "hunk-view-controller-duplicate-"));
     const configPath = join(directory, "config.toml");

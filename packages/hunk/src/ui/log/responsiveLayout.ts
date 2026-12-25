@@ -146,18 +146,40 @@ export function resolveLogViewportBodyHeight(height: number) {
   return Math.max(1, height - 3);
 }
 
-/** Fit a complete summary, marking omissions while retaining its leading current identity. */
-function fitResponsiveDecorations(row: HistoryGraphRow, width: number) {
+/** Format the head/bookmark/tag summary and name the current identity a fit must keep whole. */
+function planDecorationSummary(row: HistoryGraphRow) {
   let full = formatHistoryDecorations(row).trim();
   const head = row.commit.decorations.find((entry) => entry.kind === "head");
-  if (head?.attachedLocalBranch) {
-    const safe = (label: string) => sanitizeTerminalLine(label).replaceAll("\t", " ");
+  if (!head) return { full };
+  const safe = (label: string) => sanitizeTerminalLine(label).replaceAll("\t", " ");
+  if (head.attachedLocalBranch) {
     full = full.replace(
       `${safe(head.label)} -> ${safe(head.attachedLocalBranch)}`,
       safe(head.attachedLocalBranch),
     );
   }
+  const identity = `(${safe(head.attachedLocalBranch || head.label)}`;
+  return full.startsWith(identity) ? { full, identity } : { full };
+}
+
+/** Width a summary needs to keep its current identity: `(@)` alone, `(@…)` when it holds more. */
+function minimumIdentityWidth(full: string, identity: string) {
+  return measureTextWidth(full === `${identity})` ? full : `${identity}…)`);
+}
+
+/**
+ * Fit the summary in `width` cells, never wider. A head row keeps its identity whole (`(@…)`,
+ * `(main…)`); below that width it shows the bare identity when that fits, else clips like a
+ * head-less row. A separator the cut leaves dangling goes too (`(@,…)` → `(@…)`).
+ */
+export function fitResponsiveDecorations(row: HistoryGraphRow, width: number) {
+  const { full, identity } = planDecorationSummary(row);
   if (measureTextWidth(full) <= width) return full;
+  if (identity && width >= minimumIdentityWidth(full, identity)) {
+    const cut = fitText(full.slice(0, -1), width - 1, "…");
+    return `${cut.replace(/,\s*…$/u, "…")})`;
+  }
+  if (identity && measureTextWidth(`${identity})`) <= width) return `${identity})`;
   if (width >= 3) return `${fitText(full.slice(0, -1), width - 1, "…")})`;
   return fitText(full, width, "…");
 }
@@ -300,14 +322,12 @@ export function projectResponsiveLogRow({
       decorations: row.commit.decorations.filter((entry) => entry.kind !== "ref"),
     },
   };
-  const summaryHead = summaryRow.commit.decorations.find((entry) => entry.kind === "head");
+  const summaryPlan = planDecorationSummary(summaryRow);
   const minimumSummaryWidth =
     !presentation.decorations || !summaryRow.commit.decorations.length
       ? 0
-      : summaryHead
-        ? measureTextWidth(
-            `(${sanitizeTerminalLine(summaryHead.attachedLocalBranch || summaryHead.label)})`,
-          )
+      : summaryPlan.identity
+        ? minimumIdentityWidth(summaryPlan.full, summaryPlan.identity)
         : 3;
   // Reserve a clock-independent budget: even the formatter's valid-Date year extremes fit16 cells.
   const desiredMetadataWidth =

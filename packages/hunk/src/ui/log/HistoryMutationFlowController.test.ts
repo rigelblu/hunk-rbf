@@ -5118,6 +5118,7 @@ test("an operation key over an open result captures the un-docked view", async (
   expect(f.controller.planViewport(60).top).toBe(0);
   f.controller.setViewport(80, 60);
   expect(f.controller.getSnapshot().top).toBe(0);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("R11");
 });
 
 test("closing restores how far an entry taller than the body was scrolled", async () => {
