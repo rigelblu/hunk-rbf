@@ -750,6 +750,79 @@ describe("LogController", () => {
     await controller.close();
   });
 
+  test("a refresh by hand records the working copy first, and starts after a read in flight", async () => {
+    const { runtime } = createTestRuntime(["one", "two"]);
+    const reopenSource = runtime.reopenSource.bind(runtime);
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    const { promise: started, resolve: markStarted } = Promise.withResolvers<void>();
+    const steps: string[] = [];
+    runtime.recordWorkingCopy = async () => {
+      steps.push("record");
+    };
+    runtime.reopenSource = async (signal) => {
+      steps.push("read");
+      if (steps.length === 1) {
+        markStarted();
+        await held;
+      }
+      return reopenSource(signal);
+    };
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+
+    // An automatic refresh reads only. Ctrl+R during it can't join it, and a held key adds nothing.
+    const automatic = controller.refreshAfterMutation();
+    await started;
+    const byHand = [controller.refreshByHand(), controller.refreshByHand()];
+    release();
+    expect(await Promise.all([automatic, ...byHand])).toEqual([true, true, true]);
+    expect(steps).toEqual(["read", "record", "read"]);
+    expect(controller.getSnapshot().notice).toBe("History refreshed.");
+
+    expect(await controller.refreshByHand()).toBe(true);
+    expect(steps.slice(3)).toEqual(["record", "read"]);
+    await controller.close();
+  });
+
+  test("a refresh by hand that had to wait leaves what was opened meanwhile alone", async () => {
+    const { runtime } = createTestRuntime(["one", "two"]);
+    const reopenSource = runtime.reopenSource.bind(runtime);
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    let recorded = 0;
+    runtime.recordWorkingCopy = async () => {
+      recorded += 1;
+    };
+    runtime.reopenSource = async (signal) => {
+      await held;
+      return reopenSource(signal);
+    };
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    const automatic = controller.refreshAfterMutation();
+    let previewOpen = false;
+    const byHand = controller.refreshByHand(() => !previewOpen);
+    previewOpen = true;
+    release();
+    expect(await Promise.all([automatic, byHand])).toEqual([true, false]);
+    expect(recorded).toBe(0);
+    await controller.close();
+  });
+
+  test("a working copy that can't be recorded doesn't keep history from refreshing", async () => {
+    const { runtime } = createTestRuntime(["one", "two"]);
+    runtime.recordWorkingCopy = async () => {
+      throw new Error("The working copy is stale");
+    };
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    expect(await controller.refreshByHand()).toBe(true);
+    expect(controller.getSnapshot().notice).toBe(
+      "History refreshed without your latest edits: The working copy is stale",
+    );
+    expect(controller.getSnapshot().rows.length).toBeGreaterThan(0);
+    await controller.close();
+  });
+
   test("entering visual selection while refreshed rows load preserves the new mode", async () => {
     const { runtime } = createTestRuntime(["one", "two", "three"]);
     const reopenSource = runtime.reopenSource.bind(runtime);

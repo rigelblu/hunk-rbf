@@ -1110,8 +1110,15 @@ export function LogApp({
     "hunk.history.openSelection": () => void requestOpenSelected(),
     "hunk.history.copyRevision": () => copySelected(),
     "hunk.history.refresh": () => {
-      if (operations.getSnapshot().refreshFailed) void operations.retryRefresh();
-      else void controller.refresh();
+      const { visit } = operations.getSnapshot();
+      const refresh = () =>
+        controller.refreshByHand(() => operations.getSnapshot().visit === visit);
+      if (!operations.getSnapshot().refreshFailed) void refresh();
+      else
+        void operations.retryRefresh().then(() => {
+          // The retry only reads. This key also shows edits that aren't recorded yet.
+          if (!operations.getSnapshot().refreshFailed) return refresh();
+        });
     },
     "hunk.app.switchRepository": requestRepositorySwitch,
     "hunk.app.quit": (key) => requestLogQuit(key.ctrl && key.name === "c" ? 130 : undefined),

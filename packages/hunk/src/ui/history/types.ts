@@ -112,6 +112,8 @@ export interface HistoryRuntime {
   /** Present only when the provider accepts expression input. */
   queryReplacement?: HistoryQueryReplacement;
   destinationLookup?: HistoryDestinationLookup;
+  /** Record the working copy's latest edits, for a refresh the user asked for. Rejects with why not. */
+  recordWorkingCopy?(signal?: AbortSignal): Promise<void>;
   /** Replace the current provider cursor for an explicit interactive refresh. */
   reopenSource(signal?: AbortSignal): Promise<VcsHistorySource>;
   /** Commit a successfully primed replacement cursor and close the prior cursor. */

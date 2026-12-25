@@ -88,6 +88,7 @@ export interface VcsHistoryCapability {
     context: VcsLoadContext,
   ) => string | Promise<string>;
   watchPlan?: (input: ExtensionVcsHistoryInput, context: VcsLoadContext) => ExtensionVcsWatchPlan;
+  recordWorkingCopy?: (context: VcsLoadContext) => Promise<void>;
 }
 
 /**

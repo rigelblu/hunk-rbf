@@ -101,6 +101,7 @@ export interface HistoryBootstrap {
   queryReplacement?: HistoryQueryReplacement;
   /** Borrow provider query reads without replacing the accepted history view. */
   destinationLookup?: HistoryDestinationLookup;
+  recordWorkingCopy?(signal?: AbortSignal): Promise<void>;
   reopenSource(signal?: AbortSignal): Promise<VcsHistorySource>;
   acceptSource(source: VcsHistorySource): Promise<void>;
   mutations?: HistoryMutationCoordinator;
@@ -475,6 +476,15 @@ export async function loadHistoryBootstrap({
           query: queryReplacement,
         },
       }),
+    ...(adapter.history?.recordWorkingCopy && {
+      async recordWorkingCopy(signal?: AbortSignal) {
+        await mutations?.settlePending();
+        signal?.throwIfAborted();
+        await nativeRead(async () =>
+          adapter.history!.recordWorkingCopy!({ cwd: repoRoot, signal }),
+        );
+      },
+    }),
     async reopenSource(signal) {
       if (closed) throw new Error("History session is closed.");
       await mutations?.settlePending();

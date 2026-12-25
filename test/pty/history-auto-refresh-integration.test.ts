@@ -66,6 +66,7 @@ function jj(cwd: string, args: string[]) {
     },
   );
   if (proc.exitCode !== 0) throw new Error(proc.stderr?.toString() ?? "JJ fixture failed.");
+  return proc.stdout.toString();
 }
 
 /** Create a JJ repository and a second workspace whose repository config starts auto-refresh. */
@@ -150,4 +151,37 @@ describe("PTY history auto-refresh", () => {
       session.close();
     }
   });
+
+  jjTest(
+    "Ctrl+R shows edits that no jj command has recorded yet, and nothing else does",
+    async () => {
+      const cwd = mkdtempSync(join(tmpdir(), "hunk-refresh-by-hand-"));
+      tempDirs.push(cwd);
+      jj(cwd, ["git", "init", "--no-colocate"]);
+      jj(cwd, ["describe", "-m", "My work"]);
+      const committer = () =>
+        jj(cwd, ["--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id"]);
+      const before = committer();
+      writeFileSync(join(cwd, "edited.ts"), "export const edited = true;\n");
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
+        cwd,
+        cols: 100,
+        rows: 18,
+        env: { JJ_CONFIG: emptyJjConfig },
+      });
+      try {
+        await session.waitForText(/My work/, { timeout: 15_000 });
+        await session.waitIdle({ timeout: 1_000 });
+        expect(committer()).toBe(before);
+        await session.press(["ctrl", "r"]);
+        await session.waitForText(/History refreshed\./, { timeout: 10_000 });
+        expect(committer()).not.toBe(before);
+        await session.press("enter");
+        await session.waitForText(/edited = true/, { timeout: 15_000 });
+      } finally {
+        session.close();
+      }
+    },
+  );
 });

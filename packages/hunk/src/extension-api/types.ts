@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 39;
+export const HUNK_EXTENSION_API_VERSION = 40;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -1056,6 +1056,15 @@ export interface ExtensionVcsHistoryCapability {
     input: ExtensionVcsHistoryInput,
     context: ExtensionVcsLoadContext,
   ) => ExtensionVcsWatchPlan;
+  /**
+   * Record edits that so far exist only in the working copy's files, so the next `open` shows them.
+   *
+   * Hunk calls it when the user refreshes history by hand, and only then. Opening history and
+   * automatic refresh stay read-only: files change under them that nobody asked to record. Throw
+   * when the edits can't be recorded; history still refreshes, and says why they're missing.
+   * Leave it out when the provider's history shows no working copy. Added in API 40.
+   */
+  recordWorkingCopy?: (context: ExtensionVcsLoadContext) => void | Promise<void>;
 }
 
 /** Stash review request, as extension adapters receive it. */
