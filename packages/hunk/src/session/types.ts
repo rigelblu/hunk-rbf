@@ -274,6 +274,12 @@ export interface ReloadSessionOptions {
   /** False keeps the mounted App and its in-memory review state. */
   resetApp?: boolean;
   sourcePath?: string;
+  /**
+   * Asked when the new review is ready, right before it replaces the one on screen. `false` leaves
+   * that one in place and rejects the reload with `ReviewReloadHeldError`. Only the mounted review
+   * passes it; it can't cross the wire.
+   */
+  canReplace?: () => boolean;
   /** What triggered the reload; forwarded to extension `session_reload` handlers. */
   reason?: SessionReloadReason;
   /**

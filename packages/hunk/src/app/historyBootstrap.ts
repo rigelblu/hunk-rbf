@@ -414,6 +414,7 @@ export async function loadHistoryBootstrap({
       },
       viewPreferences: initialViewPreferences,
       historyAutoRefreshEnabled: resolved.configured.input.options.historyAutoRefresh === true,
+      historyAutoRefreshUserLevel: resolved.configured.historyAutoRefreshUserLevel,
     }),
     keybindings: resolved.configured.keybindings,
     initialViewPreferences,

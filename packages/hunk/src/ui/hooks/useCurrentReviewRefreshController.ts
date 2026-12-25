@@ -22,6 +22,8 @@ import {
   type CurrentReviewViewOptions,
   type WorkspaceRefreshRequest,
 } from "../currentReviewRefresh";
+import { ReviewReloadHeldError } from "../reviewReloadHeld";
+import type { LiveReviewStatus } from "./useLiveReviewStatus";
 import { useWatchedInput, type WatchedInputRuntime } from "./useWatchedInput";
 
 export interface CurrentReviewRefreshController {
@@ -30,13 +32,15 @@ export interface CurrentReviewRefreshController {
   refreshCurrentInput: (options?: CurrentReviewRefreshOptions) => Promise<void>;
   /** Start a user-driven reload and report failures without leaking a rejected promise. */
   triggerRefreshCurrentInput: () => void;
-  /** Reload because watch mode observed a source change. */
-  refreshWatchedInput: () => Promise<void>;
+  /** Reload because watch mode observed a source change; `false` when it had to wait. */
+  refreshWatchedInput: () => Promise<boolean>;
 }
 
 /** Derive, register, and refresh the current mounted review descriptor. */
 export function useCurrentReviewRefreshController({
   input,
+  isInteractionActive,
+  liveStatus,
   onRegisterWorkspaceRefreshRequest,
   onReloadSession,
   onWatchReloadPending,
@@ -46,6 +50,10 @@ export function useCurrentReviewRefreshController({
   watchRuntime,
 }: {
   input: CliInput;
+  /** Whether the user is writing or answering something that new content would pull away. */
+  isInteractionActive?: () => boolean;
+  /** Shows how a live review is doing; without it a failed watch goes to the console. */
+  liveStatus?: LiveReviewStatus;
   onRegisterWorkspaceRefreshRequest: (request: WorkspaceRefreshRequest) => () => void;
   onReloadSession: (nextInput: CliInput, options?: CurrentReviewReloadOptions) => Promise<unknown>;
   onWatchReloadPending?: () => void;
@@ -78,6 +86,10 @@ export function useCurrentReviewRefreshController({
   requestRef.current = request;
   const reloadSessionRef = useRef(onReloadSession);
   reloadSessionRef.current = onReloadSession;
+  const liveStatusRef = useRef(liveStatus);
+  liveStatusRef.current = liveStatus;
+  const isInteractionActiveRef = useRef(isInteractionActive);
+  isInteractionActiveRef.current = isInteractionActive;
 
   useLayoutEffect(() => {
     if (!request) return;
@@ -92,24 +104,38 @@ export function useCurrentReviewRefreshController({
       ...options,
       resetApp: false,
       sourcePath: currentRequest.sourcePath,
+      // Only a live review waits: it changes under someone who opened it to read and comment.
+      ...(liveStatusRef.current && { canReplace: () => !isInteractionActiveRef.current?.() }),
     });
   }, []);
 
   const triggerRefreshCurrentInput = useCallback(() => {
     void refreshCurrentInput({ reason: "manual" }).catch((error) => {
-      console.error("Failed to reload the current diff.", error);
+      if (error instanceof ReviewReloadHeldError) liveStatusRef.current?.waiting();
+      else if (liveStatusRef.current) liveStatusRef.current.failed(error);
+      else console.error("Failed to reload the current diff.", error);
     });
   }, [refreshCurrentInput]);
 
-  const refreshWatchedInput = useCallback(
-    () => refreshCurrentInput({ reason: "watch" }),
-    [refreshCurrentInput],
-  );
+  const refreshWatchedInput = useCallback(async () => {
+    try {
+      // Don't even load while the user is busy; and they can start something during the load.
+      if (liveStatusRef.current && isInteractionActiveRef.current?.())
+        throw new ReviewReloadHeldError();
+      await refreshCurrentInput({ reason: "watch" });
+      return true;
+    } catch (error) {
+      if (!(error instanceof ReviewReloadHeldError)) throw error;
+      liveStatusRef.current?.waiting();
+      return false;
+    }
+  }, [refreshCurrentInput]);
 
   useWatchedInput({
     enabled: Boolean(activity.active && input.options.watch && request),
     input,
     onReloadPending: onWatchReloadPending,
+    observer: liveStatus,
     refresh: refreshWatchedInput,
     reloadContext,
     runtime: watchRuntime,

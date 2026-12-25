@@ -632,8 +632,16 @@ export function HunkSessionHost({
         throw new Error("This history provider does not support multi-commit review.");
       }
       signal.throwIfAborted();
+      const follows = action.kind === "revision-show" && action.followsLogicalChange === true;
+      // Checking a followed change lets its provider record edits in the background. A repository's
+      // own config may refresh history, but only the user may turn that on.
+      const userWantsRefresh =
+        historyAutoRefreshOverrideRef.current ??
+        initialization.historyAutoRefreshUserLevel ??
+        false;
       const request: EmbeddedHistoryReviewRequest = {
         action,
+        watch: follows && autoRefreshEnabled && userWantsRefresh,
         providerId: historyRoute.runtime.providerId,
         startupCwd,
         extensionsEnabled: historyRoute.runtime.input.extensionsEnabled,
@@ -647,7 +655,10 @@ export function HunkSessionHost({
         themeMode: themeController.themeMode ?? "dark",
       };
       plan = await prepareReview(request, { signal });
-      const historyReview = historyReviewDescriptor(historyRoute.runtime, outcome, action);
+      // A followed change can get a new title and author, so its header comes from each load.
+      const historyReview = follows
+        ? undefined
+        : historyReviewDescriptor(historyRoute.runtime, outcome, action);
       if (historyReview) {
         plan.bootstrap.review = historyReview;
         plan.bootstrap.reviewSource = "caller";

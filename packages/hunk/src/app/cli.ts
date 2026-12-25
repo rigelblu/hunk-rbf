@@ -926,7 +926,10 @@ function resolveReloadSelector(
 }
 
 /** Decode a private child-process handoff without interpreting provider revision ids. */
-function decodeHistoryReviewAction(payload: unknown): ExtensionVcsHistoryReviewAction {
+function decodeHistoryReview(payload: unknown): {
+  action: ExtensionVcsHistoryReviewAction;
+  watch: boolean;
+} {
   if (typeof payload !== "string" || payload.length === 0) {
     throw new Error("Invalid history review handoff.");
   }
@@ -937,13 +940,21 @@ function decodeHistoryReviewAction(payload: unknown): ExtensionVcsHistoryReviewA
     throw new Error("Invalid history review handoff.");
   }
   if (!value || typeof value !== "object") throw new Error("Invalid history review handoff.");
-  const action = value as Record<string, unknown>;
+  const { watch, ...action } = value as Record<string, unknown>;
+  if (typeof watch !== "boolean") throw new Error("Invalid history review handoff.");
   if (
     action.kind === "revision-show" &&
     typeof action.revisionId === "string" &&
     action.revisionId.length > 0
   ) {
-    return { kind: "revision-show", revisionId: action.revisionId };
+    return {
+      action: {
+        kind: "revision-show",
+        revisionId: action.revisionId,
+        ...(action.followsLogicalChange === true ? { followsLogicalChange: true } : {}),
+      },
+      watch,
+    };
   }
   if (
     action.kind === "revision-range" &&
@@ -953,9 +964,12 @@ function decodeHistoryReviewAction(payload: unknown): ExtensionVcsHistoryReviewA
     action.toRevisionId.length > 0
   ) {
     return {
-      kind: "revision-range",
-      fromRevisionId: action.fromRevisionId,
-      toRevisionId: action.toRevisionId,
+      action: {
+        kind: "revision-range",
+        fromRevisionId: action.fromRevisionId,
+        toRevisionId: action.toRevisionId,
+      },
+      watch,
     };
   }
   throw new Error("Invalid history review handoff.");
@@ -991,7 +1005,7 @@ async function parseDiffCommand(tokens: string[], argv: string[]): Promise<Parse
   const historyReview = parsedOptions.historyReview;
 
   if (historyReview !== undefined) {
-    const action = decodeHistoryReviewAction(historyReview);
+    const { action, watch } = decodeHistoryReview(historyReview);
     if (
       action.kind !== "revision-range" ||
       files ||
@@ -1005,7 +1019,7 @@ async function parseDiffCommand(tokens: string[], argv: string[]): Promise<Parse
       kind: "vcs",
       rangeEndpoints: { from: action.fromRevisionId, to: action.toRevisionId },
       staged: false,
-      options,
+      options: { ...options, watch },
     };
   }
 
@@ -1090,11 +1104,16 @@ async function parseShowCommand(tokens: string[], argv: string[]): Promise<Parse
 
   const options = buildCommonOptions(parsedOptions, argv);
   if (parsedOptions.historyReview !== undefined) {
-    const action = decodeHistoryReviewAction(parsedOptions.historyReview);
+    const { action, watch } = decodeHistoryReview(parsedOptions.historyReview);
     if (action.kind !== "revision-show" || parsedRef || pathspecs.length > 0) {
       throw new Error("Invalid history review handoff for `hunk show`.");
     }
-    return { kind: "show", ref: action.revisionId, options };
+    return {
+      kind: "show",
+      ref: action.revisionId,
+      ...(action.followsLogicalChange ? { followsLogicalChange: true } : {}),
+      options: { ...options, watch },
+    };
   }
 
   return {

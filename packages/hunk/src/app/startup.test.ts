@@ -24,6 +24,7 @@ function createTestConfigResolution(
     customThemes: [],
     extensions: { enabled: false, paths: [], repoPaths: [], extensionConfigs: {} },
     keybindings: {},
+    historyAutoRefreshUserLevel: false,
     ...overrides,
   };
 }

@@ -14,6 +14,7 @@ function createTestRequest() {
   const extensionSession = createEmptyExtensionLoadResult(resolve("invocation"));
   return {
     action: { kind: "revision-show", revisionId: "--opaque:id" } as const,
+    watch: false,
     startupCwd: resolve("invocation"),
     providerId: "opaque-vcs",
     extensionPaths: ["extensions/provider.ts"],
@@ -147,6 +148,7 @@ for (const kind of ["revision-show", "revision-range"] as const) {
             kind === "revision-show"
               ? { kind, revisionId: second }
               : { kind, fromRevisionId: first, toRevisionId: second },
+          watch: false,
           startupCwd: repo,
           providerId: "git",
           extensionsEnabled: false,
@@ -166,3 +168,42 @@ for (const kind of ["revision-show", "revision-range"] as const) {
     }
   });
 }
+
+test("a live handoff decides watching itself, whatever the `watch` config key says", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-history-live-")));
+  const repo = join(root, "repo");
+  mkdirSync(join(root, "config", "hunk"), { recursive: true });
+  const git = (...args: string[]) =>
+    Bun.spawnSync(
+      ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+      { cwd: repo, stdin: "ignore" },
+    ).stdout.toString();
+  try {
+    mkdirSync(repo);
+    git("init");
+    writeFileSync(join(repo, "alpha.txt"), "alpha\n");
+    git("add", ".");
+    git("commit", "-m", "alpha");
+    for (const configured of [true, false]) {
+      writeFileSync(join(root, "config", "hunk", "config.toml"), `watch = ${configured}\n`);
+      for (const watch of [true, false]) {
+        const review = await prepareEmbeddedHistoryReview(
+          {
+            action: { kind: "revision-show", revisionId: "HEAD" },
+            watch,
+            startupCwd: repo,
+            providerId: "git",
+            extensionsEnabled: false,
+            extensionPaths: [],
+            themeMode: "dark",
+          },
+          { env: { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config") } },
+        );
+        expect(review.bootstrap.input.options.watch, `${configured} ${watch}`).toBe(watch);
+        await retireExtensionLoadResult(review.bootstrap.extensions);
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);

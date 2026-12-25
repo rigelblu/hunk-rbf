@@ -339,6 +339,7 @@ function runGit(args: string[], cwd: string, allowExitCodeOne = false) {
 /** Build a fresh PTY test helper that tracks its own temp directories for one integration test file. */
 export function createPtyHarness() {
   const tempDirs: string[] = [];
+  const openSessions = new Set<Session>();
 
   function makeTempDir(prefix: string) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -361,7 +362,9 @@ export function createPtyHarness() {
     return dir;
   }
 
+  /** Close what a test left open, which would go on beside every later test, then remove its files. */
   function cleanup() {
+    for (const session of openSessions) session.close();
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
       if (dir) {
@@ -1180,6 +1183,13 @@ end
     ].join(" ");
   }
 
+  /** Remember a program until its test closes it, so that `cleanup` can close the others. */
+  function track(session: Session) {
+    openSessions.add(session);
+    session.onClosing(() => openSessions.delete(session));
+    return session;
+  }
+
   async function launchHunk(options: {
     args: string[];
     cwd?: string;
@@ -1210,10 +1220,10 @@ end
     };
 
     if (!options.testTerminalResponder) {
-      return tuistory.launchTerminal(launchOptions);
+      return track(await tuistory.launchTerminal(launchOptions));
     }
 
-    const session = new tuistory.Session(launchOptions);
+    const session = track(new tuistory.Session(launchOptions));
     session.subscribe((data) => options.testTerminalResponder?.(data, session));
     await session.waitForData({ timeout: 15_000 });
     await session.waitIdle();
@@ -1230,7 +1240,7 @@ end
   }) {
     const { launchTerminal } = await loadTuistory();
 
-    return launchTerminal({
+    const session = await launchTerminal({
       command: "/bin/bash",
       idleDelayMs: tuistoryIdleDelayMs,
       args: ["-c", options.command],
@@ -1245,6 +1255,7 @@ end
         ...options.env,
       },
     });
+    return track(session);
   }
 
   /**

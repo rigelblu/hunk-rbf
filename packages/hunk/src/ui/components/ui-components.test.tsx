@@ -634,6 +634,49 @@ describe("UI components", () => {
     expect(frame.indexOf("alpha.ts")).toBeLessThan(frame.indexOf("beta.ts"));
   });
 
+  test("DiffPane keeps the top line when new content and line wrapping land in one frame", async () => {
+    const long = (count: number, name = "mine") =>
+      Array.from({ length: count }, (_, index) => `${name} ${index + 1} ${"x".repeat(150)}`);
+    const load = (added: string[]) => ({
+      files: [createTestDiffFile("long", "long.ts", "", lines(...added))],
+    });
+    const scrollRef = createRef<ScrollBoxRenderable>();
+    let show!: (next: { content: ReturnType<typeof load>; wrapLines: boolean }) => void;
+    const Pane = () => {
+      const [{ content, wrapLines }, setShown] = useState({
+        content: load(long(40)),
+        wrapLines: false,
+      });
+      show = setShown;
+      return (
+        <DiffPane
+          {...createDiffPaneProps(content.files, resolveTheme("github-dark-default", null))}
+          content={content}
+          layout="unified"
+          scrollRef={scrollRef}
+          wrapLines={wrapLines}
+        />
+      );
+    };
+    const setup = await testRender(<Pane />, { width: 80, height: 12 });
+    const top = () => /mine \d+/.exec(setup.captureCharFrame())?.[0];
+    try {
+      await settleDiffPane(setup);
+      await act(async () => scrollRef.current!.scrollTo(15));
+      await settleDiffPane(setup);
+      const before = top();
+      expect(before).not.toBe("mine 1");
+      await act(async () =>
+        show({ content: load([...long(24, "early"), ...long(40)]), wrapLines: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await settleDiffPane(setup);
+      expect(top()).toBe(before);
+    } finally {
+      await act(async () => setup.renderer.destroy());
+    }
+  });
+
   test("DiffFileHeaderRow leaves one column after line counts", async () => {
     const theme = resolveTheme("github-dark-default", null);
     const frame = await captureFrame(

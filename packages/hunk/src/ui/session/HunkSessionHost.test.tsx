@@ -818,6 +818,84 @@ test("opens an extended history selection as one inclusive comparison", async ()
   }
 });
 
+test("keeps a review live only for a followed change, and only when the user wants auto-refresh", async () => {
+  const cases = [
+    { name: "all of it", follows: true, enabled: true, user: true, live: true },
+    { name: "a pinned revision", follows: false, enabled: true, user: true, live: false },
+    { name: "auto-refresh off", follows: true, enabled: false, user: true, live: false },
+    {
+      name: "only the repository's config",
+      follows: true,
+      enabled: true,
+      user: false,
+      live: false,
+    },
+    { name: "no word from the launch", follows: true, enabled: true, user: undefined, live: false },
+  ];
+  for (const { name, follows, enabled, user, live } of cases) {
+    const history = await createHistoryRoute(["Newest"]);
+    history.runtime.planReview = async (commit) => ({
+      kind: "revision-show",
+      revisionId: commit.revisionId,
+      ...(follows ? { followsLogicalChange: true as const } : {}),
+    });
+    history.runtime.historyWatchPlan = { coverage: "poll-only", targets: [] };
+    history.runtime.historyWatchSignature = () => "unchanged";
+    const requests: Array<{ watch: boolean }> = [];
+    const bootstraps: Array<ReturnType<typeof createTestVcsAppBootstrap>> = [];
+    const deps: HunkSessionHostDeps = {
+      prepareReview: (async (request: { watch: boolean }) => {
+        requests.push(request);
+        const bootstrap = createTestVcsAppBootstrap({
+          changesetId: "live-review",
+          files: [createTestDiffFile({ id: "live.ts", path: "live.ts" })],
+        });
+        bootstrap.extensions = history.runtime.extensionSession.current;
+        bootstraps.push(bootstrap);
+        return {
+          bootstrap,
+          initialization: history.runtime.initialization,
+          borrowsExtensions: true,
+        };
+      }) as never,
+      createReviewRuntime: (() => ({
+        activate: () => undefined,
+        hostClient: undefined,
+        reviewProducer: undefined,
+        stop: mock(() => undefined),
+      })) as never,
+    };
+    const setup = await testRender(
+      <HunkSessionHost
+        initialRoute={history}
+        initialization={{
+          ...history.runtime.initialization,
+          historyAutoRefreshEnabled: enabled,
+          ...(user === undefined ? {} : { historyAutoRefreshUserLevel: user }),
+        }}
+        externalQuitSignal={new AbortController().signal}
+        onQuit={() => undefined}
+        deps={deps}
+      />,
+      { width: 100, height: 20 },
+    );
+    try {
+      await setup.renderOnce();
+      await act(async () => setup.mockInput.pressEnter());
+      await settle(setup);
+      expect(
+        requests.map((request) => request.watch),
+        name,
+      ).toEqual([live]);
+      // A followed change keeps the header each load brings; a pinned one keeps the history row's.
+      expect(bootstraps[0]!.reviewSource === "caller", name).toBe(!follows);
+    } finally {
+      setup.renderer.destroy();
+      await history.controller.close();
+    }
+  }
+});
+
 test("quits the session from a standalone review route", async () => {
   const quit = mock(() => undefined);
   const stop = mock(() => undefined);

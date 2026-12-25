@@ -22,6 +22,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-12-25 - feat (ux) | watch an agent's or my own working copy change while I read it: open it from `hunk log` with auto-refresh on in my config or through F10, and its diff updates by itself, says when, waits while I write a note, and keeps my place (#hk-113.1)
+
 - 2026-12-25 - feat (ux) | split a mixed JJ revision into two from history with Commit → Split revision…: pick what stays in JJ's diff editor, and keep reviewing from the first part (#hk-49.1)
 
 - 2026-11-23 - feat (ux) | see more revisions at once in the jj-style graph: it draws two rows for most of them, like `jj log`; a revision keeps a third row for bookmarks or workspace names that don't fit, a graph connector or `~` (#hk-110)
@@ -72,6 +74,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for Technical Users
 
+- 2026-12-25 - feat (technical) | mark a history review as following its logical change with `followsLogicalChange` on a `revision-show` action, from `hunk.apiVersion` 39, so Hunk keeps the open review current (#hk-113.1)
+
 - 2026-12-23 - feat (technical) | tell history how many leading letters of `displayId` are unique with the optional `displayIdUniqueLength` on `ExtensionVcsHistoryCommit`, still extension API 34 (#hk-106)
 
 - 2026-12-23 - feat (technical) | read where each change id sits in an Undo/Redo question's headline, and how many of its letters are unique, from the optional `changeIds` on `ExtensionVcsMutationProjection`, still extension API 34 (#hk-35)
@@ -85,6 +89,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-27 - feat (technical) | use provider-selected Undo/Redo requests through the existing mutation lifecycle in extension API 34 (#hk-35)
 
 ## 🟠⋯ Improved for End Users
+
+- 2026-12-25 - change (ux) | keep the line I'm reading at the top when a review reloads, with `r` or `--watch`, also when files or lines above it come or go (#hk-113.3)
 
 - 2026-12-25 - improve (ux) | spot my working copy in history at a glance, as I can in jjui: its row is bold and its `@` is filled green (#hk-128)
 
@@ -123,6 +129,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-26 - fix (ux) | edit a divergent revision's summary with GPG set up but signing turned off (#hk-43.3)
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
+
+- 2026-12-25 - fix (ux) | see the newest version when I press `r` in a jj revision opened from `hunk log` — before, it stayed at the version from when I opened it (#hk-113.1)
 
 - 2026-12-25 - fix (perf) | type and scroll freely in `hunk diff --watch` and `hunk show --watch` in a jj repository — before, every check for changes stopped the screen until `jj` was done (#hk-137)
 

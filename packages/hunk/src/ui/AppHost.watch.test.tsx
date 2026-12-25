@@ -1,11 +1,16 @@
+import { createTwoFilesPatch } from "diff";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
 import { capturedTestColorToHex } from "../../../../test/helpers/test-color-helpers";
 import { createWatchTestRuntime } from "../../../../test/helpers/watchTest";
+import { getBundledVcsCatalog } from "../app/vcsCatalog";
 import { loadAppBootstrap } from "../core/changeset/loaders";
+import { applyExtensionRegistrations } from "../extensions/apply";
+import { runExtensionFactory } from "../extensions/runExtension";
+import { createEmptyExtensionLoadResult } from "../extensions/types";
 import { TestAppHost as AppHost } from "../../../../test/helpers/app-host";
 import { resolveTheme } from "./themes";
 import { SessionActivity } from "./session/sessionActivity";
@@ -290,4 +295,307 @@ test("repository pause joins an admitted watch signature and ignores its late ev
     await act(async () => setup.renderer.destroy());
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("live review opened from history", () => {
+  const theme = "github-dark-default";
+  const numbered = (name: string, count: number) =>
+    Array.from({ length: count }, (_, index) => `${name} ${index + 1}`);
+
+  /** Mount a review the way history opens one it keeps current, over a change held in memory. */
+  async function openLiveTestReview(
+    files: Record<string, string[]>,
+    { returnToHistory = true } = {},
+  ) {
+    let failure: Error | undefined;
+    let gate: ReturnType<typeof createTestDeferred<void>> | undefined;
+    let loads = 0;
+    const signature = () => {
+      if (failure) throw failure;
+      return JSON.stringify(files);
+    };
+    const extensions = createEmptyExtensionLoadResult(process.cwd());
+    await runExtensionFactory({
+      metadata: { id: "live-test", sourcePath: "hunk:bundled/live-test", origin: "bundled" },
+      registry: extensions.registry,
+      issues: extensions.issues,
+      factory(hunk) {
+        // Its rows name no source line, so nothing but their own ids can find them again.
+        hunk.registerFileView({
+          id: "pages",
+          title: "Pages",
+          matches: (file) => file.path.endsWith(".md"),
+          layout: ({ file }) => ({
+            rows: numbered("page", 40).map((text, index) => ({
+              id: `${index}`,
+              spans: [{ text }],
+            })),
+            hunkRows: (file.hunks ?? []).map(() => ({ startRow: 0, endRow: 39 })),
+          }),
+        });
+        hunk.registerCommand({ id: "pages", title: "Pages", key: "f8" }, (ctx) =>
+          ctx.fileViews.toggle("pages"),
+        );
+        hunk.registerVcsAdapter({
+          id: "live-test",
+          name: "Live test",
+          detect: () => ({ id: "live-test", repoRoot: process.cwd() }),
+          detectionPriority: 10_000,
+          operations: {
+            "revision-show": {
+              async load() {
+                loads += 1;
+                signature();
+                const patchText = Object.entries(files)
+                  .map(
+                    ([path, lines]) =>
+                      `diff --git a/${path} b/${path}\n` +
+                      createTwoFilesPatch(`a/${path}`, `b/${path}`, "", `${lines.join("\n")}\n`),
+                  )
+                  .join("");
+                await gate?.promise;
+                return {
+                  repoRoot: process.cwd(),
+                  sourceLabel: process.cwd(),
+                  title: "live test",
+                  patchText,
+                };
+              },
+              watchSignature: signature,
+            },
+          },
+        });
+      },
+    });
+    expect(extensions.issues).toEqual([]);
+    const { vcsCatalog } = applyExtensionRegistrations(extensions, getBundledVcsCatalog());
+    const bootstrap = await loadAppBootstrap(
+      {
+        kind: "show",
+        ref: "change",
+        followsLogicalChange: true,
+        options: { mode: "unified", theme, watch: true, vcs: "live-test" },
+      },
+      { vcsCatalog },
+    );
+    bootstrap.extensions = extensions;
+    const watch = createWatchTestRuntime();
+    delete watch.runtime.getSignature;
+    const setup = await testRender(
+      <AppHost
+        bootstrap={bootstrap}
+        returnToHistory={returnToHistory}
+        watchRuntime={watch.runtime}
+      />,
+      { width: 100, height: 14 },
+    );
+    await flush(setup);
+    const live = {
+      setup,
+      frame: () => setup.captureCharFrame(),
+      status: () => setup.captureCharFrame().trimEnd().split("\n").at(-1)!.trimEnd(),
+      loads: () => loads,
+      change(next: Record<string, string[]>) {
+        files = next;
+      },
+      /** Make every check and load fail with this error, or work again. */
+      failWith(error?: Error) {
+        failure = error;
+      },
+      /** Keep the next loads from ending until the returned function is called. */
+      holdLoads() {
+        const held = createTestDeferred<void>();
+        gate = held;
+        return () => {
+          gate = undefined;
+          held.resolve();
+        };
+      },
+      /** Run the next check, and the reload it asks for. */
+      async check() {
+        watch.emit();
+        await advanceWatch(setup, watch, 200);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        await flush(setup);
+      },
+      async press(key: "escape" | "f8" | "f10" | "tab" | (string & {})) {
+        await act(async () => {
+          if (key === "escape") setup.mockInput.pressEscape();
+          else if (key === "f8" || key === "f10") setup.mockInput.pressKey(key.toUpperCase());
+          else if (key === "tab") setup.mockInput.pressTab();
+          else await setup.mockInput.typeText(key);
+        });
+        // A lone Escape is only one once nothing follows it.
+        if (key === "escape") await new Promise((resolve) => setTimeout(resolve, 30));
+        await flush(setup);
+      },
+      close: () => act(async () => setup.renderer.destroy()),
+    };
+    return live;
+  }
+
+  test("says it is live, and when something new last came", async () => {
+    const live = await openLiveTestReview({ "a.ts": ["first"] });
+    try {
+      expect(live.status()).toEndWith("● live");
+      await live.check();
+      // A reload by hand that brings nothing new is no update.
+      await live.press("r");
+      await flushUntil(live.setup, () => live.loads() === 2, "the reload by hand");
+      await live.check();
+      expect(live.status()).toEndWith("● live");
+
+      live.change({ "a.ts": ["first", "second"] });
+      await live.check();
+      await flushUntil(live.setup, () => live.frame().includes("second"), "the update");
+      expect(live.status()).toMatch(/● live · updated \d\d:\d\d:\d\d$/);
+      const updated = live.status();
+      await live.check();
+      expect(live.status()).toBe(updated);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a watched review from the command line keeps its row and never waits", async () => {
+    const plain = await openLiveTestReview({ "a.ts": ["first"] }, { returnToHistory: false });
+    try {
+      expect(plain.frame()).not.toContain("● live");
+      await plain.press("?");
+      plain.change({ "a.ts": ["first", "second"] });
+      await plain.check();
+      expect(plain.loads()).toBe(2);
+      await plain.press("escape");
+      await flushUntil(plain.setup, () => plain.frame().includes("second"), "the update");
+      expect(plain.frame()).not.toContain("● live");
+    } finally {
+      await plain.close();
+    }
+  });
+
+  for (const [name, key] of [
+    ["a menu", "f10"],
+    ["the help", "?"],
+    ["the filter", "tab"],
+    ["a note", "c"],
+  ] as const)
+    test(`an update waits while ${name} is open, and lands after it closes`, async () => {
+      const live = await openLiveTestReview({ "a.ts": ["first"] });
+      try {
+        await live.press(key);
+        live.change({ "a.ts": ["first", "second"] });
+        for (let round = 0; round < 2; round += 1) {
+          await live.check();
+          expect(live.frame()).toContain("● live · update waiting");
+        }
+        expect(live.loads()).toBe(1);
+        await live.press("escape");
+        await live.check();
+        await flushUntil(live.setup, () => live.frame().includes("second"), "the late update");
+        expect(live.status()).toMatch(/ updated /);
+      } finally {
+        await live.close();
+      }
+    });
+
+  test("an update that is loading when a note is started doesn't take the note away", async () => {
+    const live = await openLiveTestReview({ "a.ts": ["first"] });
+    try {
+      const release = live.holdLoads();
+      live.change({ "a.ts": ["first", "second"] });
+      await live.check();
+      expect(live.loads()).toBe(2);
+      await live.press("c");
+      await live.press("half a thought");
+      release();
+      await flushUntil(live.setup, () => live.frame().includes("update waiting"), "the hold");
+      expect(live.frame()).toContain("half a thought");
+      expect(live.frame()).not.toContain("second");
+      await live.press("escape");
+      await live.check();
+      await flushUntil(live.setup, () => live.frame().includes("second"), "the late update");
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a failure gives its reason until the screen is current again, however often it repeats", async () => {
+    const live = await openLiveTestReview({ "a.ts": ["first"] });
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    const gone = new Error("Change muvuynsy no longer exists.\nPick another revision.");
+    try {
+      for (const cause of ["check", "check", "r"]) {
+        live.failWith(gone);
+        if (cause === "r") await live.press("r");
+        else await live.check();
+        await flushUntil(live.setup, () => live.frame().includes("○ live"), `the failed ${cause}`);
+        expect(live.status()).toEndWith("○ live · can't update: Change muvuynsy no longer exists");
+        live.failWith(undefined);
+        await live.check();
+        expect(live.status(), cause).toEndWith("● live");
+      }
+      expect(logged.mock.calls.filter(([text]) => String(text).startsWith("Failed to"))).toEqual(
+        [],
+      );
+    } finally {
+      logged.mockRestore();
+      await live.close();
+    }
+  });
+
+  test("the line at the top stays there when a file above it grows", async () => {
+    const live = await openLiveTestReview({
+      "a.ts": numbered("early", 4),
+      "b.ts": numbered("mine", 40),
+    });
+    const top = () => /mine \d+/.exec(live.frame())?.[0];
+    try {
+      await act(async () => {
+        for (let step = 0; step < 15; step += 1) await live.setup.mockMouse.scroll(40, 7, "down");
+      });
+      await flush(live.setup);
+      const before = top();
+      expect(before).not.toBe("mine 1");
+      live.change({ "a.ts": numbered("early", 24), "b.ts": ["new", ...numbered("mine", 40)] });
+      await live.check();
+      await flushUntil(live.setup, () => / updated /.test(live.status()), "the update");
+      // Long enough for the pane to have put the place back a second and a third time.
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await flush(live.setup);
+      expect(top()).toBe(before);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("the row at the top of an extension's view stays there, also while the view is prepared again", async () => {
+    // The plain diff that stands in for the view is too short to hold the same place.
+    const live = await openLiveTestReview({ "b.md": numbered("mine", 3) });
+    const top = () => /page \d+/.exec(live.frame())?.[0];
+    try {
+      await live.press("f8");
+      await flushUntil(live.setup, () => live.frame().includes("page 1"), "the view");
+      await act(async () => {
+        for (let step = 0; step < 15; step += 1) await live.setup.mockMouse.scroll(40, 7, "down");
+      });
+      await flush(live.setup);
+      const before = top();
+      expect(before).not.toBe("page 1");
+      const settle = async () => {
+        await flushUntil(live.setup, () => top() !== undefined, "the view after a reload");
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        await flush(live.setup);
+      };
+      await live.press("r");
+      await flushUntil(live.setup, () => live.loads() === 2, "the reload by hand");
+      await settle();
+      expect(top()).toBe(before);
+      live.change({ "b.md": numbered("mine", 4) });
+      await live.check();
+      await settle();
+      expect(top()).toBe(before);
+    } finally {
+      await live.close();
+    }
+  });
 });

@@ -139,7 +139,8 @@ jjTest(
       expect(controller.getSelectedRows().map((row) => row.commit.subject)).toEqual(["B"]);
       expect(await runtime.planReview(controller.getSelectedRow()!.commit)).toMatchObject({
         kind: "revision-show",
-        revisionId: controller.getSelectedRow()!.commit.revisionId,
+        revisionId: controller.getSelectedRow()!.commit.logicalId,
+        followsLogicalChange: true,
       });
       expect(controller.getOperationTargets()).toMatchObject({
         revisionIds: [originalA, originalC],

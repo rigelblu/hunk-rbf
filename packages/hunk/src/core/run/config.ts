@@ -211,6 +211,14 @@ export interface HunkConfigResolution {
    * while a detected one may be revised once extension backends load.
    */
   explicitVcsId?: string;
+  /**
+   * Whether the user turned automatic refresh on, in their own config or earlier in this session.
+   *
+   * `input.options.historyAutoRefresh` cannot answer this: a repository's config can set it too.
+   * That may refresh history, which only reads. Work that lets a provider record something in the
+   * background needs the user's own word.
+   */
+  historyAutoRefreshUserLevel: boolean;
   startupNotices?: readonly StartupNotice[];
   globalConfigPath?: string;
   /** Project root selected from `.hunk` or the base VCS catalog. */
@@ -443,7 +451,8 @@ export const CONFIG_REFERENCE_OPTIONS: readonly ConfigReferenceOption[] = [
     type: "boolean",
     accepted: "`true` or `false`",
     runtimeDefault: false,
-    description: "Reload supported review inputs when their source changes.",
+    description:
+      "Reload supported review inputs when their source changes. It governs reviews started from the command line; one opened from `hunk log` follows `history_auto_refresh`.",
   },
   {
     key: "history_workspace_names",
@@ -462,7 +471,7 @@ export const CONFIG_REFERENCE_OPTIONS: readonly ConfigReferenceOption[] = [
     accepted: "`true` or `false`",
     runtimeDefault: false,
     description:
-      "Start interactive `hunk log` with automatic history refresh enabled where the provider supports it. F10 can override it for the current session; review `watch` is separate.",
+      "Start interactive `hunk log` with automatic history refresh enabled where the provider supports it. F10 can override it for the current session. Set in your own config, or turned on with F10, it also keeps a single revision opened from history current; a repository's config refreshes history only.",
     topLevelOnly: true,
   },
   {
@@ -1545,11 +1554,13 @@ export function resolveConfiguredCliInput(
   // The merged `vcs` value loses track of who chose it, so record every layer
   // that names one explicitly, in the same last-layer-wins order options merge.
   let explicitVcsId: string | undefined;
+  let userHistoryAutoRefresh: boolean | undefined;
 
   if (userConfigPath && sources.userConfig) {
     const userConfig = sources.userConfig;
     const userLayer = resolveConfigLayer(userConfig, input, { includeCommandConfig });
     explicitVcsId = userLayer.vcs ?? explicitVcsId;
+    userHistoryAutoRefresh = userLayer.historyAutoRefresh;
     resolvedOptions = mergeOptions(resolvedOptions, userLayer);
     applyCustomThemeLayer(readCustomThemes(userConfig));
     userExtensionsLayer = readExtensionsLayer(userConfig);
@@ -1668,6 +1679,8 @@ export function resolveConfiguredCliInput(
     extensions,
     keybindings: keybindingsLayer.bindings,
     explicitVcsId,
+    historyAutoRefreshUserLevel:
+      input.options.historyAutoRefresh ?? userHistoryAutoRefresh ?? false,
     startupNotices: buildConfigStartupNotices(usesLegacyCustomSyntax, [
       ...themeNotices.values(),
       ...repoExtensionConfigNotices,

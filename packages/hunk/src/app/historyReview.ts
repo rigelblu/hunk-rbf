@@ -9,6 +9,8 @@ import { prepareStartupPlan } from "./startup";
 
 export interface EmbeddedHistoryReviewRequest {
   action: ExtensionVcsHistoryReviewAction;
+  /** Whether to keep the review current; it overrides the `watch` config key either way. */
+  watch: boolean;
   providerId: string;
   startupCwd: string;
   extensionsEnabled: boolean;
@@ -26,8 +28,8 @@ export interface EmbeddedHistoryReview {
 }
 
 /** Convert a provider-owned review declaration into one option-safe internal invocation. */
-export function historyReviewArgs(action: ExtensionVcsHistoryReviewAction) {
-  const payload = Buffer.from(JSON.stringify(action), "utf8").toString("base64url");
+export function historyReviewArgs(action: ExtensionVcsHistoryReviewAction, watch: boolean) {
+  const payload = Buffer.from(JSON.stringify({ ...action, watch }), "utf8").toString("base64url");
   return [action.kind === "revision-range" ? "diff" : "show", "--history-review", payload];
 }
 
@@ -50,7 +52,7 @@ export async function prepareEmbeddedHistoryReview(
     resolve(request.startupCwd, path),
   ]);
   const args = [
-    ...historyReviewArgs(request.action),
+    ...historyReviewArgs(request.action, request.watch),
     "--vcs",
     request.providerId,
     ...(request.themeId ? ["--theme", request.themeId] : []),

@@ -133,6 +133,7 @@ import {
   createExtensionStatusLineControls,
   isExtensionStatusItemId,
 } from "./statusLine/extensionControls";
+import { useLiveReviewStatus } from "./hooks/useLiveReviewStatus";
 import { StatusLine, statusLineHasContent } from "./statusLine/StatusLine";
 import type { StatusItem, StatusLineSnapshot } from "./statusLine/types";
 import { useStatusLine } from "./statusLine/useStatusLine";
@@ -1095,9 +1096,22 @@ export function App({
     setShowMenuBar(nextShowMenuBar);
   };
 
+  const isInteractionActiveRef = useRef(false);
+  // History turns `watch` on only for a review that follows its change.
+  const liveReviewStatus = useLiveReviewStatus({
+    enabled: returnToHistory && bootstrap.input.options.watch === true,
+    content: bootstrap,
+    store: statusLineStore,
+  });
   const { canRefreshCurrentInput, refreshCurrentInput, triggerRefreshCurrentInput } =
     useCurrentReviewRefreshController({
       input: bootstrap.input,
+      // The stores know of a note or a prompt one key press before the next frame does.
+      isInteractionActive: () =>
+        review.store.getSnapshot().draftNote !== null ||
+        statusLineStore.getSnapshot().prompt !== null ||
+        isInteractionActiveRef.current,
+      liveStatus: liveReviewStatus,
       onRegisterWorkspaceRefreshRequest,
       onReloadSession,
       onWatchReloadPending: publishWatchReloadPending,
@@ -1527,6 +1541,16 @@ export function App({
     themeSelectorOpen,
   });
 
+  // With a note and a prompt, whatever the user is in the middle of: new content waits for it.
+  isInteractionActiveRef.current =
+    activeMenuId !== null ||
+    showHelp ||
+    showAgentSkill ||
+    themeSelectorOpen ||
+    saveConfigPromptOpen ||
+    extensionTrustPromptOpen ||
+    Boolean(extensionDialog);
+
   const changedFileCount = bootstrap.changeset.files.length;
   const changedFileLabel = changedFileCount === 1 ? "file" : "files";
   const totalAdditions = bootstrap.changeset.files.reduce(
@@ -1537,7 +1561,7 @@ export function App({
     (sum, file) => sum + file.stats.deletions,
     0,
   );
-  const topTitle = `${bootstrap.changeset.title}  ${changedFileCount} ${changedFileLabel}  +${totalAdditions}  -${totalDeletions}`;
+  const topTitle = `${sanitizeTerminalLine(bootstrap.changeset.title)}  ${changedFileCount} ${changedFileLabel}  +${totalAdditions}  -${totalDeletions}`;
   const diffHeaderStatsWidth = maxFileHeaderStatsWidth(filteredFiles);
   const diffHeaderLabelWidth = Math.max(0, diffContentWidth - diffHeaderStatsWidth - 1);
   const diffSeparatorWidth = Math.max(0, diffContentWidth - 2);
@@ -1715,6 +1739,7 @@ export function App({
             diffContentWidth={diffContentWidth}
             expandedGapsByFileId={review.expandedGapsByFileId}
             fileViews={fileViewLayouts}
+            content={bootstrap.changeset}
             files={filteredFiles}
             semanticFileIdentities={semanticFileIdentities}
             offloadLargeDiff={bootstrap.input.options.fast === true}

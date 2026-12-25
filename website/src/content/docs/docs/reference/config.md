@@ -62,7 +62,7 @@ Select the active color theme.
 
 **`watch`**
 
-Reload supported review inputs when their source changes.
+Reload supported review inputs when their source changes. It governs reviews started from the command line; one opened from `hunk log` follows `history_auto_refresh`.
 
 - **Type:** boolean
 - **Accepted:** `true` or `false`
@@ -83,7 +83,7 @@ Show recorded workspace names in interactive history. View → Show workspace na
 
 **`history_auto_refresh`**
 
-Start interactive `hunk log` with automatic history refresh enabled where the provider supports it. F10 can override it for the current session; review `watch` is separate.
+Start interactive `hunk log` with automatic history refresh enabled where the provider supports it. F10 can override it for the current session. Set in your own config, or turned on with F10, it also keeps a single revision opened from history current; a repository's config refreshes history only.
 
 - **Type:** boolean
 - **Accepted:** `true` or `false`

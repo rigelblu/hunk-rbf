@@ -82,7 +82,8 @@ const JJ_HISTORY_TEMPLATE =
     WORKING_COPY_SAFE_EMPTY_FIELD,
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
-    'if(divergent, "true", "false")',
+    // A hidden old version isn't the one its change id finds, though JJ calls it not divergent.
+    'if(divergent, "true", if(hidden, "", "false"))',
     "change_id.shortest()",
   ].join(' ++ "\\0" ++ ') + ' ++ "\\0"';
 
@@ -106,7 +107,8 @@ function buildNativeHistoryTemplate(
     WORKING_COPY_SAFE_EMPTY_FIELD,
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
-    'if(divergent, "true", "false")',
+    // A hidden old version isn't the one its change id finds, though JJ calls it not divergent.
+    'if(divergent, "true", if(hidden, "", "false"))',
     "change_id.shortest()",
   ];
   if (input?.kind === "expression" && fieldsPerCommit > HISTORY_FIELDS_PER_COMMIT) {
@@ -567,7 +569,7 @@ export function parseJjHistory(
       !authoredAt ||
       (emptyField !== "true" && emptyField !== "false" && emptyField !== "unknown") ||
       (immutableField !== "true" && immutableField !== "false") ||
-      (divergentField !== "true" && divergentField !== "false") ||
+      !["true", "false", ""].includes(divergentField) ||
       displayId.includes("/") !== (divergentField === "true")
     ) {
       throw new Error("Jujutsu returned an invalid history record.");
@@ -627,7 +629,7 @@ export function parseJjHistory(
       logicalId,
       ...(emptyField === "unknown" ? {} : { isEmpty: emptyField === "true" }),
       isImmutable: immutableField === "true",
-      isDivergent: divergentField === "true",
+      ...(divergentField ? { isDivergent: divergentField === "true" } : {}),
     });
   }
   return commits;

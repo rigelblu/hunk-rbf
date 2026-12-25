@@ -21,6 +21,12 @@ import {
 export { buildJjFindDestinationExpressions } from "./findDestinationExpression";
 import { resolveJjRepoStoreDirectory } from "./repoStore";
 import { createJjMutationCapability } from "./mutationRunner";
+import {
+  getJjFollowSignature,
+  jjFollowTitle,
+  planJjRevisionShow,
+  resolveFollowedCommit,
+} from "./reviewFollow";
 import { readJjFileSource } from "./source";
 import { describeDiffRange } from "@hunk/vcs/diff-target";
 import { commitReviewInfo, comparisonReviewInfo } from "@hunk/vcs/review-info";
@@ -265,7 +271,7 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
               fromRevisionId: parent,
               toRevisionId: commit.revisionId,
             }
-          : { kind: "revision-show" as const, revisionId: commit.revisionId };
+          : planJjRevisionShow(commit);
       },
       planRangeReview(selection, { cwd, signal }, options?: { parentRevisionId?: string }) {
         return planJjHistoryRangeReview(selection, { cwd, jjExecutable, signal }, options);
@@ -340,11 +346,15 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
           const repoRoot = await resolveJjRepoRootAsync(input, { cwd, jjExecutable, signal });
           const repoName = basename(repoRoot);
           const revset = input.ref ?? "@";
-          const sourceEndpoints = await resolveJjDiffEndpointsAsync(input, revset, {
-            cwd,
-            jjExecutable,
-            signal,
-          });
+          const followed = input.followsLogicalChange
+            ? await resolveFollowedCommit(input, { cwd, jjExecutable, signal })
+            : undefined;
+          const sourceEndpoints = await resolveJjDiffEndpointsAsync(
+            input,
+            followed ?? revset,
+            { cwd, jjExecutable, signal },
+            followed !== undefined,
+          );
           const sourceCapability = sourceEndpoints
             ? createJjSourceCapability(repoRoot, sourceEndpoints, jjExecutable)
             : undefined;
@@ -364,10 +374,10 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
           return {
             repoRoot,
             sourceLabel: repoRoot,
-            title: `${repoName} show ${revset}`,
+            title: jjFollowTitle(repoName, revset, commit),
             patchText: await runJjTextAsync({
               input,
-              args: buildJjShowArgs(input, sourceEndpoints?.newCommitId),
+              args: buildJjShowArgs(input, sourceEndpoints?.newCommitId, followed !== undefined),
               cwd,
               jjExecutable,
               signal,
@@ -377,6 +387,8 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
           };
         },
         watchSignature(input, { cwd, signal }) {
+          if (input.followsLogicalChange)
+            return getJjFollowSignature(input, { cwd, signal, jjExecutable });
           return runJjTextAsync({
             input,
             args: buildJjShowArgs(input),
