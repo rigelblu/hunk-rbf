@@ -95,7 +95,7 @@ export interface HistoryBootstrap {
     signal?: AbortSignal,
   ): Promise<ExtensionVcsHistoryRangeReviewAction>;
   /** Follows the accepted query, so a custom revset moves its watch with it. */
-  readonly historyWatchPlan?: ExtensionVcsWatchPlan;
+  planHistoryWatch?(): ExtensionVcsWatchPlan;
   readonly historyWatchSignature?: (signal?: AbortSignal) => string | Promise<string>;
   /** Present only when the selected provider accepts expression input. */
   queryReplacement?: HistoryQueryReplacement;
@@ -287,16 +287,6 @@ export async function loadHistoryBootstrap({
         await openVcsHistory(adapter, acceptedHistoryInput, { cwd: repoRoot, signal }, catalog),
       ),
     );
-  let historyWatchPlan: ExtensionVcsWatchPlan | undefined;
-  let historyWatchPlanNotice: string | undefined;
-  try {
-    historyWatchPlan = getVcsHistoryWatchPlan(adapter, acceptedHistoryInput, { cwd: repoRoot });
-  } catch (error) {
-    if (adapter.history?.watchSignature) {
-      historyWatchPlan = { coverage: "poll-only", targets: [] };
-      historyWatchPlanNotice = `History event watch unavailable; using polling: ${sanitizeTerminalLine(error instanceof Error ? error.message : String(error))}`;
-    }
-  }
   let source: VcsHistorySource;
   let openedSource: VcsHistorySource | undefined;
   let openingConfiguredGraph = false;
@@ -356,17 +346,6 @@ export async function loadHistoryBootstrap({
     ...configuredOptions,
     theme: resolvedTheme,
   });
-  const refreshHistoryWatchPlan = () => {
-    try {
-      historyWatchPlan = getVcsHistoryWatchPlan(adapter, acceptedHistoryInput, {
-        cwd: repoRoot,
-      });
-    } catch {
-      historyWatchPlan = adapter.history?.watchSignature
-        ? { coverage: "poll-only", targets: [] }
-        : undefined;
-    }
-  };
   let closing: Promise<void> | undefined;
   let cleanupComplete = false;
   const queryReplacement: HistoryQueryReplacement | undefined = adapter.history?.acceptsExpression
@@ -392,7 +371,6 @@ export async function loadHistoryBootstrap({
           const previous = source;
           source = guardSource(replacement);
           acceptedHistoryInput = historyInputFor(target);
-          refreshHistoryWatchPlan();
           await previous.close();
         },
       }
@@ -433,7 +411,6 @@ export async function loadHistoryBootstrap({
       ...(mergeStartupNotices(resolved.configured.startupNotices, resolved.extensions) ?? []).map(
         (notice) => sanitizeTerminalLine(notice.message),
       ),
-      ...(historyWatchPlanNotice ? [historyWatchPlanNotice] : []),
       ...(configuredRevsetNotice ? [configuredRevsetNotice] : []),
       ...(configuredViewNotice ? [configuredViewNotice] : []),
       ...sessionThemes.notices.map((notice) => sanitizeTerminalLine(notice.message)),
@@ -457,17 +434,14 @@ export async function loadHistoryBootstrap({
       },
     }),
     ...(mutations && { mutations }),
-    get historyWatchPlan() {
-      return historyWatchPlan;
-    },
-    get historyWatchSignature() {
-      return historyWatchPlan
-        ? (signal?: AbortSignal) =>
-            nativeRead(async () =>
-              getVcsHistoryWatchSignature(adapter, acceptedHistoryInput, { cwd: repoRoot, signal }),
-            )
-        : undefined;
-    },
+    ...(adapter.history?.watchSignature && {
+      historyWatchSignature: (signal?: AbortSignal) =>
+        nativeRead(async () =>
+          getVcsHistoryWatchSignature(adapter, acceptedHistoryInput, { cwd: repoRoot, signal }),
+        ),
+      planHistoryWatch: () =>
+        getVcsHistoryWatchPlan(adapter, acceptedHistoryInput, { cwd: repoRoot })!,
+    }),
     ...(queryReplacement && { queryReplacement }),
     ...(adapter.id === "jj" &&
       queryReplacement && {
@@ -505,7 +479,6 @@ export async function loadHistoryBootstrap({
       }
       const previous = source;
       source = guardSource(replacement);
-      refreshHistoryWatchPlan();
       await previous.close();
     },
     async close() {

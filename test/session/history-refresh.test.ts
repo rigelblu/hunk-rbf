@@ -211,11 +211,11 @@ jjTest(
       shutdown = () => runtime.extensionSession.shutdown();
       controller = new LogController(runtime);
       expect(await controller.loadMore()).toBeTrue();
-      expect(runtime.historyWatchPlan?.targets).toHaveLength(2);
+      expect(runtime.planHistoryWatch!().targets).toHaveLength(2);
 
       let events = 0;
       const errors: unknown[] = [];
-      const startObserver = (plan: NonNullable<typeof runtime.historyWatchPlan>) =>
+      const startObserver = (plan: ReturnType<NonNullable<typeof runtime.planHistoryWatch>>) =>
         createWatchObserver(plan, {
           onEvent: () => {
             events += 1;
@@ -232,7 +232,7 @@ jjTest(
         return events;
       };
 
-      observer = startObserver(runtime.historyWatchPlan!);
+      observer = startObserver(runtime.planHistoryWatch!());
       await observer.ready;
 
       const beforeFirstConfigSet = events;
@@ -240,9 +240,9 @@ jjTest(
       expect(await waitForEvent(beforeFirstConfigSet)).toBeGreaterThan(beforeFirstConfigSet);
 
       expect(await controller.refresh()).toBeTrue();
-      expect(runtime.historyWatchPlan?.targets).toHaveLength(3);
+      expect(runtime.planHistoryWatch!().targets).toHaveLength(3);
       await observer.close();
-      observer = startObserver(runtime.historyWatchPlan!);
+      observer = startObserver(runtime.planHistoryWatch!());
       await observer.ready;
 
       const beforeLocalWrite = events;

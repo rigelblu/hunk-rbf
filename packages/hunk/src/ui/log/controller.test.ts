@@ -624,6 +624,123 @@ describe("LogController", () => {
     await controller.close();
   });
 
+  test("refresh says so when only one end of a selected range is left", async () => {
+    const { runtime, setHistory } = createTestRuntime([
+      { revisionId: "anchor", logicalId: "anchor", subject: "anchor" },
+      { revisionId: "selected", logicalId: "selected", subject: "selected" },
+      { revisionId: "base", logicalId: "base", subject: "base" },
+    ]);
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    await controller.loadMore();
+    await controller.select(0, 5);
+    controller.beginVisualSelection();
+    await controller.move(1, 5, { extend: true });
+
+    setHistory([
+      { revisionId: "selected-rewritten", logicalId: "selected", subject: "selected" },
+      { revisionId: "base", logicalId: "base", subject: "base" },
+    ]);
+    // Also for a refresh that keeps its successes to itself.
+    await controller.refresh(undefined, undefined, "problems-only");
+    const { rows, selected, selectionAnchor, notice } = controller.getSnapshot();
+    expect(rows[selected]?.commit.revisionId).toBe("selected-rewritten");
+    expect(selectionAnchor).toBeNull();
+    expect(notice).toBe("Couldn’t keep the selected range; kept only the selected change.");
+    await controller.close();
+  });
+
+  for (const [name, logicalId, expectedReads] of [
+    ["stops at a parent of a vanished selection", undefined, 1],
+    ["reads on for a logical id that could still come", "change", 4],
+  ] as const)
+    test(`refresh ${name}`, async () => {
+      const commits = Array.from({ length: 400 }, (_, index) => ({
+        revisionId: `r${index}`,
+        ...(logicalId && index === 3 ? { logicalId } : {}),
+      }));
+      const { runtime, setHistory } = createTestRuntime(commits, [], 100);
+      const controller = new LogController(runtime);
+      await controller.loadMore();
+      await controller.select(3, 5);
+
+      let reads = 0;
+      const reopenSource = runtime.reopenSource.bind(runtime);
+      runtime.reopenSource = async (signal) => {
+        const source = await reopenSource(signal);
+        return {
+          read(options) {
+            reads += 1;
+            return source.read(options);
+          },
+          close: () => source.close(),
+        };
+      };
+      setHistory(
+        commits.map((commit, index) => (index === 3 ? { revisionId: "amended" } : commit)),
+      );
+      expect(await controller.refresh()).toBe(true);
+      expect(reads).toBe(expectedReads);
+      expect(controller.getSnapshot().notice).toContain("moved to newest change");
+      await controller.close();
+    });
+
+  test("a refresh hands its error to the caller that asked for it", async () => {
+    const { runtime } = createTestRuntime();
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    expect(controller.acceptedRefreshes()).toBe(0);
+    await controller.refresh();
+    expect(controller.acceptedRefreshes()).toBe(1);
+    runtime.reopenSource = async () => {
+      throw new Error("no such bookmark");
+    };
+    const failures: unknown[] = [];
+    const onFailure = (error: unknown) => failures.push(error);
+    await controller.refreshAfterMutation(() => true, [], undefined, "all", undefined, onFailure);
+    expect(failures).toMatchObject([{ message: "no such bookmark" }]);
+    expect(controller.getSnapshot().notice).not.toContain("bookmark");
+    await controller.refresh();
+    expect(controller.getSnapshot().notice).toBe("no such bookmark");
+    expect(controller.acceptedRefreshes()).toBe(1);
+    await controller.close();
+  });
+
+  test("an empty history keeps saying so, whatever was refreshed or announced", async () => {
+    const lifetime = process.env.HUNK_TEST_HISTORY_NOTICE_MS;
+    process.env.HUNK_TEST_HISTORY_NOTICE_MS = "5";
+    const { runtime } = createTestRuntime([]);
+    const controller = new LogController(runtime);
+    const notice = () => controller.getSnapshot().notice;
+    try {
+      await controller.loadMore();
+      expect(notice()).toBe("No commits found.");
+      for (const policy of ["problems-only", "all"] as const) {
+        await controller.refresh(undefined, undefined, policy);
+        expect(notice(), policy).toBe("No commits found.");
+      }
+      controller.setNotice("Copied");
+      expect(notice()).toBe("Copied");
+      await Bun.sleep(30);
+      expect(notice()).toBe("No commits found.");
+    } finally {
+      if (lifetime === undefined) delete process.env.HUNK_TEST_HISTORY_NOTICE_MS;
+      else process.env.HUNK_TEST_HISTORY_NOTICE_MS = lifetime;
+      await controller.close();
+    }
+  });
+
+  test("closing tells its listeners before it touches a source", async () => {
+    const { runtime, closeCount } = createTestRuntime();
+    const controller = new LogController(runtime);
+    const seen: string[] = [];
+    controller.onBeforeClose(() => seen.push(`closed ${closeCount()}`));
+    controller.onBeforeClose(() => seen.push("taken back"))();
+    await controller.close();
+    expect(seen).toEqual(["closed 0"]);
+    expect(closeCount()).toBe(1);
+  });
+
   test("refresh refuses an ambiguous logical id and announces newest-row fallback", async () => {
     const { runtime, setHistory } = createTestRuntime([
       { revisionId: "old-head", logicalId: "head", subject: "head" },
@@ -684,7 +801,7 @@ describe("LogController", () => {
     await controller.close();
   });
 
-  test("problems-only recovery refresh stays quiet for ordinary and empty history", async () => {
+  test("problems-only recovery refresh adds nothing, and an empty history still says that it is", async () => {
     for (const entries of [["one", "two"], []]) {
       const { runtime, setHistory } = createTestRuntime(entries);
       const controller = new LogController(runtime);
@@ -693,9 +810,60 @@ describe("LogController", () => {
       expect(
         await controller.refreshAfterMutation(() => true, [], undefined, "problems-only"),
       ).toBe(true);
-      expect(controller.getSnapshot().notice).toBe("");
+      expect(controller.getSnapshot().notice).toBe(entries.length ? "" : "No commits found.");
       await controller.close();
     }
+  });
+
+  test("a refresh that keeps the notice line leaves an unread notice, and no stale one", async () => {
+    const { runtime, setHistory } = createTestRuntime([]);
+    const controller = new LogController(runtime);
+    const refresh = () => controller.refreshAfterMutation(() => true, [], undefined, "keep-notice");
+    await controller.loadMore();
+    expect(controller.getSnapshot().notice).toBe("No commits found.");
+    setHistory(["one"]);
+    await refresh();
+    expect(controller.getSnapshot().notice).toBe("");
+    controller.setNotice("Selected newest; previous not loaded.");
+    await refresh();
+    expect(controller.getSnapshot().notice).toBe("Selected newest; previous not loaded.");
+    // What the user must know now wins over what was there.
+    setHistory(["another"]);
+    await refresh();
+    expect(controller.getSnapshot().notice).toContain("Couldn’t uniquely identify");
+    await controller.close();
+  });
+
+  test("a refresh that keeps the notice line drops the parts that new rows make untrue", async () => {
+    const { runtime, setHistory } = createTestRuntime([]);
+    runtime.notices = ["Ignored history_view: use a view."];
+    const controller = new LogController(runtime);
+    const refresh = () => controller.refreshAfterMutation(() => true, [], undefined, "keep-notice");
+    await controller.loadMore();
+    const both = "Ignored history_view: use a view. • No commits found.";
+    expect(controller.getSnapshot().notice).toBe(both);
+    await refresh();
+    expect(controller.getSnapshot().notice).toBe(both);
+    setHistory(["one"]);
+    await refresh();
+    expect(controller.getSnapshot().notice).toBe("Ignored history_view: use a view.");
+    await controller.close();
+
+    const failing = createTestRuntime(["one"]);
+    failing.runtime.source.read = async () => {
+      throw new Error("transient lock error");
+    };
+    const second = new LogController(failing.runtime);
+    await second.loadMore();
+    expect(second.getSnapshot().notice).toBe("transient lock error");
+    // Nobody knows whether this history is empty, so nothing may say so later.
+    second.setNotice("Copied.");
+    second.setNotice("");
+    expect(second.getSnapshot()).toMatchObject({ rows: [], historyDone: true, notice: "" });
+    await second.refreshAfterMutation(() => true, [], undefined, "keep-notice");
+    expect(second.getSnapshot()).toMatchObject({ notice: "", historyDone: true });
+    expect(second.getSnapshot().rows).toHaveLength(1);
+    await second.close();
   });
 
   test("problems-only recovery refresh preserves actual errors and selection uncertainty", async () => {
@@ -1455,6 +1623,50 @@ describe("refresh source and navigation ownership", () => {
       await controller.close();
     });
   }
+
+  test("a graph switch during a refresh waits for it, and the latest of two wins", async () => {
+    const { runtime, setHistory } = createTestRuntime(["a", "b"]);
+    const styles: string[] = [];
+    const withGraph = (source: typeof runtime.source): typeof runtime.source => ({
+      ...source,
+      read: (options) => source.read(options),
+      close: () => source.close(),
+      openGraph: async (style) => {
+        styles.push(style);
+        return { ...withGraph(await reopen()), graphStyle: style };
+      },
+    });
+    const reopen = runtime.reopenSource.bind(runtime);
+    runtime.source = withGraph(runtime.source);
+    let candidate!: ReturnType<typeof createTestPausedSource>;
+    runtime.reopenSource = async (signal) => {
+      candidate = createTestPausedSource(await reopen(signal));
+      return withGraph(candidate.source);
+    };
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    for (const names of [
+      ["new", "a", "b"],
+      ["newer", "new", "a", "b"],
+    ]) {
+      setHistory(names);
+      const refreshing = controller.refresh();
+      await Promise.resolve();
+      await candidate.started;
+      const first = controller.stageGraph("native");
+      const second = controller.stageGraph("native");
+      expect(controller.getSnapshot().graphStyle ?? "default").toBe("default");
+      candidate.release();
+      expect(await refreshing).toBeTrue();
+      expect(await first).toBeFalse();
+      expect(await second).toBeTrue();
+      expect(controller.getSnapshot()).toMatchObject({ graphStyle: "native", stagingGraph: false });
+      expect(controller.getSnapshot().rows[0]?.commit.revisionId).toBe(names[0]);
+      await controller.stageGraph("default");
+    }
+    expect(styles).toEqual(["native", "default", "native", "default"]);
+    await controller.close();
+  });
 
   test("awaits latest pending row target before accepting candidate pages", async () => {
     const { runtime, setHistory } = createTestRuntime(["a", "b", "c", "d", "e", "f"]);

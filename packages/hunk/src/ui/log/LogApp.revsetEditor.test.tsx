@@ -94,6 +94,10 @@ async function createTestEditorHistory({
       await history?.closeGate;
     },
   });
+  const makeAcceptedSource = (key: string) =>
+    key === "launch"
+      ? makeSource(key, launchNames, launchExpression)
+      : makeSource(key, queries[key]?.names ?? [], key);
   const preferences = persistedViewPreferencesFromOptions({});
   let acceptedKey = "launch";
   const reopens: string[] = [];
@@ -127,10 +131,10 @@ async function createTestEditorHistory({
     planReview: async (commit) => ({ kind: "revision-show", revisionId: commit.revisionId }),
     reopenSource: async () => {
       reopens.push(acceptedKey);
-      return makeSource(acceptedKey, launchNames, launchExpression);
+      return makeAcceptedSource(acceptedKey);
     },
     ...(watch && {
-      historyWatchPlan: { coverage: "poll-only" as const, targets: [] },
+      planHistoryWatch: () => ({ coverage: "poll-only" as const, targets: [] }),
       historyWatchSignature: async () => {
         signatures.push(acceptedKey);
         await history?.signatureGate;
@@ -147,11 +151,7 @@ async function createTestEditorHistory({
           const query = queries[key];
           await query?.gate;
           if (query?.error) throw new Error(query.error);
-          return makeSource(
-            key,
-            key === "launch" ? launchNames : (query?.names ?? []),
-            key === "launch" ? launchExpression : key,
-          );
+          return makeAcceptedSource(key);
         },
         async accept(target: HistoryQueryTarget) {
           acceptedKey = target.kind === "launch" ? "launch" : target.expression;
@@ -552,7 +552,7 @@ test("the View menu offers Edit revset… only to a provider that can edit", asy
   }
 });
 
-test("an Apply restarts the watch on the accepted query without an extra refresh", async () => {
+test("an Apply restarts the watch, which refreshes the accepted query once", async () => {
   const fixture = await createTestEditorHistory({
     watch: true,
     queries: { "@-": { names: ["pa"] } },
@@ -568,9 +568,9 @@ test("an Apply restarts the watch on the accepted query without an extra refresh
     await fixture.press("F2");
     await flush(fixture.setup);
     expect(fixture.controller.getSnapshot().query).toMatchObject({ mode: "custom", generation: 1 });
-    // The restarted watch fingerprints the accepted query and does not refresh again.
+    // The rows may be older than the first check, so every watch period starts with one refresh.
     expect(fixture.signatures.at(-1)).toBe("@-");
-    expect(fixture.reopens).toEqual(["launch"]);
+    expect(fixture.reopens).toEqual(["launch", "@-"]);
   } finally {
     await fixture.close();
   }
@@ -730,7 +730,7 @@ test("returning from review still refreshes when the watch signature is unavaila
     await fixture.setAutoRefresh(true);
     expect(fixture.controller.getSnapshot().rows[0]?.commit.subject).toBe("Subject after");
     expect(fixture.controller.getSnapshot().notice).toBe(
-      "Auto-refresh unavailable: signature unavailable",
+      "Auto-refresh check failed: signature unavailable",
     );
     history.names = ["manual"];
     await fixture.press("\x12");
@@ -892,6 +892,25 @@ test("an applied revset with no revisions says so and keeps the status line quie
     expect(frame).toContain("No revisions match this revset.");
     expect(frame).toContain("Jujutsu · 0 commits");
     expect(frame).toContain("Custom revset: range review unavailable. ~ omitted parent");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the refresh that follows an applied revset with no revisions keeps the status line quiet", async () => {
+  const fixture = await createTestEditorHistory({
+    watch: true,
+    queries: { "none()": { names: [] } },
+  });
+  try {
+    await fixture.press("L");
+    await fixture.press("u", { ctrl: true });
+    await fixture.type("none()");
+    await fixture.press("F2");
+    const frame = await flush(fixture.setup);
+    expect(fixture.reopens.at(-1)).toBe("none()");
+    expect(frame).toContain("No revisions match this revset.");
+    expect(frame).not.toContain("No commits found.");
   } finally {
     await fixture.close();
   }

@@ -1,3 +1,4 @@
+import { dirname, isAbsolute, resolve } from "node:path";
 import {
   HUNK_EXTENSION_API_VERSION,
   type ChangesetTransform,
@@ -37,6 +38,9 @@ import type {
   ExtensionVcsHistoryReviewAction,
   ExtensionVcsHistorySource,
   ExtensionVcsLoadContext,
+  ExtensionVcsWatchPlan,
+  ExtensionVcsWatchTarget,
+  ExtensionVcsWatchTargetSource,
   ExtensionVcsOperation,
 } from "../extension-api/types";
 import type { VcsAdapter, VcsHistorySource, VcsOperation, VcsReviewInput } from "../core/vcs/types";
@@ -650,6 +654,72 @@ function normalizeHistoryGraphSnapshotId(value: unknown): string {
   return text;
 }
 
+const MAX_HISTORY_WATCH_TARGETS = 64;
+const WATCH_TARGET_SOURCES: ReadonlySet<unknown> = new Set<ExtensionVcsWatchTargetSource>([
+  "content",
+  "sidecar",
+  "worktree",
+  "vcs-metadata",
+]);
+
+/**
+ * Copy a provider's history watch plan, or name the first rule it breaks.
+ *
+ * Hunk opens a file watcher on what comes out of here, so a relative path would watch whatever
+ * folder Hunk happens to run in.
+ */
+function normalizeHistoryWatchPlan(value: unknown): ExtensionVcsWatchPlan {
+  const refuse = (reason: string): never => {
+    throw new Error(`VCS history watchPlan returned an invalid plan: ${reason}.`);
+  };
+  if (!isPlainObject(value)) return refuse("it must be an object");
+  const { coverage, targets } = snapshotProperties(value, ["coverage", "targets"]);
+  if (coverage !== "hybrid" && coverage !== "poll-only")
+    return refuse("coverage must be hybrid or poll-only");
+  if (!Array.isArray(targets) || targets.length > MAX_HISTORY_WATCH_TARGETS)
+    return refuse(`targets must be an array of at most ${MAX_HISTORY_WATCH_TARGETS}`);
+  const normalizeTarget = (value: unknown, index: number): ExtensionVcsWatchTarget => {
+    const target = `target ${index + 1}`;
+    if (!isPlainObject(value)) return refuse(`${target} must be an object`);
+    const { kind, directory, entries, ignoredRoots, sources } = snapshotProperties(value, [
+      "kind",
+      "directory",
+      "entries",
+      "ignoredRoots",
+      "sources",
+    ]);
+    /** Copy a list of paths that must hold for one rule. */
+    const paths = (name: string, list: unknown, rule: string, holds: (path: string) => boolean) =>
+      Array.isArray(list) && list.every((path) => typeof path === "string" && holds(path))
+        ? ([...list] as string[])
+        : refuse(`${target} ${name} must be ${rule}`);
+    if (kind !== "directory-entries" && kind !== "directory-tree")
+      return refuse(`${target} kind must be directory-entries or directory-tree`);
+    if (typeof directory !== "string" || !isAbsolute(directory))
+      return refuse(`${target} directory must be an absolute path`);
+    if (!Array.isArray(sources) || !sources.every((source) => WATCH_TARGET_SOURCES.has(source)))
+      return refuse(`${target} sources must be known watch sources`);
+    const shared = { directory, sources: [...sources] as ExtensionVcsWatchTargetSource[] };
+    return kind === "directory-entries"
+      ? {
+          kind,
+          ...shared,
+          entries: paths(
+            "entries",
+            entries,
+            "absolute paths directly inside its directory",
+            (path) => isAbsolute(path) && resolve(dirname(path)) === resolve(directory),
+          ),
+        }
+      : {
+          kind,
+          ...shared,
+          ignoredRoots: paths("ignoredRoots", ignoredRoots, "absolute paths", isAbsolute),
+        };
+  };
+  return { coverage, targets: targets.map(normalizeTarget) };
+}
+
 /** Wrap an extension history source with bounded reads, copying, cleanup, and error translation. */
 async function toInternalHistorySource(
   source: ExtensionVcsHistorySource,
@@ -952,6 +1022,12 @@ export function toInternalVcsAdapter(
   const historyWatchSignature = historyFields?.watchSignature;
   const historyWatchPlan = historyFields?.watchPlan;
   const historyRecordWorkingCopy = historyFields?.recordWorkingCopy;
+  for (const [name, hook] of [
+    ["watchSignature", historyWatchSignature],
+    ["watchPlan", historyWatchPlan],
+  ] as const)
+    if (hook !== undefined && typeof hook !== "function")
+      throw new Error(`registerVcsAdapter history ${name} must be a function.`);
   const historyAcceptsExpression = historyFields?.acceptsExpression;
   if (historyAcceptsExpression !== undefined && typeof historyAcceptsExpression !== "boolean") {
     throw new Error("registerVcsAdapter history acceptsExpression must be a boolean.");
@@ -963,8 +1039,6 @@ export function toInternalVcsAdapter(
       typeof historyOpen !== "function" ||
       typeof historyPlanReview !== "function" ||
       (historyPlanRangeReview !== undefined && typeof historyPlanRangeReview !== "function") ||
-      (historyWatchSignature !== undefined && typeof historyWatchSignature !== "function") ||
-      (historyWatchPlan !== undefined && typeof historyWatchPlan !== "function") ||
       (historyRecordWorkingCopy !== undefined && typeof historyRecordWorkingCopy !== "function"))
   ) {
     throw new Error("registerVcsAdapter history must provide open() and planReview() functions.");
@@ -1102,18 +1176,16 @@ export function toInternalVcsAdapter(
           },
         }),
         ...(typeof historyGetWatchSignature === "function" && {
-          watchSignature(input, context) {
+          async watchSignature(input, context) {
             try {
-              const signature = historyGetWatchSignature.call(
+              const signature: unknown = await historyGetWatchSignature.call(
                 history,
                 parseHistoryInput(input, acceptsExpression).input,
                 context,
               );
-              return typeof signature === "string"
-                ? signature
-                : signature.catch((error) => {
-                    throw toUserFacingError(error);
-                  });
+              if (typeof signature !== "string")
+                throw new Error("VCS history watchSignature must return a string.");
+              return signature;
             } catch (error) {
               throw toUserFacingError(error);
             }
@@ -1122,10 +1194,12 @@ export function toInternalVcsAdapter(
         ...(typeof historyGetWatchPlan === "function" && {
           watchPlan(input, context) {
             try {
-              return historyGetWatchPlan.call(
-                history,
-                parseHistoryInput(input, acceptsExpression).input,
-                context,
+              return normalizeHistoryWatchPlan(
+                historyGetWatchPlan.call(
+                  history,
+                  parseHistoryInput(input, acceptsExpression).input,
+                  context,
+                ),
               );
             } catch (error) {
               throw toUserFacingError(error);

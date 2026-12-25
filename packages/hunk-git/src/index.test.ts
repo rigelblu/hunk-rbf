@@ -553,6 +553,23 @@ describe("GitVcsAdapter", () => {
     ]);
   });
 
+  test("history watches both reftable folders of a linked worktree", () => {
+    const repo = createTempRepo("hunk-git-history-reftable-");
+    writeFileSync(join(repo, "file.txt"), "one\n");
+    git(repo, "add", "file.txt");
+    git(repo, "commit", "-m", "initial");
+    const linked = createTempDir("hunk-git-history-reftable-linked-");
+    git(repo, "worktree", "add", linked, "-b", "linked-reftable");
+    // Older Gits can't make the storage itself; the plan only looks for the folders.
+    const folders = ["--git-common-dir", "--absolute-git-dir"].map((kind) =>
+      join(resolve(linked, git(linked, "rev-parse", kind).trim()), "reftable"),
+    );
+    for (const folder of folders) mkdirSync(folder);
+    const plan = GitVcsAdapter.history!.watchPlan!({}, { cwd: linked });
+    const watched = plan.targets.map((target) => normalizeComparablePath(target.directory));
+    for (const folder of folders) expect(watched).toContain(normalizeComparablePath(folder));
+  });
+
   test("watch probes spawn asynchronously without optional locks and honor cancellation", async () => {
     const repo = createTempRepo("hunk-git-async-watch-");
     writeFileSync(join(repo, "file.txt"), "one\n");

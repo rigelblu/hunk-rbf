@@ -83,7 +83,7 @@ async function createTestOperationHistory(
     graph?: boolean;
     /** Serve the history page by page, so a test can hold one back. */
     pages?: (call: number) => Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>;
-    watch?: Pick<InteractiveHistoryRuntime, "historyWatchPlan" | "historyWatchSignature">;
+    watch?: Pick<InteractiveHistoryRuntime, "planHistoryWatch" | "historyWatchSignature">;
   } = {},
 ) {
   const sourceIndex = options.sourceIndex ?? 0;
@@ -1473,7 +1473,7 @@ test("auto-refresh watch callback waits through Abandon confirmation, Apply and 
     const f = await createTestOperationHistory(80, 24, 3, false, 0, {
       autoRefresh: true,
       watch: {
-        historyWatchPlan: { coverage: "poll-only", targets: [] },
+        planHistoryWatch: () => ({ coverage: "poll-only", targets: [] }),
         historyWatchSignature: () => {
           signatures.push(signature);
           return signature;
@@ -1494,8 +1494,12 @@ test("auto-refresh watch callback waits through Abandon confirmation, Apply and 
         await f.frame();
       }
     };
-    await waitFor(() => signatures.length >= 1, "the pre-watch baseline");
-    expect(f.historyReadCount()).toBe(1);
+    // The period starts with one refresh, because nothing yet says that the rows are current.
+    await waitFor(
+      () => f.controller.acceptedRefreshes() === 1,
+      "the refresh that starts the watch",
+    );
+    expect(f.historyReadCount()).toBe(2);
     const readPhases: string[] = [];
     const reopen = f.runtime.reopenSource!;
     f.runtime.reopenSource = async (signal) => {
@@ -1529,23 +1533,23 @@ test("auto-refresh watch callback waits through Abandon confirmation, Apply and 
     await f.frame();
     expect(signatures).toContain("after");
     expect(f.controller.getSnapshot().notice).toContain("refresh will run");
-    expect(f.historyReadCount()).toBe(1);
+    expect(f.historyReadCount()).toBe(2);
     expect(readPhases).toEqual([]);
 
     await f.key("enter");
     expect(f.flow.getSnapshot().phase).toBe("applying");
     expect(f.applied).toHaveLength(1);
-    expect(f.historyReadCount()).toBe(1);
+    expect(f.historyReadCount()).toBe(2);
     await act(async () => finishApply(actual));
     await waitFor(() => cleaning, "post-run refresh and held cleanup");
     expect(f.flow.getSnapshot().phase).toBe("applying");
     expect(f.flow.getSnapshot().visit).not.toBeNull();
-    expect(f.historyReadCount()).toBe(2);
+    expect(f.historyReadCount()).toBe(3);
     expect(readPhases).toEqual(["applying"]);
     expect(await f.frame()).not.toContain("Abandon actual result");
 
     await act(async () => finishCleanup());
-    await waitFor(() => f.historyReadCount() === 3, "deferred automatic refresh after the result");
+    await waitFor(() => f.historyReadCount() === 4, "deferred automatic refresh after the result");
     expect(f.flow.getSnapshot().phase).toBe("result");
     expect(f.flow.getSnapshot().visit).toBeNull();
     expect(readPhases).toEqual(["applying", "result"]);
@@ -3739,7 +3743,7 @@ async function createTestWatchedAbandonHistory() {
   const f = await createTestOperationHistory(80, 24, 3, false, 0, {
     autoRefresh: true,
     watch: {
-      historyWatchPlan: { coverage: "poll-only", targets: [] },
+      planHistoryWatch: () => ({ coverage: "poll-only", targets: [] }),
       historyWatchSignature: () => {
         signatures.push(signature);
         return signature;
@@ -3803,6 +3807,95 @@ async function createTestWatchedAbandonHistory() {
     },
   };
 }
+
+test.each(["refresh", "cleanup"] as const)(
+  "a %s that keeps failing after Abandon is said once by auto-refresh, not at every check",
+  async (failure) => {
+    const previousPoll = process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS;
+    process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS = "40";
+    const f = await createTestWatchedAbandonHistory();
+    try {
+      await f.waitFor(() => f.controller.acceptedRefreshes() === 1, "the first refresh");
+      let tries = 0;
+      const fail = async () => {
+        tries += 1;
+        throw new Error("Revision `gone` doesn't exist");
+      };
+      if (failure === "refresh") f.runtime.reopenSource = fail;
+      else f.runtime.mutations!.dispose = fail;
+      let prepared!: ExtensionVcsMutationPrepared;
+      const prepare = f.runtime.mutations!.prepare;
+      f.runtime.mutations!.prepare = async (request, signal) => {
+        const result = await prepare(request, signal);
+        if (result.kind === "ready") prepared = result.prepared;
+        return result;
+      };
+      f.runtime.mutations!.apply = async () => createTestCleanAbandonResult(prepared);
+      await f.key("a");
+      await f.waitFor(() => f.flow.getSnapshot().phase === "confirmation", "the question");
+      f.changeSignature("after");
+      await f.key("RETURN");
+      await f.waitFor(() => f.flow.getSnapshot().refreshFailed, "the failed refresh");
+      await f.key("ESCAPE");
+      const said: string[] = [];
+      const setNotice = f.controller.setNotice.bind(f.controller);
+      f.controller.setNotice = (notice) => {
+        if (notice) said.push(notice);
+        setNotice(notice);
+      };
+      await f.waitFor(() => said.length > 0, "the notice");
+      const checks = f.signatures.length;
+      await f.waitFor(() => f.signatures.length >= checks + 5, "more checks");
+      expect(said).toEqual([
+        failure === "refresh"
+          ? "Revision `gone` doesn't exist"
+          : "Could not discard the preview: Revision `gone` doesn't exist",
+      ]);
+      if (failure === "cleanup") return;
+      // Hunk's own refresh after the Abandon, then the two tries.
+      expect(tries).toBe(3);
+      expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+    } finally {
+      if (previousPoll === undefined) delete process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS;
+      else process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS = previousPoll;
+      await f.close();
+    }
+  },
+);
+
+test("a watch check waits while Hunk's own action reads and writes history", async () => {
+  const previousPoll = process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS;
+  process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS = "40";
+  const f = await createTestWatchedAbandonHistory();
+  try {
+    await f.waitFor(() => f.controller.acceptedRefreshes() === 1, "the first refresh");
+    let unsettled = true;
+    f.runtime.mutations!.hasUnsettledReads = () => unsettled;
+    f.changeSignature("after");
+    await act(async () => Bun.sleep(100));
+    const checks = f.signatures.length;
+    await act(async () => Bun.sleep(400));
+    expect(f.signatures).toHaveLength(checks);
+    expect(f.controller.getSnapshot().notice).not.toContain("Auto-refresh check failed");
+    unsettled = false;
+    await f.waitFor(() => f.controller.acceptedRefreshes() === 2, "the refresh after the action");
+    // What never settles must not stop auto-refresh without a word.
+    unsettled = true;
+    const signature = f.runtime.historyWatchSignature!;
+    f.runtime.historyWatchSignature = (signal) => {
+      if (unsettled) throw new Error("History cleanup or another change is still pending.");
+      return signature(signal);
+    };
+    await f.waitFor(
+      () => f.controller.getSnapshot().notice.includes("Auto-refresh check failed"),
+      "the check to say why it can't run",
+    );
+  } finally {
+    if (previousPoll === undefined) delete process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS;
+    else process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS = previousPoll;
+    await f.close();
+  }
+});
 
 test("Abandon joins a watcher refresh with one mark and never reports it failed", async () => {
   const f = await createTestWatchedAbandonHistory();

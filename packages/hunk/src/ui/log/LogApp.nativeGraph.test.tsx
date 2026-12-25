@@ -373,9 +373,7 @@ test("HK-93.2 LogApp restarts history watch observer when acceptSource adds a ne
       viewPreferences: preferences,
     }),
     planReview: async (commit) => ({ kind: "revision-show", revisionId: commit.revisionId }),
-    get historyWatchPlan() {
-      return watchPlan;
-    },
+    planHistoryWatch: () => watchPlan,
     historyWatchSignature: async () => signature,
     reopenSource: async () => makeSource(`Commit v${++refreshCount}`),
     acceptSource: async () => {

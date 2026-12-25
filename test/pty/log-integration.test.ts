@@ -761,6 +761,8 @@ describe("interactive hunk log", () => {
   test("keeps automatic history refresh opt-in and reveals new commits when enabled", async () => {
     const cwd = createHistoryRepo();
     const session = await harness.launchHunk({
+      // No safety check runs within this test, so only a file event can bring the commit.
+      env: { HUNK_TEST_HISTORY_WATCH_POLL_MS: "60000" },
       args: ["log", "--color", "never", "--no-extensions"],
       cwd,
       cols: 90,
@@ -789,7 +791,7 @@ describe("interactive hunk log", () => {
       expect(blocked).toContain(headSummary!);
       expect(blocked).not.toContain("History refreshed.");
       await session.press("escape");
-      const refreshed = await session.waitForText(/History refreshed\./, { timeout: 15_000 });
+      const refreshed = await session.waitForText(/History refreshed\./, { timeout: 5_000 });
       expect(refreshed).toMatch(/Third history commit[\s\S]*Second history commit/);
 
       await session.press("f10");
@@ -814,6 +816,8 @@ describe("interactive hunk log", () => {
     mkdirSync(join(cwd, ".hunk"), { recursive: true });
     writeFileSync(join(cwd, ".hunk", "config.toml"), "history_auto_refresh = true\n");
     const session = await harness.launchHunk({
+      // No safety check runs within this test, so only a file event can bring the commit.
+      env: { HUNK_TEST_HISTORY_WATCH_POLL_MS: "60000" },
       args: ["log", "--color", "never", "--no-extensions"],
       cwd,
       cols: 90,
@@ -830,7 +834,7 @@ describe("interactive hunk log", () => {
 
       writeFileSync(join(cwd, "history.ts"), "export const historyValue = 'third';\n");
       git(cwd, ["commit", "-qam", "Third history commit"]);
-      const refreshed = await session.waitForText(/History refreshed\./, { timeout: 15_000 });
+      const refreshed = await session.waitForText(/History refreshed\./, { timeout: 5_000 });
       expect(refreshed).toMatch(/Third history commit[\s\S]*Second history commit/);
 
       await session.press("f10");
@@ -949,6 +953,8 @@ describe("interactive hunk log", () => {
   test("defers refresh while the search prompt is active and keeps the query", async () => {
     const cwd = createHistoryRepo();
     const session = await harness.launchHunk({
+      // No safety check runs within this test, so only a file event can bring the commit.
+      env: { HUNK_TEST_HISTORY_WATCH_POLL_MS: "60000" },
       args: ["log", "--color", "never", "--no-extensions"],
       cwd,
       cols: 90,
@@ -981,7 +987,7 @@ describe("interactive hunk log", () => {
       expect(prompt).not.toContain("History refreshed.");
 
       await session.press("enter");
-      const refreshed = await session.waitForText(/History refreshed\./, { timeout: 15_000 });
+      const refreshed = await session.waitForText(/History refreshed\./, { timeout: 5_000 });
       expect(refreshed).toContain("/Sec");
       expect(refreshed).toMatch(/Search prompt refresh[\s\S]*Second history commit/);
       await session.press("q");

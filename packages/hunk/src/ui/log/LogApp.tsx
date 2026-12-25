@@ -61,8 +61,6 @@ import { StatusLine } from "../statusLine/StatusLine";
 import type { StatusItem } from "../statusLine/types";
 import { useStatusLine } from "../statusLine/useStatusLine";
 import type { InteractiveHistoryRuntime } from "../history/types";
-import { createWatchController } from "../../core/watch/controller";
-import { createWatchEventSource } from "../../core/watch/observer";
 import type { LogController } from "./controller";
 import { dispatchAppCommand, executeAppCommand, findAppCommandById } from "../lib/appCommands";
 import { resolveCommandKeys } from "../lib/keymap";
@@ -116,6 +114,7 @@ import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistorySummaryField } from "./HistorySummaryView";
 import { planHistoryRowColors } from "./rowPalette";
 import { historyScopeText } from "../history/staticProjection";
+import { startHistoryAutoRefresh, type HistoryAutoRefresh } from "./historyAutoRefresh";
 import { historyNoticeLifetimeMs } from "./noticeLifetime";
 import {
   commitCopyLabel,
@@ -128,6 +127,10 @@ import {
 
 /** Reserve the review-range rail and Rebase-only focus marker before revision rows. */
 const LOG_FOCUS_CELLS_WIDTH = 2;
+/** How often a watch check looks whether Hunk's own action is over. */
+const UNSETTLED_RECHECK_MS = 50;
+/** How long a check waits for what an action left behind. */
+const UNSETTLED_LIMIT_MS = 3_000;
 
 const JJ_WORKING_COPY_NODE = "@";
 
@@ -339,33 +342,15 @@ export function LogApp({
   // open two child reviews. Quit remains available while the host settles pending work.
   const reviewPending = useRef(false);
   const reviewQuitEnabled = useRef(false);
-  const interactionActive = useRef(false);
-  const deferredAutoRefresh = useRef(false);
-  const historyWatchSignal = useRef<AbortSignal | undefined>(undefined);
-  const historyWatchStop = useRef<(() => void) | undefined>(undefined);
-  const historyWatchWork = useRef(new Set<Promise<unknown>>());
-  const trackHistoryWatch = useCallback(
-    <T,>(run: () => T | Promise<T>) => {
-      if (!activity.active) return Promise.reject(new Error("Repository history watch is paused."));
-      const work = Promise.resolve().then(run);
-      historyWatchWork.current.add(work);
-      const done = () => {
-        historyWatchWork.current.delete(work);
-      };
-      void work.then(done, done);
-      return work;
-    },
-    [activity],
-  );
+  /** What the last render had open; `isInteractionActive` adds what no render has shown yet. */
+  const renderedInteraction = useRef(false);
+  const historyAutoRefresh = useRef<HistoryAutoRefresh | undefined>(undefined);
+  /** Only the refresh right after a review says that it ran. */
+  const returnedFromReview = useRef(refreshOnMountGeneration > 0);
   useLayoutEffect(
-    () =>
-      activity.registerDrain(async () => {
-        historyWatchStop.current?.();
-        while (historyWatchWork.current.size) await Promise.allSettled(historyWatchWork.current);
-      }),
+    () => activity.registerDrain(async () => historyAutoRefresh.current?.drain()),
     [activity],
   );
-  const deferredRefreshResolvers = useRef<Array<(applied: boolean) => void>>([]);
   const quitRequestCaptured = useRef(false);
   const pendingExitCode = useRef<number | undefined>(undefined);
   const themeSelector = useThemeSelectorController({
@@ -782,7 +767,6 @@ export function LogApp({
     if (operations.getSnapshot().operation === "split" && operations.getSnapshot().modal) return;
     if (reviewPending.current && !pending) return;
     reviewPending.current = true;
-    interactionActive.current = true;
     reviewQuitEnabled.current = false;
     await controller.settleNavigation();
     const currentSelection = controller.getSelection();
@@ -885,13 +869,6 @@ export function LogApp({
   };
   // The revset editor. Its state lives here while it is open; applying goes through the controller.
   const queryGeneration = snapshot.query?.generation ?? 0;
-  const watchedQueryGeneration = useRef(queryGeneration);
-  const watchPaused = useRef(false);
-  const watchPlanKey = runtime.historyWatchPlan ? JSON.stringify(runtime.historyWatchPlan) : "";
-  const watchedPlanKey = useRef(watchPlanKey);
-  /** The last signature read, and the one the rows on screen are known to be at least as new as. */
-  const lastWatchSignature = useRef<string | undefined>(undefined);
-  const shownWatchSignature = useRef<string | undefined>(undefined);
   const [editor, setEditor] = useState<RevsetEditorState | null>(null);
   // Keys in one stdin chunk read the draft the previous key wrote without waiting for a render.
   // Opening and closing commit synchronously so those keys reach the correct native field.
@@ -1412,181 +1389,92 @@ export function LogApp({
     viewPreferenceQuit.saveConfigPromptOpen ||
     openingCommit ||
     reviewPending.current ||
+    snapshot.stagingGraph ||
     controller.isNavigating(),
   );
-  interactionActive.current = activeInteraction;
-
-  /**
-   * Run one automatic refresh. After a failed post-run refresh it runs as that refresh's retry, so
-   * its success clears `History out of date` and applies the attempt's removals without rerunning
-   * the action. `shouldApply` turning the new rows away defers either kind.
-   */
-  const automaticRefresh = useCallback(
-    async (shouldApply: () => boolean, signal: AbortSignal) => {
-      const signature = lastWatchSignature.current;
-      let applied: boolean;
-      if (!operations.getSnapshot().refreshFailed)
-        applied = await controller.refreshAfterMutation(shouldApply, [], signal);
-      else {
-        await operations.retryRefresh(undefined, shouldApply);
-        applied = !operations.getSnapshot().refreshFailed;
-      }
-      if (applied) shownWatchSignature.current = signature;
-      return applied;
-    },
+  renderedInteraction.current = activeInteraction;
+  /** Whether replacing rows now would pull something away from the user. */
+  const isInteractionActive = useCallback(
+    () =>
+      renderedInteraction.current ||
+      reviewPending.current ||
+      editorRef.current !== null ||
+      operations.isAdmitting() ||
+      // A refresh accepted now would discard the graph view being prepared.
+      controller.getSnapshot().stagingGraph === true ||
+      controller.isNavigating(),
     [controller, operations],
   );
 
   useEffect(() => {
-    // Consume the restart flag even while auto-refresh is off, so a later enable is not mistaken
-    // for a restart caused by an Apply.
-    const queryRestart = watchedQueryGeneration.current !== queryGeneration;
-    watchedQueryGeneration.current = queryGeneration;
-    const planRestart = watchedPlanKey.current !== watchPlanKey;
-    watchedPlanKey.current = watchPlanKey;
-    // Rows loaded before a repository switch paused this history can be out of date when it resumes.
-    const resumed = activity.active && watchPaused.current;
-    watchPaused.current = !activity.active;
+    const returned = returnedFromReview.current;
+    returnedFromReview.current = false;
     if (!activity.active || !autoRefreshEnabled) return;
-    if (!runtime.historyWatchPlan || !runtime.historyWatchSignature) {
+    if (!runtime.planHistoryWatch || !runtime.historyWatchSignature) {
       controller.setNotice("This VCS provider supports manual history refresh only.");
       onAutoRefreshEnabledChange(false);
       return;
     }
-    const abort = new AbortController();
-    let closed = false;
-    historyWatchSignal.current = abort.signal;
-    let watchController: ReturnType<typeof createWatchController> | undefined;
-    /**
-     * Start a fresh automatic read after the baseline, or retry a failed post-run refresh, and
-     * defer either one while a history interaction is open.
-     */
-    const refreshWhenIdle = () => {
-      if (closed || !activity.active) return Promise.resolve(false);
-      if (!interactionActive.current) {
-        let deferred: Promise<boolean> | undefined;
-        return automaticRefresh(() => {
-          if (closed) return false;
-          if (!interactionActive.current) return true;
-          // Queue the resolver in the same step that sets `deferredAutoRefresh`: the resume
-          // effect below can drain the queue while this candidate is still closing, and a
-          // resolver queued after that is never resolved.
-          deferred ??= new Promise<boolean>((resolve) =>
-            deferredRefreshResolvers.current.push(resolve),
-          );
-          deferredAutoRefresh.current = true;
-          controller.setNotice(
-            "History changed; refresh will run when the current interaction ends.",
-          );
-          return false;
-        }, abort.signal).then((applied) => (!closed && deferred ? deferred : applied));
-      }
-      deferredAutoRefresh.current = true;
-      controller.setNotice("History changed; refresh will run when the current interaction ends.");
-      return new Promise<boolean>((resolve) => deferredRefreshResolvers.current.push(resolve));
-    };
-    const readSignature = async (signal: AbortSignal) => {
-      const signature = await trackHistoryWatch(() => runtime.historyWatchSignature!(signal));
-      if (!closed) lastWatchSignature.current = signature;
-      return signature;
-    };
-    const start = async () => {
-      try {
-        // Cover changes after the return read pins its rows with a pre-load watch baseline.
-        let baseline: { signature: string } | { error: unknown };
-        try {
-          baseline = {
-            signature: await readSignature(abort.signal),
-          };
-        } catch (error) {
-          // A failed watch probe must not skip the independent return-from-review refresh.
-          baseline = { error };
-        }
-        if (closed) return;
-        // A new accepted query restarts the watch without a refresh: Apply already read it. New
-        // watch targets restart it too, and history may have changed while nothing watched them.
-        const changedUnwatched =
-          planRestart &&
-          !queryRestart &&
-          "signature" in baseline &&
-          baseline.signature !== shownWatchSignature.current;
-        const rowsMayBeOld =
-          resumed ||
-          changedUnwatched ||
-          (refreshOnMountGeneration > 0 && !queryRestart && !planRestart);
-        if (!rowsMayBeOld && "signature" in baseline)
-          shownWatchSignature.current = baseline.signature;
-        const refreshedOnReturn = rowsMayBeOld ? await refreshWhenIdle() : true;
-        if ("error" in baseline) throw baseline.error;
-        const initialSignature = refreshedOnReturn ? baseline.signature : undefined;
-        if (closed) return;
-        watchController = createWatchController({
-          initialSignature,
-          getSignature: readSignature,
-          createEventSource: createWatchEventSource(runtime.historyWatchPlan!),
-          refresh: refreshWhenIdle,
-          reportError: (error) => {
-            if (!closed) {
-              controller.setNotice(
-                `Auto-refresh check failed: ${sanitizeTerminalLine(error instanceof Error ? error.message : String(error))}`,
-              );
-            }
-          },
-        });
-      } catch (error) {
-        if (closed || abort.signal.aborted) return;
-        controller.setNotice(
-          `Auto-refresh unavailable: ${sanitizeTerminalLine(error instanceof Error ? error.message : String(error))}`,
-        );
-        onAutoRefreshEnabledChange(false);
-      }
-    };
-    const starting = start();
-    historyWatchWork.current.add(starting);
-    void starting.finally(() => historyWatchWork.current.delete(starting));
-    const stop = () => {
-      closed = true;
-      abort.abort();
-      if (historyWatchSignal.current === abort.signal) historyWatchSignal.current = undefined;
-      watchController?.close();
-      deferredAutoRefresh.current = false;
-      for (const resolve of deferredRefreshResolvers.current.splice(0)) resolve(false);
-    };
-    historyWatchStop.current = stop;
+    const watch = startHistoryAutoRefresh(
+      {
+        planWatch: () => runtime.planHistoryWatch!(),
+        /**
+         * Hunk's own action writes history while it runs, and reads are refused until it's over.
+         * What an action leaves unsettled may stay so, and then the check says why it can't run.
+         */
+        async readSignature(signal) {
+          let actionEnded = Date.now();
+          while (runtime.mutations?.hasUnsettledReads?.() && !signal.aborted) {
+            if (isInteractionActive()) actionEnded = Date.now();
+            else if (Date.now() - actionEnded > UNSETTLED_LIMIT_MS) break;
+            await new Promise((resolve) => setTimeout(resolve, UNSETTLED_RECHECK_MS));
+          }
+          return runtime.historyWatchSignature!(signal);
+        },
+        /**
+         * After a failed post-run refresh this runs as that refresh's retry, so its success clears
+         * `History out of date` and applies the attempt's removals without rerunning the action.
+         */
+        async refresh({ shouldApply, signal, notices, onFailure }) {
+          if (!operations.getSnapshot().refreshFailed)
+            return controller.refreshAfterMutation(
+              shouldApply,
+              [],
+              signal,
+              notices,
+              undefined,
+              onFailure,
+            );
+          await operations.retryRefresh(undefined, shouldApply, onFailure);
+          return !operations.getSnapshot().refreshFailed;
+        },
+        acceptedRefreshes: () => controller.acceptedRefreshes(),
+        isInteractionActive,
+        notify: (message) => controller.setNotice(message),
+        onBeforeSourceClose: (close) => controller.onBeforeClose(close),
+      },
+      { firstRefreshNotices: returned ? "all" : "keep-notice" },
+    );
+    historyAutoRefresh.current = watch;
     return () => {
-      stop();
-      if (historyWatchStop.current === stop) historyWatchStop.current = undefined;
+      watch.close();
+      if (historyAutoRefresh.current === watch) historyAutoRefresh.current = undefined;
     };
   }, [
-    trackHistoryWatch,
     activity,
     phase,
     autoRefreshEnabled,
     controller,
+    operations,
+    isInteractionActive,
     onAutoRefreshEnabledChange,
-    refreshOnMountGeneration,
     queryGeneration,
-    automaticRefresh,
-    watchPlanKey,
     runtime,
   ]);
 
   useEffect(() => {
-    if (!activity.active || activeInteraction || !deferredAutoRefresh.current) return;
-    const signal = historyWatchSignal.current;
-    if (!signal || signal.aborted) return;
-    deferredAutoRefresh.current = false;
-    const resolvers = deferredRefreshResolvers.current.splice(0);
-    const refreshing = automaticRefresh(() => {
-      if (signal.aborted) return false;
-      if (!interactionActive.current) return true;
-      deferredAutoRefresh.current = true;
-      return false;
-    }, signal);
-    void refreshing.then((applied) => {
-      for (const resolve of resolvers) resolve(applied);
-    });
-  }, [activity, phase, activeInteraction, automaticRefresh]);
+    if (!activeInteraction) historyAutoRefresh.current?.interactionChanged();
+  }, [activeInteraction]);
 
   useEffect(() => {
     if (activity.active) void controller.loadMore();

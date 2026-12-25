@@ -1,6 +1,10 @@
 import { rebasePresentationKey, type LogRebasePresentation } from "./rebasePresentation";
 import { createHistoryLaneCheckpoint, planHistoryPage } from "../../core/history/lanePlanner";
-import type { HistoryGraphRow, HistoryLaneCheckpoint } from "../../core/history/types";
+import type {
+  HistoryCommit,
+  HistoryGraphRow,
+  HistoryLaneCheckpoint,
+} from "../../core/history/types";
 import {
   historyOperationTargets,
   reconcileRevisionMarks,
@@ -36,6 +40,7 @@ import {
 
 import type { LogPresentation } from "./presentation";
 import { historyNoticeLifetimeMs } from "./noticeLifetime";
+import { historyNoticeText, NO_NOTICES, type HistoryNotices } from "./noticeLine";
 export type { LogPresentation } from "./presentation";
 
 /** Return whether traversal filters can omit commits between adjacent displayed rows. */
@@ -180,6 +185,13 @@ export interface LogSnapshot {
   queryTransitionPending?: boolean;
 }
 
+/**
+ * What a refresh says when it worked: that it did, or only what the user must know. The last two
+ * differ in the line that's already there: `problems-only` clears it, because the action it told of
+ * is over, and `keep-notice` leaves it to be read.
+ */
+export type HistoryRefreshNotices = "all" | "problems-only" | "keep-notice";
+
 /** Name the commit a mutation wrote in place of another, and the unchanged mark to carry there. */
 interface HistoryMutationSuccessor {
   previousId: string;
@@ -209,13 +221,26 @@ function lineToKeep(geometry: LogViewportGeometry, line: number | null) {
   return geometry.backfilled && line !== null ? geometry.selectedRowOffset : line;
 }
 
-/** Settle exact identity early; logical uniqueness requires the complete history. */
+/** What a refresh keeps track of, with its graph parents when it was a row. */
+type RefreshIdentity = Pick<HistoryCommit, "revisionId" | "logicalId"> &
+  Partial<Pick<HistoryCommit, "parentRevisionIds" | "graphParentRevisionIds">>;
+
+/**
+ * Tell whether more pages could still say something new about an identity.
+ *
+ * A provider lists children before their parents. So once a parent is read, a revision that wasn't
+ * read before it is gone. A logical id can still come back further down, or twice, so that needs
+ * the complete history.
+ */
 function isHistoryIdentitySettled(
   rows: readonly HistoryGraphRow[],
-  identity: { revisionId: string; logicalId?: string },
+  identity: RefreshIdentity,
   historyDone: boolean,
 ) {
-  return historyDone || rows.some((row) => row.commit.revisionId === identity.revisionId);
+  if (historyDone || rows.some((row) => row.commit.revisionId === identity.revisionId)) return true;
+  if (identity.logicalId) return false;
+  const parents = identity.graphParentRevisionIds ?? identity.parentRevisionIds ?? [];
+  return rows.some((row) => parents.includes(row.commit.revisionId));
 }
 
 /** Distinguish an exact selection-preservation refusal from a provider failure. */
@@ -259,6 +284,8 @@ export class LogController {
   private loadingPromise: Promise<boolean> | null = null;
   private refreshPromise: Promise<boolean> | null = null;
   private handRefresh: Promise<boolean> | null = null;
+  private acceptedRefreshCount = 0;
+  private readonly beforeClose = new Set<() => void>();
   private refreshCandidate: HistoryRefreshCandidate | null = null;
   private navigationTarget: number | null = null;
   /** Range keys that wait for rows, and whether one of them is loading its own row now. */
@@ -291,7 +318,14 @@ export class LogController {
   /** Told whenever the user moves the highlight, so an operation can let go of the history. */
   userNavigationListener: (() => void) | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
-  private startupNotices = new Set<string>();
+  /** Every startup notice ever added, so that none shows twice. */
+  private readonly startupNotices: Set<string>;
+  /** What the snapshot's `notice` is made from; `publish` derives it. */
+  private notices: HistoryNotices;
+  /** Names the latest graph switch, so that one which waited gives way to it. */
+  private graphSwitchToken = 0;
+  /** A failed page ends paging as the last one does, but then nobody knows whether history is empty. */
+  private pageFailed = false;
   private graphPreference: ExtensionVcsHistoryGraphStyle = "default";
   private graphCandidate:
     | (HistoryRefreshCandidate & { graph: boolean; preference: ExtensionVcsHistoryGraphStyle })
@@ -306,6 +340,7 @@ export class LogController {
     this.graphPreference = initialGraphStyle;
     const startupNotices = runtime.notices.map(sanitizeTerminalLine).filter(Boolean);
     this.startupNotices = new Set(startupNotices);
+    this.notices = { ...NO_NOTICES, startup: startupNotices };
     this.snapshot = {
       rows: [],
       marks: [],
@@ -417,8 +452,9 @@ export class LogController {
     return () => this.listeners.delete(listener);
   };
 
-  private publish(patch: Partial<LogSnapshot>, transitionOnly = false) {
+  private publish(patch: Partial<Omit<LogSnapshot, "notice">>, transitionOnly = false) {
     if (this.closed) return;
+    const next = { ...this.snapshot, ...patch };
     const sourceTransitionPending = [
       this.graphCandidate,
       this.refreshCandidate,
@@ -426,8 +462,12 @@ export class LogController {
     ].some(isPendingHistoryCandidate);
     const queryTransitionPending = isPendingHistoryCandidate(this.queryCandidate);
     this.snapshot = {
-      ...this.snapshot,
-      ...patch,
+      ...next,
+      notice: historyNoticeText(this.notices, {
+        rowCount: next.rows.length,
+        done: next.historyDone && !this.pageFailed,
+        isAppliedQuery: next.query?.mode === "custom" && next.query.generation > 0,
+      }),
       sourceTransitionPending,
       queryTransitionPending,
       rangeWaiting: this.waitingRange !== null,
@@ -468,10 +508,6 @@ export class LogController {
           rows,
           scope: source.scope,
           historyDone: page.done,
-          notice:
-            rows.length === 0 && page.done
-              ? [...this.startupNotices, "No commits found."].join(" • ")
-              : this.snapshot.notice,
         });
         return true;
       } catch (error) {
@@ -482,10 +518,9 @@ export class LogController {
               ? `Could not load more history: ${rawMessage.replace(/[.!?]$/, "")}. Loaded revisions kept.`
               : sanitizeTerminalLine(rawMessage);
           this.waitingRange = null;
-          this.publish({
-            historyDone: true,
-            notice: sanitizeTerminalLine(notice),
-          });
+          this.pageFailed = true;
+          this.notices = { ...NO_NOTICES, pageError: sanitizeTerminalLine(notice) };
+          this.publish({ historyDone: true });
           if (throwOnError) throw error;
           return false;
         }
@@ -1440,13 +1475,13 @@ export class LogController {
           if (haystack.includes(needle)) {
             // Finding a match is the user moving the highlight, like any other navigation.
             this.userNavigationListener?.();
+            this.notices = NO_NOTICES;
             this.publish({
               selected: index,
               entryScroll: 0,
               detachedView: null,
               selectionAnchor: null,
               visualSelectionActive: false,
-              notice: "",
             });
             this.clampViewport(this.viewportBodyHeight);
             this.navigationTarget = null;
@@ -1465,7 +1500,8 @@ export class LogController {
   private clearNotice() {
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
-    if (this.snapshot.notice) this.publish({ notice: "" });
+    this.notices = NO_NOTICES;
+    if (this.snapshot.notice) this.publish({});
   }
 
   /** Add startup diagnostics without replacing notices gathered before the UI mounted. */
@@ -1475,19 +1511,22 @@ export class LogController {
       .filter((notice) => notice && !this.startupNotices.has(notice));
     if (additions.length === 0) return;
     for (const notice of additions) this.startupNotices.add(notice);
-    const existing = this.snapshot.notice ? [this.snapshot.notice] : [];
-    this.publish({ notice: [...existing, ...additions].join(" • ") });
+    this.notices = { ...this.notices, startup: [...this.notices.startup, ...additions] };
+    this.publish({});
   }
 
   setNotice(notice: string) {
     if (this.closed) return;
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     const safe = sanitizeTerminalLine(notice);
-    this.publish({ notice: safe });
+    this.notices = { ...NO_NOTICES, said: safe };
+    this.publish({});
     if (safe) {
       this.noticeTimer = setTimeout(() => {
         this.noticeTimer = null;
-        if (!this.closed && this.snapshot.notice === safe) this.publish({ notice: "" });
+        if (this.closed || this.notices.said !== safe) return;
+        this.notices = { ...this.notices, said: "" };
+        this.publish({});
       }, historyNoticeLifetimeMs());
       this.noticeTimer.unref?.();
     }
@@ -1529,7 +1568,8 @@ export class LogController {
     this.graphCandidate = null;
     candidate.abort.abort();
     void this.discardCandidate(candidate).catch(() => {});
-    this.publish({ stagingGraph: false, notice: "" });
+    this.notices = NO_NOTICES;
+    this.publish({ stagingGraph: false });
   }
 
   /**
@@ -1553,6 +1593,7 @@ export class LogController {
     request: { graph: boolean; preference: ExtensionVcsHistoryGraphStyle },
   ): Promise<boolean> {
     if (this.closed || !this.admissionOpen) return false;
+    const switchToken = ++this.graphSwitchToken;
     this.cancelStagingGraph();
     if (targetStyle === this.snapshot.graphStyle) {
       this.viewportAnchorOffset = this.planViewport().selectedRowOffset;
@@ -1564,7 +1605,14 @@ export class LogController {
       this.clampViewport(this.viewportBodyHeight);
       return true;
     }
-    if ([this.queryCandidate, this.refreshCandidate].some(isPendingHistoryCandidate)) return false;
+    if (isPendingHistoryCandidate(this.queryCandidate)) return false;
+    if (isPendingHistoryCandidate(this.refreshCandidate)) {
+      // The refresh is about to replace the rows and would discard the switch, so the key waits.
+      await this.refreshPromise?.catch(() => undefined);
+      if (switchToken !== this.graphSwitchToken || isPendingHistoryCandidate(this.refreshCandidate))
+        return false;
+      return this.performGraphSwitch(targetStyle, request);
+    }
     const source = this.source;
     const openGraph = source.openGraph;
     if (!openGraph) {
@@ -1586,7 +1634,8 @@ export class LogController {
       generation === this.generation &&
       queryToken === this.queryToken &&
       this.source === source;
-    this.publish({ stagingGraph: true, notice: "Switching graph… Esc cancel" });
+    this.notices = { ...NO_NOTICES, said: "Switching graph… Esc cancel" };
+    this.publish({ stagingGraph: true });
     try {
       candidate.source = await openGraph(targetStyle, { signal: candidate.abort.signal });
       if (!canApply()) return false;
@@ -1692,6 +1741,7 @@ export class LogController {
         this.graphCandidate = null;
         // A scrolled view stays on its top revision; it follows the selection again if that is gone.
         const detachedView = this.keptDetachedView(rows, current.detachedView);
+        this.notices = NO_NOTICES;
         this.publish({
           detachedView,
           rows,
@@ -1713,7 +1763,6 @@ export class LogController {
           supportsNativeGraph: Boolean(candidate.source.openGraph),
           stagingGraph: false,
           loading: false,
-          notice: "",
         });
         this.reportCleanup(cleanup, candidate.source);
         return true;
@@ -1754,6 +1803,7 @@ export class LogController {
     this.abort = candidate.abort;
     this.checkpoint = checkpoint;
     this.loadingPromise = null;
+    this.pageFailed = false;
     previousAbort.abort();
     return cleanup;
   }
@@ -1774,13 +1824,27 @@ export class LogController {
     });
   }
 
-  /** Reconcile refreshed selection and optionally suppress routine acknowledgments while retaining problems. */
+  /** Count the refreshes that reached the screen, whoever asked for them. */
+  acceptedRefreshes() {
+    return this.acceptedRefreshCount;
+  }
+
+  /** Run a callback before closing touches any source; returns how to take it back. */
+  onBeforeClose(callback: () => void) {
+    this.beforeClose.add(callback);
+    return () => void this.beforeClose.delete(callback);
+  }
+
+  /**
+   * Reconcile refreshed selection and optionally suppress routine acknowledgments while retaining
+   * problems. `onFailure` gets an error that would otherwise go to the status line.
+   */
   async refresh(
     shouldApply: () => boolean = () => true,
     removedRevisionIds: readonly string[] = [],
-    noticePolicy: "all" | "problems-only" = "all",
+    noticePolicy: HistoryRefreshNotices = "all",
     successor?: HistoryMutationSuccessor,
-    byHand = false,
+    options: { byHand?: boolean; onFailure?: (error: unknown) => void } = {},
   ) {
     if (!this.admissionOpen) return false;
     if (this.refreshPromise) return this.refreshPromise;
@@ -1789,7 +1853,7 @@ export class LogController {
       new Set(removedRevisionIds),
       noticePolicy,
       successor,
-      byHand,
+      options,
     );
     this.refreshPromise = refreshing;
     try {
@@ -1809,7 +1873,7 @@ export class LogController {
   refreshByHand(shouldApply: () => boolean = () => true): Promise<boolean> {
     this.handRefresh ??= (async () => {
       while (this.refreshPromise) await this.refreshPromise.catch(() => undefined);
-      return this.refresh(shouldApply, undefined, undefined, undefined, true);
+      return this.refresh(shouldApply, undefined, undefined, undefined, { byHand: true });
     })().finally(() => {
       this.handRefresh = null;
     });
@@ -1827,8 +1891,9 @@ export class LogController {
     shouldApply: () => boolean = () => true,
     removedRevisionIds: readonly string[] = [],
     signal?: AbortSignal,
-    noticePolicy: "all" | "problems-only" = "all",
+    noticePolicy: HistoryRefreshNotices = "all",
     successor?: HistoryMutationSuccessor,
+    onFailure?: (error: unknown) => void,
   ) {
     // Another waiter may start a read as the previous one settles. Wait through it so
     // this call cannot join a refresh that lacks its completed mutation's mark evidence.
@@ -1837,7 +1902,7 @@ export class LogController {
       await this.refreshPromise.catch(() => undefined);
     }
     if (signal?.aborted || !shouldApply()) return false;
-    return this.refresh(shouldApply, removedRevisionIds, noticePolicy, successor);
+    return this.refresh(shouldApply, removedRevisionIds, noticePolicy, successor, { onFailure });
   }
 
   /** Close an unaccepted candidate once, including when quit races its read. */
@@ -1855,9 +1920,9 @@ export class LogController {
   private async performRefresh(
     shouldApply: () => boolean,
     removedRevisionIds: ReadonlySet<string>,
-    noticePolicy: "all" | "problems-only",
+    noticePolicy: HistoryRefreshNotices,
     successor: HistoryMutationSuccessor | undefined,
-    byHand: boolean,
+    { byHand, onFailure }: { byHand?: boolean; onFailure?: (error: unknown) => void },
   ): Promise<boolean> {
     if (this.closed) return false;
     // A caller's guard that turns the refresh away defers it; it never fails the marks.
@@ -1924,7 +1989,7 @@ export class LogController {
         const current = this.snapshot;
         // Another version of a divergent revision has the same logical ID, so only the exact
         // successor can keep the highlight on the revision that changed.
-        const follow = (commit: { revisionId: string; logicalId?: string } | undefined) =>
+        const follow = (commit: HistoryCommit | undefined): RefreshIdentity | undefined =>
           commit && successor && commit.revisionId === successor.previousId
             ? { revisionId: successor.revisionId, logicalId: commit.logicalId }
             : commit;
@@ -2027,6 +2092,7 @@ export class LogController {
           continue;
         if (traversalKey !== revisionMarkTraversalKey(this.acceptedInput))
           throw new Error("History traversal changed during refresh.");
+        this.acceptedRefreshCount += 1;
         const previousSource = this.source;
         const accepted = this.acceptCandidate(
           candidate,
@@ -2038,6 +2104,8 @@ export class LogController {
         // A watch refresh or reload keeps a scrolled view on its top revision; when that revision
         // is gone, the view follows the selection again.
         const detachedView = this.keptDetachedView(rows, current.detachedView);
+        this.notices =
+          noticePolicy === "keep-notice" ? { ...this.notices, pageError: "" } : NO_NOTICES;
         this.publish({
           detachedView,
           rows,
@@ -2057,19 +2125,24 @@ export class LogController {
           graphStyle: replacement.graphStyle ?? "default",
           supportsNativeGraph: Boolean(replacement.openGraph),
           loading: false,
-          notice: "",
         });
-        this.setNotice(
-          selectedIdentity && selectedIndex < 0 && !selectedWasRemoved
-            ? `Couldn’t uniquely identify selected change; moved to ${anchorIndex >= 0 ? "range anchor" : "newest change"}.`
-            : noticePolicy === "problems-only"
-              ? ""
-              : unrecorded !== undefined
-                ? `History refreshed without your latest edits: ${unrecorded}`
-                : rows.length === 0 && historyDone
-                  ? "No commits found."
-                  : "History refreshed.",
-        );
+        const outcome =
+          current.selectionAnchor !== null &&
+          current.selectionAnchor !== current.selected &&
+          anchor === null &&
+          selectedIndex >= 0
+            ? "Couldn’t keep the selected range; kept only the selected change."
+            : selectedIdentity && selectedIndex < 0 && !selectedWasRemoved
+              ? `Couldn’t uniquely identify selected change; moved to ${anchorIndex >= 0 ? "range anchor" : "newest change"}.`
+              : noticePolicy !== "all"
+                ? ""
+                : unrecorded !== undefined
+                  ? `History refreshed without your latest edits: ${unrecorded}`
+                  : rows.length === 0 && historyDone
+                    ? ""
+                    : "History refreshed.";
+        // A kept notice leaves when its own timer ends.
+        if (outcome || noticePolicy !== "keep-notice") this.setNotice(outcome);
         if (accepted)
           void accepted.catch((error) => {
             if (!this.closed && this.source === replacement)
@@ -2080,7 +2153,8 @@ export class LogController {
     } catch (error) {
       if (!this.closed && (candidate.accepted || generation === this.generation)) {
         if (this.snapshot.marks.length > 0) this.publish({ markStatus: "refresh-failed" });
-        this.setNotice(error instanceof Error ? error.message : String(error));
+        if (onFailure) onFailure(error);
+        else this.setNotice(error instanceof Error ? error.message : String(error));
       }
       return false;
     } finally {
@@ -2325,6 +2399,8 @@ export class LogController {
       this.acceptedInput = nextInput;
       this.acceptedTraversalKey = traversalKey;
       this.viewportAnchorOffset = keptLine;
+      // An applied revset's own list says that nothing matches, so the status line stays quiet.
+      this.notices = NO_NOTICES;
       this.publish({
         rows,
         marks,
@@ -2341,8 +2417,6 @@ export class LogController {
         graphStyle: opened.graphStyle ?? "default",
         supportsNativeGraph: Boolean(opened.openGraph),
         loading: false,
-        // An empty result is a valid answer; the list says so and the status line stays quiet.
-        notice: "",
         query: {
           editable: true,
           mode,
@@ -2415,6 +2489,7 @@ export class LogController {
   /** Close active cursors and join cleanup retained by completed or cancelled transactions. */
   close() {
     if (this.closePromise) return this.closePromise;
+    for (const callback of this.beforeClose) callback();
     this.closed = true;
     this.generation += 1;
     this.beginRequest();

@@ -16,10 +16,10 @@ import {
   loadJjReviewCommits,
   openJjHistory,
   recordJjWorkingCopy,
-  getJjHistoryWatchSignature,
   planJjHistoryRangeReview,
 } from "./history";
 export { buildJjFindDestinationExpressions } from "./findDestinationExpression";
+import { readJjHistoryWatchSignature } from "./historyWatchSignature";
 import { resolveJjRepoStoreDirectory } from "./repoStore";
 import { createJjMutationCapability } from "./mutationRunner";
 import {
@@ -225,8 +225,8 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
       recordWorkingCopy({ cwd, signal }) {
         return recordJjWorkingCopy({ cwd, jjExecutable, signal });
       },
-      watchSignature(input, { cwd, signal }) {
-        return getJjHistoryWatchSignature(input, { cwd, jjExecutable, signal });
+      watchSignature(_input, { cwd, signal }) {
+        return readJjHistoryWatchSignature({ cwd, jjExecutable, signal });
       },
       watchPlan(_input, { cwd }) {
         const repoStoreDirectory = resolveJjRepoStoreDirectory(cwd);
