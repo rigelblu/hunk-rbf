@@ -485,3 +485,51 @@ jjTest(
     }
   },
 );
+
+jjTest(
+  "a mark on one of two divergent versions never jumps to the other when its own is abandoned",
+  async () => {
+    const repo = createFastKeysTestRepo("divergent");
+    const fiveId = repo.jj(
+      "log",
+      "--no-graph",
+      "-r",
+      'description(exact:"five\\n")',
+      "-T",
+      "commit_id",
+    );
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--no-extensions"],
+      cwd: repo.cwd,
+      env: repo.env,
+      cols: 120,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/five other/, { timeout: 15_000 });
+      await session.waitIdle();
+      // Mark "five" (one of two divergent versions), leaving "five other" unmarked.
+      session.writeRaw(withClicksTest("<click five>m", await session.text({ trimEnd: true })));
+      await harness.waitForSnapshot(session, (text) => text.includes("Selected"), 10_000);
+      // Abandon the marked version externally so only "five other" remains.
+      repo.jj("abandon", fiveId);
+      const afterAbandon = repo.operation();
+      // Refresh, then press Abandon + Enter: Hunk must refuse and never act on "five other".
+      session.writeRaw("\x12");
+      await harness.waitForSnapshot(session, (text) => text.includes("History refreshed."), 15_000);
+      await session.waitIdle();
+      session.writeRaw("a\r");
+      const refused = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("couldn’t be resolved") || text.includes("Enter Abandon"),
+        15_000,
+      );
+      expect(refused).toContain("couldn’t be resolved");
+      expect(refused).not.toContain("Enter Abandon");
+      expect(repo.operation()).toBe(afterAbandon);
+      expect(repo.shape()["five other"]).toBe("four [five.txt]");
+    } finally {
+      session.close();
+    }
+  },
+);

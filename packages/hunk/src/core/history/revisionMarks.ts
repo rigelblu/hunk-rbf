@@ -8,6 +8,11 @@ export interface RevisionMark {
   readonly logicalId?: string;
   readonly subject: string;
   /**
+   * Whether the provider last called this revision its change's only visible version. `false` once
+   * another version was seen, also while this one was out of view. Absent when it doesn't say.
+   */
+  readonly onlyVersion?: boolean;
+  /**
    * Names the history rows in which this exact revision id was last present: the traversal
    * input plus the scope the provider applied (`revisionMarkSeenUnder`). Rows read under any
    * other name say nothing about where the revision went.
@@ -51,13 +56,16 @@ export type HistoryOperationTargets =
 
 /** Copy provider identity into immutable local mark intent, recording the rows it was seen in. */
 export function revisionMark(
-  commit: Pick<HistoryCommit, "revisionId" | "logicalId" | "subject">,
+  commit: Pick<HistoryCommit, "revisionId" | "logicalId" | "subject" | "isDivergent">,
   seenUnder: string,
 ): RevisionMark {
   return Object.freeze({
     revisionId: commit.revisionId,
     ...(commit.logicalId ? { logicalId: commit.logicalId } : {}),
     subject: commit.subject,
+    ...(commit.logicalId && commit.isDivergent !== undefined
+      ? { onlyVersion: !commit.isDivergent }
+      : {}),
     seenUnder,
   });
 }
@@ -154,11 +162,18 @@ export function revisionMarkSeenUnder(
  * A mark whose exact revision id is in the rows is resolved, and now records these rows as where
  * it was last seen. A mark whose id is absent may follow its logical id, or be called missing or
  * ambiguous, only when the rows are complete and carry the name the mark last recorded.
- * Otherwise the rows prove nothing about it: it is `incomplete` and keeps its record, so it
+ *
+ * One fact proves a rewrite under any rows: the marked revision was its change's only version, and
+ * a row is now. The marked one is gone then, wherever it stood, and the row came from it.
+ *
+ * A mark on one of several versions never follows, under any rows. When its own version is gone,
+ * the row that's left is a version the user didn't choose.
+ *
+ * Otherwise the rows prove nothing about a mark: it is `incomplete` and keeps its record, so it
  * stays `incomplete` across any number of refreshes until its exact id is seen again.
  */
 export function reconcileRevisionMarks(
-  marks: readonly RevisionMark[],
+  previousMarks: readonly RevisionMark[],
   rows: readonly HistoryGraphRow[],
   evidence: RevisionMarkEvidence,
 ): readonly RevisionMarkResolution[] {
@@ -172,12 +187,22 @@ export function reconcileRevisionMarks(
     entries.push(row.commit);
     logical.set(row.commit.logicalId, entries);
   }
+  const versions = (mark: RevisionMark) => (mark.logicalId && logical.get(mark.logicalId)) || [];
+  const marks = previousMarks.map((mark) =>
+    mark.onlyVersion !== false && versions(mark).some((version) => version.isDivergent)
+      ? Object.freeze({ ...mark, onlyVersion: false })
+      : mark,
+  );
+  const soleSuccessor = (mark: RevisionMark) => {
+    const [only, ...others] = versions(mark);
+    return mark.onlyVersion === true && others.length === 0 && only?.isDivergent === false;
+  };
   const reserved = new Set(
     marks.filter((mark) => exact.has(mark.revisionId)).map((mark) => mark.revisionId),
   );
   const candidates = marks.map((mark) =>
-    !exact.has(mark.revisionId) && provesAbsence(mark) && mark.logicalId
-      ? (logical.get(mark.logicalId) ?? [])
+    !exact.has(mark.revisionId) && (provesAbsence(mark) || soleSuccessor(mark))
+      ? versions(mark)
       : [],
   );
   const claims = new Map<string, number>();
@@ -194,9 +219,11 @@ export function reconcileRevisionMarks(
           mark: revisionMark(immutable, evidence.seenUnder),
           revisionId: immutable.revisionId,
         });
-      if (!provesAbsence(mark))
+      if (!provesAbsence(mark) && !soleSuccessor(mark))
         return Object.freeze({ kind: "unresolved", mark, reason: "incomplete" });
       const entries = candidates[index]!;
+      if (mark.onlyVersion === false && entries.length > 0)
+        return Object.freeze({ kind: "unresolved", mark, reason: "ambiguous" });
       const candidate = entries[0];
       if (entries.length !== 1 || !candidate)
         return Object.freeze({
