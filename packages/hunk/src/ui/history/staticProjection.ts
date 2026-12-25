@@ -110,13 +110,17 @@ export function renderHistoryConvergence(row: HistoryGraphRow, ascii: boolean) {
   if (row.convergences.length === 0) return "";
   const width = Math.max(row.cells.length, row.lanesBefore.length, row.lanesAfter.length) * 2 - 1;
   const chars = Array.from({ length: Math.max(1, width) }, () => " ");
-  for (const lane of ordinaryContinuationLanes(row)) chars[lane * 2] = ascii ? "|" : "│";
-  for (const lane of row.cutoffLanes ?? []) chars[lane * 2] = ascii ? "|" : "│";
+  const vertical = ascii ? "|" : "│";
+  for (const lane of ordinaryContinuationLanes(row)) chars[lane * 2] = vertical;
+  for (const lane of row.cutoffLanes ?? []) chars[lane * 2] = vertical;
   for (const { from, to } of row.convergences) {
     const start = Math.min(from, to) * 2 + 1;
     const end = Math.max(from, to) * 2 - 1;
     for (let index = start; index <= end; index += 1) {
-      chars[index] = from > to ? (ascii ? "/" : "╯") : ascii ? "\\" : "╰";
+      // A lane that goes on below is crossed, not ended: its own parent is further down.
+      const crossed = chars[index] === vertical || chars[index] === (ascii ? "+" : "┼");
+      if (crossed) chars[index] = ascii ? "+" : "┼";
+      else chars[index] = from > to ? (ascii ? "/" : "╯") : ascii ? "\\" : "╰";
     }
   }
   return chars.join("").trimEnd();

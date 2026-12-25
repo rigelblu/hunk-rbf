@@ -364,9 +364,133 @@ describe("known-empty static history titles", () => {
   });
 });
 
+test("HK-139 a merge leads to its own parents, whatever unrelated head comes between", () => {
+  /** Draw each revision's row, and the joining line below it where there is one. */
+  const drawTest = (history: Array<[string, string[]]>, ascii: boolean) =>
+    planHistoryPage(
+      history.map(([revisionId, parentRevisionIds]) => ({
+        ...commit,
+        revisionId,
+        parentRevisionIds,
+        decorations: [],
+      })),
+    ).rows.flatMap((row) => {
+      const join = renderHistoryConvergence(row, ascii);
+      return [
+        `${renderHistoryGraph(row, ascii)} ${row.commit.revisionId}`,
+        ...(join ? [join] : []),
+      ];
+    });
+  const parents: Array<[string, string[]]> = [
+    ["right", ["base"]],
+    ["left", ["base"]],
+    ["base", []],
+  ];
+  const merge: [string, string[]] = ["merge", ["left", "right"]];
+  const unrelated: [string, string[]] = ["unrelated", ["base"]];
+
+  expect(drawTest([merge, unrelated, ...parents], false)).toEqual([
+    "●─┬ merge",
+    "│ │ ● unrelated",
+    "│ ● │ right",
+    "│ │╯",
+    "● │ left",
+    "│╯",
+    "● base",
+  ]);
+  // `right` joins `base` across the lane that goes on to `left`.
+  expect(drawTest([unrelated, merge, ...parents], false)).toEqual([
+    "● unrelated",
+    "│ ●─┬ merge",
+    "│ │ ● right",
+    "│╯┼╯",
+    "│ ● left",
+    "│╯",
+    "● base",
+  ]);
+  expect(drawTest([unrelated, merge, ...parents], true)[3]).toBe("|/+/");
+  // A merge further left opens its second line past the head's, and leaves that one in place.
+  expect(drawTest([["child", ["merge"]], unrelated, merge, ...parents], false)).toEqual([
+    "● child",
+    "│ ● unrelated",
+    "●─┼─┬ merge",
+    "│ │ ● right",
+    "│ │╯",
+    "● │ left",
+    "│╯",
+    "● base",
+  ]);
+});
+
+test("HK-139 + HK-93.2 a merge with a hidden parent keeps parent order beside an unrelated head", () => {
+  const drawWithCutoffsTest = (
+    history: Array<{ id: string; parents: string[]; cutoffs?: string[] }>,
+  ) =>
+    planHistoryPage(
+      history.map(({ id, parents, cutoffs }) => ({
+        ...commit,
+        revisionId: id,
+        parentRevisionIds: parents,
+        ...(cutoffs ? { graphCutoffParentRevisionIds: cutoffs } : {}),
+        decorations: [],
+      })),
+    ).rows.flatMap((row) => {
+      const join = renderHistoryConvergence(row, false);
+      const cutJoin = renderHistoryCutoffConvergence(row, false);
+      return [
+        `${renderHistoryGraph(row, false)} ${row.commit.revisionId}`,
+        ...(join ? [join] : []),
+        ...renderHistoryCutoffs(row, false),
+        ...(cutJoin ? [cutJoin] : []),
+      ];
+    });
+
+  // First parent hidden stays in the merge's lane; second parent opens past the unrelated lane.
+  expect(
+    drawWithCutoffsTest([
+      { id: "child", parents: ["merge"] },
+      { id: "unrelated", parents: ["other"] },
+      { id: "merge", parents: ["hidden", "visible"], cutoffs: ["hidden"] },
+      { id: "other", parents: ["old"], cutoffs: ["old"] },
+      { id: "visible", parents: ["old"], cutoffs: ["old"] },
+    ]),
+  ).toEqual([
+    "● child",
+    "│ ● unrelated",
+    "●─┼─┬ merge",
+    "~ │ │",
+    "│╯│╯",
+    "● │ other",
+    "~ │",
+    "│╯",
+    "● visible",
+    "~",
+  ]);
+
+  // Second parent hidden opens past the unrelated lane and terminates without moving open lanes.
+  expect(
+    drawWithCutoffsTest([
+      { id: "child", parents: ["merge"] },
+      { id: "unrelated", parents: ["other"] },
+      { id: "merge", parents: ["visible", "hidden"], cutoffs: ["hidden"] },
+      { id: "other", parents: ["old"], cutoffs: ["old"] },
+      { id: "visible", parents: ["old"], cutoffs: ["old"] },
+    ]),
+  ).toEqual([
+    "● child",
+    "│ ● unrelated",
+    "●─┼─┬ merge",
+    "│ │ ~",
+    "│ ● other",
+    "│ ~",
+    "● visible",
+    "~",
+  ]);
+});
+
 test("HK-93 connects a sole cutoff beside a surviving ordinary lane", () => {
   const rows = planHistoryPage([
-    { ...commit, revisionId: "branch", parentRevisionIds: ["later"], decorations: [] },
+    { ...commit, revisionId: "branch", parentRevisionIds: ["cut", "later"], decorations: [] },
     {
       ...commit,
       revisionId: "cut",
@@ -501,7 +625,7 @@ test("HK-93 medium projectHistoryRecord emits cutoffs before a post-cutoff compa
     {
       ...commit,
       revisionId: "branch",
-      parentRevisionIds: ["later"],
+      parentRevisionIds: ["cut", "later"],
       body: undefined,
       decorations: [],
     },
