@@ -18,17 +18,17 @@ import { runAbortableCommand } from "@hunk/vcs/async-process";
 import { normalizePathForOS } from "@hunk/vcs/path";
 import { NativeHistoryParser } from "./nativeHistoryParser";
 
-const HISTORY_FIELDS_PER_COMMIT = 17;
+const HISTORY_FIELDS_PER_COMMIT = 18;
 const REF_SEPARATOR = "\x1f";
 const FULL_COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const DISPLAY_ID_PATTERN = /^[a-z0-9]{4,64}$/;
+const DISPLAY_ID_PATTERN = /^[a-z0-9]{4,64}(?:\/[0-9]+)?$/;
 const ROOT_COMMIT_ID_PATTERN = /^0+$/;
 
 /** Emits stable machine fields without consulting a user's log template. */
 const JJ_HISTORY_TEMPLATE =
   [
     "commit_id",
-    "change_id.short(8)",
+    'change_id.short(8) ++ if(divergent, "/" ++ change_offset)',
     "change_id",
     'parents.map(|p| p.commit_id()).join(" ")',
     "author.name()",
@@ -43,6 +43,7 @@ const JJ_HISTORY_TEMPLATE =
     'if(empty, "true", "false")',
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
+    'if(divergent, "true", "false")',
     "change_id.shortest()",
   ].join(' ++ "\\0" ++ ') + ' ++ "\\0"';
 
@@ -54,7 +55,7 @@ function buildNativeHistoryTemplate(
 ): string {
   const fields = [
     "commit_id",
-    "change_id.short(8)",
+    'change_id.short(8) ++ if(divergent, "/" ++ change_offset)',
     "change_id",
     'parents.map(|p| p.commit_id()).join(" ")',
     "author.name().escape_json()",
@@ -69,6 +70,7 @@ function buildNativeHistoryTemplate(
     'if(empty, "true", "false")',
     'working_copies.map(|w| w.name().escape_json()).join("\\x1f")',
     'if(immutable, "true", "false")',
+    'if(divergent, "true", "false")',
     "change_id.shortest()",
   ];
   if (input?.kind === "expression" && fieldsPerCommit > HISTORY_FIELDS_PER_COMMIT) {
@@ -477,7 +479,8 @@ export function parseJjHistory(
     const emptyField = fields[offset + 13]!;
     const workspaceNames = fields[offset + 14]!;
     const immutableField = fields[offset + 15]!;
-    const shortestChangeId = fields[offset + 16]!;
+    const divergentField = fields[offset + 16]!;
+    const shortestChangeId = fields[offset + 17]!;
 
     if (
       !FULL_COMMIT_ID_PATTERN.test(revisionId) ||
@@ -485,7 +488,9 @@ export function parseJjHistory(
       !logicalId ||
       !authoredAt ||
       (emptyField !== "true" && emptyField !== "false") ||
-      (immutableField !== "true" && immutableField !== "false")
+      (immutableField !== "true" && immutableField !== "false") ||
+      (divergentField !== "true" && divergentField !== "false") ||
+      displayId.includes("/") !== (divergentField === "true")
     ) {
       throw new Error("Jujutsu returned an invalid history record.");
     }
@@ -526,8 +531,8 @@ export function parseJjHistory(
     commits.push({
       revisionId,
       displayId,
-      // A prefix longer than the drawn id marks all of it.
-      displayIdUniqueLength: Math.min(shortestChangeId.length, displayId.length),
+      // A prefix longer than the drawn letters marks all of them, never a divergent row's `/n`.
+      displayIdUniqueLength: Math.min(shortestChangeId.length, displayId.split("/")[0]!.length),
       parentRevisionIds: permittedParents,
       ...(graphCutoffParentRevisionIds.length ? { graphCutoffParentRevisionIds } : {}),
       ...(omitGraphParents ? { graphParentRevisionIds: [] } : {}),
@@ -539,6 +544,7 @@ export function parseJjHistory(
       logicalId,
       isEmpty: emptyField === "true",
       isImmutable: immutableField === "true",
+      isDivergent: divergentField === "true",
     });
   }
   return commits;

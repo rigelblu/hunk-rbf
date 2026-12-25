@@ -153,6 +153,7 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "false",
       "k",
     ];
     for (const encoded of ['"unterminated', "false", "{}", "[]"]) {
@@ -333,6 +334,7 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "false",
       "kk",
     ].join("\0");
     expect(parseJjHistory(raw)).toEqual([
@@ -357,6 +359,7 @@ describe("Jujutsu history production", () => {
         ],
         isEmpty: false,
         isImmutable: false,
+        isDivergent: false,
       },
     ]);
   });
@@ -384,6 +387,7 @@ describe("Jujutsu history production", () => {
       "true",
       "",
       "false",
+      "false",
       "a",
     ].join("\0");
     const parsed = parseJjHistory(raw, false, true)[0]!;
@@ -410,6 +414,7 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "false",
       "a",
     ].join("\0");
     const parsed = parseJjHistory(raw, true)[0]!;
@@ -435,13 +440,14 @@ describe("Jujutsu history production", () => {
       "false",
       "",
       "false",
+      "false",
       "a".repeat(10),
     ].join("\0");
     expect(parseJjHistory(raw)[0]!.displayIdUniqueLength).toBe(8);
   });
 
   test("strictly parses literal true and false for isEmpty and rejects invalid values", () => {
-    const makeRaw = (emptyValue: string) =>
+    const makeRaw = (emptyValue: string, immutableValue = "false") =>
       [
         "a".repeat(40),
         "aaaaaaaa",
@@ -458,6 +464,7 @@ describe("Jujutsu history production", () => {
         "",
         emptyValue,
         "",
+        immutableValue,
         "false",
         "a",
       ].join("\0");
@@ -465,9 +472,9 @@ describe("Jujutsu history production", () => {
     expect(parseJjHistory(makeRaw("true"))[0]!.isEmpty).toBe(true);
     expect(parseJjHistory(makeRaw("false"))[0]!.isEmpty).toBe(false);
     expect(parseJjHistory(makeRaw("false"))[0]!.isImmutable).toBe(false);
-    const immutableRaw = makeRaw("false").replace(/false\0a$/, "true\0a");
+    const immutableRaw = makeRaw("false", "true");
     expect(parseJjHistory(immutableRaw)[0]!.isImmutable).toBe(true);
-    expect(() => parseJjHistory(makeRaw("false").replace(/false\0a$/, "1\0a"))).toThrow(
+    expect(() => parseJjHistory(makeRaw("false", "1"))).toThrow(
       "Jujutsu returned an invalid history record.",
     );
 
@@ -527,13 +534,13 @@ printf '%s\\0%s\\0%s\\0%s\\0' "Ada" "" "2026-01-01T00:00:00+00:00" "First split"
 printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "0" "" "" "" ""
 printf 'tr'
 sleep 0.02
-printf 'ue\\0\\0false\\0a\\0'
+printf 'ue\\0\\0false\\0false\\0a\\0'
 printf '%s\\0%s\\0%s\\0%s\\0' "${"b".repeat(40)}" "bbbbbbbb" "${"k".repeat(32)}" "${"a".repeat(40)}"
 printf '%s\\0%s\\0%s\\0%s\\0' "Ada" "" "2026-01-02T00:00:00+00:00" "Second split"
 printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "0" "" "" "" ""
 printf 'fal'
 sleep 0.02
-printf 'se\\0\\0true\\0b\\0'
+printf 'se\\0\\0true\\0false\\0b\\0'
 `;
     writeFileSync(executable, script);
     chmodSync(executable, 0o755);
@@ -1275,9 +1282,13 @@ describe("change id marking", () => {
       const source = await openJjHistory({ all: true }, { cwd: repo, graphStyle });
       try {
         const { commits } = await source.read({ limit: 20 });
-        expect(new Set(commits.map((commit) => commit.displayId)).size).toBeLessThan(
-          commits.length,
-        );
+        // The two commits of the divergent change carry a `/n` offset, so their ids differ.
+        const divergent = commits.filter((commit) => commit.isDivergent);
+        expect(divergent.map((commit) => commit.displayId)).toEqual([
+          expect.stringMatching(/^[k-z]{8}\/\d+$/),
+          expect.stringMatching(/^[k-z]{8}\/\d+$/),
+        ]);
+        expect(new Set(divergent.map((commit) => commit.logicalId)).size).toBe(1);
         for (const commit of commits) {
           const marked = jj(
             repo,
@@ -1492,7 +1503,7 @@ const args=process.argv.slice(2);
 if(args.includes("root")){console.log(process.cwd());process.exit(0);}
 if(args.includes("config")){console.log("fixture=true");process.exit(0);}
 for(let i=1;i<=50;i++){
- const record=[i.toString(16).padStart(40,"0"),"abcd1234","logical","",JSON.stringify("Ada"),JSON.stringify("ada@example.invalid"),"2026-01-01T00:00:00Z",JSON.stringify("subject"),"0","","","","","false","","false","abcd"].join("\\0");
+ const record=[i.toString(16).padStart(40,"0"),"abcd1234","logical","",JSON.stringify("Ada"),JSON.stringify("ada@example.invalid"),"2026-01-01T00:00:00Z",JSON.stringify("subject"),"0","","","","","false","","false","false","abcd"].join("\\0");
  process.stdout.write("@  \\x02HUNK:B1\\x1e"+record+"\\x1eHUNK:E1\\x03\\n|  \\x02HUNK:B2\\x1e\\x1eHUNK:E2\\x03\\n|  \\x02HUNK:B3\\x1e\\x1eHUNK:E3\\x03\\n");
  for(let n=0;n<30;n++)process.stdout.write("|".repeat(4096)+"\\n");
 }
@@ -1506,7 +1517,7 @@ for(let i=1;i<=50;i++){
     graphSnapshotId: "snapshot",
     template: "unused",
     nativeTemplate: "unused",
-    fieldsPerCommit: 17,
+    fieldsPerCommit: 18,
   };
   const source = await openJjHistory({ all: true }, options, prepared, "native");
   const commits = [];

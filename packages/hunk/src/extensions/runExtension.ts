@@ -385,6 +385,7 @@ function normalizeHistoryCommit(value: unknown): ExtensionVcsHistoryCommit {
     "decorations",
     "logicalId",
     "isEmpty",
+    "isDivergent",
     "isImmutable",
     "nativeGraph",
   ]);
@@ -421,6 +422,9 @@ function normalizeHistoryCommit(value: unknown): ExtensionVcsHistoryCommit {
   }
   if (snapshot.isEmpty !== undefined && typeof snapshot.isEmpty !== "boolean") {
     throw new Error("VCS history commit isEmpty must be a boolean when present.");
+  }
+  if (snapshot.isDivergent !== undefined && typeof snapshot.isDivergent !== "boolean") {
+    throw new Error("VCS history commit isDivergent must be a boolean when present.");
   }
   if (snapshot.isImmutable !== undefined && typeof snapshot.isImmutable !== "boolean") {
     throw new Error("VCS history commit isImmutable must be a boolean when present.");
@@ -534,6 +538,7 @@ function normalizeHistoryCommit(value: unknown): ExtensionVcsHistoryCommit {
       ? { logicalId: sanitizeTerminalLine(snapshot.logicalId).replaceAll("\t", " ") }
       : {}),
     ...(typeof snapshot.isEmpty === "boolean" ? { isEmpty: snapshot.isEmpty } : {}),
+    ...(typeof snapshot.isDivergent === "boolean" ? { isDivergent: snapshot.isDivergent } : {}),
     ...(typeof snapshot.isImmutable === "boolean" ? { isImmutable: snapshot.isImmutable } : {}),
     ...(() => {
       if (snapshot.nativeGraph === undefined) return {};
