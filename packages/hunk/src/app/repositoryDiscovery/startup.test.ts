@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareStartupPlan } from "../startup";
+import { RepositoryDiscoveryController, createDiscoveryDependencies } from "./controller";
 import { anchorRepositorySelectionInput } from "./startup";
 import { retireExtensionLoadResult } from "../../extensions/events";
 import {
@@ -157,6 +159,15 @@ test("original notes survive refresh without granting other files, roles or a re
 
 test("parent authority retires before fresh selected-context CLI factory; unchosen candidates never execute", async () => {
   const { parent, repo, home } = createStartupTestFixture();
+  // A checkout the search finds and nobody opens. Its own extension would leave a file behind.
+  const unchosen = join(parent, "unchosen");
+  const executed = join(parent, "unchosen-ran");
+  mkdirSync(join(unchosen, ".hunk", "extensions"), { recursive: true });
+  expect(Bun.spawnSync(["git", "init"], { cwd: unchosen }).exitCode).toBe(0);
+  writeFileSync(
+    join(unchosen, ".hunk", "extensions", "probe.ts"),
+    `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(executed)}, "ran"); export default function() {}`,
+  );
   const extension = join(parent, "extension.ts");
   const log = join(parent, "authority.log");
   writeFileSync(
@@ -175,6 +186,21 @@ test("parent authority retires before fresh selected-context CLI factory; unchos
   expect(plan.kind).toBe("repository-selection");
   expect(readFileSync(log, "utf8")).toBe("factory\nshutdown\n");
   if (plan.kind !== "repository-selection") throw new Error("No selection");
+  const discovery = new RepositoryDiscoveryController(
+    parent,
+    createDiscoveryDependencies(new URL("../../main.tsx", import.meta.url).href),
+  );
+  try {
+    discovery.start();
+    for (let i = 0; i < 2_000 && discovery.getSnapshot().phase !== "complete"; i++)
+      await Bun.sleep(5);
+    expect(discovery.getSnapshot().results.map((result) => result.label)).toEqual([
+      "beta",
+      "unchosen",
+    ]);
+  } finally {
+    await discovery.dispose();
+  }
   const selected = await prepareStartupPlan(argv, {
     ...deps,
     cwd: repo,
@@ -183,6 +209,7 @@ test("parent authority retires before fresh selected-context CLI factory; unchos
   });
   try {
     expect(readFileSync(log, "utf8")).toBe("factory\nshutdown\nfactory\n");
+    expect(existsSync(executed)).toBe(false);
   } finally {
     if (selected.kind === "app") await retireExtensionLoadResult(selected.bootstrap.extensions);
   }

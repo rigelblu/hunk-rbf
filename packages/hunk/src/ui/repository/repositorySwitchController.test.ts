@@ -223,6 +223,45 @@ describe("repository switch transaction", () => {
     }
   });
 
+  test("Change folder does nothing when the switch failed before it knew a folder", async () => {
+    const f = await createTestSwitch();
+    try {
+      await rm(f.root, { recursive: true });
+      await f.controller.request();
+      expect(f.controller.getSnapshot()).toMatchObject({ phase: "failed" });
+      expect(f.controller.getSnapshot().searchFolder).toBeUndefined();
+      await f.controller.openFolder();
+      expect(f.controller.getSnapshot().phase).toBe("failed");
+      await f.controller.cancel();
+      expect(f.activity.active).toBe(true);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("cancelling a Retry that is still cleaning up never starts another search", async () => {
+    const f = await createTestSwitch();
+    const gate = createTestDeferred<void>();
+    try {
+      f.failMount();
+      f.failCleanupOnce();
+      await f.controller.select(await f.seed());
+      expect(f.controller.getSnapshot().phase).toBe("failed");
+      const phases: string[] = [];
+      f.controller.subscribe(() => phases.push(f.controller.getSnapshot().phase));
+      f.gateCleanup(gate.promise);
+      const retrying = f.controller.retry();
+      const cancelling = f.controller.cancel();
+      gate.resolve();
+      await Promise.all([retrying, cancelling]);
+      expect(phases).toEqual(["finishing", "cancelling", "idle"]);
+      expect(f.activity.active).toBe(true);
+    } finally {
+      gate.resolve();
+      await f.close();
+    }
+  });
+
   test("failure Change folder stays quarantined until pending cleanup can finish", async () => {
     const f = await createTestSwitch();
     try {

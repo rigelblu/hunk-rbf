@@ -1264,7 +1264,8 @@ end
     const command =
       process.platform === "darwin"
         ? `/usr/bin/script -q /dev/null /bin/bash -c ${shellQuote(hunkCommand)}`
-        : `script -q -c ${shellQuote(hunkCommand)} /dev/null`;
+        : // Without `-e`, util-linux exits 0 whatever Hunk returned. BSD `script` passes the code on.
+          `script -q -e -c ${shellQuote(hunkCommand)} /dev/null`;
 
     return launchShellCommand({
       // Tuistory's outer PTY does not provide `/dev/tty` after stdin redirection. `script`

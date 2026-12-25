@@ -28,7 +28,9 @@ function SelectorLifetime({
       const phase = controller.getSnapshot().phase;
       if (finishing || (phase !== "opening" && phase !== "cancelled")) return;
       finishing = true;
-      void controller.dispose().then(() => finish(signal.aborted ? 130 : undefined));
+      void controller
+        .dispose()
+        .then(() => finish(signal.aborted || quit.aborted ? 130 : undefined));
     };
     const cancel = () => {
       if (controller.getSnapshot().phase === "opening")
@@ -56,10 +58,11 @@ export async function runRepositorySelector(
   controller: RepositorySelectionController,
   signal: AbortSignal,
   controllingInput?: NodeJS.ReadStream,
+  runSession: typeof runHunkSession = runHunkSession,
 ) {
   const terminal = process.stdin.isTTY || controllingInput ? null : openControllingTerminal();
   try {
-    const code = await runHunkSession({
+    const code = await runSession({
       stdin: controllingInput ?? terminal?.stdin ?? process.stdin,
       stdout: process.stdout,
       useMouse: true,
@@ -83,7 +86,11 @@ export async function runRepositorySelector(
     });
     const snapshot = controller.getSnapshot();
     return {
-      target: !signal.aborted && snapshot.phase === "opening" ? snapshot.selected : undefined,
+      // An exit code means the user quit, even when a checkout was already opening.
+      target:
+        !signal.aborted && code === undefined && snapshot.phase === "opening"
+          ? snapshot.selected
+          : undefined,
       results: snapshot.results,
       code,
     };

@@ -29,7 +29,7 @@ export function captureRepositoryLaunch(
         }
       : { ...anchored.options };
   if (options.vcs && options.vcs !== "git" && options.vcs !== "jj") return;
-  // These inputs describe beta's content, not authority to replay in another checkout.
+  // These inputs describe the old checkout's content, not authority to replay in another checkout.
   delete options.agentContext;
   delete options.pager;
   delete options.excludeUntracked;
@@ -65,7 +65,7 @@ export function repositorySwitchReviewInput(context: RepositoryLaunchContext): C
   return { kind: "vcs", staged: false, options: { ...context.options } };
 }
 
-/** Open the target's default history query without carrying beta's traversal filters. */
+/** Open the target's default history query without carrying the old checkout's traversal filters. */
 export function repositorySwitchHistoryInput(
   context: RepositoryLaunchContext,
 ): HistoryCommandInput {
