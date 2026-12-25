@@ -677,7 +677,7 @@ describe("hk-46.4 A12 single-source admission and plural selection refusal", () 
     const session = await launchInlineRebaseTest(f, 80, false, false);
     const before = f.operation();
     try {
-      await session.click("Inline source");
+      await session.click("Inline destination");
       session.writeRaw("v");
       await session.waitForText(/Review range: 1/, { timeout: 5_000 });
       await session.press("down");
@@ -692,7 +692,7 @@ describe("hk-46.4 A12 single-source admission and plural selection refusal", () 
       await session.press("escape");
       await harness.waitForSnapshot(
         session,
-        (text) => !text.includes("Rebase · Result") && text.includes("Inline source"),
+        (text) => !text.includes("Rebase · Result") && text.includes("Inline destination"),
       );
       expect(f.operation()).toBe(before);
       await quitInlineRebaseTest(session);

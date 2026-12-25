@@ -90,6 +90,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-26 - fix (ux) | keep what I type right after `e`, while Hunk is still reading the summary (#hk-46)
 
+- 2026-12-27 - fix (ux) | start a range where I land when I press Shift+↑ or Shift+↓ right after `End`, Find or a jump, while history is still loading, instead of on the row I came from (#hk-93.2)
+
 - 2026-12-27 - fix (ux) | choose the revision I click right after `R`, `S` or `a`, while Hunk is still opening the operation, instead of ignoring the click (#hk-46)
 
 - 2026-12-26 - fix (ux) | edit the revision I jump to when I press `e` or `E` before a long history has loaded: Hunk opened the one I came from (#hk-46)
@@ -173,6 +175,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
 
 - 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
+
+- 2026-11-21 - fix (ux) | trust focused JJ history when branches interleave, terminals shrink, or repo `trunk()` changes: range selection stays on one parent chain, oversized first and last commits page cleanly with the keyboard, merge cutoffs render once in parent order, short viewports keep the focused commit and status bar visible, and repo-local `trunk()` edits auto-refresh (#hk-93.2)
 
 - 2026-11-16 - fix (ux) | trust `(empty)` while an agent edits: committed revisions with no changes keep it, and working copies — mine and every other workspace's `@` — no longer show it, because history can't see their unrecorded edits (#hk-91.2)
 

@@ -53,11 +53,7 @@ export function foreground(color: string) {
 export function renderHistoryGraph(row: HistoryGraphRow, ascii: boolean) {
   const vertical = ascii ? "|" : "│";
   const node = ascii ? "*" : "●";
-  const displacedCut =
-    row.parentLanes.length === 1 &&
-    row.cutoffLanes?.includes(row.parentLanes[0]!) &&
-    row.parentLanes[0] !== row.lane;
-  if (row.parentLanes.length <= 1 && !displacedCut) {
+  if (row.parentLanes.length <= 1) {
     return row.cells
       .map((cell) => (cell.kind === "node" ? node : cell.kind === "vertical" ? vertical : " "))
       .join(" ")
@@ -69,8 +65,14 @@ export function renderHistoryGraph(row: HistoryGraphRow, ascii: boolean) {
   for (const lane of ordinaryContinuationLanes(row)) characters[lane * 2] = vertical;
   for (const lane of row.cutoffLanes ?? []) characters[lane * 2] = vertical;
   characters[row.lane * 2] = node;
-  for (const parentLane of row.cutoffLanes?.length ? row.parentLanes : row.parentLanes.slice(1)) {
+  for (const parentLane of row.parentLanes.slice(1)) {
     if (parentLane === row.lane) continue;
+    // Beside a cutoff the convergence line below already draws this edge.
+    if (
+      row.cutoffLanes?.length &&
+      row.convergences.some((edge) => edge.from === row.lane && edge.to === parentLane)
+    )
+      continue;
     const from = Math.min(row.lane * 2, parentLane * 2);
     const to = Math.max(row.lane * 2, parentLane * 2);
     for (let index = from + 1; index < to; index += 1) {
@@ -164,15 +166,16 @@ export function projectHistoryCutoffs(
   const lines = renderHistoryCutoffs(row, options.ascii);
   const convergence = renderHistoryCutoffConvergence(row, options.ascii);
   if (convergence) lines.push(convergence);
-  return lines.map((rawLine) => {
+  return lines.flatMap((rawLine) => {
     const line = fitStaticHistoryGraph(rawLine, row, options, format);
-    const fitted =
-      options.width !== undefined && measureTextWidth(line) > options.width
-        ? line.includes("~")
-          ? "~"
-          : fitText(line, options.width, "…")
-        : line;
-    return options.color ? styledGraph(fitted, theme) : fitted;
+    let fitted = line;
+    if (options.width !== undefined && measureTextWidth(line) > options.width) {
+      const clipped = fitText(line, options.width, "…");
+      fitted = rawLine.includes("~") && !clipped.includes("~") ? "~" : clipped;
+    }
+    // A row with room for nothing but the ellipsis shows no lane and no cutoff.
+    if (!fitted || fitted === "…") return [];
+    return [options.color ? styledGraph(fitted, theme) : fitted];
   });
 }
 
@@ -234,8 +237,8 @@ function fitStaticHistoryGraph(
   const fixedWidth = format === "medium" ? 6 : measureTextWidth(displayId) + 4;
   const width = Math.max(1, options.width - fixedWidth - prefix.minimumTitleWidth);
   // Keep a real attested cutoff when its lane lies beyond the fitted gutter.
-  if (text.includes("~") && measureTextWidth(text) > width) return "~";
   const fitted = fitText(text, width, "…");
+  if (text.includes("~") && !fitted.includes("~")) return "~";
   // Whatever lanes yield, the revision's own node stays.
   const node = options.ascii ? "*" : "●";
   if (!text.includes(node) || fitted.includes(node)) return fitted;
@@ -403,32 +406,45 @@ export function projectHistoryRecord(row: HistoryGraphRow, options: HistoryProje
     "medium",
   );
   if (convergence) plainLines.push(convergence);
-  plainLines.push(prefix(continuation).trimEnd());
+  const hasCutoffs = Boolean(row.cutoffLanes?.length);
+  if (!hasCutoffs) plainLines.push(prefix(continuation).trimEnd());
   const fitted = plainLines.map((line) => clampLine(line, options.width));
-  if (!options.color) return [...fitted, ...projectHistoryCutoffs(row, options, "medium")];
-  return fitted
-    .map((line, index) => {
-      if (!line) return line;
-      const laneWidth = index === 0 ? prefix(graph).length : prefix(continuation).length;
-      const lane = line.slice(0, laneWidth);
-      const rest = line.slice(laneWidth);
-      if (index === 0 && rest.startsWith("commit ")) {
-        const hashStart = "commit ".length;
-        const hashEnd = Math.min(rest.length, hashStart + fullId.length);
-        return `${styledGraph(lane, theme)}${rest.slice(0, hashStart)}${styled(rest.slice(hashStart, hashEnd), theme.accent, true)}${styled(rest.slice(hashEnd), theme.addedSignColor, true)}`;
-      }
-      const color = index >= 4 ? theme.text : theme.muted;
-      if (index === 4) {
-        const indent = rest.slice(0, 4);
-        const palette = resolveHistoryTitlePalette(theme);
-        const title = splitHistoryTitle(row.commit, rest.slice(4))
-          .map((span) => styled(span.text, palette[span.role], true))
-          .join("");
-        return `${styledGraph(lane, theme)}${styled(indent, theme.text, true)}${title}`;
-      }
-      return `${styledGraph(lane, theme)}${styled(rest, color, true)}`;
-    })
-    .concat(projectHistoryCutoffs(row, options, "medium"));
+  const mainLines = !options.color
+    ? fitted
+    : fitted.map((line, index) => {
+        if (!line) return line;
+        const laneWidth = index === 0 ? prefix(graph).length : prefix(continuation).length;
+        const lane = line.slice(0, laneWidth);
+        const rest = line.slice(laneWidth);
+        if (index === 0 && rest.startsWith("commit ")) {
+          const hashStart = "commit ".length;
+          const hashEnd = Math.min(rest.length, hashStart + fullId.length);
+          return `${styledGraph(lane, theme)}${rest.slice(0, hashStart)}${styled(rest.slice(hashStart, hashEnd), theme.accent, true)}${styled(rest.slice(hashEnd), theme.addedSignColor, true)}`;
+        }
+        const color = index >= 4 ? theme.text : theme.muted;
+        if (index === 4) {
+          const indent = rest.slice(0, 4);
+          const palette = resolveHistoryTitlePalette(theme);
+          const title = splitHistoryTitle(row.commit, rest.slice(4))
+            .map((span) => styled(span.text, palette[span.role], true))
+            .join("");
+          return `${styledGraph(lane, theme)}${styled(indent, theme.text, true)}${title}`;
+        }
+        return `${styledGraph(lane, theme)}${styled(rest, color, true)}`;
+      });
+  if (!hasCutoffs) return mainLines;
+  const postContinuation = fitStaticHistoryGraph(
+    renderHistoryContinuation(
+      { ...row, continuationLanes: undefined, cutoffLanes: undefined },
+      options.ascii,
+    ),
+    row,
+    options,
+    "medium",
+  );
+  const trailing = clampLine(postContinuation, options.width);
+  const styledTrailing = trailing && options.color ? styledGraph(trailing, theme) : trailing;
+  return [...mainLines, ...projectHistoryCutoffs(row, options, "medium"), styledTrailing];
 }
 
 /** Resolve color according to explicit CLI precedence and conventional terminal signals. */

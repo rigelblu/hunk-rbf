@@ -35,10 +35,10 @@ interface TestQuery {
   ignoreMax?: boolean;
 }
 
-const LAUNCH_ENTRIES: TestEntry[] = ["l1", "l2", "l3"].map((revisionId) => ({
+const LAUNCH_ENTRIES: TestEntry[] = ["l1", "l2", "l3"].map((revisionId, index, list) => ({
   revisionId,
   logicalId: `change-${revisionId}`,
-  parents: [],
+  parents: index + 1 < list.length ? [list[index + 1]!] : [],
 }));
 
 function toCommit(entry: TestEntry): ExtensionVcsHistoryCommit {
@@ -1136,6 +1136,40 @@ describe("LogController.replaceQuery rules", () => {
     expect(states.at(-1)).toBeFalse();
     expect(controller.getSnapshot().rows[0]?.commit.revisionId).toBe("n1");
     await controller.close();
+  });
+
+  test("an Apply or a pause that drops a waiting range key shows it only with its own finished state", async () => {
+    for (const action of ["apply", "pause"] as const) {
+      const launch: TestQuery = { entries: LAUNCH_ENTRIES, pageSize: 1 };
+      const { runtime } = createTestQueryRuntime({
+        queries: { launch, q: { entries: [{ revisionId: "n1" }] } },
+      });
+      const controller = new LogController(runtime);
+      await controller.loadMore();
+      let release!: () => void;
+      launch.readGate = new Promise((resolve) => {
+        release = resolve;
+      });
+      const waiting = controller.move(1, 10, { extend: true });
+      expect(controller.getSnapshot().rangeWaiting).toBeTrue();
+      const dropped: string[][] = [];
+      controller.subscribe(() => {
+        if (controller.getSnapshot().rangeWaiting) return;
+        dropped.push(subjects(controller));
+        // Work that begins only once the change is complete must be able to start from here.
+        if (action === "pause") expect(() => controller.resume()).toThrow("still finishing");
+      });
+      const done =
+        action === "apply"
+          ? controller.replaceQuery({ kind: "apply", expression: "q" })
+          : controller.quiesce();
+      if (action === "pause") expect(controller.getSnapshot().rangeWaiting).toBeFalse();
+      release();
+      await Promise.all([done, waiting]);
+      expect(dropped.length).toBeGreaterThan(0);
+      expect(dropped[0]).toEqual([action === "apply" ? "n1" : "l1"]);
+      await controller.close();
+    }
   });
 
   test("a throw after the view is published still reports the Apply as applied", async () => {

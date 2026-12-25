@@ -81,27 +81,32 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
   if (id === "hunk.history.toggleUnicode") return snapshot.graphStyle !== "native";
   if (id === "hunk.history.editRevset") return snapshot.query?.editable === true;
   if (id === "hunk.history.clearSelection")
-    return snapshot.selectionAnchor !== null || snapshot.visualSelectionActive;
+    return (
+      snapshot.selectionAnchor !== null ||
+      snapshot.visualSelectionActive ||
+      Boolean(snapshot.rangeWaiting)
+    );
   // At the first or last row a key still brings a view the wheel scrolled away back to it.
+  const isScrolledAway = Boolean(snapshot.detachedView);
+  if (id === "hunk.history.previousCommit" || id === "hunk.history.extendPrevious")
+    return snapshot.selected > 0 || isScrolledAway;
   if (
-    id === "hunk.history.previousCommit" ||
-    id === "hunk.history.extendPrevious" ||
     id === "hunk.history.pageUp" ||
     id === "hunk.history.halfPageUp" ||
     id === "hunk.history.jumpToFirst"
   )
-    return snapshot.selected > 0 || Boolean(snapshot.detachedView);
+    return snapshot.selected > 0 || snapshot.entryScroll > 0 || isScrolledAway;
   if (
     id === "hunk.history.nextCommit" ||
     id === "hunk.history.extendNext" ||
-    id === "hunk.history.pageDown" ||
-    id === "hunk.history.halfPageDown" ||
     id === "hunk.history.jumpToLast"
   )
     return (
-      !(snapshot.historyDone && snapshot.selected >= snapshot.rows.length - 1) ||
-      Boolean(snapshot.detachedView)
+      !(snapshot.historyDone && snapshot.selected >= snapshot.rows.length - 1) || isScrolledAway
     );
+  if (id === "hunk.history.pageDown" || id === "hunk.history.halfPageDown")
+    // The last entry can be taller than the window, and only the controller knows its height.
+    return Boolean(selected);
   if (id === "hunk.history.nextMatch" || id === "hunk.history.previousMatch")
     return Boolean(snapshot.search);
   if (id === "hunk.history.openFirstParent")

@@ -30,10 +30,11 @@ async function flush(setup: TestHarness) {
 
 /** Commits named after their revision, so a frame shows which query produced the rows. */
 function commitsFor(names: string[]) {
-  return names.map((name) => ({
-    revisionId: `${name}${"0".repeat(40 - name.length)}`,
+  const revisionIds = names.map((name) => `${name}${"0".repeat(40 - name.length)}`);
+  return names.map((name, index) => ({
+    revisionId: revisionIds[index]!,
     displayId: name,
-    parentRevisionIds: [],
+    parentRevisionIds: index + 1 < revisionIds.length ? [revisionIds[index + 1]!] : [],
     subject: `Subject ${name}`,
     authorName: "Ada",
     authoredAt: "2026-10-11T00:00:00Z",

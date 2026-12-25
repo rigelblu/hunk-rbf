@@ -5,7 +5,9 @@ import {
   type PlainTextPagerWriter,
 } from "../../core/process/pager";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
+import { fitText } from "../lib/text";
 import {
+  foreground,
   projectHistoryConvergence,
   projectHistoryCutoffs,
   historyScopeText,
@@ -131,14 +133,18 @@ export async function runStaticHistory(
       return;
     }
     const legend = scope?.kind === "bounded" ? historyScopeText(scope, hasCutoffs) : "";
+    const fittedLegend =
+      legend && width !== undefined ? fitText(legend, Math.max(1, width), "…") : legend;
+    const renderedLegend =
+      fittedLegend && color ? `${foreground(theme.muted)}${fittedLegend}\x1b[0m` : fittedLegend;
     if (!stdoutIsTTY) {
-      if (legend) await writeOutput(`${legend}\n`);
+      if (renderedLegend) await writeOutput(`${renderedLegend}\n`);
       return;
     }
-    if (legend) {
+    if (renderedLegend) {
       if (pager) {
-        if ((await pager.write(`${legend}\n`)) === false) return;
-      } else bufferedLines.push(legend);
+        if ((await pager.write(`${renderedLegend}\n`)) === false) return;
+      } else bufferedLines.push(renderedLegend);
     }
     if (pager) {
       await pager.close();

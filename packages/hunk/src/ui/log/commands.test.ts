@@ -213,6 +213,75 @@ describe("history command authority", () => {
     expect(isHistoryCommandEnabled("hunk.history.squash", refreshing)).toBe(false);
     expect(isHistoryCommandEnabled("hunk.history.rebase", refreshing)).toBe(false);
   });
+
+  test("enables in-entry paging and jump-to-first on boundary oversized rows", () => {
+    const base = snapshot();
+    expect(isHistoryCommandEnabled("hunk.history.previousCommit", base)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.extendPrevious", base)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.pageUp", base)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.halfPageUp", base)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.jumpToFirst", base)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.nextCommit", base)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.extendNext", base)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.jumpToLast", base)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.pageDown", base)).toBe(true);
+    expect(isHistoryCommandEnabled("hunk.history.halfPageDown", base)).toBe(true);
+
+    // Any last entry can be taller than a short window, so only an empty history turns paging off.
+    const empty: LogSnapshot = { ...base, rows: [] };
+    expect(isHistoryCommandEnabled("hunk.history.pageDown", empty)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.halfPageDown", empty)).toBe(false);
+
+    const scrolledFirst: LogSnapshot = { ...base, selected: 0, entryScroll: 4 };
+    expect(isHistoryCommandEnabled("hunk.history.pageUp", scrolledFirst)).toBe(true);
+    expect(isHistoryCommandEnabled("hunk.history.halfPageUp", scrolledFirst)).toBe(true);
+    expect(isHistoryCommandEnabled("hunk.history.jumpToFirst", scrolledFirst)).toBe(true);
+    expect(isHistoryCommandEnabled("hunk.history.previousCommit", scrolledFirst)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.extendPrevious", scrolledFirst)).toBe(false);
+
+    const cutoffLast: LogSnapshot = {
+      ...base,
+      rows: [{ ...base.rows[0]!, cutoffLanes: [0] }],
+    };
+    expect(isHistoryCommandEnabled("hunk.history.pageDown", cutoffLast)).toBe(true);
+    expect(isHistoryCommandEnabled("hunk.history.halfPageDown", cutoffLast)).toBe(true);
+    expect(isHistoryCommandEnabled("hunk.history.nextCommit", cutoffLast)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.extendNext", cutoffLast)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.jumpToLast", cutoffLast)).toBe(false);
+
+    const nativeAfterLast: LogSnapshot = {
+      ...base,
+      rows: [
+        {
+          ...base.rows[0]!,
+          commit: {
+            ...base.rows[0]!.commit,
+            nativeGraph: { body: ["@  ", "│  ", "│  "], after: ["~"] },
+          },
+        },
+      ],
+    };
+    expect(isHistoryCommandEnabled("hunk.history.pageDown", nativeAfterLast)).toBe(true);
+    expect(isHistoryCommandEnabled("hunk.history.halfPageDown", nativeAfterLast)).toBe(true);
+    expect(isHistoryCommandEnabled("hunk.history.nextCommit", nativeAfterLast)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.extendNext", nativeAfterLast)).toBe(false);
+    expect(isHistoryCommandEnabled("hunk.history.jumpToLast", nativeAfterLast)).toBe(false);
+
+    const nativeBodyOnlyLast: LogSnapshot = {
+      ...base,
+      rows: [
+        {
+          ...base.rows[0]!,
+          commit: {
+            ...base.rows[0]!.commit,
+            nativeGraph: { body: ["@  ", "│  ", "│  "], after: [] },
+          },
+        },
+      ],
+    };
+    expect(isHistoryCommandEnabled("hunk.history.pageDown", nativeBodyOnlyLast)).toBe(true);
+    expect(isHistoryCommandEnabled("hunk.history.halfPageDown", nativeBodyOnlyLast)).toBe(true);
+  });
 });
 
 test("marks preserve paging bindings, remaps, context labels, and clear availability", () => {
