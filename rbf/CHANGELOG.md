@@ -124,6 +124,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
 
+- 2026-12-25 - fix (perf) | type and scroll freely in `hunk diff --watch` and `hunk show --watch` in a jj repository — before, every check for changes stopped the screen until `jj` was done (#hk-137)
+
 - 2026-12-25 - fix | see a merge's own parents in Graph view: an unrelated head that comes between them no longer takes the merge's line, and a line that crosses another no longer ends it (#hk-139)
 
 - 2026-12-25 - fix (ux) | read `just now` on a commit that just landed in history, instead of `in a moment`, as if it were still to come (#hk-156)

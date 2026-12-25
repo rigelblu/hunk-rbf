@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
-import { JjVcsAdapter } from ".";
+import { createJjVcsAdapter, JjVcsAdapter } from ".";
 import type {
   ExtensionVcsOperations,
   ExtensionVcsShowInput,
@@ -82,6 +82,35 @@ afterEach(() => {
 
 // Keep jj-backed adapter coverage opt-in on machines that have the external CLI installed.
 const jjTest = Bun.which("jj") ? test : test.skip;
+
+for (const operation of ["working-tree-diff", "revision-show"] as const)
+  test.skipIf(process.platform === "win32")(
+    `a watch check of ${operation} leaves the screen free and stops when asked`,
+    async () => {
+      const root = createTempDir("hunk-jj-watch-");
+      const slowJj = join(root, "jj");
+      writeFileSync(slowJj, "#!/bin/sh\nsleep 0.4\necho a diff\n", { mode: 0o755 });
+      const check = createJjVcsAdapter({ jjExecutable: slowJj }).operations[operation]!
+        .watchSignature!;
+      const input = (
+        operation === "revision-show" ? { kind: "show", options: {} } : { kind: "vcs", options: {} }
+      ) as ExtensionVcsShowInput & ExtensionVcsDiffInput;
+
+      const order: string[] = [];
+      const running = Promise.resolve(check(input, { cwd: root })).then((text) => {
+        order.push("check");
+        return text;
+      });
+      await Bun.sleep(50).then(() => order.push("screen"));
+      expect(await running).toBe("a diff\n");
+      expect(order).toEqual(["screen", "check"]);
+
+      const abort = new AbortController();
+      const stopped = Promise.resolve(check(input, { cwd: root, signal: abort.signal }));
+      abort.abort(new Error("watch closed"));
+      await expect(stopped).rejects.toThrow("watch closed");
+    },
+  );
 
 describe("JjVcsAdapter", () => {
   jjTest(
@@ -290,10 +319,12 @@ describe("JjVcsAdapter", () => {
       expect(changedDiffResult.sourceCacheKey).not.toBe(diffResult.sourceCacheKey);
 
       expect(
-        JjVcsAdapter.operations["working-tree-diff"]!.watchSignature!(diffInput, { cwd: repo }),
+        await JjVcsAdapter.operations["working-tree-diff"]!.watchSignature!(diffInput, {
+          cwd: repo,
+        }),
       ).toContain("+three");
       expect(
-        JjVcsAdapter.operations["revision-show"]!.watchSignature!(showInput, { cwd: repo }),
+        await JjVcsAdapter.operations["revision-show"]!.watchSignature!(showInput, { cwd: repo }),
       ).toContain("diff --git");
     },
     JjAdapterIntegrationTestTimeoutMs,
@@ -331,7 +362,7 @@ describe("JjVcsAdapter", () => {
 
       writeFileSync(join(repo, "file.txt"), "three\ncontext\n");
       expect(
-        JjVcsAdapter.operations["working-tree-diff"]!.watchSignature!(input, { cwd: repo }),
+        await JjVcsAdapter.operations["working-tree-diff"]!.watchSignature!(input, { cwd: repo }),
       ).toContain("+three");
     },
     JjAdapterIntegrationTestTimeoutMs,
@@ -369,9 +400,11 @@ describe("JjVcsAdapter", () => {
       });
       const patchTexts = [
         diffResult.patchText,
-        JjVcsAdapter.operations["working-tree-diff"]!.watchSignature!(diffInput, { cwd: nested }),
+        await JjVcsAdapter.operations["working-tree-diff"]!.watchSignature!(diffInput, {
+          cwd: nested,
+        }),
         showResult.patchText,
-        JjVcsAdapter.operations["revision-show"]!.watchSignature!(showInput, { cwd: nested }),
+        await JjVcsAdapter.operations["revision-show"]!.watchSignature!(showInput, { cwd: nested }),
       ];
 
       for (const patchText of patchTexts) {
