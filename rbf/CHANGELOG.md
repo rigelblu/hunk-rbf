@@ -22,7 +22,7 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-29 - feat (ux) | undo or redo a JJ operation from Commit, with quiet success and inline problems; refuse unrecorded or unreadable files (#hk-35)
 
-- 2026-10-29 - feat (ux) | edit one highlighted JJ summary in history with e, keeping its description body and protecting an unsaved draft (#hk-43.1)
+- 2026-10-29 - feat (ux) | edit one highlighted JJ summary in history with e, keeping its description body; an unsaved draft stays when the revision changes under it, and problems show inline; needs macOS and jj 0.47.1 (#hk-43)
 
 ## 🟠⋯ Added for Technical Users
 
@@ -30,9 +30,9 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-23 - feat (technical) | read where each change id sits in an Undo/Redo question's headline, and how many of its letters are unique, from the optional `changeIds` on `ExtensionVcsMutationProjection`, still extension API 34 (#hk-35)
 
-- 2026-10-27 - feat (technical) | use provider-selected Undo/Redo requests through the existing mutation lifecycle in extension API 34 (#hk-35)
+- 2026-10-28 - feat (technical) | edit an exact JJ description through a one-use captured-input contract with verified native readback (#hk-43)
 
-- 2026-10-28 - feat (technical) | edit an exact JJ description through a one-use captured-input contract with verified native readback (#hk-43.1)
+- 2026-10-27 - feat (technical) | use provider-selected Undo/Redo requests through the existing mutation lifecycle in extension API 34 (#hk-35)
 
 ## 🟠⋯ Improved for End Users
 
@@ -76,7 +76,6 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
 
-- 2026-10-29 - fix (ux) | keep summary typing quiet and shortcuts fixed; show real problems inline and retry a changed revision without losing the draft or editing history (#hk-43.1)
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
 - 2026-10-31 - fix (ux) | use jjUI’s compact pending-file Undo/Redo messages; add u Undo, r Redo and Ctrl+R Refresh history (#hk-35)

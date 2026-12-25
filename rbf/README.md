@@ -80,12 +80,13 @@ Use `hunk log --vcs jj --all` for full visible ancestry, or pass a revision/revs
 to inspect its ancestry. Those explicit requests keep their previous behavior. Git and
 Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 release; installation and remote publication remain pending.
 
-# 🔵⋯ Edit a JJ summary in history (unreleased source)
+# 🔵⋯ Edit a JJ summary in history
 
 Highlight a mutable revision and press **e**, or choose **Commit > Edit summary…**. Type directly
 in its first-line field; marks and review ranges do not choose the target. The existing separator
 and every remaining character of the description are retained. A failed description read never
-opens a blank writable field. This source candidate requires macOS and JJ 0.46.0.
+opens a blank writable field. Editing requires macOS and JJ 0.47.1, and a revision with one
+visible version: divergent revisions can't be edited yet.
 
 **Enter Save** becomes available only after the exact draft and its effects have been checked.
 Typing stays quiet, with fixed shortcut positions. Native effects and raw readback are checked
@@ -106,10 +107,7 @@ saves automatically. Missing, ambiguous or changing versions stay refused inline
 refreshes history and shows a compact notice; actual refusals or exceptional outcomes stay inline
 with their available recovery and Close actions. Refresh never replays a started Save.
 **Esc Hide** during Save leaves settlement running; **Ctrl+C Interrupt** requests interruption.
-The shared File-menu Undo/Redo handles completed native operations.
-
-The separate configured full-description editor action is approved as HK-44 and is not enabled
-by this source candidate. No installation or release is included in this note.
+**Undo** and **Redo** in the Commit menu take back or repeat a completed save.
 
 # 🔵⋯ Abandon one JJ revision from history
 
