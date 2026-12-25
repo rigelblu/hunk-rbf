@@ -312,8 +312,8 @@ and retires the replaced instance at that explicit ownership boundary.
 
 ### `hunk.apiVersion`
 
-The API generation this Hunk speaks (currently `32`). Branch on it if you want
-one file to support several Hunk versions. Version 32 adds provider-language expression history input behind the `acceptsExpression` capability flag, plus `source.expression`; version 31 adds optional history scope and direct cutoff-parent facts; version 30 adds optional `isEmpty` history metadata; version 29 adds optional history-watch hooks; version 28 adds host-owned syntax highlighting for
+The API generation this Hunk speaks (currently `37`). Branch on it if you want
+one file to support several Hunk versions. Version 37 adds optional native-divergence history metadata. Version 32 adds provider-language expression history input behind the `acceptsExpression` capability flag, plus `source.expression`; version 31 adds optional history scope and direct cutoff-parent facts; version 30 adds optional `isEmpty` history metadata; version 29 adds optional history-watch hooks; version 28 adds host-owned syntax highlighting for
 file-view code documents; version 27 adds `ctx.selection.files`, the visible files in review order;
 version 26 adds the status line (`ctx.statusLine` items and `ctx.prompts.line()` inline prompts);
 version 25 adds Promise-returning watch signatures and watch cancellation; version 24 adds review
@@ -705,6 +705,17 @@ uses the fact only for display titles; semantic subjects, bodies, and identifier
 JJ reports whole-revision emptiness against auto-merged parents, independently of first-parent or
 path-filtered review views. Git leaves the field omitted. External extensions must not adopt this
 candidate contract before an authorized integration.
+
+API version 37 adds optional `isDivergent?: boolean` history metadata. `true` means the provider
+knows this logical change has multiple native versions; `false` means known nondivergent; omission
+leaves the fact unknown. Hunk snapshots and validates this optional Boolean for each returned page.
+The marker is display metadata and never enters the semantic subject/body or editor value.
+
+The bundled JJ provider reports the native fact even if another version is outside the current
+revset or page. For divergent revisions its `displayId` includes JJ’s native version offset, such
+as `kkkkkkkk/0`. Offsets can change after repository operations. Keep the raw `logicalId` and exact
+physical `revisionId` separate: Hunk still keys selection/review/copy and mutation targets by exact
+revision identity. Showing a divergent version says nothing about whether it can be edited.
 
 API version 34 adds optional `displayIdUniqueLength?: number` history metadata: how many leading
 characters of `displayId` your tool marks as the unique part. Hunk draws those bold and never works

@@ -12,6 +12,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-10-31 - feat (ux) | see which JJ revisions are divergent, with a readable red `(divergent)` before the summary, and tell their versions apart by ids like `kkkkkkkk/0` (#hk-43.2)
+
 - 2026-10-31 - feat (ux) | insert a revision between two others with Alt+N or New between: the revisions I start from stay fixed, and Space picks the ones to put it before, in the graph (#hk-40)
 
 - 2026-10-29 - feat (ux) | edit a JJ revision's full description in your configured editor with E, and come straight back to history; needs macOS and jj 0.47.1 (#hk-44)
@@ -39,6 +41,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-23 - feat (technical) | tell history how many leading letters of `displayId` are unique with the optional `displayIdUniqueLength` on `ExtensionVcsHistoryCommit`, still extension API 34 (#hk-106)
 
 - 2026-12-23 - feat (technical) | read where each change id sits in an Undo/Redo question's headline, and how many of its letters are unique, from the optional `changeIds` on `ExtensionVcsMutationProjection`, still extension API 34 (#hk-35)
+
+- 2026-10-30 - feat (technical) | tell history that a revision is divergent with the optional `isDivergent` on `ExtensionVcsHistoryCommit`, in extension API 37 (#hk-43.2)
 
 - 2026-10-29 - feat (technical) | ask for editor-written descriptions with a `describe-editor` request, separate from captured text, and read back what the editor recorded, in extension API 36 (#hk-44)
 

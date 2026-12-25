@@ -81,7 +81,7 @@ import {
   resolveInteractiveLogPalette,
   resolveSquashRolePalette,
 } from "./colorPolicy";
-import { formatHistoryTitle, splitHistoryTitle } from "../history/title";
+import { formatHistoryTitle, splitHistoryTitle, planHistoryTitlePrefix } from "../history/title";
 import { resolveHistoryTitlePalette } from "../history/titlePalette";
 import { formatHistoryDay } from "./formatting";
 import { changeIdCaptionRoles, questionRuns } from "./questionStyle";
@@ -1989,6 +1989,7 @@ export function LogApp({
               text: rowColors.text,
             };
             const idColors = resolveChangeIdColors(logPalette, rowBackground);
+            const titlePrefix = planHistoryTitlePrefix(row.commit);
             return (
               <box
                 key={row.commit.revisionId}
@@ -2173,14 +2174,21 @@ export function LogApp({
                           !operation.summary.hidden &&
                           operation.sources[0]?.revisionId === row.commit.revisionId ? (
                             <>
-                              {row.commit.isEmpty ? (
-                                <text fg={titlePalette.empty}>(empty) </text>
+                              {titlePrefix.width ? (
+                                <text>
+                                  {titlePrefix.spans.map((span, index) => (
+                                    <span key={index} fg={titlePalette[span.role]}>
+                                      {span.text}
+                                    </span>
+                                  ))}{" "}
+                                </text>
                               ) : null}
                               <HistorySummaryField
                                 draft={operation.summary.draft}
                                 width={Math.max(
                                   1,
-                                  projected.leftWidth - (row.commit.isEmpty ? 8 : 0),
+                                  projected.leftWidth -
+                                    (titlePrefix.width ? titlePrefix.width + 1 : 0),
                                 )}
                                 theme={theme}
                                 flow={operations}
