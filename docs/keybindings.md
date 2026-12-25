@@ -64,7 +64,7 @@ On a terminal, `hunk log` opens its read-only history browser automatically. Its
 commands use the same configurable keybinding resolver as review while retaining history-specific effects.
 Shared application commands such as `hunk.app.quit`, `hunk.app.toggleHelp`, and
 `hunk.view.openThemeSelector` keep the same ids on both surfaces. `F10` opens File, View, Navigate, Commit, and Help menus;
-View includes Hunk's shared theme selector and an optional **Graph view** that replaces the default
+View includes Hunk's shared theme selector and an optional **Graph view** (`Alt+G`) that replaces the default
 day-grouped timeline with commit-topology lanes. It uses `Up`/`Down` or `j`/`k` to move; press `v` first to
 extend a contiguous commit selection with those same keys. `Shift+Up`/`Shift+Down` or uppercase `K`/`J` extend
 directly, and `Escape` collapses the selection. `PageUp`/`PageDown`, `b`/`f`, or `Shift+Space`/`Space` page
@@ -120,7 +120,7 @@ History-specific commands:
 | `hunk.history.nextMatch`               | Select the next match                    | _(none)_                     |
 | `hunk.history.previousMatch`           | Select the previous match                | `N`                          |
 | `hunk.history.editRevset`              | Edit the history revset                  | `L`                          |
-| `hunk.history.toggleGraph`             | Toggle Hunk graph view                   | _(none)_                     |
+| `hunk.history.toggleGraph`             | Toggle Hunk graph view                   | `alt+g`                      |
 | `hunk.history.toggleNativeGraph`       | Toggle Graph view (jj style)             | `ctrl+g`                     |
 | `hunk.history.toggleUnicode`           | Toggle Unicode graph lines               | _(none)_                     |
 | `hunk.history.toggleAuthor`            | Toggle author metadata                   | _(none)_                     |

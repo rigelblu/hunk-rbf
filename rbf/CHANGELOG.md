@@ -22,6 +22,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-11-23 - feat (ux) | switch between the timeline and Graph view with `Alt+G` in history, as `Ctrl+G` reaches Graph view (jj style): View and `?` help show it, `"hunk.history.toggleGraph" = "<chord>"` under `[keybindings]` changes the key, and `false` unbinds it (#hk-102)
+
 - 2026-11-23 - feat (ux) | spot bookmarks on the jj-style graph the way jjui shows them: bare names after the time, in their own color (#hk-101)
 
 - 2026-11-23 - feat (ux) | see which bookmarks have changes their remote doesn't, marked `name*` as in `jj log` and jjui (#hk-111)

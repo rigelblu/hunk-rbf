@@ -106,10 +106,11 @@ const HISTORY_COMMANDS = [
     id: "hunk.history.toggleGraph",
     title: "Graph view",
     category: "history",
-    defaultKeys: [],
+    defaultKeys: ["alt+g"],
     locus: "client-local",
     publicToExtensions: false,
     group: "view",
+    helpSection: "Application",
   },
   {
     id: "hunk.history.toggleNativeGraph",

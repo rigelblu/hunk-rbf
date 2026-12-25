@@ -576,6 +576,8 @@ Refresh preserves exact selection IDs first. A unique logical change can follow 
 
 In interactive `hunk log --vcs jj`, press `Ctrl+G` or choose **View → Graph view (jj style)** to switch between Hunk's default history layout and JJ's native commit order and drawn graph lines.
 
+Press `Alt+G` (**View → Graph view**) to switch between the timeline and Hunk's Graph view, or to select Hunk's Graph view from Graph view (jj style). `Ctrl+G` is unchanged. If `Alt+G` does nothing on macOS, the terminal is typing `©` instead of sending Alt: turn on Option-as-Meta (Ghostty: `macos-option-as-alt = true`) or bind another chord with `"hunk.history.toggleGraph" = "<chord>"` under `[keybindings]`.
+
 When active, Hunk presents JJ's exact graph prefixes, node glyphs, and connector lines alongside Hunk's three-line commit entries. JJ configuration controls native graph characters and node symbols. The View menu command **Unicode lines** is disabled while native graph is active (`Unicode lines (JJ config)`), and Hunk's prior Unicode preference is retained for default mode.
 
 Graph view (jj style) is session-local and applies to the active log view. If a custom revset is active, native graph continues to draw JJ's connectors, while range review remains unavailable (`Custom revset: range review unavailable.`). Bounded scope notes (`Older mainline history hidden.`) remain visible above the status line.
@@ -590,4 +592,4 @@ Custom revsets preserve direct graph connections between displayed revisions. A 
 
 # 🔵⋯ Choose a history graph style
 
-View → Graph view selects Hunk's graph. View → Graph view (jj style), or Ctrl+G, selects JJ's native graph. Only the active graph style is checked; grouped history checks neither. A grouped date dot connects to its revision rail. Display style changes do not expand range-review or mutation eligibility.
+View → Graph view, or Alt+G, selects Hunk's graph. View → Graph view (jj style), or Ctrl+G, selects JJ's native graph. Only the active graph style is checked; grouped history checks neither. A grouped date dot connects to its revision rail. Display style changes do not expand range-review or mutation eligibility.

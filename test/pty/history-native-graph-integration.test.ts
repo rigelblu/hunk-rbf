@@ -8,10 +8,11 @@ import { createPtyHarness } from "./harness";
 const harness = createPtyHarness();
 const directories: string[] = [];
 const jjTest = Bun.which("jj") ? test : test.skip;
+const gitTest = Bun.which("git") ? test : test.skip;
 setDefaultTimeout(45_000);
 
 /** Create an isolated merge fixture with a distinctive wide configured JJ node glyph. */
-function createNativeGraphTestRepo(remap = false) {
+function createNativeGraphTestRepo(userConfig = "") {
   const cwd = mkdtempSync(join(tmpdir(), "hunk-native-graph-pty-"));
   const config = mkdtempSync(join(tmpdir(), "hunk-native-config-"));
   directories.push(cwd, config);
@@ -45,12 +46,9 @@ function createNativeGraphTestRepo(remap = false) {
   jj("describe", "-m", "Native merge focus");
   jj("config", "set", "--repo", 'revset-aliases."trunk()"', "main");
   jj("config", "set", "--repo", "templates.log_node", JSON.stringify('"界"'));
-  if (remap) {
+  if (userConfig) {
     mkdirSync(join(config, "hunk"));
-    writeFileSync(
-      join(config, "hunk", "config.toml"),
-      '[keybindings]\n"hunk.history.toggleNativeGraph" = "ctrl+n"\n',
-    );
+    writeFileSync(join(config, "hunk", "config.toml"), userConfig);
   }
   return { cwd, env, jj };
 }
@@ -59,6 +57,15 @@ function createNativeGraphTestRepo(remap = false) {
 async function openNativeTestView(session: Session) {
   await session.click("View");
   return session.waitForText(/Graph view \(jj style\)/, { timeout: 5000 });
+}
+
+/** Close View and wait for the menu to leave, so the next key is never read as part of one chord. */
+function closeNativeTestView(session: Session) {
+  return harness.pressAndWaitForSnapshot(
+    session,
+    "escape",
+    (text) => !text.includes("Graph view (jj style)"),
+  );
 }
 
 /** Observe accepted native rows, with the dropdown closed, rather than a transient loading notice. */
@@ -72,6 +79,73 @@ async function waitNativeTestStyle(session: Session, native: boolean) {
     15000,
   );
 }
+
+/** Observe Hunk's lane graph: the day-grouped timeline gone, the fixture rows still drawn. */
+function waitHunkGraphTest(session: Session) {
+  return harness.waitForSnapshot(
+    session,
+    (text) =>
+      text.includes("Native merge focus") &&
+      !text.includes("Commits on") &&
+      !text.includes("界") &&
+      !text.includes("Graph view (jj style)"),
+    15000,
+  );
+}
+
+/** Launch history on the merge fixture at the size the native-graph cases read. */
+function launchNativeGraphTest(f: ReturnType<typeof createNativeGraphTestRepo>) {
+  return harness.launchHunk({
+    args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions", "--max-count", "100"],
+    ...f,
+    cols: 120,
+    rows: 24,
+  });
+}
+
+/** Create an isolated Git merge fixture, which has the timeline and Hunk's Graph view only. */
+function createGitGraphTestRepo() {
+  const cwd = mkdtempSync(join(tmpdir(), "hunk-git-graph-pty-"));
+  const config = mkdtempSync(join(tmpdir(), "hunk-git-graph-config-"));
+  directories.push(cwd, config);
+  const env = { ...process.env, XDG_CONFIG_HOME: config };
+  const git = (...args: string[]) => {
+    const p = Bun.spawnSync(
+      [
+        "git",
+        "-c",
+        "user.name=Graph Tester",
+        "-c",
+        "user.email=graph@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd, env, stdout: "pipe", stderr: "pipe" },
+    );
+    if (p.exitCode !== 0) throw Error(p.stderr.toString());
+  };
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(cwd, "base.ts"), "1\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "Git base");
+  git("checkout", "-q", "-b", "side");
+  writeFileSync(join(cwd, "side.ts"), "1\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "Git side");
+  git("checkout", "-q", "main");
+  writeFileSync(join(cwd, "main.ts"), "1\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "Git main step");
+  git("merge", "-q", "--no-ff", "-m", "Git merge focus", "side");
+  return { cwd, env };
+}
+
+/** The two terminal encodings of Alt+G: Escape-prefixed and the Kitty keyboard protocol event. */
+const altGEncodings = [
+  ["Escape-prefixed", "\x1bg"],
+  ["Kitty keyboard", "\x1b[103;3u"],
+] as const;
 
 afterEach(async () => {
   await harness.cleanup();
@@ -210,7 +284,9 @@ describe("native JJ graph terminal interactions", () => {
   );
 
   jjTest("remapped key/help use one command and text editors own their keys", async () => {
-    const f = createNativeGraphTestRepo(true);
+    const f = createNativeGraphTestRepo(
+      '[keybindings]\n"hunk.history.toggleNativeGraph" = "ctrl+n"\n',
+    );
     const session = await harness.launchHunk({
       args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions", "--max-count", "100"],
       ...f,
@@ -221,7 +297,7 @@ describe("native JJ graph terminal interactions", () => {
       await session.waitForText(/Native merge focus/, { timeout: 15000 });
       const menu = await openNativeTestView(session);
       expect(menu).toMatch(/Graph view \(jj style\).*Ctrl\+N/);
-      await session.press("escape");
+      await closeNativeTestView(session);
       session.sendKey(["ctrl", "g"]);
       await waitNativeTestStyle(session, false);
       session.sendKey(["ctrl", "n"]);
@@ -255,6 +331,219 @@ describe("native JJ graph terminal interactions", () => {
       session.close();
     }
   });
+});
+
+describe("Alt+G graph view key", () => {
+  for (const [encoding, altG] of altGEncodings) {
+    jjTest(`Alt+G switches the timeline and Graph view (${encoding})`, async () => {
+      const f = createNativeGraphTestRepo();
+      const session = await launchNativeGraphTest(f);
+      try {
+        await session.waitForText(/Commits on/, { timeout: 15000 });
+        const timelineMenu = await openNativeTestView(session);
+        expect(timelineMenu).toMatch(/\[ \] Graph view +Alt\+G/);
+        await closeNativeTestView(session);
+        session.writeRaw(altG);
+        expect(await waitHunkGraphTest(session)).toContain("●");
+        expect(await openNativeTestView(session)).toMatch(/\[x\] Graph view +Alt\+G/);
+        await closeNativeTestView(session);
+        session.writeRaw(altG);
+        await harness.waitForSnapshot(session, (text) => text.includes("Commits on"), 5000);
+        const menu = await openNativeTestView(session);
+        expect(menu).toMatch(/\[ \] Graph view +Alt\+G/);
+        expect(menu).toContain("[ ] Graph view (jj style)");
+        await session.press("escape");
+      } finally {
+        session.close();
+      }
+    });
+  }
+
+  jjTest("Alt+G keeps the highlighted revision across the switch", async () => {
+    const f = createNativeGraphTestRepo();
+    const session = await launchNativeGraphTest(f);
+    /** Copy the highlighted commit and return the id the status line names. */
+    const highlighted = async () => {
+      await session.press("y");
+      const copied = await session.waitForText(/Copied commit [0-9a-f]{8}/, { timeout: 5000 });
+      return copied.match(/Copied commit ([0-9a-f]{8})/)![1]!;
+    };
+    try {
+      await session.waitForText(/Commits on/, { timeout: 15000 });
+      await session.press("down");
+      const timeline = await highlighted();
+      session.writeRaw("\x1bg");
+      await waitHunkGraphTest(session);
+      expect(await highlighted()).toBe(timeline);
+      session.writeRaw("\x1bg");
+      await harness.waitForSnapshot(session, (text) => text.includes("Commits on"), 5000);
+      expect(await highlighted()).toBe(timeline);
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("Alt+G from jj style selects Graph view", async () => {
+    const f = createNativeGraphTestRepo('history_view = "jj"\n');
+    const session = await launchNativeGraphTest(f);
+    try {
+      await session.waitForText(/Native merge focus/, { timeout: 15000 });
+      await waitNativeTestStyle(session, true);
+      session.writeRaw("\x1bg");
+      await waitNativeTestStyle(session, false);
+      const menu = await openNativeTestView(session);
+      expect(menu).toMatch(/\[x\] Graph view +Alt\+G/);
+      expect(menu).toMatch(/\[ \] Graph view \(jj style\) +Ctrl\+G/);
+      await session.press("escape");
+    } finally {
+      session.close();
+    }
+  });
+
+  describe("Alt+G yields", () => {
+    jjTest("to the revset editor", async () => {
+      const f = createNativeGraphTestRepo();
+      const session = await launchNativeGraphTest(f);
+      try {
+        await session.waitForText(/Commits on/, { timeout: 15000 });
+        session.writeRaw("L");
+        await session.waitForText(/Edit revset/, { timeout: 5000 });
+        const before = await session.text();
+        session.writeRaw("\x1bg");
+        await Bun.sleep(500);
+        expect(await session.text()).toBe(before);
+        await session.press("escape");
+        await harness.waitForSnapshot(
+          session,
+          (text) => text.includes("Commits on") && !text.includes("Edit revset"),
+          5000,
+        );
+      } finally {
+        session.close();
+      }
+    });
+
+    jjTest("to an open Rebase destination step", async () => {
+      const f = createNativeGraphTestRepo();
+      const session = await launchNativeGraphTest(f);
+      try {
+        await session.waitForText(/Commits on/, { timeout: 15000 });
+        session.writeRaw("R");
+        const step = await session.waitForText(/Esc Cancel/, { timeout: 15000 });
+        session.writeRaw("\x1bg");
+        await Bun.sleep(500);
+        const after = await session.text();
+        expect(after).toContain("Commits on");
+        expect(after).not.toContain("●");
+        expect(after).toContain("Esc Cancel");
+        expect(step).toContain("Commits on");
+        await session.press("escape");
+        await harness.waitForSnapshot(
+          session,
+          (text) => text.includes("Commits on") && !text.includes("Esc Cancel"),
+          5000,
+        );
+      } finally {
+        session.close();
+      }
+    });
+
+    jjTest("to a user binding of alt+g", async () => {
+      const f = createNativeGraphTestRepo('[keybindings]\n"hunk.history.refresh" = "alt+g"\n');
+      const session = await launchNativeGraphTest(f);
+      try {
+        await session.waitForText(/Commits on/, { timeout: 15000 });
+        session.writeRaw("\x1bg");
+        await session.waitForText(/History refreshed\./, { timeout: 15000 });
+        const menu = await openNativeTestView(session);
+        expect(menu).toMatch(/\[ \] Graph view(?! \(jj style\))/);
+        expect(menu).not.toContain("Alt+G");
+        // The open menu covers the heading, so read the timeline only once it has closed.
+        await closeNativeTestView(session);
+        expect(await session.text()).toContain("Commits on");
+      } finally {
+        session.close();
+      }
+    });
+
+    jjTest("to the user's own key for the command", async () => {
+      const f = createNativeGraphTestRepo('[keybindings]\n"hunk.history.toggleGraph" = "ctrl+t"\n');
+      const session = await launchNativeGraphTest(f);
+      try {
+        await session.waitForText(/Commits on/, { timeout: 15000 });
+        const menu = await openNativeTestView(session);
+        expect(menu).toMatch(/\[ \] Graph view +Ctrl\+T/);
+        expect(menu).not.toContain("Alt+G");
+        await closeNativeTestView(session);
+        session.sendKey(["ctrl", "t"]);
+        await waitHunkGraphTest(session);
+        session.writeRaw("\x1bg");
+        await Bun.sleep(500);
+        expect(await session.text()).not.toContain("Commits on");
+        expect(await session.text()).toContain("●");
+      } finally {
+        session.close();
+      }
+    });
+  });
+
+  gitTest("Alt+G round-trips the timeline and Graph view in Git history", async () => {
+    const f = createGitGraphTestRepo();
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "git", "--color", "never", "--no-extensions", "--max-count", "100"],
+      ...f,
+      cols: 120,
+      rows: 24,
+    });
+    try {
+      await session.waitForText(/Commits on/, { timeout: 15000 });
+      session.writeRaw("\x1bg");
+      await harness.waitForSnapshot(
+        session,
+        (text) => !text.includes("Commits on") && text.includes("Git merge focus"),
+        10000,
+      );
+      await session.click("View");
+      const graph = await session.waitForText(/Graph view/, { timeout: 5000 });
+      expect(graph).toMatch(/\[x\] Graph view +Alt\+G/);
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !text.includes("Alt+G"), 5000);
+      session.writeRaw("\x1bg");
+      await harness.waitForSnapshot(session, (text) => text.includes("Commits on"), 10000);
+    } finally {
+      session.close();
+    }
+  });
+
+  for (const [label, gap, presses] of [
+    ["30 ms repeat, 10 presses", 30, 10],
+    ["5 ms burst, 12 presses", 5, 12],
+  ] as const)
+    jjTest(`a held Alt+G settles on one layout with no switch pending (${label})`, async () => {
+      const f = createNativeGraphTestRepo();
+      const session = await launchNativeGraphTest(f);
+      try {
+        await session.waitForText(/Commits on/, { timeout: 15000 });
+        for (let press = 0; press < presses; press += 1) {
+          session.writeRaw("\x1bg");
+          await Bun.sleep(gap);
+        }
+        await Bun.sleep(2000);
+        await session.waitIdle();
+        const screen = await session.text();
+        expect(screen).not.toContain("Switching graph");
+        const layout = screen.includes("Commits on") ? "timeline" : "graph";
+        // The View menu's checkmark must agree with the layout on screen.
+        const menu = await openNativeTestView(session);
+        expect(menu).toMatch(
+          new RegExp(`\\[${layout === "graph" ? "x" : " "}\\] Graph view(?! \\(jj style\\))`),
+        );
+        expect(menu).toContain("[ ] Graph view (jj style)");
+        await closeNativeTestView(session);
+      } finally {
+        session.close();
+      }
+    });
 });
 
 jjTest("Escape cancels a delayed native cursor without changing accepted menu state", async () => {
