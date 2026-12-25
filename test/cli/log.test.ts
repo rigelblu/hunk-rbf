@@ -265,29 +265,25 @@ describe("hunk log CLI contract", () => {
     expect(result.stdout).toContain("\x1b[");
   });
 
-  jjTest(
-    "uses the bundled JJ provider in a JJ-only repository",
-    () => {
-      const { cwd, env } = createJjRepo();
-      const result = run(
-        ["bun", "run", mainPath, "log", "--vcs", "jj", "--color", "never"],
-        cwd,
-        env,
-      );
+  jjTest("uses the bundled JJ provider in a JJ-only repository", () => {
+    const { cwd, env } = createJjRepo();
+    const result = run(
+      ["bun", "run", mainPath, "log", "--vcs", "jj", "--color", "never"],
+      cwd,
+      env,
+    );
 
-      expect(result.code).toBe(0);
-      expect(result.stderr).toBe("hunk: Mainline unavailable; showing visible history.\n");
-      expect(result.stdout).toContain("JJ second commit");
-      expect(result.stdout).toContain("JJ first commit");
-      expect(result.stdout).toContain("JJ body.");
-      expect(result.stdout).toContain("Author: Grace Hopper <grace@example.com>");
-      expect(result.stdout).toContain("main");
-      expect(result.stdout).toContain("tag: v2.0.0");
-      expect(result.stdout).toMatch(/commit [0-9a-f]{40}/);
-      expect(result.stdout).not.toContain("\x1b");
-    },
-    20_000,
-  );
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("hunk: Mainline unavailable; showing visible history.\n");
+    expect(result.stdout).toContain("JJ second commit");
+    expect(result.stdout).toContain("JJ first commit");
+    expect(result.stdout).toContain("JJ body.");
+    expect(result.stdout).toContain("Author: Grace Hopper <grace@example.com>");
+    expect(result.stdout).toContain("main");
+    expect(result.stdout).toContain("tag: v2.0.0");
+    expect(result.stdout).toMatch(/commit [0-9a-f]{40}/);
+    expect(result.stdout).not.toContain("\x1b");
+  });
 
   jjTest(
     "HK-93 projection parity preserves bounded, explicit and empty fallback CLI output",
