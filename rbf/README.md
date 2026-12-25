@@ -109,6 +109,34 @@ with their available recovery and Close actions. Refresh never replays a started
 **Esc Hide** during Save leaves settlement running; **Ctrl+C Interrupt** requests interruption.
 **Undo** and **Redo** in the Commit menu take back or repeat a completed save.
 
+# 🔵⋯ Create a JJ revision from history
+
+Press **n** or **Ctrl+N**, or choose **Commit > New revision**. Hunk creates the revision at once and
+starts editing it. Selected revisions become its parents; without any, the highlighted one does.
+Clear a review range first. JJ records unsaved file changes in the working copy you leave, as
+`jj new` does.
+
+Press **Alt+N**, or choose **Commit > New between…**, to insert a revision between others and keep
+your working copy where it is.
+
+1. The revisions you start from are tagged **After** and stay fixed
+2. Move to a revision the new one should come before, and press **Space** to select or unselect it.
+   A click only moves the highlight, and a revision can't be on both sides
+3. Hunk checks the result by itself. **Enter Create** appears once it's ready; Enter does nothing
+   before that. Changing a target starts a new check
+4. **Esc** cancels
+
+Both return quietly to history with the new revision highlighted. These stay on screen instead:
+
+- JJ left conflicts, or something failed: **Esc Close** closes it, and **r Retry refresh** rereads
+  history without creating again
+- Your revset or filter hides the new revision: a notice names it
+- History changed since the check: nothing was created. For a new revision, close and choose it again.
+  New between checks again by itself
+
+**n** used to jump to the next search match. **Next match** is still in the Navigate menu, and you can
+give it a key with `hunk.history.nextMatch`. **N** still jumps to the previous one.
+
 # 🔵⋯ Abandon one JJ revision from history
 
 In interactive JJ history, press **a** or choose **Commit > Abandon revision…** to remove one revision

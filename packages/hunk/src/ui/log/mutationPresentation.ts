@@ -122,7 +122,11 @@ export function mutationConfirmationLines(
   full = false,
   toggleLines?: readonly string[],
 ) {
-  const lines = [prepared.projection.headline];
+  const isCreation = prepared.request.kind === "create";
+  const lines = [
+    prepared.projection.headline,
+    ...(isCreation ? prepared.projection.notes.slice(0, 1) : []),
+  ];
   for (const named of prepared.projection.named) {
     const revision = prepared.facts.revisions.find(
       (revision) => revision.revisionId === named.revision.revisionId,
@@ -141,7 +145,7 @@ export function mutationConfirmationLines(
   );
   if (files.kind === "pending") lines.push(...files.paths);
   if (prepared.preview) lines.push(...changeLines(prepared.preview, full));
-  lines.push(...prepared.projection.notes);
+  lines.push(...prepared.projection.notes.slice(isCreation ? 1 : 0));
   if (prepared.description !== undefined)
     lines.push(
       prepared.request.kind === "squash"
@@ -280,6 +284,85 @@ function headlineWithUnsavedEdits(
   if (!result.change.value.operations.some((op) => op.isOwn && op.isSnapshot)) return headline;
   return headline.replace(/\babandoned\b/, "abandoned (including unsaved edits)");
 }
+/** Recognize only the provider's routine creation recap, leaving unfamiliar headlines visible. */
+function isRoutineCreationHeadline(headline: string) {
+  return /^Created revision .+\.$/.test(headline);
+}
+
+/**
+ * Resume browsing only after the provider proves a clean actual creation and checkout.
+ * The provider's warnings and notes say what needs attention, so a result that stays on screen
+ * always has a line to read.
+ */
+export function isCleanCreationResult(
+  result: ExtensionVcsMutationResult | null,
+  prepared: ExtensionVcsMutationPrepared | null,
+): boolean {
+  if (
+    prepared?.request.kind !== "create" ||
+    result?.kind !== "ran" ||
+    result.verdict.outcome !== "completed" ||
+    !result.verdict.selectAfter ||
+    !isRoutineCreationHeadline(result.verdict.headline) ||
+    result.change.kind !== "read" ||
+    result.isWorkingCopyStale ||
+    !result.process.started ||
+    result.process.exitCode !== 0 ||
+    result.process.signal ||
+    result.process.wasInterrupted ||
+    !result.process.terminalRestored ||
+    result.verdict.warnings.length ||
+    !result.change.value.operations.some((op) => op.isOwn && !op.isSnapshot) ||
+    result.change.value.operations.some((op) => !op.isOwn)
+  )
+    return false;
+  if (
+    result.change.value.bookmarks.some((bookmark) => !bookmark.followsRevision) ||
+    result.verdict.notes.some(
+      (note) =>
+        note !== "Started editing the new revision." &&
+        note !== "Kept your current logical working copy." &&
+        !/^\d+ existing revisions? rewritten\.$/.test(note),
+    )
+  )
+    return false;
+  return true;
+}
+
+/** Retain creation problems and necessary consequences without narrating completed work. */
+export function creationOutcomeLines(
+  result: ExtensionVcsMutationResult | null,
+  diagnostics: readonly string[] = [],
+) {
+  if (
+    result?.kind !== "ran" ||
+    result.verdict.outcome !== "completed" ||
+    !result.verdict.selectAfter ||
+    result.change.kind !== "read" ||
+    !result.process.started ||
+    result.process.exitCode !== 0 ||
+    result.process.signal ||
+    result.process.wasInterrupted
+  )
+    return mutationOutcomeLines(result, diagnostics);
+  const presentation = {
+    ...result,
+    verdict: {
+      ...result.verdict,
+      headline: isRoutineCreationHeadline(result.verdict.headline) ? "" : result.verdict.headline,
+      notes: result.verdict.notes.filter(
+        (note) =>
+          note !== "Started editing the new revision." &&
+          note !== "Kept your current logical working copy." &&
+          !/^\d+ existing revisions? rewritten\.$/.test(note),
+      ),
+    },
+  };
+  return mutationOutcomeLines(presentation, diagnostics).filter(
+    (line) => line !== "JJ recorded your pending file changes first.",
+  );
+}
+
 /** Show the current outcome and actual errors without constructing an operation report. */
 export function mutationOutcomeLines(
   result: ExtensionVcsMutationResult | null,

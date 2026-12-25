@@ -69,7 +69,7 @@ day-grouped timeline with commit-topology lanes. It uses `Up`/`Down` or `j`/`k` 
 extend a contiguous commit selection with those same keys. `Shift+Up`/`Shift+Down` or uppercase `K`/`J` extend
 directly, and `Escape` collapses the selection. `PageUp`/`PageDown`, `b`/`f`, or `Shift+Space`/`Space` page
 through history; `Ctrl-U` moves up half a page and `d` or `Ctrl-D` moves down half a page; `g`/`G` or `Home`/`End` jump,
-`/` to search, `n`/`N` for matches, `t` to choose a theme, `Ctrl+R` to refresh, `y` to copy the focused commit's full id,
+`/` to search, `N` for the previous match, `t` to choose a theme, `Ctrl+R` to refresh, `y` to copy the focused commit's full id,
 `Enter` to open the selection in normal Hunk review, and `q` or `Ctrl-C` to quit. With a mouse, Shift-click a row to extend the
 selection when the terminal forwards modifiers, click a commit id to open it immediately, click the adjacent copy
 icon to copy its full immutable id, click elsewhere on a row to select it, or double-click a row to open it.
@@ -117,7 +117,7 @@ History-specific commands:
 | `hunk.history.jumpToFirst`             | Jump to the first commit                | `home`, `g`                  |
 | `hunk.history.jumpToLast`              | Jump to the last commit                 | `end`, `G`                   |
 | `hunk.history.search`                  | Search history                          | `/`                          |
-| `hunk.history.nextMatch`               | Select the next match                   | `n`                          |
+| `hunk.history.nextMatch`               | Select the next match                   | _(none)_                     |
 | `hunk.history.previousMatch`           | Select the previous match               | `N`                          |
 | `hunk.history.editRevset`              | Edit the history revset                 | `L`                          |
 | `hunk.history.toggleGraph`             | Toggle Hunk graph view                  | _(none)_                     |
@@ -128,6 +128,8 @@ History-specific commands:
 | `hunk.history.toggleWorkspaceNames`    | Toggle workspace names                  | _(none)_                     |
 | `hunk.history.toggleDecorations`       | Toggle ref decorations                  | _(none)_                     |
 | `hunk.history.editSummary`             | Edit the highlighted summary inline     | `e`                          |
+| `hunk.history.create`                  | Create and start editing a revision     | `n`, `ctrl+n`                |
+| `hunk.history.createBetween`           | Create between chosen revisions         | `alt+n`                      |
 | `hunk.history.squash`                  | Squash selected or focused revisions    | `S`                          |
 | `hunk.history.rebase`                  | Choose rebase sources                   | `R`                          |
 | `hunk.history.abandon`                 | Abandon one revision                    | `a`                          |

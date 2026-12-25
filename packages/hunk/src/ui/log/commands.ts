@@ -64,7 +64,12 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
       !snapshot.sourceTransitionPending &&
       snapshot.supportsNativeGraph !== false
     );
-  if (id === "hunk.history.squash" || id === "hunk.history.rebase")
+  if (
+    id === "hunk.history.squash" ||
+    id === "hunk.history.rebase" ||
+    id === "hunk.history.create" ||
+    id === "hunk.history.createBetween"
+  )
     return !snapshot.stagingGraph && !snapshot.sourceTransitionPending;
   // Abandon waits for a refresh that is still checking its marks; Undo and Redo use no marks. A
   // staging graph switch holds all three because Esc belongs to that switch, and a revset query
@@ -111,6 +116,8 @@ export function historyOperationCommandAllowed(
   if (!operation?.visit || operation.operation === "describe") return true;
   if (
     [
+      "hunk.history.create",
+      "hunk.history.createBetween",
       "hunk.history.clearSelection",
       "hunk.history.toggleRevisionSelection",
       "hunk.history.clearRevisionSelection",
@@ -192,13 +199,18 @@ export function buildHistoryHelpSections(
   commands: readonly AppCommand[],
   operation?: {
     phase: HistoryOperationPhase;
-    operation: "squash" | "rebase" | "abandon" | "undo" | "redo" | "describe" | null;
+    creationEntry?: HistoryOperationSnapshot["creationEntry"];
+    operation: "squash" | "rebase" | "abandon" | "create" | "undo" | "redo" | "describe" | null;
   },
 ): readonly HelpSection[] {
   const order: readonly HistoryCommandHelpSection[] = ["Navigation", "Commit", "Application"];
   const byId = new Map(commands.map((command) => [command.id, command]));
   const source = operation?.phase === "sources";
   const destination = operation?.phase === "destination";
+  const creation =
+    operation?.operation === "create" &&
+    operation.creationEntry === "insert" &&
+    ["creation", "preparing", "confirmation"].includes(operation.phase);
   const context = operation ? { visit: Symbol("help"), phase: operation.phase } : undefined;
   const sections: HelpSection[] = order.map((title) => ({
     title,
@@ -208,11 +220,13 @@ export function buildHistoryHelpSections(
         ({ entry, command }) =>
           command !== undefined &&
           command.keyLabels.length > 0 &&
-          ((!source && !destination) ||
+          ((!source && !destination && !creation) ||
             historyOperationCommandAllowed(entry.id as HistoryCommandId, context)),
       )
       .map(({ command }) => ({
-        keys: command!.keyLabels.filter((label) => !source || label !== "Space").join(" / "),
+        keys: command!.keyLabels
+          .filter((label) => !(source || creation) || label !== "Space")
+          .join(" / "),
         description: command!.title.toLocaleLowerCase(),
       }))
       .filter((row) => row.keys.length > 0),
@@ -226,6 +240,15 @@ export function buildHistoryHelpSections(
         { keys: "Enter", description: "continue with one explicit source" },
         { keys: "Esc", description: "cancel this action" },
         { keys: "r", description: "review unresolved marks when available" },
+      ],
+    });
+  else if (creation)
+    sections.unshift({
+      title: "New between",
+      rows: [
+        { keys: "Space", description: "select/unselect Before" },
+        { keys: "Enter", description: "create when ready" },
+        { keys: "Esc", description: "cancel this action" },
       ],
     });
   else if (destination)

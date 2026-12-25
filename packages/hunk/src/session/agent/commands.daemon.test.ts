@@ -82,8 +82,10 @@ describe("resolveDaemonAvailability with a foreign process on the port", () => {
   probeTest("throws a port-conflict error with the terminal health failure", async () => {
     // The second response proves the diagnostic comes from the probe after TCP reachability,
     // rather than stale evidence captured before a listener generation could change.
+    // Bind the same address as the client so another loopback listener cannot answer instead.
     let healthRequests = 0;
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: () => {
         healthRequests += 1;
@@ -111,6 +113,7 @@ describe("resolveDaemonAvailability with a foreign process on the port", () => {
     let healthRequests = 0;
     let server!: ReturnType<typeof Bun.serve>;
     server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: () => {
         healthRequests += 1;

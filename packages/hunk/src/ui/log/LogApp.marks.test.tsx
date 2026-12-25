@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { formatKeyChord } from "../lib/keymap";
 import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
 import { expect, test } from "bun:test";
-import { MouseButton, TextAttributes } from "@opentui/core";
+import { KeyEvent, MouseButton, TextAttributes } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
 import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-helpers";
@@ -1661,6 +1661,38 @@ test("destination navigation never inherits source visual-range extension", asyn
   }
 });
 
+test("a held n asks for one new revision, not one for every repeat", async () => {
+  const f = await createTestOperationHistory();
+  let created = 0;
+  f.flow.createRevision = async () => {
+    created++;
+    return true;
+  };
+  try {
+    for (const eventType of ["press", "repeat", "repeat"] as const)
+      await act(async () => {
+        f.setup.renderer.keyInput.emit(
+          "keypress",
+          new KeyEvent({
+            name: "n",
+            ctrl: false,
+            meta: false,
+            shift: false,
+            option: false,
+            sequence: "n",
+            number: false,
+            raw: "n",
+            eventType,
+            source: "kitty",
+          }),
+        );
+      });
+    expect(created).toBe(1);
+  } finally {
+    await f.close();
+  }
+});
+
 test("an unavailable highlighted destination keeps its direction badge and visible refusal", async () => {
   const f = await createTestOperationHistory(80, 24, 12, true);
   try {
@@ -2304,7 +2336,12 @@ for (const width of [28, 80])
       });
       expect(await f.key("enter")).toContain("/History subject");
       const selected = f.controller.getSnapshot().selected;
-      await f.key("n");
+      await f.key("f10");
+      await f.click("Navigate");
+      // Wrap to the search actions using the existing scrollable menu at either width.
+      await f.key("up");
+      expect(await f.key("up")).toContain("Next match");
+      await f.click("Next match");
       expect(f.controller.getSnapshot().selected).not.toBe(selected);
       await f.key("/");
       // The existing prompt clears its draft before a second Escape cancels it.
@@ -4380,5 +4417,52 @@ test("working copy keeps its weight while Abandon strikes it through", async () 
     } finally {
       await f.close();
     }
+  }
+});
+
+test("New between binds each same-burst Space to its preceding highlighted revision", async () => {
+  const f = await createTestOperationHistory(80, 24, 5);
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["create"],
+    });
+    await f.key("\x1bn");
+    expect(f.flow.getSnapshot().creation).not.toBeNull();
+    await act(async () => f.setup.mockInput.pressKey("\x1b[B \x1b[B "));
+    await f.frame();
+    expect(f.flow.getSnapshot().creation!.after.map((r) => r.revisionId)).toEqual([
+      f.originalIds[0]!,
+    ]);
+    expect(f.flow.getSnapshot().creation!.before.map((r) => r.revisionId)).toEqual([
+      f.originalIds[1]!,
+      f.originalIds[2]!,
+    ]);
+    expect(f.applied).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("New between help explains Before and keeps Space out of history paging", async () => {
+  const f = await createTestOperationHistory(120, 45, 5);
+  try {
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["create"],
+    });
+    await f.key("\x1bn");
+    expect(f.flow.getSnapshot().creation).not.toBeNull();
+    await f.key("?");
+    const screen = await f.frame();
+    const pageDown = screen.split("\n").find((line) => line.includes("page down"));
+    expect(pageDown).toBeDefined();
+    expect(pageDown).not.toContain("Space");
+    expect(screen).toContain("select/unselect Before");
+    expect(screen).not.toContain("edit summary");
+  } finally {
+    await f.close();
   }
 });
