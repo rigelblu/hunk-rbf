@@ -474,6 +474,37 @@ test("both creation commands share transition and active-visit guards", () => {
   expect(historyCommand("hunk.history.createBetween").defaultKeys).toEqual(["alt+n"]);
 });
 
+test("graph view key: Alt+G is the default for Graph view and help lists it before Ctrl+G", () => {
+  expect(historyCommand("hunk.history.toggleGraph").defaultKeys).toEqual(["alt+g"]);
+  expect(matchCommand(Object.assign(key("g"), { meta: true }))).toBe("hunk.history.toggleGraph");
+  expect(matchCommand(key("g", "\x07", true))).toBe("hunk.history.toggleNativeGraph");
+  expect(
+    matchCommand(Object.assign(key("g"), { meta: true }), { "hunk.history.toggleGraph": false }),
+  ).toBeUndefined();
+  expect(
+    matchCommand(Object.assign(key("g"), { meta: true }), { "hunk.history.refresh": "alt+g" }),
+  ).toBe("hunk.history.refresh");
+
+  const { keys } = resolveCommandKeys({
+    defaults: historyCommandKeyDefaults(),
+    userBindings: undefined,
+  });
+  const commands = buildHistoryCommands({
+    getSnapshot: snapshot,
+    handlers: noopHandlers,
+    resolvedKeys: keys,
+  });
+  const application = buildHistoryHelpSections(commands).find(
+    (section) => section.title === "Application",
+  )!;
+  const graph = application.rows.findIndex((row) => row.description === "graph view");
+  expect(application.rows[graph]).toEqual({ keys: "Alt+G", description: "graph view" });
+  expect(application.rows[graph + 1]).toEqual({
+    keys: "Ctrl+G",
+    description: "graph view (jj style)",
+  });
+});
+
 test("Alt+N opens New between through the shared remappable command", () => {
   expect(matchCommand(Object.assign(key("n"), { meta: true }))).toBe("hunk.history.createBetween");
   expect(historyCommand("hunk.history.createBetween").title).toBe("New between…");

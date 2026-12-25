@@ -309,3 +309,43 @@ jjTest("text typed in the same burst as F never runs as a history key", async ()
     session.close();
   }
 });
+
+jjTest(
+  "Alt+G in the same burst as Rebase switches to Graph view and still rebases the chosen revision",
+  async () => {
+    const repo = createFastKeysTestRepo("fresh");
+    writeFileSync(
+      join(repo.env.XDG_CONFIG_HOME, "hunk", "config.toml"),
+      'history_view="timeline"\nhistory_auto_refresh=false\nprompt_save_view_preferences=false\n',
+    );
+    const before = repo.operation();
+    const session = await harness.launchHunk({
+      args: ["log", "::@", "--vcs", "jj", "--no-extensions"],
+      cwd: repo.cwd,
+      env: repo.env,
+      cols: 120,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/Commits on/, { timeout: 15_000 });
+      await session.waitForText(/one\b/, { timeout: 15_000 });
+      await session.waitIdle();
+      // Switch timeline to Hunk Graph view, step onto "five", start Rebase and move onto "three".
+      session.writeRaw(`\x1bg${DOWN}R${DOWN}${DOWN}\r`);
+      const screen = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Rebase"),
+        15_000,
+      );
+      await session.waitIdle();
+      expect(repo.operation()).toBe(before);
+      expect(screen).not.toContain("Commits on");
+      expect(screen).toContain("●");
+      await session.press("enter");
+      for (let i = 0; i < 300 && repo.operation() === before; i++) await sleep(100);
+      expect(repo.shape()).toEqual({ ...BASE, five: "three", "@": "four" });
+    } finally {
+      session.close();
+    }
+  },
+);

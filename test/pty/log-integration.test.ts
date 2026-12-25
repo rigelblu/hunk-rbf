@@ -2181,7 +2181,7 @@ describe("HK-94.4 configured startup appearance", () => {
             const menu = await session.waitForText(/Show author/, { timeout: 5000 });
             expect(menu).toContain(`[${author ? "x" : " "}] Show author`);
             expect(menu.includes("[x] Graph view (jj style)")).toBe(view === "jj");
-            expect(/\[x\] Graph view\s+│/.test(menu)).toBe(view === "graph");
+            expect(/\[x\] Graph view\s+(?:Alt\+G\s+)?│/.test(menu)).toBe(view === "graph");
             await harness.pressAndWaitForSnapshot(
               session,
               "escape",
