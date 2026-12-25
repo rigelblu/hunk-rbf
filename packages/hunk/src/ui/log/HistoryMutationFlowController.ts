@@ -1696,6 +1696,7 @@ export class HistoryMutationFlowController
         const result =
           prepared.request.kind === "squash" &&
           actual.kind === "ran" &&
+          actual.verdict.outcome === "completed" &&
           actual.change.kind === "read" &&
           prepared.preview &&
           mutationEffectKey(prepared.preview) !== mutationEffectKey(actual.change.value)
@@ -1763,8 +1764,11 @@ export class HistoryMutationFlowController
           const nextAttempt = this.snapshot.attempt + 1;
           if (this.isCurrent(visit, attempt)) this.publish({ attempt: nextAttempt });
           await this.acceptPreparation(visit, nextAttempt, result.refreshed);
-          // New between shows why the new check refused; "changed" alone would hide what to do.
-          const keepsRefusal = this.isInlineCreation() && result.refreshed.kind === "refused";
+          // A refused Squash has no updated preview to review, and New between has targets to
+          // change, so there the refusal's own reason stays.
+          const keepsRefusal =
+            result.refreshed.kind !== "ready" &&
+            (this.snapshot.operation === "squash" || this.isInlineCreation());
           if (this.isCurrent(visit, nextAttempt) && !keepsRefusal)
             this.publish({
               reason:
@@ -1802,6 +1806,20 @@ export class HistoryMutationFlowController
             ? result.change.value.revisions.flatMap((change) => {
                 if (change.after.length === 0)
                   return change.before.map((revision) => revision.revisionId);
+                if (prepared.request.kind === "squash") {
+                  const before = new Set(change.before.map((revision) => revision.revisionId));
+                  const after = new Set(change.after.map((revision) => revision.revisionId));
+                  const removed = prepared.request.sources
+                    .map((source) => source.revisionId)
+                    .filter((id) => before.has(id) && !after.has(id));
+                  // The change must have lost exactly the sources. New commit ids in it are another
+                  // version that was rebased, or Into, and only a completed verdict vouches for them.
+                  const isProved =
+                    after.size === before.size - removed.length &&
+                    (result.verdict.outcome === "completed" ||
+                      change.after.every((revision) => before.has(revision.revisionId)));
+                  return isProved ? removed : [];
+                }
                 if (prepared.request.kind !== "abandon") return [];
                 // Abandon's provider attests its exact command edge even when a preceding
                 // snapshot rewrote a surviving sibling. Require final aggregate absence too.

@@ -335,7 +335,7 @@ for (const cols of [80, 120])
         expect(currentOperation()).toBe(before);
         await session.click("A source");
         await beginAbandonPtyTest(session);
-        await session.waitForText(abandonQuestion(f.source[1], "A source"));
+        await session.waitForText(abandonQuestion(f.source[1], "A source"), { timeout: 15_000 });
         await session.press("enter");
         text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
         const after = currentOperation();
@@ -420,7 +420,7 @@ for (const cols of [80, 32])
         await beginAbandonPtyTest(session);
         await session.waitForText(/Enter Abandon/, { timeout: 35_000 });
         await session.press("enter");
-        await session.waitForText(/1 revision was abandoned\./);
+        await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
         const visible = f
           .jj(
             "--ignore-working-copy",
@@ -476,7 +476,7 @@ process.exit(await child.exited);
     try {
       await session.click("A source");
       await beginAbandonPtyTest(session);
-      await session.waitForText(abandonQuestion(f.source[1], "A source"));
+      await session.waitForText(abandonQuestion(f.source[1], "A source"), { timeout: 15_000 });
       await session.press("enter");
       const deadline = Date.now() + 10_000;
       while (!existsSync(started) && Date.now() < deadline) await Bun.sleep(20);
@@ -751,8 +751,10 @@ describe("real operation selection PTY", () => {
             f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
           ).toBe(before);
           await session.press("space");
-          text = await session.waitForText(/JJ did not squash /, { timeout: 15_000 });
+          text = await session.waitForText(/Error: JJ did not squash /, { timeout: 15_000 });
+          expect(text).toContain("Error: JJ did not squash ");
           expect(text).not.toContain("Squashed ");
+          expect(text).not.toMatch(/\brevisions? (?:was|were) squashed\./);
           expect(session.isDead).toBe(false);
           expect(text).not.toContain("Error output");
           expect(text).toContain("Esc Close");
@@ -879,7 +881,15 @@ describe("real operation selection PTY", () => {
         await session.press("enter");
         await session.waitForText(/Confirm rebase/);
         await session.click("Apply");
-        const result = await session.waitForText(/Moved /, { timeout: 20_000 });
+        const result = await harness.waitForSnapshot(
+          session,
+          (text) =>
+            text.includes("Action result") &&
+            text.includes("Moved ") &&
+            text.includes("Details") &&
+            !text.includes("Running action"),
+          20_000,
+        );
         expect(result).toContain("Action result");
         expect(result).not.toContain("✓");
         expect(
@@ -1130,6 +1140,86 @@ jjTest(
     }
   },
 );
+
+for (const sourceCount of [1, 2])
+  jjTest(
+    `completed Squash counts ${sourceCount} sources without routine bookmark narration`,
+    async () => {
+      const f = createOperationPtyTestRepo(0, true);
+      f.jj("bookmark", "create", "topic", "-r", f.source[0]);
+      const bookmarkParent = f
+        .jj("log", "--no-graph", "-r", `parents(commit_id(${f.source[0]}))`, "-T", "commit_id")
+        .trim();
+      const subjects = ["A source", "B destination"];
+      if (sourceCount === 2) {
+        const base = `parents(commit_id(${f.source[0]}))`;
+        f.jj("new", "-r", base, "-m", "C plural source");
+        writeFileSync(join(f.cwd, "c.ts"), "export const third = true;\n");
+        f.jj("status");
+        f.jj("new", "-r", base, "-m", "W plural current");
+        subjects.push("C plural source");
+      }
+      let session: Session | undefined;
+      let phase = "launch history";
+      try {
+        session = await harness.launchHunk({
+          args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+          cwd: f.cwd,
+          env: f.env,
+          cols: 80,
+          rows: 24,
+        });
+        phase = "read source history";
+        await session.waitForText(/A source/, { timeout: 15_000 });
+        for (const [index, subject] of subjects.entries()) {
+          phase = `select ${subject}`;
+          await session.click(subject);
+          await session.press("m");
+          await session.waitForText(new RegExp(`${index + 1} selected`));
+        }
+        phase = "prepare destination";
+        session.writeRaw("S");
+        await session.waitForText(/ From /);
+        await session.click("B destination");
+        await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+        phase = "open editor";
+        await session.press("enter");
+        await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+        phase = "read completed notice";
+        session.writeRaw("e");
+        const text = await session.waitForText(/Esc Dismiss/, { timeout: 20_000 });
+        expect(text).toContain(
+          sourceCount === 1 ? "1 revision was squashed." : "2 revisions were squashed.",
+        );
+        expect(text).not.toContain("Bookmark topic moved to the source's parent.");
+        expect(text).not.toContain(
+          "JJ leaves the source's bookmarks on the source's parents. Hunk moves none.",
+        );
+        expect(text).not.toContain("Esc Close");
+        expect(f.jj("log", "--no-graph", "-r", "topic", "-T", "commit_id").trim()).toBe(
+          bookmarkParent,
+        );
+        expect(text).not.toContain("Squashed ");
+        expect(text).not.toContain("3 revisions were squashed.");
+        expect(
+          f.jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            `change_id(${f.destination[1]})`,
+            "-T",
+            "description",
+          ),
+        ).toBe("PTY chosen description\n");
+      } catch (cause) {
+        const frame = session ? await session.text({ immediate: true }) : "No session returned.";
+        throw new Error(`Squash count check failed during ${phase}:\n${frame}`, { cause });
+      } finally {
+        session?.close();
+      }
+    },
+  );
 
 for (const [cols, rows] of [
   [80, 24],
@@ -1958,4 +2048,202 @@ jjTest(
     }
   },
   60000,
+);
+
+jjTest(
+  "plural Squash captures provider order, excludes selected Into and preserves its selection",
+  async () => {
+    const f = createOperationPtyTestRepo(0, true);
+    const base = `parents(commit_id(${f.source[0]}))`;
+    f.jj("new", "-r", base, "-m", "C plural source");
+    writeFileSync(join(f.cwd, "c.ts"), "export const third = true;\n");
+    f.jj("status");
+    const sourceC = f
+      .jj(
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        "@",
+        "-T",
+        'commit_id ++ " " ++ change_id',
+      )
+      .trim()
+      .split(" ");
+    f.jj("new", "-r", base, "-m", "W plural current");
+    const shimDir = join(f.cwd, "..", "plural-shim");
+    mkdirSync(shimDir);
+    const dispatches = join(shimDir, "dispatches.jsonl");
+    const shim = join(shimDir, "jj");
+    const realJj = Bun.which("jj")!;
+    writeFileSync(
+      shim,
+      `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("squash") && !args.includes("--no-integrate-operation")) appendFileSync(${JSON.stringify(dispatches)}, JSON.stringify(args) + "\\n");
+const child = Bun.spawn([${JSON.stringify(realJj)}, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+process.exit(await child.exited);
+`,
+    );
+    chmodSync(shim, 0o755);
+    const recordedFixture = {
+      ...f,
+      env: { ...f.env, PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}` },
+    };
+    const session = await launchOperationPtyTest(recordedFixture);
+    try {
+      // Mark oldest-first to challenge capture's independent provider traversal order.
+      for (const [index, subject] of ["A source", "B destination", "C plural source"].entries()) {
+        await session.click(subject);
+        await session.press("m");
+        await session.waitForText(new RegExp(`${index + 1} selected`));
+      }
+      session.writeRaw("S");
+      await session.waitForText(/ From /);
+      await session.click("B destination");
+      const ready = await session.waitForText(/2 revisions will be squashed\./, {
+        timeout: 15_000,
+      });
+      expect(ready).toContain("Enter Squash");
+      expect(ready).toMatch(/Into +B destination/);
+      expect(ready).not.toContain("Continue");
+      expect(ready).not.toContain("Details");
+      await session.press("enter");
+      await session.waitForText(/HK27_EDITOR_READY/);
+      await session.press("enter");
+      const result = await session.waitForText(/2 revisions were squashed\./, { timeout: 20_000 });
+      expect(result).toContain("Esc Dismiss");
+      const selected = await session.waitForText(/1 selected/);
+      expect(selected).toMatch(/Selected +PTY chosen description/);
+      const commands: string[][] = readFileSync(dispatches, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(commands).toHaveLength(1);
+      const args = commands[0]!;
+      expect(args.filter((arg) => arg === "--into")).toHaveLength(1);
+      expect(args.flatMap((arg, index) => (arg === "--from" ? [args[index + 1]] : []))).toEqual([
+        `change_id(${sourceC[1]})`,
+        `change_id(${f.source[1]})`,
+      ]);
+      expect(args.some((arg) => /--message|--editor/.test(arg))).toBe(false);
+      expect(
+        f
+          .jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            `change_id(${f.source[1]}) | change_id(${sourceC[1]})`,
+            "-T",
+            "commit_id",
+          )
+          .trim(),
+      ).toBe("");
+      expect(
+        f.jj(
+          "--ignore-working-copy",
+          "file",
+          "show",
+          "-r",
+          `change_id(${f.destination[1]})`,
+          "c.ts",
+        ),
+      ).toContain("third = true");
+    } finally {
+      session.close();
+    }
+  },
+  60_000,
+);
+
+jjTest(
+  "25-source Squash keeps a quiet preview, exact scope and reachable actions at28",
+  async () => {
+    const f = createOperationPtyTestRepo(0, true);
+    const base = `parents(commit_id(${f.source[0]}))`;
+    for (let index = 1; index <= 25; index++) {
+      f.jj("new", "-r", base, "-m", `Unselected gap ${index}`);
+      writeFileSync(join(f.cwd, `gap-${index}.ts`), `export const gap${index} = true;\n`);
+      f.jj("new", "-r", base, "-m", `Stress source ${index} 日本語 Δ`);
+      writeFileSync(join(f.cwd, `source-${index}.ts`), `export const value${index} = true;\n`);
+      f.jj("bookmark", "create", `topic-${index}-${"long".repeat(18)}`);
+    }
+    f.jj("new", "-r", base, "-m", "B stress destination");
+    writeFileSync(join(f.cwd, "destination-stress.ts"), "export const destination = true;\n");
+    f.jj("status");
+    const [destinationId, destinationChange] = f
+      .jj(
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        "@",
+        "-T",
+        'commit_id ++ " " ++ change_id',
+      )
+      .trim()
+      .split(" ");
+    f.jj("new", "-r", base, "-m", "W stress current");
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+      cwd: f.cwd,
+      env: f.env,
+      cols: 80,
+      rows: 24,
+    });
+    try {
+      await session.waitForText(/B stress destination/);
+      await session.press("home");
+      await session.press("down");
+      await session.press("down");
+      for (let index = 0; index < 25; index++) {
+        await session.press("m");
+        await session.waitForText(new RegExp(`${index + 1} selected`));
+        if (index < 24) {
+          await session.press("down");
+          await session.press("down");
+        }
+      }
+      session.writeRaw("S");
+      await session.waitForText(/ From /);
+      await session.press("home");
+      await session.press("down");
+      await session.waitForText(/25 revisions will be squashed\./, { timeout: 20_000 });
+      session.resize({ cols: 28, rows: 14 });
+      const frame = await session.waitForText(/25 revisions will be\s+squashed\./);
+      expect(frame).toContain("Enter Squash");
+      expect(frame).toContain("Esc Cancel");
+      const into = frame.split("\n").find((line) => line.includes(" Into "));
+      expect(into, frame).toContain(destinationChange!.slice(0, 8));
+      expect(frame).not.toContain("moves to the source's parent.");
+      expect(frame).not.toContain("JJ leaves the source's bookmarks");
+      expect(frame).not.toContain("PgUp/PgDn");
+      await session.press("enter");
+      await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+      await session.press("enter");
+      const completed = await session.waitForText(/Esc Dismiss/, { timeout: 20_000 });
+      expect(completed).toMatch(/25 revisions were\s+squashed\./);
+      expect(completed).not.toContain("JJ leaves the source's bookmarks");
+      await session.press("escape");
+      await session.waitForText(/No explicit selection/);
+      const files = f
+        .jj("--ignore-working-copy", "file", "list", "-r", `change_id(${destinationChange})`)
+        .trim()
+        .split("\n");
+      expect(files.filter((file) => file.startsWith("source-"))).toHaveLength(25);
+      expect(files.some((file) => file.startsWith("gap-"))).toBe(false);
+      expect(files).not.toContain("a.ts");
+      // Explicit full-ID revsets can make a hidden commit resolvable; inspect the visible list instead.
+      const visible = f
+        .jj("--ignore-working-copy", "log", "--no-graph", "-r", "all()", "-T", 'commit_id ++ "\n"')
+        .trim()
+        .split("\n");
+      expect(visible).not.toContain(destinationId);
+    } finally {
+      session.close();
+    }
+  },
+  120_000,
 );

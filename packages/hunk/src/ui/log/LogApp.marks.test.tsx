@@ -70,51 +70,55 @@ async function createTestOperationHistory(
     /** Open in the provider's own graph, which jj style draws. */
     nativeGraph?: boolean;
     autoRefresh?: boolean;
+    commits?: ExtensionVcsHistoryCommit[];
+    graph?: boolean;
     watch?: Pick<InteractiveHistoryRuntime, "historyWatchPlan" | "historyWatchSignature">;
   } = {},
 ) {
   const sourceIndex = options.sourceIndex ?? 0;
   let refreshFailure = false;
   let historyReadCount = 0;
-  let commits: ExtensionVcsHistoryCommit[] = Array.from({ length: count }, (_, index) => ({
-    revisionId:
-      index === sourceIndex && options.sourceRevisionId
-        ? options.sourceRevisionId
-        : `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
-    displayId:
-      options.displayIds?.[index] ??
-      (options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8)),
-    displayIdUniqueLength: options.uniqueLength,
-    logicalId: `change-${options.divergentSource && index === 1 ? 0 : index}`,
-    isImmutable: immutableDestination && index === 1,
-    ...(options.summaryMarkers && index === sourceIndex
-      ? { isEmpty: true, isDivergent: false, displayId: String(sourceIndex + 1).repeat(8) }
-      : {}),
-    ...(index === sourceIndex && options.sourceGraph
-      ? {
-          nativeGraph: {
-            body: [options.sourceGraph, options.sourceGraph, options.sourceGraph] as [
-              string,
-              string,
-              string,
-            ],
-            after: [],
-          },
-        }
-      : {}),
-    parentRevisionIds: [],
-    subject:
-      (index === sourceIndex || (options.divergentSource && index === 1)) &&
-      options.sourceSubject !== undefined
-        ? options.sourceSubject
-        : `History subject ${index}${" long description".repeat(subjectLength)}`,
-    authorName: "Test",
-    authoredAt: "2026-10-14T00:00:00Z",
-    decorations:
-      index === sourceIndex && options.sourceRef
-        ? [{ kind: "ref" as const, label: options.sourceRef }]
-        : [],
-  }));
+  let commits: ExtensionVcsHistoryCommit[] =
+    options.commits ??
+    Array.from({ length: count }, (_, index) => ({
+      revisionId:
+        index === sourceIndex && options.sourceRevisionId
+          ? options.sourceRevisionId
+          : `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+      displayId:
+        options.displayIds?.[index] ??
+        (options.divergentSource && index < 2 ? "sameid00" : String(index + 1).repeat(8)),
+      displayIdUniqueLength: options.uniqueLength,
+      logicalId: `change-${options.divergentSource && index === 1 ? 0 : index}`,
+      isImmutable: immutableDestination && index === 1,
+      ...(options.summaryMarkers && index === sourceIndex
+        ? { isEmpty: true, isDivergent: false, displayId: String(sourceIndex + 1).repeat(8) }
+        : {}),
+      ...(index === sourceIndex && options.sourceGraph
+        ? {
+            nativeGraph: {
+              body: [options.sourceGraph, options.sourceGraph, options.sourceGraph] as [
+                string,
+                string,
+                string,
+              ],
+              after: [],
+            },
+          }
+        : {}),
+      parentRevisionIds: [],
+      subject:
+        (index === sourceIndex || (options.divergentSource && index === 1)) &&
+        options.sourceSubject !== undefined
+          ? options.sourceSubject
+          : `History subject ${index}${" long description".repeat(subjectLength)}`,
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations:
+        index === sourceIndex && options.sourceRef
+          ? [{ kind: "ref" as const, label: options.sourceRef }]
+          : [],
+    }));
   if (options.revise) commits = commits.map(options.revise);
   const originalIds = commits.map((commit) => commit.revisionId);
   const makeSource = () => {
@@ -176,7 +180,7 @@ async function createTestOperationHistory(
     },
     source: makeSource(),
     providerId: "test",
-    initialGraphView: options.nativeGraph || Boolean(options.sourceGraph),
+    initialGraphView: options.graph ?? (options.nativeGraph || Boolean(options.sourceGraph)),
     providerName: "Test",
     repoRoot: "test-repo",
     notices: [],
@@ -1895,6 +1899,295 @@ for (const [width, height] of [
       await f.close();
     }
   });
+test("plural Squash keeps visible Unicode From and Into IDs with remapped commands and wheel at 28x14", async () => {
+  const commits = Array.from({ length: 4 }, (_, index) => ({
+    revisionId: `${String(index + 1).repeat(8)}${"a".repeat(32)}`,
+    displayId: String(index + 1).repeat(8),
+    logicalId: `change-${index}`,
+    subject: `日本語 Δ ${index} ${"long subject ".repeat(30)}`,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  }));
+  const f = await createTestOperationHistory(28, 14, 4, false, 30, {
+    commits,
+    keybindings: { "hunk.history.toggleRevisionSelection": "z", "hunk.history.squash": "x" },
+  });
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready")
+      result.prepared.projection.warnings = Array.from(
+        { length: 12 },
+        (_, index) => `Unicode ${index} 日本語 Δ`,
+      );
+    return result;
+  };
+  try {
+    for (let index = 0; index < 3; index++) {
+      await f.key("z");
+      if (index < 2) await f.key("down");
+    }
+    let frame = await f.key("x");
+    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+      kind: "squash",
+      sources: [{ revisionId: f.originalIds[0] }, { revisionId: f.originalIds[1] }],
+      destination: { revisionId: f.originalIds[2] },
+    });
+    const from = frame.split("\n").find((line) => /\bFrom\b/.test(line));
+    const into = frame.split("\n").find((line) => /\bInto\b/.test(line));
+    expect(from, frame).toContain("22222222");
+    expect(into, frame).toContain("33333333");
+    expect(from).toContain("日本");
+    expect(into).toContain("日本");
+    expect(frame).toContain("Enter Squash");
+    expect(frame).toContain("Esc Cancel");
+    const initial = f.flow.getSnapshot().scroll;
+    await act(async () => f.setup.mockMouse.scroll(4, 10, "down"));
+    frame = await f.frame();
+    expect(f.flow.getSnapshot().scroll).toBeGreaterThan(initial);
+    let seen = frame;
+    for (let index = 0; index < 40; index++) seen += await f.key("pagedown");
+    expect(seen).toMatch(/Unicode 11 日本語\s+Δ/);
+    expect(f.applied).toHaveLength(0);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const [theme, color] of [
+  ["nord", true],
+  ["github-light-default", true],
+  ["nord", false],
+] as const)
+  test(`Squash error prefix alone is emphasized in ${theme}, color ${color}`, async () => {
+    const f = await createTestOperationHistory(80, 24, 12, false, 0, { theme, color });
+    let prepared!: ExtensionVcsMutationPrepared;
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    f.runtime.mutations!.apply = async () => {
+      const result = createTestCleanSquashResult(prepared);
+      result.verdict.outcome = "failed";
+      result.verdict.headline = "Squash failed.";
+      result.process.exitCode = 1;
+      return result;
+    };
+    try {
+      await f.key("S");
+      await f.key("down");
+      const frame = await f.key("enter");
+      expect(frame).toContain("Error: Squash failed.");
+      expect(frame).toContain("Esc Close");
+      const row = f.setup
+        .captureSpans()
+        .lines.find((line) => line.spans.some((span) => span.text.includes("Error:")))!;
+      const prefix = row.spans.find((span) => span.text.includes("Error:"))!;
+      const message = row.spans.find((span) => span.text.includes("Squash failed."))!;
+      if (color) {
+        const fg = capturedTestColorToHex(prefix.fg)!;
+        const bg = capturedTestColorToHex(prefix.bg)!;
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(4.5);
+        expect(capturedTestColorToHex(message.fg)).toBe(resolveTheme(theme, null).text);
+        const rgb = fg
+          .replace("#", "")
+          .match(/.{2}/g)!
+          .map((part) => parseInt(part, 16));
+        expect(rgb[0]).toBeGreaterThan(rgb[1]!);
+        expect(rgb[0]).toBeGreaterThan(rgb[2]!);
+        expect(prefix.fg).not.toEqual(message.fg);
+      } else expect(prefix.fg).toEqual(message.fg);
+    } finally {
+      await f.close();
+    }
+  });
+
+for (const outcome of ["completed", "no-op"] as const)
+  test(`Squash ${outcome} labels host cleanup failure without inventing a refresh failure`, async () => {
+    const f = await createTestOperationHistory(80, 24);
+    let prepared!: ExtensionVcsMutationPrepared;
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    f.runtime.mutations!.apply = async () => {
+      const result = createTestCleanSquashResult(prepared);
+      result.verdict.outcome = outcome;
+      result.verdict.headline =
+        outcome === "completed" ? "1 revision was squashed." : "Nothing changed.";
+      return result;
+    };
+    f.runtime.mutations!.dispose = async () => {
+      throw new Error("Test cleanup failure");
+    };
+    try {
+      await f.key("S");
+      await f.key("down");
+      const frame = await f.key("enter");
+      expect(frame).toContain("Error: Could not discard the preview: Test cleanup failure");
+      expect(frame).toContain(
+        outcome === "completed" ? "1 revision was squashed." : "Nothing changed.",
+      );
+      expect(frame).not.toContain("History refresh failed");
+      expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+      expect(f.historyReadCount()).toBeGreaterThan(1);
+      expect(frame).toContain("Retry refresh");
+      expect(frame).toContain("Esc Close");
+    } finally {
+      f.runtime.mutations!.dispose = async () => {};
+      await f.close();
+    }
+  });
+
+for (const settlementError of [false, true])
+  test(`compact unverified Squash keeps controls and host settlement evidence ${settlementError}`, async () => {
+    const f = await createTestOperationHistory(80, 24);
+    let prepared!: ExtensionVcsMutationPrepared;
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    f.runtime.mutations!.apply = async (handle) => {
+      f.applied.push(handle);
+      const result = createTestCleanSquashResult(prepared);
+      result.verdict.outcome = "unexpected";
+      result.verdict.headline = "Hunk could not read back the result of this squash.";
+      result.change = { kind: "unread", reason: "JJ could not read the repository." };
+      result.process.text = "Command output was shown in the terminal and was not captured.";
+      return result;
+    };
+    if (settlementError)
+      f.runtime.mutations!.dispose = async () => {
+        throw new Error("Test cleanup failure");
+      };
+    try {
+      f.failRefresh();
+      await f.key("S");
+      await f.key("down");
+      const frame = await f.key("enter");
+      if (settlementError) {
+        expect(frame).toContain("Could not discard the preview: Test cleanup failure");
+        expect(frame).toContain("JJ could not read the repository.");
+      } else {
+        expect(frame).toContain("Error: Couldn’t verify squash.");
+        expect(frame).not.toContain("Hunk could not read back");
+        expect(frame).not.toContain("JJ could not read");
+        expect(frame).not.toContain("Command output was shown");
+        expect(frame).not.toContain("Test refresh failure");
+        expect(f.flow.getSnapshot().result).toMatchObject({
+          change: { kind: "unread", reason: "JJ could not read the repository." },
+        });
+      }
+      expect(frame).toContain("r Retry refresh");
+      expect(frame).toContain("Esc Close");
+      f.runtime.mutations!.dispose = async () => {};
+      f.recoverRefresh();
+      await f.key("r");
+      expect(f.applied).toHaveLength(1);
+      await f.key("escape");
+      expect(f.flow.getSnapshot().result).toBeNull();
+    } finally {
+      f.runtime.mutations!.dispose = async () => {};
+      await f.close();
+    }
+  });
+
+test("Squash scrolling never colors native Error words as the retained prefix", async () => {
+  const f = await createTestOperationHistory(80, 24, 12, false, 0, { color: true });
+  let prepared!: ExtensionVcsMutationPrepared;
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready") prepared = result.prepared;
+    return result;
+  };
+  f.runtime.mutations!.apply = async () => {
+    const result = createTestCleanSquashResult(prepared);
+    result.verdict.outcome = "failed";
+    result.verdict.headline = "Squash failed.";
+    result.process.exitCode = 1;
+    result.process.text = Array.from(
+      { length: 30 },
+      (_, index) => `Error: native detail ${index}`,
+    ).join("\n");
+    return result;
+  };
+  try {
+    await f.key("S");
+    await f.key("down");
+    await f.key("enter");
+    await act(async () => f.setup.resize(24, 12));
+    const first = await f.frame();
+    expect(first).toContain("Error: Squash failed.");
+    await f.key("pagedown");
+    const spans = f.setup.captureSpans().lines.flatMap((line) => line.spans);
+    const native = spans.filter((span) => span.text.includes("Error: native"));
+    expect(native.length).toBeGreaterThan(0);
+    for (const span of native)
+      expect(capturedTestColorToHex(span.fg)).toBe(resolveTheme("nord", null).text);
+    expect(await f.frame()).toContain("Esc Close");
+  } finally {
+    await f.close();
+  }
+});
+
+test("Squash attention keeps all sanitized diagnostics and read-only recovery controls at 24x12", async () => {
+  const f = await createTestOperationHistory(80, 24);
+  let prepared!: ExtensionVcsMutationPrepared;
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready") prepared = result.prepared;
+    return result;
+  };
+  f.runtime.mutations!.apply = async (handle) => {
+    f.applied.push(handle);
+    const result = createTestCleanSquashResult(prepared);
+    result.process.exitCode = 1;
+    result.process.text = Array.from(
+      { length: 100 },
+      (_, index) => `\x1b[31mDiagnostic ${String(index).padStart(3, "0")} 日本語\x1b[0m`,
+    ).join("\n");
+    result.verdict.outcome = "failed";
+    result.verdict.headline = "Squash failed.";
+    return result;
+  };
+  try {
+    await f.key("S");
+    await f.key("down");
+    f.failRefresh();
+    await f.key("enter");
+    await act(async () => f.setup.resize(24, 12));
+    let frame = await f.frame();
+    const seen = new Set<string>();
+    for (let index = 0; index < 240 && seen.size < 100; index++) {
+      expect(frame).toContain("Esc Close");
+      expect(frame).toContain("r Retry refresh");
+      expect(frame).not.toContain("\x1b");
+      expect(frame).not.toMatch(/Details|Error output|Apply/);
+      for (const match of frame.matchAll(/Diagnostic (\d{3})/g)) seen.add(match[1]!);
+      frame = await f.key("pagedown");
+    }
+    expect(seen.size).toBe(100);
+    expect(f.applied).toHaveLength(1);
+    f.recoverRefresh();
+    await f.key("r");
+    expect(f.applied).toHaveLength(1);
+    await f.key("escape");
+    expect(f.flow.getSnapshot().result).toBeNull();
+  } finally {
+    await f.close();
+  }
+});
+
 test("short Squash dock withholds keyboard and mouse execution", async () => {
   const f = await createTestOperationHistory(42, 13);
   try {

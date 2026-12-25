@@ -237,13 +237,13 @@ describe("squashKind.plan", () => {
     expect(plan.description).toBe("");
   });
 
-  test("refuses more than one source", () => {
+  test("refuses an incomplete observation of several sources", () => {
     const request: SquashRequest = {
       ...createTestRequest(),
       sources: [createTestRequest().sources[0], { revisionId: "b".repeat(40) }],
     };
     expect(squashKind.plan({ request, facts: createTestFacts() })).toEqual({
-      refused: "Squash takes one revision for now.",
+      refused: "Hunk could not read these revisions.",
     });
   });
 
@@ -310,7 +310,9 @@ describe("squashKind.project", () => {
     });
     expect(
       squashKind.project({ request, facts, plan: PLAN, dryRun: createTestDryRun(sourceStays) }),
-    ).toEqual({ refused: "JJ's preview is not a squash of this revision into this destination." });
+    ).toEqual({
+      refused: "Hunk could not verify JJ's preview for all chosen revisions and the destination.",
+    });
   });
 
   test("calls a dry run a no-op only for jj's own text", () => {
@@ -338,6 +340,12 @@ describe("squashKind.project", () => {
     const emptySource = createTestRevision({ isEmpty: true, isDivergent: true });
     const child = createTestRevision({ revisionId: "c".repeat(40), logicalId: "childchangeid" });
     const change = createTestChange(emptySource, destination);
+    const survivingVersion = { ...emptySource, revisionId: "v".repeat(40) };
+    change.revisions[0] = {
+      logicalId: emptySource.logicalId,
+      before: [emptySource, survivingVersion],
+      after: [survivingVersion],
+    };
     change.revisions.push(
       {
         logicalId: child.logicalId,
@@ -446,7 +454,9 @@ describe("squashKind.project", () => {
         plan: PLAN,
         dryRun: createTestDryRun(destinationStays),
       }),
-    ).toEqual({ refused: "JJ's preview is not a squash of this revision into this destination." });
+    ).toEqual({
+      refused: "Hunk could not verify JJ's preview for all chosen revisions and the destination.",
+    });
   });
 
   test("shows trailers jj adds to the description as a note and still projects", () => {
@@ -480,7 +490,7 @@ describe("squashKind.project", () => {
     expect(verdict.warnings).toEqual([]);
   });
 
-  test("words where jj leaves the source's bookmarks and skips one that only followed", () => {
+  test("omits routine bookmark narration while retaining conflicted and root warnings", () => {
     const change = createTestChange(source, destination, {
       bookmarks: [
         {
@@ -521,11 +531,7 @@ describe("squashKind.project", () => {
       dryRun: createTestDryRun(change),
     });
     if (isJjMutationRefusal(projection)) throw new Error(projection.refused);
-    expect(projection.notes).toEqual([
-      "The source revision is removed.",
-      "Bookmark topic moves to the source's parent.",
-      "JJ leaves the source's bookmarks on the source's parents. Hunk moves none.",
-    ]);
+    expect(projection.notes).toEqual(["The source revision is removed."]);
     expect(projection.warnings).toEqual([
       "Bookmark merged@origin will be conflicted. Git cannot hold it.",
       "Bookmark rooted will point at the root revision. Git cannot hold it.",
@@ -544,7 +550,7 @@ describe("squashKind.judge", () => {
   test("completes and selects the destination as rewritten", () => {
     const verdict = judge(createTestChange(source, destination));
     expect(verdict.outcome).toBe("completed");
-    expect(verdict.headline).toBe('Squashed sourcech "Source" into destchan "Destination"');
+    expect(verdict.headline).toBe("1 revision was squashed.");
     expect(verdict.selectAfter).toEqual({
       revisionId: "e".repeat(40),
       logicalId: "destchangeid",
@@ -552,11 +558,32 @@ describe("squashKind.judge", () => {
     expect(verdict.warnings).toEqual([]);
   });
 
+  test("ordinary bookmark movement adds no completed-result narration", () => {
+    const change = createTestChange(source, destination, {
+      bookmarks: [
+        {
+          name: "topic",
+          before: [{ revisionId: source.revisionId }],
+          after: [{ revisionId: "p".repeat(40) }],
+          isConflicted: false,
+          followsRevision: false,
+        },
+      ],
+    });
+    const verdict = judge(change);
+    expect(verdict.outcome).toBe("completed");
+    expect(verdict.headline).toBe("1 revision was squashed.");
+    expect(verdict.notes).toEqual([]);
+    expect(verdict.warnings).toEqual([]);
+    expect(change.bookmarks[0]!.after).toEqual([{ revisionId: "p".repeat(40) }]);
+  });
+
   test("completes with a warning that names a conflict in the destination", () => {
     const change = createTestChange(source, destination);
     change.revisions[1]!.after = [{ ...change.revisions[1]!.after[0]!, hasConflict: true }];
     const verdict = judge(change);
     expect(verdict.outcome).toBe("completed");
+    expect(verdict.headline).toBe("1 revision was squashed.");
     expect(verdict.warnings).toEqual(["JJ created conflicts in the destination."]);
   });
 
@@ -595,7 +622,7 @@ describe("squashKind.judge", () => {
     });
     expect(judge(sourceStays)).toMatchObject({
       outcome: "unexpected",
-      headline: "JJ ran, but the result is not the squash that was confirmed.",
+      headline: "JJ ran, but Hunk could not verify the complete squash result.",
     });
   });
 
@@ -608,7 +635,7 @@ describe("squashKind.judge", () => {
     expect(judge(destinationStays).outcome).toBe("unexpected");
   });
 
-  test("selects a divergent destination's rewritten version by its description, not its position", () => {
+  test("selects a divergent destination's rewritten version while its unchosen version stays", () => {
     const otherVersion = createTestDestination({
       revisionId: "o".repeat(40),
       description: "Other version\n",
@@ -619,7 +646,7 @@ describe("squashKind.judge", () => {
     change.revisions[1] = {
       logicalId: destination.logicalId,
       before: [otherVersion, destination],
-      after: [{ ...otherVersion, revisionId: "n".repeat(40), hasConflict: true }, rewritten],
+      after: [otherVersion, rewritten],
     };
     const verdict = judge(change);
     expect(verdict.outcome).toBe("completed");
@@ -658,7 +685,9 @@ describe("squashKind.judge", () => {
         plan: PLAN,
         dryRun: createTestDryRun(sourceRewritten),
       }),
-    ).toEqual({ refused: "JJ's preview is not a squash of this revision into this destination." });
+    ).toEqual({
+      refused: "Hunk could not verify JJ's preview for all chosen revisions and the destination.",
+    });
   });
 
   test("is unexpected when only another version of the destination's change was rewritten", () => {
@@ -669,6 +698,13 @@ describe("squashKind.judge", () => {
       before: [destination, sibling],
       after: [{ ...sibling, revisionId: "n".repeat(40) }],
     };
+    expect(judge(change).outcome).toBe("unexpected");
+  });
+
+  test("is unexpected when the destination became two versions", () => {
+    const change = createTestChange(source, destination);
+    const entry = change.revisions[1]!;
+    entry.after = [...entry.after, { ...entry.after[0]!, revisionId: "n".repeat(40) }];
     expect(judge(change).outcome).toBe("unexpected");
   });
 
@@ -691,7 +727,7 @@ describe("squashKind.judge", () => {
     expect(verdict.selectAfter).toEqual(refOfTest(rewritten));
   });
 
-  test("warns about a conflict in a divergent bystander and leaves the highlight when it cannot tell", () => {
+  test("warns about a conflict in a divergent bystander and selects the exact destination", () => {
     const onSource = createTestRevision({
       revisionId: "1".repeat(40),
       logicalId: "bystanderid",
@@ -700,8 +736,6 @@ describe("squashKind.judge", () => {
     const onParent = createTestRevision({ revisionId: "2".repeat(40), logicalId: "bystanderid" });
     const change = createTestChange(source, destination);
     const rewritten = change.revisions[1]!.after[0]!;
-    change.revisions[1]!.before = [destination, { ...destination, revisionId: "3".repeat(40) }];
-    change.revisions[1]!.after = [rewritten, { ...rewritten, revisionId: "4".repeat(40) }];
     change.revisions.push({
       logicalId: "bystanderid",
       before: [onSource, onParent],
@@ -709,11 +743,8 @@ describe("squashKind.judge", () => {
     });
     const verdict = judge(change);
     expect(verdict.outcome).toBe("completed");
-    expect(verdict.selectAfter).toBeUndefined();
-    expect(verdict.warnings).toEqual([
-      "Hunk cannot tell which version of the destination JJ rewrote. Check it in the history.",
-      "JJ created conflicts in 1 other revision.",
-    ]);
+    expect(verdict.selectAfter).toEqual(refOfTest(rewritten));
+    expect(verdict.warnings).toEqual(["JJ created conflicts in 1 other revision."]);
   });
 
   test("never offers undo or promises a clean reversal in its own words", () => {
@@ -753,3 +784,546 @@ test("Squash accepts an intentional editor description without a mismatch warnin
   expect(verdict.warnings).toEqual([]);
   expect(verdict.selectAfter?.revisionId).toBe(change.revisions[1]!.after[0]!.revisionId);
 });
+
+describe("plural Squash integrity", () => {
+  const first = createTestRevision({
+    revisionId: "c".repeat(40),
+    logicalId: "firstchangeid",
+    description: "First\n",
+  });
+  const second = createTestRevision();
+  const destination = createTestDestination();
+  const request: SquashRequest = {
+    kind: "squash",
+    sources: [refOfTest(first), refOfTest(second)],
+    destination: refOfTest(destination),
+  };
+  const facts: ExtensionVcsMutationFacts = {
+    ...createTestFacts(),
+    revisions: [first, second, destination],
+  };
+  const plan: JjMutationPlan = { ...PLAN, description: "Destination\n\nFirst\n\nSource\n" };
+  /** Keep each exact source in the actual before side; grouping is native change identity. */
+  function createTestPluralChange(sharedIdentity: "none" | "sources" | "destination" = "none") {
+    const a =
+      sharedIdentity === "destination" ? { ...first, logicalId: destination.logicalId } : first;
+    const b = sharedIdentity === "none" ? second : { ...second, logicalId: a.logicalId };
+    const revisions = [a, b, destination];
+    const groups = [...new Set(revisions.map((r) => r.logicalId))].map((logicalId) => ({
+      logicalId,
+      before: revisions.filter((r) => r.logicalId === logicalId),
+      after:
+        logicalId === destination.logicalId
+          ? [{ ...destination, revisionId: "e".repeat(40), description: plan.description! }]
+          : [],
+    }));
+    return { revisions, change: { ...createTestChange(a, destination), revisions: groups } };
+  }
+  test("observes the complete ordered set and builds one repeated-from native command", () => {
+    expect(squashKind.revisions(request)).toEqual([...request.sources, request.destination]);
+    const result = squashKind.plan({ request, facts });
+    if (isJjMutationRefusal(result)) throw new Error(result.refused);
+    expect(result.args).toEqual([
+      "squash",
+      "--from",
+      { revision: request.sources[0] },
+      "--from",
+      { revision: request.sources[1]! },
+      "--into",
+      { revision: request.destination },
+    ]);
+    expect(result.interactive).toBe(true);
+    expect(result.args.some((a) => typeof a === "string" && /--message|--editor/.test(a))).toBe(
+      false,
+    );
+    expect(result.description).toBe(plan.description);
+  });
+  test("refuses empty, duplicate, overlapping and reordered exact inputs without a subset", () => {
+    for (const sources of [
+      [],
+      [request.sources[0], request.sources[0]],
+      [request.sources[0], request.destination],
+    ]) {
+      const bad = { ...request, sources } as unknown as SquashRequest;
+      expect(isJjMutationRefusal(squashKind.plan({ request: bad, facts }))).toBe(true);
+    }
+    expect(
+      isJjMutationRefusal(
+        squashKind.plan({ request, facts: { ...facts, revisions: [second, first, destination] } }),
+      ),
+    ).toBe(true);
+  });
+  for (const identity of ["none", "sources", "destination"] as const) {
+    test(`projects and judges every exact source with ${identity} shared logical identity`, () => {
+      const f = createTestPluralChange(identity);
+      const localFacts = { ...facts, revisions: f.revisions };
+      const localRequest: SquashRequest = {
+        ...request,
+        sources: [refOfTest(f.revisions[0]!), refOfTest(f.revisions[1]!)],
+      };
+      const projection = squashKind.project({
+        request: localRequest,
+        facts: localFacts,
+        plan,
+        dryRun: createTestDryRun(f.change),
+      });
+      if (isJjMutationRefusal(projection)) throw new Error(projection.refused);
+      expect(projection.named.map((n) => n.revision.revisionId)).toEqual(
+        f.revisions.map((r) => r.revisionId),
+      );
+      expect(
+        squashKind.judge({
+          request: localRequest,
+          facts: localFacts,
+          plan,
+          process: createTestProcess(),
+          preview: f.change,
+          change: f.change,
+        }),
+      ).toMatchObject({
+        outcome: "completed",
+        headline: "2 revisions were squashed.",
+        selectAfter: { revisionId: "e".repeat(40) },
+      });
+      const retained = structuredClone(f.change);
+      retained.revisions
+        .find((e) => e.before.some((r) => r.revisionId === first.revisionId))!
+        .after.push(f.revisions[0]!);
+      expect(
+        squashKind.judge({
+          request: localRequest,
+          facts: localFacts,
+          plan,
+          process: createTestProcess(),
+          preview: f.change,
+          change: retained,
+        }).outcome,
+      ).toBe("unexpected");
+    });
+  }
+});
+
+test("plural removal evidence preserves every unselected native version instead of trusting group counts", () => {
+  const sourceA = createTestRevision();
+  const sourceC = createTestRevision({ revisionId: "c".repeat(40) });
+  const untouched = createTestRevision({ revisionId: "u".repeat(40), description: "Unselected\n" });
+  const destination = createTestDestination();
+  const request: SquashRequest = {
+    kind: "squash",
+    sources: [refOfTest(sourceA), refOfTest(sourceC)],
+    destination: refOfTest(destination),
+  };
+  const facts = { ...createTestFacts(), revisions: [sourceA, sourceC, destination] };
+  const change = createTestChange(sourceA, destination, {
+    revisions: [
+      {
+        logicalId: sourceA.logicalId,
+        before: [sourceA, sourceC, untouched],
+        after: [{ ...sourceA, revisionId: "x".repeat(40) }],
+      },
+      {
+        logicalId: destination.logicalId,
+        before: [destination],
+        after: [{ ...destination, revisionId: "e".repeat(40), description: PLAN.description! }],
+      },
+    ],
+  });
+  expect(
+    isJjMutationRefusal(
+      squashKind.project({ request, facts, plan: PLAN, dryRun: createTestDryRun(change) }),
+    ),
+  ).toBe(true);
+  expect(
+    squashKind.judge({
+      request,
+      facts,
+      plan: PLAN,
+      process: createTestProcess(),
+      preview: null,
+      change,
+    }).outcome,
+  ).toBe("unexpected");
+});
+
+test("choosing every divergent version never promises an unselected version survives", () => {
+  const a = createTestRevision({ isDivergent: true });
+  const c = createTestRevision({ revisionId: "c".repeat(40), isDivergent: true });
+  const destination = createTestDestination();
+  const request: SquashRequest = {
+    kind: "squash",
+    sources: [refOfTest(a), refOfTest(c)],
+    destination: refOfTest(destination),
+  };
+  const facts = { ...createTestFacts(), revisions: [a, c, destination] };
+  const change = createTestChange(a, destination);
+  change.revisions[0] = { logicalId: a.logicalId, before: [a, c], after: [] };
+  const projection = squashKind.project({
+    request,
+    facts,
+    plan: PLAN,
+    dryRun: createTestDryRun(change),
+  });
+  if (isJjMutationRefusal(projection)) throw new Error(projection.refused);
+  expect(projection.notes.join("\n")).not.toMatch(/Another version|Other versions/);
+});
+
+const PARENT = { revisionId: "p".repeat(40), logicalId: "parentchangeid" };
+
+for (const [effect, isAccepted] of [
+  ["untouched", true],
+  ["rebased", true],
+  ["conflicted", true],
+  ["described", false],
+  ["moved", false],
+  ["missing", false],
+] as const)
+  test(`an unchosen version of the destination that is ${effect} is ${isAccepted ? "followed" : "refused"}`, () => {
+    const source = createTestRevision();
+    const second = createTestRevision({ revisionId: "c".repeat(40), logicalId: "second-source" });
+    const destination = createTestDestination({ isDivergent: true });
+    const other = createTestDestination({ revisionId: "u".repeat(40), isDivergent: true });
+    const request: SquashRequest = {
+      kind: "squash",
+      sources: [refOfTest(source), refOfTest(second)],
+      destination: refOfTest(destination),
+    };
+    const facts = { ...createTestFacts(), revisions: [source, second, destination] };
+    const plan = squashKind.plan({ request, facts });
+    if (isJjMutationRefusal(plan)) throw new Error(plan.refused);
+    const rebased = {
+      ...other,
+      revisionId: "v".repeat(40),
+      parents: [{ ...PARENT, revisionId: "q".repeat(40) }],
+    };
+    const rewritten = {
+      ...destination,
+      revisionId: "e".repeat(40),
+      description: plan.description!,
+    };
+    const after = {
+      untouched: [other],
+      rebased: [rebased],
+      conflicted: [{ ...rebased, hasConflict: true }],
+      described: [{ ...rebased, description: "Changed\n" }],
+      moved: [{ ...rebased, parents: [{ revisionId: "z".repeat(40), logicalId: "elsewhere" }] }],
+      missing: [],
+    }[effect];
+    const change = createTestChange(source, destination);
+    change.revisions[1] = {
+      logicalId: destination.logicalId,
+      before: [destination, other],
+      after: [...after, rewritten],
+    };
+    change.revisions.push({ logicalId: second.logicalId, before: [second], after: [] });
+
+    const projection = squashKind.project({
+      request,
+      facts,
+      plan,
+      dryRun: createTestDryRun(change),
+    });
+    const verdict = squashKind.judge({
+      request,
+      facts,
+      plan,
+      process: createTestProcess(),
+      preview: null,
+      change,
+    });
+    if (!isAccepted) {
+      expect(projection).toEqual({
+        refused: "Hunk could not verify JJ's preview for all chosen revisions and the destination.",
+      });
+      expect(verdict.outcome).toBe("unexpected");
+      return;
+    }
+    if (isJjMutationRefusal(projection)) throw new Error(projection.refused);
+    const isRebased = effect !== "untouched";
+    expect(projection.notes.includes("1 other revision will be rebased.")).toBe(isRebased);
+    expect(projection.warnings).toEqual(
+      effect === "conflicted" ? ["JJ will create conflicts in 1 other revision."] : [],
+    );
+    expect(verdict.outcome).toBe("completed");
+    expect(verdict.selectAfter).toEqual(refOfTest(rewritten));
+    expect(verdict.notes).toEqual(isRebased ? ["1 other revision rebased."] : []);
+    expect(verdict.warnings).toEqual(
+      effect === "conflicted" ? ["JJ created conflicts in 1 other revision."] : [],
+    );
+  });
+
+describe("squashing one version of a divergent source", () => {
+  const source = createTestRevision({ isDivergent: true });
+  const destination = createTestDestination();
+  const facts = createTestFacts(source, destination);
+  const request = createTestRequest(source, destination);
+  const newParent = { ...PARENT, revisionId: "q".repeat(40) };
+
+  /** Projects and judges a squash that leaves these versions of the source's change. */
+  function readTestSquash(
+    before: ExtensionVcsMutationRevision[],
+    after: ExtensionVcsMutationRevision[],
+  ) {
+    const change = createTestChange(source, destination);
+    change.revisions[0] = { logicalId: source.logicalId, before: [source, ...before], after };
+    return {
+      projection: squashKind.project({
+        request,
+        facts,
+        plan: PLAN,
+        dryRun: createTestDryRun(change),
+      }),
+      verdict: squashKind.judge({
+        request,
+        facts,
+        plan: PLAN,
+        process: createTestProcess(),
+        preview: null,
+        change,
+      }),
+    };
+  }
+
+  test("follows the other version when JJ moves it off the source", () => {
+    const side = { revisionId: "s".repeat(40), logicalId: "sidechangeid" };
+    for (const [parents, moved] of [
+      [[refOfTest(source)], [newParent]],
+      [
+        [side, refOfTest(source)],
+        [side, newParent],
+      ],
+      // JJ doesn't repeat a parent that the merge already has.
+      [[refOfTest(source), PARENT], [newParent]],
+    ]) {
+      const other = createTestRevision({ revisionId: "u".repeat(40), parents });
+      const { projection, verdict } = readTestSquash(
+        [other],
+        [{ ...other, revisionId: "v".repeat(40), parents: moved! }],
+      );
+      if (isJjMutationRefusal(projection)) throw new Error(projection.refused);
+      expect(projection.notes).toContain("1 other revision will be rebased.");
+      expect(projection.notes).toContain(
+        "Only this version is squashed. Another version of the change stays.",
+      );
+      expect(verdict.outcome).toBe("completed");
+      expect(verdict.notes).toEqual(["1 other revision rebased."]);
+    }
+  });
+
+  test("follows the other version through stacked sources", () => {
+    const upper = createTestRevision({
+      revisionId: "c".repeat(40),
+      logicalId: "upperchangeid",
+      parents: [refOfTest(source)],
+    });
+    const other = createTestRevision({ revisionId: "u".repeat(40), parents: [refOfTest(upper)] });
+    const change = createTestChange(source, destination);
+    change.revisions[0] = {
+      logicalId: source.logicalId,
+      before: [source, other],
+      after: [{ ...other, revisionId: "v".repeat(40), parents: [newParent] }],
+    };
+    change.revisions.push({ logicalId: upper.logicalId, before: [upper], after: [] });
+    const sources = [upper, source];
+    const stacked: SquashRequest = {
+      kind: "squash",
+      sources: [refOfTest(upper), refOfTest(source)],
+      destination: refOfTest(destination),
+    };
+    const verdict = squashKind.judge({
+      request: stacked,
+      facts: { ...facts, revisions: [...sources, destination] },
+      plan: PLAN,
+      process: createTestProcess(),
+      preview: null,
+      change,
+    });
+    expect(verdict.outcome).toBe("completed");
+    expect(verdict.notes).toEqual(["1 other revision rebased."]);
+  });
+
+  test("counts each version of a divergent change nobody chose", () => {
+    const first = createTestRevision({ revisionId: "1".repeat(40), logicalId: "bystander" });
+    const second = createTestRevision({
+      revisionId: "2".repeat(40),
+      logicalId: "bystander",
+      description: "Second\n",
+      hasConflict: true,
+    });
+    const moved = (revision: ExtensionVcsMutationRevision, revisionId: string) => ({
+      ...revision,
+      revisionId,
+      parents: [newParent],
+      hasConflict: true,
+    });
+    const change = createTestChange(source, destination);
+    change.revisions.push({
+      logicalId: "bystander",
+      before: [first, second],
+      after: [moved(second, "3".repeat(40)), moved(first, "4".repeat(40))],
+    });
+    const verdict = squashKind.judge({
+      request,
+      facts,
+      plan: PLAN,
+      process: createTestProcess(),
+      preview: null,
+      change,
+    });
+    expect(verdict.notes).toEqual(["2 other revisions rebased."]);
+    expect(verdict.warnings).toEqual(["JJ created conflicts in 1 other revision."]);
+  });
+
+  test("counts a divergent change as a whole when one of its versions was edited", () => {
+    const first = createTestRevision({ revisionId: "1".repeat(40), logicalId: "bystander" });
+    const second = createTestRevision({ revisionId: "2".repeat(40), logicalId: "bystander" });
+    const change = createTestChange(source, destination);
+    change.revisions.push({
+      logicalId: "bystander",
+      before: [first, second],
+      after: [
+        { ...first, revisionId: "3".repeat(40), parents: [newParent], description: "Edited\n" },
+        { ...second, revisionId: "4".repeat(40), parents: [newParent] },
+      ],
+    });
+    const verdict = squashKind.judge({
+      request,
+      facts,
+      plan: PLAN,
+      process: createTestProcess(),
+      preview: null,
+      change,
+    });
+    expect(verdict.notes).toEqual(["1 other revision rebased."]);
+  });
+
+  test("says that another version stays only when it's a source's", () => {
+    const note = "Only this version is squashed. Another version of the change stays.";
+    const other = createTestRevision({ revisionId: "u".repeat(40) });
+    const kept = readTestSquash([other], [other]).projection;
+    if (isJjMutationRefusal(kept)) throw new Error(kept.refused);
+    expect(kept.notes).toContain(note);
+    const change = createTestChange(source, destination);
+    const otherInto = createTestDestination({ revisionId: "o".repeat(40), description: "Other\n" });
+    change.revisions[1]!.before.push(otherInto);
+    change.revisions[1]!.after.push(otherInto);
+    const projection = squashKind.project({
+      request,
+      facts,
+      plan: PLAN,
+      dryRun: createTestDryRun(change),
+    });
+    if (isJjMutationRefusal(projection)) throw new Error(projection.refused);
+    expect(projection.notes).not.toContain(note);
+  });
+
+  test("follows a merge when the source it loses sat on the root revision", () => {
+    const side = { revisionId: "s".repeat(40), logicalId: "sidechangeid" };
+    const root = { revisionId: ROOT_ID, logicalId: "rootchangeid" };
+    for (const [parents, moved] of [
+      [[side, refOfTest(source)], [side]],
+      [[refOfTest(source)], [root]],
+    ]) {
+      const onRoot = { ...source, parents: [root] };
+      const other = createTestRevision({ revisionId: "u".repeat(40), parents });
+      const change = createTestChange(onRoot, destination);
+      change.revisions[0] = {
+        logicalId: source.logicalId,
+        before: [onRoot, other],
+        after: [{ ...other, revisionId: "v".repeat(40), parents: moved! }],
+      };
+      const verdict = squashKind.judge({
+        request,
+        facts: createTestFacts(onRoot, destination),
+        plan: PLAN,
+        process: createTestProcess(),
+        preview: null,
+        change,
+      });
+      expect(verdict.outcome).toBe("completed");
+    }
+  });
+
+  test("refuses when the other version lost a parent it should have kept", () => {
+    const side = { revisionId: "s".repeat(40), logicalId: "sidechangeid" };
+    const other = createTestRevision({
+      revisionId: "u".repeat(40),
+      parents: [side, refOfTest(source)],
+    });
+    const { projection, verdict } = readTestSquash(
+      [other],
+      [{ ...other, revisionId: "v".repeat(40), parents: [side] }],
+    );
+    expect(isJjMutationRefusal(projection)).toBe(true);
+    expect(verdict.outcome).toBe("unexpected");
+  });
+
+  test("counts a new conflict among versions that look alike, and never an old one", () => {
+    const clean = createTestRevision({ revisionId: "1".repeat(40) });
+    const conflicted = createTestRevision({ revisionId: "2".repeat(40), hasConflict: true });
+    const moved = (revisionId: string, hasConflict: boolean) =>
+      createTestRevision({ revisionId, hasConflict, parents: [newParent] });
+    const after = [moved("4".repeat(40), true), moved("3".repeat(40), false)];
+    for (const listed of [after, after.toReversed()]) {
+      const same = readTestSquash([clean, conflicted], listed);
+      expect(same.verdict.notes).toEqual(["2 other revisions rebased."]);
+      expect(same.verdict.warnings).toEqual([]);
+    }
+    const more = readTestSquash(
+      [clean, conflicted],
+      [moved("3".repeat(40), true), moved("4".repeat(40), true)],
+    );
+    expect(more.verdict.warnings).toEqual(["JJ created conflicts in 1 other revision."]);
+  });
+});
+
+for (const isRebased of [true, false])
+  test(`a version that looks like the destination ${isRebased ? "and was rebased leaves it unnamed" : "and stayed put is told apart"}`, () => {
+    const source = createTestRevision({ description: "" });
+    const destination = createTestDestination({ isDivergent: true });
+    const other = createTestDestination({ revisionId: "u".repeat(40), isDivergent: true });
+    const request = createTestRequest(source, destination);
+    const facts = createTestFacts(source, destination);
+    const plan = squashKind.plan({ request, facts });
+    if (isJjMutationRefusal(plan)) throw new Error(plan.refused);
+    const parents = [{ ...PARENT, revisionId: "q".repeat(40) }];
+    const rewritten = {
+      ...destination,
+      revisionId: "e".repeat(40),
+      parents: isRebased ? parents : destination.parents,
+      hasConflict: true,
+    };
+    const change = createTestChange(source, destination);
+    change.revisions[1] = {
+      logicalId: destination.logicalId,
+      before: [destination, other],
+      after: [rewritten, isRebased ? { ...other, revisionId: "v".repeat(40), parents } : other],
+    };
+    const projection = squashKind.project({
+      request,
+      facts,
+      plan,
+      dryRun: createTestDryRun(change),
+    });
+    const verdict = squashKind.judge({
+      request,
+      facts,
+      plan,
+      process: createTestProcess(),
+      preview: null,
+      change,
+    });
+    expect(verdict.outcome).toBe("completed");
+    if (!isRebased) {
+      expect(isJjMutationRefusal(projection)).toBe(false);
+      expect(verdict.selectAfter).toEqual(refOfTest(rewritten));
+      return;
+    }
+    expect(projection).toEqual({
+      refused: "Hunk cannot tell which version of the destination JJ's preview rewrites.",
+    });
+    expect(verdict.selectAfter).toBeUndefined();
+    expect(verdict.warnings).toEqual([
+      "Hunk cannot tell which version of the destination JJ rewrote. Check it in the history.",
+      "JJ created conflicts in the destination.",
+    ]);
+  });
