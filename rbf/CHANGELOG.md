@@ -12,6 +12,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-10-31 - feat (ux) | insert a revision between two others with Alt+N or New between: the revisions I start from stay fixed, and Space picks the ones to put it before, in the graph (#hk-40)
+
+- 2026-10-29 - feat (ux) | create a JJ revision on the highlighted or selected ones and start editing it, with n, Ctrl+N or New revision; history stays quiet, and JJ's conflict warnings show inline (#hk-40)
+
 - 2026-12-24 - feat (ux) | read history in your theme's colors on every row: the graph line, workspace and bookmark names, times, `(elided revisions)` and `⧉` no longer fade into the background or the highlight (#hk-112)
 
 - 2026-12-23 - feat (ux) | tell changes apart at a glance in history and Abandon's caption: each change id's unique letters bold the way jj log marks them, and every id readable on its row in any theme (#hk-106)
