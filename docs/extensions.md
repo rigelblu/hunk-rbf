@@ -836,7 +836,7 @@ cannot carry this input. `process.stdin` reports expected/written bytes, write a
 close outcomes, interruption and safe error codes independently from native exit.
 Pre-spawn input refusal, command-start failure and a started command are distinct.
 
-The bundled Describe profile currently requires JJ 0.47.1 on macOS with Unix process-group
+The bundled Describe profiles currently require JJ 0.47.1 or 0.48.0 on macOS with Unix process-group
 ownership. Other platforms are refused until their native profiles are qualified. It attests complete resolved file/symlink inventories, executable bits,
 native object identities, affected descendants and ordered parent content at the
 original, nonintegrating preview and actual operation pins. Unknown/incomplete
@@ -846,7 +846,7 @@ these produce refusal, never partial equality. Actual target text and content co
 from the same pinned result and jointly determine the verdict. Native success or
 matching text alone cannot prove completion. Actual dispatch preserves the user's
 JJ configuration; read/preview signing remains disabled. Only the measured macOS
-JJ 0.47.1 profile has local native proof; other Unix configurations remain unproved.
+JJ 0.47.1 and 0.48.0 profiles have local native proof; other Unix configurations remain unproved.
 
 ### Editor-written descriptions (API 36)
 
@@ -860,7 +860,7 @@ text. Hunk never treats that as clearing the description.
 - Read the result back with `comparison: "editor-authored"`: the text is whatever the editor recorded,
   so there's nothing to compare it with. The other effects still decide the verdict
 
-The bundled JJ provider offers it on the same profile as Describe: macOS and JJ 0.47.1.
+The bundled JJ provider offers it on the same profiles as Describe: macOS and JJ 0.47.1 or 0.48.0.
 
 ### Provider-native history graph
 

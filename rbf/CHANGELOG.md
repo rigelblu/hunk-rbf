@@ -124,6 +124,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
 
+- 2026-12-25 - fix | use history with jj 0.48 as with jj 0.47.1: edit descriptions with `e` and `E` on a Mac, and see an Abandon, Squash or Rebase finish cleanly after another jj command left a bookmark out of Git (#hk-144)
+
 - 2026-12-25 - fix (ux) | keep Abandon open on my row when I pass over a revision that can't be abandoned and come straight back — before, it could close with the other revision's reason (#hk-118)
 
 - 2026-12-25 - fix (ux) | remove the revision Abandon names after I move off its row and straight back — before, **Enter** could answer `This preview is no longer valid` (#hk-118)

@@ -155,7 +155,7 @@ Highlight a mutable revision and press **e**, or choose **Commit > Edit summaryâ
 in its first-line field. The highlighted revision is always the one you edit. Selected revisions stay
 selected, and keep their **Selected** label while you type. Leave an active review range first. The existing separator
 and every remaining character of the description are retained. A failed description read never
-opens a blank writable field. Editing requires macOS and JJ 0.47.1.
+opens a blank writable field. Editing requires macOS and JJ 0.47.1 or 0.48.0.
 
 **Enter Save** becomes available only after the exact draft and its effects have been checked.
 Typing stays quiet, with fixed shortcut positions. Native effects and raw readback are checked
@@ -211,7 +211,7 @@ dismisses them; Refresh rereads history and never launches the editor again. Com
 uses JJ's native operation history. Unconfirmed terminal cleanup blocks further input until the
 original owner settles.
 
-This also requires macOS and JJ 0.47.1. It refuses configurations whose content, identity or
+This also requires macOS and JJ 0.47.1 or 0.48.0. It refuses configurations whose content, identity or
 signing effects cannot be verified before opening the editor. SSH signing requires standard
 `ssh-keygen`, an absolute configured key or public key, and an absolute allowed-signers file with
 exact principal/public-key rows. Signing profiles with unsupported verifier options, patterns,
