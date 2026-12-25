@@ -48,6 +48,20 @@ export const describeEditorKind: JjMutationKind<"describe-editor"> = {
     const description = describeEvidence.description;
     const commands = change.operations.filter((operation) => !operation.isSnapshot);
     const snapshots = change.operations.filter((operation) => operation.isSnapshot);
+    const isFailure = process.wasInterrupted || process.signal !== null || process.exitCode !== 0;
+    const failure =
+      process.wasInterrupted || process.signal !== null ? "Edit interrupted." : "Editor failed.";
+    // JJ can stop before it records anything, pending files included. The repository is then at the
+    // operation it started from, while `content` was compared with the state after that recording.
+    // An editor can still have written files that JJ never got to record.
+    if (
+      isFailure &&
+      change.operations.length === 0 &&
+      describeEvidence.isWorkingCopyUnchanged &&
+      description.operationId === facts.operationId &&
+      description.revision.revisionId === facts.revisions[0]?.revisionId
+    )
+      return result("failed", `${failure} Description unchanged.`);
     const sequence = change.operations
       .map((operation) => (operation.isSnapshot ? "s" : "d"))
       .join("");
@@ -61,18 +75,15 @@ export const describeEditorKind: JjMutationKind<"describe-editor"> = {
     )
       return result("unexpected", "Edit changed more than the description.");
     const changed = description.revision.description !== facts.revisions[0]?.description;
-    if (process.wasInterrupted || process.signal !== null || process.exitCode !== 0) {
-      const prefix =
-        process.wasInterrupted || process.signal !== null ? "Edit interrupted." : "Editor failed.";
+    if (isFailure)
       return result(
         "failed",
         changed
-          ? `${prefix} Description changed.`
+          ? `${failure} Description changed.`
           : snapshots.length
-            ? `${prefix} JJ recorded pending file changes.`
-            : `${prefix} Description unchanged.`,
+            ? `${failure} JJ recorded pending file changes.`
+            : `${failure} Description unchanged.`,
       );
-    }
     if (!changed) {
       if (!change.operations.length && !change.revisions.length && !change.bookmarks.length)
         return result("no-op", "Description unchanged.");

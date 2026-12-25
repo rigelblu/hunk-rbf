@@ -61,12 +61,21 @@ export async function runHandedOverMutationProcess(
     if (!cleanupFailure || (cleanupFailure as NodeJS.ErrnoException).code === "EPERM")
       cleanupFailure = error;
   };
-  const resize = () => terminal?.resize(process.stdout.columns || 80, process.stdout.rows || 24);
-  const input = (bytes: Buffer) => {
-    terminal?.write(bytes);
+  /** Bun throws when the terminal closed first; in a stream listener that would end Hunk itself. */
+  const whileOpen = (use: () => void) => {
+    if (ended) return;
+    try {
+      use();
+    } catch {
+      // The editor closed its terminal between the check and the call. Its exit is on the way.
+    }
   };
+  const resize = () =>
+    whileOpen(() => terminal?.resize(process.stdout.columns || 80, process.stdout.rows || 24));
+  const input = (bytes: Buffer) => whileOpen(() => terminal?.write(bytes));
+  let groupSettled = false;
   const stop = () => {
-    if (!proc || stopping) return;
+    if (!proc || stopping || groupSettled) return;
     stopping = true;
     interrupted = true;
     try {
@@ -82,17 +91,26 @@ export async function runHandedOverMutationProcess(
       }
     }, TERMINATION_GRACE_MS);
   };
-  /** Retry only the original native resources; a deadline cannot prove terminal EOF. */
-  const settleOriginal = async () => {
-    if (proc) {
-      await settleMutationProcessGroup(
-        proc.pid,
-        "The editor process group did not stop; Hunk cannot safely reclaim terminal input.",
-      );
-      await proc.exited;
-      if (!ended) await Promise.race([terminalEOF, Bun.sleep(250)]);
-      if (!ended) throw new Error("The editor terminal has not finished closing.");
-    }
+  /** Stops what is left of the command's group, once: a reaped id can belong to someone else. */
+  const settleGroup = async () => {
+    if (!proc || groupSettled) return;
+    await settleMutationProcessGroup(
+      proc.pid,
+      "The editor process group did not stop; Hunk cannot safely reclaim terminal input.",
+    );
+    const exitCode = await proc.exited;
+    groupSettled = true;
+    outcome = {
+      ...outcome,
+      exitCode: proc.signalCode ? null : exitCode,
+      signal: proc.signalCode ?? null,
+      wasInterrupted: interrupted,
+    };
+  };
+  /** Closes Hunk's side only after the other side's, so none of the command's output is lost. */
+  const closeEndedTerminal = async () => {
+    if (!ended) await Promise.race([terminalEOF, Bun.sleep(250)]);
+    if (!ended) throw new Error("The editor terminal has not finished closing.");
     terminal?.close();
   };
   try {
@@ -122,6 +140,7 @@ export async function runHandedOverMutationProcess(
       text: "Command output was shown in the terminal and was not captured.",
     };
     setInterrupt?.(() => {
+      if (groupSettled) return;
       interrupted = true;
       // A refused signal leaves the group's state unknown; settlement reprobes it, never this listener.
       try {
@@ -154,17 +173,11 @@ export async function runHandedOverMutationProcess(
     try {
       // Normal JJ exit must also retire an editor/helper that retained the PTY.
       if (proc) {
-        await settleOriginal();
+        await settleGroup();
         // Final ESRCH proof supersedes an earlier uncertain permission probe, not other errors.
         if ((cleanupFailure as NodeJS.ErrnoException | undefined)?.code === "EPERM")
           cleanupFailure = undefined;
-        const exitCode = await proc.exited;
-        outcome = {
-          ...outcome,
-          exitCode: proc.signalCode ? null : exitCode,
-          signal: proc.signalCode ?? null,
-          wasInterrupted: interrupted,
-        };
+        await closeEndedTerminal();
       }
     } catch (error) {
       outcome = {
@@ -189,9 +202,12 @@ export async function runHandedOverMutationProcess(
       };
     }
     if (!outcome.terminalRestored && proc)
+      // Hunk quits after this outcome. So once the group is gone, a program that left it can't keep
+      // the terminal: closing Hunk's side ends its output, as Hunk's own exit would.
       options.onUnsettled?.(async () => {
         try {
-          await settleOriginal();
+          await settleGroup();
+          terminal?.close();
           return true;
         } catch {
           return false;

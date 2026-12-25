@@ -22,6 +22,26 @@ async function drainTerminalInput() {
   }
 }
 
+/**
+ * Terminal modes a full-screen editor turns on and only turns off itself. One that crashed or was
+ * killed leaves them on, and neither Hunk's screen nor the shell after it turns them all off.
+ * Nothing here moves the cursor or changes screens, so the command's error stays readable.
+ */
+const EDITOR_MODES_OFF = [
+  "\x1b[=0;1u", // Kitty keyboard flags
+  "\x1b[>4;0m", // xterm modifyOtherKeys
+  "\x1b[?1l\x1b>", // application cursor keys and keypad
+  "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l", // mouse
+  "\x1b[?1004l\x1b[?2004l", // focus reports, bracketed paste
+  "\x1b[?2026l\x1b[?2031l\x1b[?2048l", // held output, theme reports, resize reports
+  "\x1b[0m\x1b[0 q\x1b[?25h", // colors, cursor shape, cursor shown
+].join("");
+
+/** Turns off what a failed editor may have left on. */
+function resetEditorModes() {
+  if (process.stdout.isTTY) process.stdout.write(EDITOR_MODES_OFF);
+}
+
 /** Preserve inherited error output until acknowledged, unless the host is shutting down. */
 async function acknowledgeTerminalFailure(exitCode: number | null, signal: AbortSignal) {
   if (signal.aborted || !process.stdin.isTTY) return;
@@ -63,6 +83,7 @@ export async function runHistoryMutationInTerminal(
     ) => Promise<ExtensionVcsMutationProcessOutcome>;
     acknowledge?: typeof acknowledgeTerminalFailure;
     drain?: typeof drainTerminalInput;
+    resetModes?: typeof resetEditorModes;
   },
 ): Promise<ExtensionVcsMutationProcessOutcome> {
   let result: ExtensionVcsMutationProcessOutcome = {
@@ -76,7 +97,8 @@ export async function runHistoryMutationInTerminal(
   };
   let withdraw: (() => void) | undefined;
   let interrupt: (() => void) | undefined;
-  let nativeSettled = false;
+  // Nothing has started yet, so nothing is left to settle.
+  let nativeSettled = true;
   /** Restore trusted UI input only after the command releases its terminal. */
   const restore = async () => {
     await (options.drain ?? drainTerminalInput)();
@@ -93,12 +115,21 @@ export async function runHistoryMutationInTerminal(
       interrupt?.();
       return true;
     }, true);
+    nativeSettled = false;
     result = await options.run(invocation, signal, (handler) => {
       interrupt = handler;
     });
-    nativeSettled = result.terminalRestored;
-    if (result.started && (result.exitCode !== 0 || result.signal) && !signal.aborted)
-      await (options.acknowledge ?? acknowledgeTerminalFailure)(result.exitCode, signal);
+    nativeSettled = result.terminalRestored || !result.started;
+    interrupt = undefined;
+    if (result.started && (result.exitCode !== 0 || result.signal)) {
+      (options.resetModes ?? resetEditorModes)();
+      if (!signal.aborted) {
+        // The command is gone, so an interrupt at the prompt is Hunk's again.
+        withdraw?.();
+        withdraw = undefined;
+        await (options.acknowledge ?? acknowledgeTerminalFailure)(result.exitCode, signal);
+      }
+    }
   } catch (error) {
     result = { ...result, text: error instanceof Error ? error.message : String(error) };
   } finally {
@@ -112,7 +143,8 @@ export async function runHistoryMutationInTerminal(
         text: `${result.text}\nHunk could not restore terminal input: ${String(error)}`.trim(),
       };
       options.onRestoreFailure();
-      // Native ownership is already affirmative here; renderer failure still quarantines input.
+      // Without a receipt `mutationCoordinator.ts` takes the command for one that may still run, and
+      // closing history would wait for it.
       if (nativeSettled) options.onUnsettled?.(async () => true);
     } finally {
       withdraw?.();

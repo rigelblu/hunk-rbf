@@ -233,6 +233,30 @@ test("failed editor settlement retains the original receipt through close and bl
   expect(attempts).toBe(2);
 });
 
+test("a terminal lost before the editor started doesn't hold up closing", async () => {
+  const prepared = createTestEditorPrepared();
+  const host = createHistoryMutationCoordinator({
+    capability: createTestEditorCapability({
+      prepare: async () => ({ kind: "ready", prepared }),
+      apply: async (_id, execution) => ({
+        kind: "ran",
+        process: await execution.run(EDITOR_HANDOFF),
+        change: { kind: "unread", reason: "fixture" },
+        verdict: { outcome: "failed", headline: "", notes: [], warnings: [], named: [] },
+        isWorkingCopyStale: false,
+      }),
+    }),
+    cwd: "/repo",
+  });
+  await host.prepare(prepared.request);
+  await host.apply(prepared.handleId, new AbortController().signal, async () =>
+    createTestOutcome({ started: false, terminal: "handed-over", terminalRestored: false }),
+  );
+  // Input stays blocked, because nobody gave the terminal back.
+  expect(host.hasUnsettledReads()).toBe(true);
+  await host.close();
+});
+
 describe("createHistoryMutationCoordinator", () => {
   test("gives the provider the repository for every call", async () => {
     const seen: string[] = [];

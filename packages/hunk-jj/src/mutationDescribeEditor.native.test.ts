@@ -77,7 +77,23 @@ function createTestEditorRepo(text: string | null, fail = false) {
     return { revisionId: revisionId!, logicalId: logicalId! };
   };
   let runs = 0;
-  const host = createHistoryMutationCoordinator({ capability: createJjMutationCapability(), cwd });
+  // Runs the real JJ until a test makes `status`, the read of unrecorded files, fail.
+  const wrapper = join(root, "jj-wrapper.sh");
+  const broken = join(root, "status-broken");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh\nif [ -e ${JSON.stringify(broken)} ]; then case " $* " in *" status "*) exit 1;; esac; fi\nexec jj "$@"\n`,
+    { mode: 0o755 },
+  );
+  const breakStatus = () => writeFileSync(broken, "");
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  };
+  const host = createHistoryMutationCoordinator({
+    capability: createJjMutationCapability({ jjExecutable: wrapper }),
+    cwd,
+  });
   const handoff: NonNullable<Parameters<typeof host.apply>[2]> = async (
     invocation,
     _signal,
@@ -102,7 +118,19 @@ function createTestEditorRepo(text: string | null, fail = false) {
       text: result.stderr.toString(),
     };
   };
-  return { root, cwd, config, editor, jj, ref, host, handoff, runs: () => runs };
+  return {
+    root,
+    cwd,
+    config,
+    editor,
+    jj,
+    git,
+    breakStatus,
+    ref,
+    host,
+    handoff,
+    runs: () => runs,
+  };
 }
 
 for (const target of ["@", "@--"])
@@ -334,6 +362,131 @@ for (const dirty of [false, true])
           comparison: "editor-authored",
           revision: { description: "third\n" },
         },
+      });
+      await repo.host.close();
+    },
+    60_000,
+  );
+
+for (const interrupted of [false, true])
+  nativeTest(
+    `JJ stopping before it records pending files leaves the description unchanged, interrupted=${interrupted}`,
+    async () => {
+      const repo = createTestEditorRepo("never opened\n");
+      const read = await repo.host.descriptions!.read(repo.ref("@"));
+      if (read.kind !== "read") throw new Error(read.kind);
+      writeFileSync(join(repo.cwd, "pending"), "pending\n");
+      const prepared = await repo.host.prepare({
+        kind: "describe-editor",
+        source: read.observation.revision,
+        originalObservationId: read.observation.observationId,
+      });
+      if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+      const result = await repo.host.apply(
+        prepared.prepared.handleId,
+        new AbortController().signal,
+        async () => ({
+          started: true,
+          exitCode: interrupted ? null : 1,
+          signal: interrupted ? "SIGINT" : null,
+          wasInterrupted: interrupted,
+          terminal: "handed-over",
+          terminalRestored: true,
+          text: "",
+        }),
+      );
+      expect(result).toMatchObject({
+        kind: "ran",
+        change: { kind: "read", value: { operations: [] } },
+        verdict: {
+          outcome: "failed",
+          headline: `${interrupted ? "Edit interrupted." : "Editor failed."} Description unchanged.`,
+        },
+      });
+      await repo.host.close();
+    },
+    60_000,
+  );
+
+const CHANGED_MORE = "Edit changed more than the description.";
+type EditorTestRepo = ReturnType<typeof createTestEditorRepo>;
+for (const { name, isPending, isInterrupted, during, headline } of [
+  {
+    name: "an editor that overwrites a tracked file and then fails",
+    during: undefined,
+    headline: CHANGED_MORE,
+  },
+  {
+    name: "an interrupted edit during which a tracked file changed",
+    isInterrupted: true,
+    during: (repo: EditorTestRepo) => writeFileSync(join(repo.cwd, "one"), "overwritten\n"),
+    headline: CHANGED_MORE,
+  },
+  {
+    name: "an unrecorded file saved again before JJ recorded it",
+    isPending: true,
+    during: (repo: EditorTestRepo) => writeFileSync(join(repo.cwd, "pending"), "again\n"),
+    headline: CHANGED_MORE,
+  },
+  {
+    name: "a Git branch made meanwhile",
+    during: (repo: EditorTestRepo) =>
+      repo.git("branch", "made-meanwhile", repo.ref("@-").revisionId),
+    headline: CHANGED_MORE,
+  },
+  {
+    name: "files that can't be read afterwards",
+    during: (repo: EditorTestRepo) => repo.breakStatus(),
+    headline: "Edit result unknown.",
+  },
+  {
+    name: "files that can't be read afterwards, some unrecorded",
+    isPending: true,
+    during: (repo: EditorTestRepo) => repo.breakStatus(),
+    headline: "Edit result unknown.",
+  },
+])
+  nativeTest(
+    `a failed edit never claims more than was checked: ${name}`,
+    async () => {
+      const repo = createTestEditorRepo(null, true);
+      if (!during)
+        writeFileSync(
+          repo.editor,
+          `await Bun.write(${JSON.stringify(join(repo.cwd, "one"))}, "overwritten\\n");\nprocess.exit(1);\n`,
+        );
+      const read = await repo.host.descriptions!.read(repo.ref("@"));
+      if (read.kind !== "read") throw new Error(read.kind);
+      if (isPending) writeFileSync(join(repo.cwd, "pending"), "pending\n");
+      const prepared = await repo.host.prepare({
+        kind: "describe-editor",
+        source: read.observation.revision,
+        originalObservationId: read.observation.observationId,
+      });
+      if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+      const result = await repo.host.apply(
+        prepared.prepared.handleId,
+        new AbortController().signal,
+        during
+          ? async () => {
+              during(repo);
+              return {
+                started: true,
+                exitCode: isInterrupted ? null : 1,
+                signal: isInterrupted ? "SIGINT" : null,
+                wasInterrupted: isInterrupted ?? false,
+                terminal: "handed-over",
+                terminalRestored: true,
+                text: "",
+              };
+            }
+          : repo.handoff,
+      );
+      if (!during) expect(readFileSync(join(repo.cwd, "one"), "utf8")).toBe("overwritten\n");
+      expect(result).toMatchObject({
+        kind: "ran",
+        change: { kind: "read", value: { operations: [] } },
+        verdict: { outcome: "unexpected", headline },
       });
       await repo.host.close();
     },

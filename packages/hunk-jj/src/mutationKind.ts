@@ -24,6 +24,8 @@ export interface JjDescribeJudgmentEvidence {
   description: ExtensionVcsDescribeReadback;
   content: "matches" | "different" | "unknown";
   consistent: boolean;
+  /** Same unrecorded files as before the command, and neither a stale checkout nor moved Git refs. */
+  isWorkingCopyUnchanged: boolean;
   /** Count exact visible versions when the final native head can be read unambiguously. */
   targetVersions?: number;
 }
