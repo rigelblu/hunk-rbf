@@ -36,6 +36,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-28 - feat (ux) | switch to another JJ or Git checkout without quitting Hunk, with Ctrl+O or File > Switch repository…; pick the folder to search with F2 (#hk-84)
 
+- 2026-10-27 - feat (ux) | squash several selected JJ revisions into one in a single step; Hunk verifies every one of them first, and never runs only a part (#hk-47)
+
 - 2026-10-24 - feat (ux) | run `hunk log`, `diff` or `show` in a parent folder and choose which nested or linked JJ or Git checkout to open (#hk-84)
 
 ## 🟠⋯ Added for Technical Users
@@ -62,6 +64,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
+- 2026-11-01 - improve (ux) | read a Squash that went wrong as a short report: a red `Error:` first, and no recap of the bookmarks JJ moves as usual (#hk-47)
+
 ## 🟠⋯ Fixed for End Users
 
 - 2026-12-26 - fix (ux) | edit a revision that came from a clone or a Git import with `e` or `E`: `e` refused it, and `E` saved it but said the result was unknown (#hk-43.3)
@@ -71,6 +75,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-26 - fix (ux) | edit a divergent revision's summary with GPG set up but signing turned off (#hk-43.3)
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
+
+- 2026-12-25 - fix (ux) | see why a Squash can't run when a revision changed before I pressed Enter, instead of "Review the updated squash" with none to review, and no "The actual changes differ from the preview." after a Squash that changed nothing (#hk-47)
 
 - 2026-12-25 - fix (ux) | get my terminal back at once when a program my editor started keeps it after JJ is done: Hunk quits, instead of hanging on a blank screen (#hk-44)
 

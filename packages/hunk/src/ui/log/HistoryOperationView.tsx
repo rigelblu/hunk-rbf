@@ -1,6 +1,7 @@
 /** Draw the retained source/destination docks and shared mutation confirmation/result slot. */
 import { TextAttributes } from "@opentui/core";
 import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
+import { resolveHistoryErrorColor } from "./colorPolicy";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
@@ -19,6 +20,8 @@ import {
   mutationConfirmationLines,
   mutationResultLines,
   mutationOutcomeLines,
+  squashOutcomePresentation,
+  HISTORY_REFRESH_FAILURE,
   mutationSafeLines,
   HISTORY_BUSY_NOTICE,
 } from "./mutationPresentation";
@@ -432,11 +435,19 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
   const chromeRows =
     (result ? 2 : 0) + actionRows.length + (destinationHint && !inlineHint ? 1 : 0);
   const refusal = flow.destinationRefusal(frame.highlighted);
+  const outcome = result
+    ? squashOutcomePresentation(
+        s.result,
+        [s.reason, s.providerText],
+        s.refreshFailed ? s.reason || s.providerText || HISTORY_REFRESH_FAILURE : null,
+        Boolean(s.reason),
+      )
+    : null;
   const messages = tooSmall
     ? ["Resize the terminal to continue."]
     : [
         ...(result
-          ? mutationOutcomeLines(s.result, [s.reason, s.providerText], s.operation)
+          ? outcome!.lines
           : s.phase === "preparing"
             ? s.squashCheckingVisible
               ? ["Checking squash…"]
@@ -453,14 +464,12 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
         ...(!result && s.phase !== "preparing"
           ? (s.prepared?.projection.notes ?? []).filter(
               (note) =>
-                note !== "The source revision is removed." &&
+                !/^The source revisions? (?:is|are) removed\.$/.test(note) &&
                 !/^\d+ other revisions? will be rebased\.$/.test(note),
             )
           : []),
         ...(!result && s.providerText && s.providerText !== s.reason ? [s.providerText] : []),
-        ...(s.refreshFailed
-          ? ["History refresh failed. Retry refresh before another action."]
-          : []),
+        ...(!result && s.refreshFailed ? [HISTORY_REFRESH_FAILURE] : []),
       ];
   const all = mutationSafeLines(messages).flatMap((line) => wrapText(line, width));
   const body = dockBody(
@@ -471,6 +480,7 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     width >= 38 ? "PgUp/PgDn Messages" : "PgUp/PgDn",
   );
   return {
+    errorPrefix: !tooSmall && Boolean(outcome?.errorPrefix),
     ...body,
     actions,
     actionRows,
@@ -808,7 +818,14 @@ export function HistoryOperationView({
             </box>
           ) : (
             <text key={index} fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
-              {fitText(line, width, "…")}
+              {"errorPrefix" in layout && layout.errorPrefix && layout.top === 0 && index === 0 ? (
+                <>
+                  <span fg={resolveHistoryErrorColor(theme)}>Error:</span>
+                  {fitText(line, width, "…").slice(6)}
+                </>
+              ) : (
+                fitText(line, width, "…")
+              )}
             </text>
           ),
         )}
