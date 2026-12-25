@@ -4486,10 +4486,17 @@ const TEST_ROW_INKS = [
     dayHeading: "#5b7561",
     elided: "#677274",
     rows: {
-      marked: { graph: "#7b878a", name: "#546d5a", copy: "#89838c", time: "#68657e" },
+      marked: {
+        graph: "#7b878a",
+        name: "#546d5a",
+        bookmark: "#b805b8",
+        copy: "#89838c",
+        time: "#68657e",
+      },
       range: {
         graph: "#7f8c8e",
         name: "#59735f",
+        bookmark: "#bc05bc",
         copy: "#8c8790",
         time: "#6d6984",
         rail: "#55939d",
@@ -4497,11 +4504,18 @@ const TEST_ROW_INKS = [
       highlighted: {
         graph: "#6d787b",
         name: "#4b6150",
+        bookmark: "#a504a5",
         copy: "#7a767d",
         time: "#5d5a71",
         rail: "#4a7f89",
       },
-      ordinary: { graph: "#839093", name: "#5b7561", copy: "#928c95", time: "#716d89" },
+      ordinary: {
+        graph: "#839093",
+        name: "#5b7561",
+        bookmark: "#bc05bc",
+        copy: "#928c95",
+        time: "#716d89",
+      },
     },
   },
   {
@@ -4509,10 +4523,17 @@ const TEST_ROW_INKS = [
     dayHeading: "#9bced6",
     elided: "#838d8f",
     rows: {
-      marked: { graph: "#768183", name: "#5cc1a3", copy: "#7e7d8e", time: "#9d9ab1" },
+      marked: {
+        graph: "#768183",
+        name: "#5cc1a3",
+        bookmark: "#d27fd2",
+        copy: "#7e7d8e",
+        time: "#9d9ab1",
+      },
       range: {
         graph: "#6c787a",
         name: "#5cc1a3",
+        bookmark: "#d27ed2",
         copy: "#757486",
         time: "#9490aa",
         rail: "#9bced6",
@@ -4520,11 +4541,18 @@ const TEST_ROW_INKS = [
       highlighted: {
         graph: "#969ea0",
         name: "#7eceb6",
+        bookmark: "#e3aee3",
         copy: "#9c9ba8",
         time: "#c0bdcd",
         rail: "#9bced6",
       },
-      ordinary: { graph: "#636f72", name: "#5cc1a3", copy: "#6c6b7e", time: "#8b87a3" },
+      ordinary: {
+        graph: "#636f72",
+        name: "#5cc1a3",
+        bookmark: "#d27ed2",
+        copy: "#6c6b7e",
+        time: "#8b87a3",
+      },
     },
   },
 ] as const;
@@ -4549,6 +4577,7 @@ for (const inks of TEST_ROW_INKS)
           const expected: {
             graph: string;
             name: string;
+            bookmark: string;
             copy: string;
             time: string;
             rail?: string;
@@ -4564,7 +4593,13 @@ for (const inks of TEST_ROW_INKS)
             readTestInk(meta, `ws-${row}`),
             readTestInk(meta, `v${row}`),
             readTestInk(meta, "Test"),
-          ]).toEqual([kind, expected.name, expected.name, expected.name]);
+          ]).toEqual([
+            kind,
+            expected.name,
+            // JJ style prints bookmarks in the terminal's magenta, as jjui does.
+            view === "jj style" ? expected.bookmark : expected.name,
+            expected.name,
+          ]);
           expect([kind, readTestInk(meta, "·"), readTestInk(top, "⧉")]).toEqual([
             kind,
             expected.copy,
@@ -5623,14 +5658,14 @@ test("JJ view keeps markers in place: (@) and bookmarks on line 1, (empty) and t
       const [first, second] = rowLines(frame, "11111111");
       expect(first).toStartWith(`${label}11111111 ⧉`);
       expect(first).toContain("Test");
-      expect(first).toEndWith("(@, feature)");
+      expect(first).toEndWith("(@) feature");
       expect(first).not.toContain("(empty)");
       expect(second).toStartWith("(empty) Working copy notes");
       const [undescribedFirst, undescribedSecond] = rowLines(frame, "22222222");
       expect(undescribedFirst).not.toContain("(no description set)");
       expect(undescribedSecond).toStartWith("(no description set)");
       const [bookmarkFirst, bookmarkSecond] = rowLines(frame, "33333333");
-      expect(bookmarkFirst).toEndWith("(main)");
+      expect(bookmarkFirst).toEndWith("main");
       expect(bookmarkSecond).toStartWith("History subject 2");
     };
     check(await f.frame(), "");
@@ -5685,7 +5720,7 @@ test("JJ view clicks keep their meaning per element: ID and bookmarks open, subj
     expect(f.controller.getSnapshot().selected).toBe(0);
     expect(f.outcomes).toHaveLength(2);
     // A single click on the bookmarks opens the clicked row, and never copies.
-    await clickOnRow("22222222", "(main)");
+    await clickOnRow("22222222", "main");
     expect(f.controller.getSnapshot().selected).toBe(1);
     expect(f.outcomes).toHaveLength(3);
     expect(f.copied).toEqual([]);
@@ -5741,8 +5776,8 @@ for (const [width, line] of [
     };
     try {
       const frame = await f.frame();
-      // Two groups: the summary in parentheses, then the bare workspace names.
-      expect(frame).toContain("(@, main)");
+      // Two groups: the summary (`(@)` then the bare bookmark), then the bare workspace names.
+      expect(frame).toContain("(@) main");
       expect(frame).toContain("@default, @peer-w");
       expect(frame).not.toContain("(@, @default");
       // One click on a ref, on the separator between refs, and on a cut ref's `…` selects only.
@@ -5776,7 +5811,7 @@ for (const [width, line] of [
       await f.key("escape");
       await f.click("History subject 0");
       await Bun.sleep(450);
-      await clickAt("(@, main)", 0, false, width === 45 ? 2 : 0);
+      await clickAt("(@) main", 0, false, width === 45 ? 2 : 0);
       expect(f.controller.getSnapshot().selected).toBe(1);
       expect(f.outcomes).toHaveLength(2);
       expect(f.copied).toEqual([]);
@@ -5921,9 +5956,10 @@ for (const width of [100, 56])
       const expected = {
         author: palette.author.toLowerCase(),
         time: palette.relativeTime.toLowerCase(),
-        summary: palette.decoration.toLowerCase(),
+        summary: palette.bookmark.toLowerCase(),
         refs: palette.decoration.toLowerCase(),
       };
+      expect(palette.bookmark.toLowerCase()).not.toBe(palette.decoration.toLowerCase());
       expect(palette.decoration.toLowerCase()).not.toBe(
         resolveTheme("nord", null).muted.toLowerCase(),
       );
@@ -5944,7 +5980,7 @@ for (const width of [100, 56])
       expect(tokens("22222222")).toEqual({
         author: raised.author.toLowerCase(),
         time: raised.relativeTime.toLowerCase(),
-        summary: raised.decoration.toLowerCase(),
+        summary: raised.bookmark.toLowerCase(),
         refs: raised.decoration.toLowerCase(),
       });
     } finally {
@@ -6030,6 +6066,42 @@ for (const [width, native] of [
     }
   });
 
+test("the jj view paints (@) in the decoration color and the bookmark run in the bookmark color", async () => {
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+    color: true,
+    sourceGraph: "○  ",
+    commits: [
+      nativeTestCommit(0),
+      {
+        ...nativeTestCommit(1),
+        decorations: [
+          { kind: "head" as const, label: "@" },
+          { kind: "local-branch" as const, label: "on-wc*" },
+        ],
+      },
+      nativeTestCommit(2),
+    ],
+  });
+  const palette = resolveInteractiveLogPalette(resolveTheme("nord", null));
+  /** The foreground of the first span on screen whose text contains `needle`. */
+  const colorOf = (needle: string) => {
+    const span = f.setup
+      .captureSpans()
+      .lines.flatMap((entry) => entry.spans)
+      .find((entry) => entry.text.includes(needle));
+    expect(span, `${needle} is drawn`).toBeDefined();
+    return capturedTestColorToHex(span!.fg)?.toLowerCase();
+  };
+  try {
+    await f.frame();
+    expect(colorOf("(@)")).toBe(palette.decoration.toLowerCase());
+    expect(colorOf("on-wc*")).toBe(palette.bookmark.toLowerCase());
+    expect(palette.bookmark.toLowerCase()).not.toBe(palette.decoration.toLowerCase());
+  } finally {
+    await f.close();
+  }
+});
+
 for (const view of ["timeline", "graph", "jj"] as const)
   test(`a refused destination dims its spilled workspace names in the ${view} view`, async () => {
     const decorations = [
@@ -6049,7 +6121,13 @@ for (const view of ["timeline", "graph", "jj"] as const)
     });
     // Every color read here sits on the highlighted row.
     const row = highlightTestRow("nord");
-    /** The color of the summary `(@, main)`, which a refusal leaves alone. */
+    const summaryRole = (
+      view === "jj" ? row.palette.bookmark : row.palette.decoration
+    ).toLowerCase();
+    /**
+     * The color of the bookmark `main` in the summary, which a refusal leaves alone: the bookmark
+     * color in the jj view, the decoration color in the timeline and the Hunk graph.
+     */
     const summaryColor = () => {
       const line = f.setup
         .captureSpans()
@@ -6070,14 +6148,14 @@ for (const view of ["timeline", "graph", "jj"] as const)
     try {
       await f.key("down");
       expect(spillColor()).toBe(row.palette.decoration.toLowerCase());
-      expect(summaryColor()).toBe(row.palette.decoration.toLowerCase());
+      expect(summaryColor()).toBe(summaryRole);
       // Rebase with the source as the destination candidate: the refused row dims its spilled names.
       await f.key("R");
       await f.key("enter");
       await f.frame();
       expect(f.flow.getSnapshot().phase).toBe("destination");
       expect(spillColor()).toBe(row.muted.toLowerCase());
-      expect(summaryColor()).toBe(row.palette.decoration.toLowerCase());
+      expect(summaryColor()).toBe(summaryRole);
       await f.key("escape");
       expect(spillColor()).toBe(row.palette.decoration.toLowerCase());
     } finally {

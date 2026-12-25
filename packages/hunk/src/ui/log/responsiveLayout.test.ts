@@ -571,6 +571,81 @@ describe("JJ view metadata header", () => {
       .join(" ");
   };
 
+  test("hk-101: bookmarks and tags print bare after the time, or spill whole to line 3", () => {
+    const at = Date.parse(commitDate) + 21 * 60_000;
+    const asAuthor = (input: typeof shortBookmarks, authorName: string, prefix: string[]) => ({
+      ...input,
+      commit: {
+        ...input.commit,
+        authorName,
+        nativeGraph: { body: prefix as [string, string, string], after: [] as string[] },
+      },
+    });
+    const synced = asAuthor(
+      nativeCommit(
+        [
+          { kind: "local-branch", label: "feat-synced" },
+          { kind: "tag", label: "v0.9" },
+        ],
+        "ksosrtmp",
+      ),
+      "designer",
+      ["│ ◆  ", "├─╯", "│  "],
+    );
+    const syncedRow = project(synced, 80, { at });
+    expect(firstLine(syncedRow)).toEndWith("designer · 21 minutes ago feat-synced v0.9");
+    expect(syncedRow.metadataHeader!.summary).toBe("feat-synced v0.9");
+    expect(syncedRow.metadataHeader!.spillSummary).toBe("");
+    const conflicted = asAuthor(
+      nativeCommit(
+        [
+          { kind: "local-branch", label: "feat-conflict??" },
+          { kind: "remote-branch", label: "feat-conflict@origin" },
+        ],
+        "zrozmwuo",
+      ),
+      "mate",
+      ["│ ○  ", "│ │", "│ │"],
+    );
+    const conflictedRow = project(conflicted, 80, { at });
+    expect(firstLine(conflictedRow)).toEndWith("mate · 21 minutes ago");
+    expect(conflictedRow.metadataHeader!.spillSummary).toBe("feat-conflict?? feat-conflict@origin");
+    // At 45 columns the run still sits on line 3, and ends in `…` at the last whole cell.
+    const narrow = project(conflicted, 45, { at }).metadataHeader!;
+    expect(narrow.summary).toBe("");
+    expect(narrow.spillSummary).toMatch(/^feat-conflict\?\? feat-conflict@ori…$/u);
+  });
+
+  test("hk-101: the working-copy mark stays apart from the run, and a quoted name keeps its quotes", () => {
+    const onWc = project(
+      nativeCommit(
+        [
+          { kind: "head", label: "@" },
+          { kind: "local-branch", label: "on-wc*" },
+          { kind: "local-branch", label: '"a@b"' },
+          { kind: "remote-branch", label: "race@origin??" },
+        ],
+        "kkwlswwx",
+      ),
+      120,
+    ).metadataHeader!;
+    expect(onWc.summary).toBe('(@) on-wc* "a@b" race@origin??');
+    expect(onWc.summaryHead).toBe("(@)");
+    const spilled = project(
+      nativeCommit(
+        [
+          { kind: "head", label: "@" },
+          { kind: "local-branch", label: "a-long-bookmark-name-that-needs-the-third-line" },
+        ],
+        "kkwlswwx",
+      ),
+      60,
+    ).metadataHeader!;
+    expect(spilled.summary).toBe("");
+    expect(spilled.spillSummaryHead).toBe("(@)");
+    expect(spilled.spillSummary).toBe("(@) a-long-bookmark-name-that-needs-the-third-line");
+  });
+
   test("A3: draws the header for every native row, with the label first on line 1", () => {
     for (const width of [40, 73, 100]) {
       const ordinary = project(shortBookmarks, width);
@@ -666,23 +741,25 @@ describe("JJ view metadata header", () => {
 
   test("A4: when the bookmarks fit on line 1, a label cuts author and time with an ellipsis first", () => {
     // hk-92's clock-independent reserve (author + separator + 16 cells) decides the line: the
-    // 34-cell bookmark list sits on line 1 from a 70-cell text area, whatever the age says.
+    // 31-cell bookmark run sits on line 1 from a 67-cell text area, whatever the age says.
     const at = Date.parse(commitDate) + 5_000;
     const width = 79;
     const ordinary = project(intoRow, width, { at });
     expect(ordinary.textWidth).toBe(70);
-    expect(firstLine(ordinary)).toBe(
-      "vxqnospw ⧉ hk46 · just now (tests/primary, tests/primary@git)",
-    );
+    expect(firstLine(ordinary)).toBe("vxqnospw ⧉ hk46 · just now tests/primary tests/primary@git");
     const cut = project(intoRow, width, { operationLabel: "Selected [A]", at });
     expect(firstLine(cut)).toBe(
-      "Selected [A] vxqnospw ⧉ hk46 · jus… (tests/primary, tests/primary@git)",
+      "Selected [A] vxqnospw ⧉ hk46 · just n… tests/primary tests/primary@git",
     );
     expect(cut.metadataHeader!.spillSummary).toBe("");
+    // The run reaches line 1 at 76 columns and no later: the edge is at `width - 3`.
+    const edge = project(intoRow, width - 3, { at });
+    expect(firstLine(edge)).toBe("vxqnospw ⧉ hk46 · just now tests/primary tests/primary@git");
+    expect(edge.metadataHeader!.spillSummary).toBe("");
     // Narrower than that the bookmarks move to line 3, and a label doesn't move them back.
-    const narrow = project(intoRow, width - 1, { operationLabel: "Into", at });
+    const narrow = project(intoRow, width - 4, { operationLabel: "Into", at });
     expect(firstLine(narrow)).toBe("Into vxqnospw ⧉ hk46 · just now");
-    expect(narrow.metadataHeader!.spillSummary).toBe("(tests/primary, tests/primary@git)");
+    expect(narrow.metadataHeader!.spillSummary).toBe("tests/primary tests/primary@git");
   });
 
   test("A4: bookmarks sit on the same line with and without a label at every width", () => {
@@ -763,7 +840,7 @@ describe("JJ view metadata header", () => {
                     : {}),
               }).metadataHeader!;
               const bookmarks = h.summary || h.spillSummary;
-              expect(bookmarks, where).toStartWith("(@");
+              expect(bookmarks, where).toStartWith("(@)");
               if (input === workingCopy) expect(bookmarks, where).toBe("(@)");
             }
   });
@@ -808,15 +885,16 @@ describe("JJ view metadata header", () => {
 
   test("hk-92: the summary and the bare workspace group stay apart, inline and spilled", () => {
     const wide = project(workspaceRow, 120).metadataHeader!;
-    expect(wide.summary).toBe("(@, main)");
+    expect(wide.summary).toBe("(@) main");
+    expect(wide.summaryHead).toBe("(@)");
     expect(wide.refs).toBe("@default, @peer");
-    expect(firstLine(project(workspaceRow, 120))).toEndWith("(@, main) @default, @peer");
+    expect(firstLine(project(workspaceRow, 120))).toEndWith("(@) main @default, @peer");
     // Too narrow for both on line 1: the refs spill alone, and the summary stays.
     let sawRefsSpill = false;
     let sawBothSpill = false;
     for (let width = 24; width <= 120; width += 1) {
       const h = project(workspaceRow, width).metadataHeader!;
-      expect(h.summary + h.spillSummary, `${width}`).toBe("(@, main)");
+      expect(h.summary + h.spillSummary, `${width}`).toBe("(@) main");
       // Only a pane too narrow for the whole group may cut it, with the ellipsis.
       if (width >= 40) expect(h.refs + h.spillRefs, `${width}`).toBe("@default, @peer");
       else expect(h.refs + h.spillRefs, `${width}`).toStartWith("@default");
@@ -872,7 +950,7 @@ describe("JJ view metadata header", () => {
             expect(h.roleText.length, where).toBeGreaterThanOrEqual(3);
             expect(operationLabel.startsWith(h.roleText[0]!), where).toBe(true);
             // The label is cut before `(@` is: the marker is always there.
-            expect(h.summary || h.spillSummary, where).toStartWith("(@");
+            expect(h.summary || h.spillSummary, where).toStartWith("(@)");
             expect(measureTextWidth(firstLine(p)), where).toBeLessThanOrEqual(p.textWidth);
           }
         }
@@ -956,7 +1034,7 @@ describe("JJ view metadata header", () => {
                   expect(present(h.refs, h.spillRefs), `refs ${where}`).toBe(true);
                 // A summary that starts with the working copy keeps its `(@` under any label and refs.
                 if (summaryName !== "none")
-                  expect(h.summary || h.spillSummary, `marker ${where}`).toStartWith("(@");
+                  expect(h.summary || h.spillSummary, `marker ${where}`).toStartWith("(@)");
                 // (b) Nothing is wider than the text area.
                 expect(measureTextWidth(firstLine(p)), `line 1 ${where}`).toBeLessThanOrEqual(
                   p.textWidth,
