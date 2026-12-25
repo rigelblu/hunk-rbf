@@ -52,7 +52,9 @@ export function formatHistoryRelativeTime(authoredAt: string, now = Date.now()) 
             : seconds < 31_536_000
               ? ([Math.floor(seconds / 2_592_000), "month"] as const)
               : ([Math.floor(seconds / 31_536_000), "year"] as const);
-  if (unit === "moment") return future ? "in a moment" : "just now";
+  // History updates its own `now` once a minute, so a commit it just loaded can be up to a minute
+  // ahead of it. That commit isn't in the future.
+  if (unit === "moment") return "just now";
   const label = `${value} ${unit}${value === 1 ? "" : "s"}`;
   return future ? `in ${label}` : `${label} ago`;
 }
