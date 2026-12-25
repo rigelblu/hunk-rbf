@@ -133,19 +133,21 @@ export function useViewPreferenceQuitController({
     [quitScheduler],
   );
 
-  /** Save current preferences, advance the dirty baseline, and leave after the notice is visible. */
+  /** Save the changed preferences, advance the dirty baseline, and leave after the notice is visible. */
   const saveViewPreferencesAndQuit = useCallback(() => {
     if (quitPendingRef.current) return;
 
     try {
-      const savedPath = saveGlobalViewPreferences(currentPreferences, { configPath });
+      const savedPath = saveGlobalViewPreferences(savedPreferences, currentPreferences, {
+        configPath,
+      });
       setSavedPreferences(currentPreferences);
       showNotice(`Saved view preferences to ${savedPath}`);
       scheduleQuit();
     } catch (error) {
       showError(error instanceof Error ? error.message : "Failed to save view preferences.");
     }
-  }, [configPath, currentPreferences, scheduleQuit, showError, showNotice]);
+  }, [configPath, currentPreferences, savedPreferences, scheduleQuit, showError, showNotice]);
 
   /** Leave without persisting either the current preferences or prompt policy. */
   const discardViewPreferencesAndQuit = useCallback(() => {
