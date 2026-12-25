@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import {
+  buildTestEnvironment,
   buildTestShardCommand,
   DEFAULT_TEST_PATTERNS,
   requiresSerialTestExecution,
@@ -107,6 +109,27 @@ describe("test suite sharding", () => {
     expect(
       buildTestShardCommand("C:\\bun.exe", 1, 1, [], "win32", TEST_PATTERN_GROUPS.integration),
     ).toEqual(["C:\\bun.exe", "test", "--timeout=30000", ...TEST_PATTERN_GROUPS.integration]);
+  });
+
+  test("keeps the person's own config out of the tests", () => {
+    const env = {
+      PATH: "/bin",
+      HOME: "/home/person",
+      XDG_CONFIG_HOME: "/home/person/config",
+      XDG_DATA_HOME: "/home/person/data",
+      JJ_CONFIG: "/home/person/jj.toml",
+      GIT_AUTHOR_NAME: "Person",
+      HUNK_TEST_SHARDS: "1",
+    };
+    const home = join("tmp", "home");
+    expect(buildTestEnvironment(env, home, "darwin")).toEqual({
+      PATH: "/bin",
+      HUNK_TEST_SHARDS: "1",
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      GIT_CONFIG_NOSYSTEM: "1",
+    });
+    expect(buildTestEnvironment(env, home, "win32")).toEqual(env);
   });
 
   test("puts a caller's own time limit last, where it overrides the default", () => {

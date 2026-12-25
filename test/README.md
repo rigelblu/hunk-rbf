@@ -44,6 +44,10 @@ test/
 | `bun run test:install-vm`            | Opt-in Firecracker install compatibility scenarios under `test/cli/install-vm/`                                        |
 | `bun run vm:shell [-- --with-hunk]`  | Disposable Ubuntu Firecracker shell, optionally with a fresh local Hunk build                                          |
 
+`bun run test` and `bun run test:integration` start with an empty home folder and without your `GIT_*`
+and `JJ_*` variables, so your own config can't change the result; Windows keeps its own. A test file
+run directly with `bun test` still sees yours.
+
 The dedicated trees are not selected directly by `bun run test`, though package tests import some
 shared runtime fixtures. Run the commands that match the changed behavior; omission from the default
 suite does not mean another command covers it.

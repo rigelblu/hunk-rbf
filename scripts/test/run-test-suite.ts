@@ -11,7 +11,9 @@
  * stay serial unless CI or a developer explicitly chooses a validated shard count.
  */
 
-import { availableParallelism } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
+import { join } from "node:path";
 
 export const TEST_PATTERN_GROUPS = {
   default: ["./packages", "./scripts", "./examples", "./test/cli", "./test/session"],
@@ -130,6 +132,31 @@ export function buildTestShardCommand(
   ];
 }
 
+/**
+ * Gives the tests an empty home folder, and none of the person's Git and JJ variables.
+ *
+ * Tests build real repositories and start Hunk. A config that prefers JJ, signs commits or picks a
+ * theme would change what they see, so a run on a person's machine reads as one on CI does. Windows
+ * keeps its variables: Hunk and its tests find their folders there without HOME.
+ */
+export function buildTestEnvironment(
+  env: Record<string, string | undefined>,
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string | undefined> {
+  if (platform === "win32") return { ...env };
+  return {
+    ...Object.fromEntries(
+      Object.entries(env).filter(
+        ([name]) => !/^(?:GIT|JJ)_/u.test(name) && name !== "XDG_DATA_HOME",
+      ),
+    ),
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+}
+
 /** Forward a termination signal to every live shard, tolerating shards that already exited. */
 export function terminateTestShardProcesses(processes: KillableProcess[], signal: NodeJS.Signals) {
   for (const proc of processes) {
@@ -141,8 +168,19 @@ export function terminateTestShardProcesses(processes: KillableProcess[], signal
   }
 }
 
-/** Run one test group in independent Bun processes without enabling Bun's isolate mode. */
+/** Run one test group with a home folder of its own, and remove that folder afterwards. */
 export async function main(args = Bun.argv.slice(2)) {
+  const home = mkdtempSync(join(tmpdir(), "hunk-test-home-"));
+  try {
+    mkdirSync(join(home, ".config"));
+    return await runTestGroup(args, home);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/** Run one test group in independent Bun processes without enabling Bun's isolate mode. */
+async function runTestGroup(args: string[], home: string) {
   const { forwardedArgs, group, patterns } = resolveTestInvocation(args);
   const resolvedShardCount = resolveTestGroupShardCount(
     availableParallelism(),
@@ -172,7 +210,7 @@ export async function main(args = Bun.argv.slice(2)) {
         ),
         {
           cwd: process.cwd(),
-          env: { ...process.env, npm_execpath: bunExecutable },
+          env: { ...buildTestEnvironment(process.env, home), npm_execpath: bunExecutable },
           stdin: "inherit",
           stdout: "inherit",
           stderr: "inherit",
