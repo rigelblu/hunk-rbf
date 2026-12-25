@@ -24,6 +24,8 @@ export interface JjDescribeJudgmentEvidence {
   description: ExtensionVcsDescribeReadback;
   content: "matches" | "different" | "unknown";
   consistent: boolean;
+  /** Count exact visible versions when the final native head can be read unambiguously. */
+  targetVersions?: number;
 }
 
 /** A revision named in a kind's arguments. The runner substitutes the id form. */

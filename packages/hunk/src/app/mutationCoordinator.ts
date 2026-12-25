@@ -15,6 +15,8 @@
  */
 import { HistoryMutationCleanupPendingError } from "./mutationCleanupPending";
 import { isValidUtf16 } from "@hunk/vcs/utf8";
+import { captureNativeEnvironment } from "@hunk/vcs/native-environment";
+import type { HistoryMutationHandoffContext } from "../core/session/mutationHandoff";
 import type {
   HistoryMutationApplyResult,
   HistoryMutationBusyResult,
@@ -94,6 +96,7 @@ export interface HistoryMutationCoordinator {
     runHandedOver?: (
       invocation: ExtensionVcsMutationInvocation,
       signal: AbortSignal,
+      context: HistoryMutationHandoffContext,
     ) => Promise<ExtensionVcsMutationProcessOutcome>,
   ): Promise<HistoryMutationApplyResult>;
   dispose(handleId: string): Promise<void>;
@@ -376,18 +379,19 @@ export function createHistoryMutationCoordinator({
   };
   let describePreparations = 0;
   let executionUnsettled = false;
-  const capturedCleanup = new Set<() => Promise<boolean>>();
+  let terminalQuarantined = false;
+  const nativeCleanup = new Set<() => Promise<boolean>>();
   const executeCaptured =
     runCaptured ??
     ((invocation: ExtensionVcsMutationInvocation, signal: AbortSignal) =>
       runCapturedMutationCommand(invocation, signal, {
         onUnsettled: (cleanup) => {
-          capturedCleanup.add(cleanup);
+          nativeCleanup.add(cleanup);
         },
       }));
   const settlePending = async () => {
     await reads?.settlePending();
-    for (const cleanup of capturedCleanup) if (await cleanup()) capturedCleanup.delete(cleanup);
+    for (const cleanup of nativeCleanup) if (await cleanup()) nativeCleanup.delete(cleanup);
   };
   const bindings = new Map<string, ExtensionVcsMutationPrepared>();
   const seenDescribeHandles = new Set<string>();
@@ -401,7 +405,8 @@ export function createHistoryMutationCoordinator({
           isApplying ||
           describePreparations > 0 ||
           executionUnsettled ||
-          capturedCleanup.size > 0,
+          terminalQuarantined ||
+          nativeCleanup.size > 0,
         {
           pending: nativeReadPending,
           async settle(signal) {
@@ -416,7 +421,8 @@ export function createHistoryMutationCoordinator({
     isApplying ||
     describePreparations > 0 ||
     executionUnsettled ||
-    capturedCleanup.size > 0 ||
+    terminalQuarantined ||
+    nativeCleanup.size > 0 ||
     reads?.hasPending() === true;
   /**
    * Waits, within `readWaitMs`, until no ordinary read is pending. Reads admitted meanwhile are
@@ -497,8 +503,9 @@ export function createHistoryMutationCoordinator({
       const refusal = admitted instanceof Promise ? await admitted : admitted;
       if (refusal === "cancelled") return { kind: "cancelled" };
       if (refusal) return { kind: "refused", reason: refusal };
-      const intent = request.kind === "describe" ? captureDescribeIntent(request) : undefined;
-      if (request.kind === "describe" && (!intent || !reads))
+      const describes = request.kind === "describe" || request.kind === "describe-editor";
+      const intent = describes ? captureDescribeIntent(request) : undefined;
+      if (describes && (!intent || !reads))
         return {
           kind: "refused",
           code: "description-input-invalid",
@@ -622,6 +629,7 @@ export function createHistoryMutationCoordinator({
           {
             signal: executionSignal,
             async run(invocation) {
+              const nativeEnv = captureNativeEnvironment(process.env);
               if (!active) throw new Error("This history execution is no longer active.");
               // One confirmation authorizes one command.
               if (hasRun) throw new Error("A history change may run its command only once.");
@@ -632,7 +640,24 @@ export function createHistoryMutationCoordinator({
                 if (runHandedOver && !deadline.signal.aborted && !executionSignal.aborted) {
                   // A human editor has no idle deadline; final checks and readback remain bounded.
                   clearTimeout(timer);
-                  const task = runHandedOver(invocation, executionSignal);
+                  let retainedCleanup = false;
+                  const context: HistoryMutationHandoffContext = Object.freeze({
+                    requestKind: binding?.request.kind,
+                    nativeEnv,
+                    onUnsettled: (settleOriginal: () => Promise<boolean>) => {
+                      retainedCleanup = true;
+                      nativeCleanup.add(settleOriginal);
+                    },
+                  });
+                  const task = runHandedOver(invocation, executionSignal, context).then(
+                    (outcome) => {
+                      if (!outcome.terminalRestored) {
+                        terminalQuarantined = true;
+                        if (!retainedCleanup) executionUnsettled = true;
+                      }
+                      return outcome;
+                    },
+                  );
                   executions.push(task);
                   return task;
                 }
@@ -651,21 +676,21 @@ export function createHistoryMutationCoordinator({
                 AbortSignal.any([executionSignal, deadline.signal]),
               );
               executions.push(task);
-              const process = await task;
+              const captured = await task;
               if (
                 binding &&
-                process.started &&
-                !process.terminalRestored &&
-                capturedCleanup.size === 0
+                captured.started &&
+                !captured.terminalRestored &&
+                nativeCleanup.size === 0
               )
                 executionUnsettled = true;
-              return process;
+              return captured;
             },
           },
           { cwd, signal: AbortSignal.any([deadline.signal, lifecycle.signal]) },
         );
         if (
-          binding?.request.kind === "describe" &&
+          (binding?.request.kind === "describe" || binding?.request.kind === "describe-editor") &&
           result.kind === "not-run" &&
           result.reason === "changed"
         ) {
@@ -721,7 +746,7 @@ export function createHistoryMutationCoordinator({
       }
       await reads?.close();
       await settlePending();
-      if (active.size || executionUnsettled || capturedCleanup.size > 0)
+      if (active.size || executionUnsettled || nativeCleanup.size > 0)
         throw new HistoryMutationCleanupPendingError();
       for (const id of bindings.keys()) {
         await capability.dispose(id);

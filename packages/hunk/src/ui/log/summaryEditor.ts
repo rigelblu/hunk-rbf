@@ -131,7 +131,7 @@ export function editSummaryDraft(draft: SummaryDraft, edit: SummaryEdit): Summar
     if (!edit.restoring && /[\r\n\u2028\u2029]/u.test(edit.text))
       return {
         ...draft,
-        notice: "Only the first line is editable here.",
+        notice: "Only the first line is editable here. Use the full editor for multiline text.",
       };
     inserted = edit.text;
   } else if (start === end) {

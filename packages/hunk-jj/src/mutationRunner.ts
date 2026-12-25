@@ -21,6 +21,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isValidUtf16, utf8Receipt } from "@hunk/vcs/utf8";
 import {
+  captureNativeEnvironment,
+  sameNativeEnvironment,
+  type NativeEnvironment,
+} from "@hunk/vcs/native-environment";
+import {
+  readEditorMetadata,
+  readEditorMetadataPolicy,
+  discardableRevisions,
+  editorMetadataMatches,
+  type EditorMetadata,
+  type EditorMetadataPolicy,
+} from "./mutationDescribeEditorMetadata";
+import {
   readDescribeContentScope,
   describeContentShape,
   originalDescribeContentMatches,
@@ -150,6 +163,7 @@ interface DescriptionOriginal {
   configuration: string;
   content: JjDescribeContentScope;
   readId: string;
+  nativeEnv: NativeEnvironment;
 }
 
 /** One observed revision, plus whether jj still shows it. */
@@ -168,6 +182,7 @@ interface PendingRead {
    * hide or abandon revisions nobody chose, so no preview, check or run goes ahead with it waiting.
    */
   isImportWaiting: boolean;
+  snapshotId?: string;
 }
 
 /** Everything `apply` needs from a preparation that reached the confirm step. */
@@ -185,6 +200,14 @@ interface PreparedMutation {
   recovery?: JjRecoveryProof;
   descriptionOriginal?: DescriptionOriginal;
   descriptionContent?: JjDescribeContentPlan;
+  editorAdmission?: { metadata: EditorMetadata[]; policy: EditorMetadataPolicy; bookmarks: string };
+}
+
+/** Recognizes both description inputs while preserving their distinct authoring contracts. */
+function isDescriptionRequest(
+  request: ExtensionVcsMutationRequest,
+): request is Extract<ExtensionVcsMutationRequest, { kind: "describe" | "describe-editor" }> {
+  return request.kind === "describe" || request.kind === "describe-editor";
 }
 
 /** One revision address handed to jj, and the exact revision it has to resolve to. */
@@ -230,6 +253,12 @@ async function runJj(
       : []),
     ...args,
   ];
+  return runNativeRead(session, command, options.stdin);
+}
+
+/** Retains each read/helper process in its original description settlement scope. */
+async function runNativeRead(session: JjSession, command: string[], stdin?: Uint8Array) {
+  if (session.descriptionWork?.done) throw new Error("The description read scope is closed.");
   const work = session.descriptionWork;
   const native: JjDescriptionCommandWork | undefined = work
     ? { joined: false, closed: false }
@@ -239,7 +268,7 @@ async function runJj(
     cwd: session.cwd,
     env: session.env,
     signal: session.signal,
-    ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
+    ...(stdin === undefined ? {} : { stdin }),
     ...(work
       ? {
           strictUtf8: true,
@@ -364,6 +393,35 @@ async function readRevisions(
   if (session.descriptionWork && output !== "" && !output.endsWith("\n"))
     throw new JjDescribeContentError();
   const records = parseJsonLines<RevisionRecord>(output);
+  if (
+    session.descriptionWork &&
+    records.some(
+      (record) =>
+        !COMMIT_ID_PATTERN.test(record.c) ||
+        !CHANGE_ID_PATTERN.test(record.g) ||
+        [record.e, record.x, record.v, record.w, record.i, record.r, record.h].some(
+          (value) => typeof value !== "boolean",
+        ) ||
+        !Array.isArray(record.p) ||
+        record.p.some(
+          (parent) =>
+            !Array.isArray(parent) ||
+            parent.length !== 2 ||
+            !COMMIT_ID_PATTERN.test(parent[0]) ||
+            !CHANGE_ID_PATTERN.test(parent[1]),
+        ) ||
+        !Array.isArray(record.b) ||
+        record.b.some((name) => typeof name !== "string") ||
+        !Array.isArray(record.rb) ||
+        record.rb.some(
+          (bookmark) =>
+            !Array.isArray(bookmark) ||
+            bookmark.length !== 2 ||
+            bookmark.some((value) => typeof value !== "string"),
+        ),
+    )
+  )
+    throw new JjDescribeContentError();
   if (
     session.descriptionWork &&
     records.some((record) => typeof record.d !== "string" || !isValidUtf16(record.d))
@@ -538,12 +596,16 @@ async function readPendingFiles(session: JjSession, operationId: string): Promis
       .split("\n")
       .filter((line) => line.length > 2)
       .map((line) => line.slice(2));
-    if (paths.length === 0) return read({ kind: "clean" }, { isImportWaiting });
+    if (paths.length === 0) return read({ kind: "clean" }, { isImportWaiting, snapshotId });
     // The digest is derived from content only, so the same file saved again with other text differs.
     const content = await readJj(session, [...difference, "--git"]);
     return read(
       { kind: "pending", paths },
-      { fingerprint: createHash("sha256").update(content).digest("hex"), isImportWaiting },
+      {
+        fingerprint: createHash("sha256").update(content).digest("hex"),
+        isImportWaiting,
+        snapshotId,
+      },
     );
   } catch (error) {
     if (!(error instanceof JjReadError)) throw error;
@@ -652,6 +714,49 @@ async function readOperations(
     });
 }
 
+/** Require the editor's at-most-two owned edges to terminate at the exact captured operation. */
+async function editorOperationChainMatches(
+  session: JjSession,
+  before: string,
+  after: string,
+  operations: readonly ExtensionVcsMutationOperation[],
+): Promise<boolean> {
+  if (before === after) return operations.length === 0;
+  if (
+    !operations.length ||
+    operations.length > 2 ||
+    operations.some((operation) => !operation.isOwn)
+  )
+    return false;
+  const records = parseJsonLines<{ o: string; p: string[] }>(
+    await readJj(session, [
+      "--at-op",
+      after,
+      "op",
+      "log",
+      "--no-graph",
+      "-n",
+      "3",
+      "-T",
+      OPERATION_TEMPLATE,
+    ]),
+  );
+  const byId = new Map(records.map((record) => [record.o, record]));
+  let cursor = after;
+  for (const operation of [...operations].reverse()) {
+    const record = byId.get(cursor);
+    if (
+      !record ||
+      record.o !== operation.operationId ||
+      !Array.isArray(record.p) ||
+      record.p.length !== 1
+    )
+      return false;
+    cursor = record.p[0]!;
+  }
+  return cursor === before;
+}
+
 interface BookmarkRecord {
   n: string;
   r: string | null;
@@ -679,6 +784,37 @@ async function readBookmarks(
     bookmarks.set(JSON.stringify([record.n, record.r]), record);
   }
   return bookmarks;
+}
+
+/** Allows bookmarks to follow admitted rewrites while retaining all other exact targets and conflicts. */
+async function editorBookmarkShape(
+  session: JjSession,
+  operation: string,
+  scope: JjDescribeContentScope,
+): Promise<string> {
+  const affected = new Set(scope.witnesses.map((witness) => witness.logicalId));
+  const bookmarks = await readBookmarks(session, operation);
+  return JSON.stringify(
+    [...bookmarks]
+      .map(([key, record]) => [
+        key,
+        record.x,
+        record.t
+          .map(([revision, logical]) => (affected.has(logical) ? [logical] : [logical, revision]))
+          .sort(),
+      ])
+      .sort(),
+  );
+}
+
+/** Reads effective signing configuration without the read-only signing override. */
+async function readEditorSetting(session: JjSession, name: string): Promise<string | undefined> {
+  const result = await runJj(session, ["--ignore-working-copy", "config", "get", name], {
+    keepSigningConfig: true,
+  });
+  if (result.exitCode === 0) return result.stdout.trimEnd();
+  if (/not found/i.test(result.stderr)) return undefined;
+  throw new JjDescribeContentError();
 }
 
 /** Lists the bookmarks whose targets differ between two operations. */
@@ -1233,8 +1369,13 @@ async function prepareMutation(
   session = {
     ...session,
     preserveOperationHeads:
-      request.kind === "undo" || request.kind === "redo" || request.kind === "describe",
+      request.kind === "undo" || request.kind === "redo" || isDescriptionRequest(request),
   };
+  const retainedOriginal = isDescriptionRequest(request)
+    ? (session.original ?? session.observations?.get(request.originalObservationId))
+    : undefined;
+  if (request.kind === "describe-editor" && retainedOriginal)
+    session = { ...session, env: retainedOriginal.nativeEnv };
   let facts: ExtensionVcsMutationFacts | undefined;
   try {
     const providerVersion = await readJjVersion(session);
@@ -1245,17 +1386,16 @@ async function prepareMutation(
     }
 
     let descriptionOriginal: DescriptionOriginal | undefined;
-    if (request.kind === "describe") {
+    if (isDescriptionRequest(request)) {
       if (!supportsDescribeProfile(providerVersion, process.platform))
         return refuse("This native description profile is not verified.", {
           code: "description-profile-unsupported",
         });
-      if (!isValidUtf16(request.description))
+      if (request.kind === "describe" && !isValidUtf16(request.description))
         return refuse("The description input encoding is invalid.", {
           code: "description-input-invalid",
         });
-      descriptionOriginal =
-        session.original ?? session.observations?.get(request.originalObservationId);
+      descriptionOriginal = retainedOriginal;
       if (
         !descriptionOriginal ||
         descriptionOriginal.cwd !== (await realpath(session.cwd)) ||
@@ -1268,8 +1408,18 @@ async function prepareMutation(
           code: "description-observation-invalid",
         });
       }
+      if (
+        request.kind === "describe-editor" &&
+        !sameNativeEnvironment(descriptionOriginal.nativeEnv, process.env)
+      )
+        return refuse("The editor environment changed. Try again.", { code: "description-stale" });
     }
     const operationId = await readCurrentOperation(session);
+    if (
+      request.kind === "describe-editor" &&
+      operationId !== descriptionOriginal?.observation.operationId
+    )
+      return refuse("The revision changed after it was read.", { code: "description-stale" });
     const pending = await readPendingFiles(session, operationId);
     if (pending.isStale) {
       return refuse(
@@ -1293,7 +1443,7 @@ async function prepareMutation(
       if (!observed || observed.isHidden) {
         return refuse(
           "A chosen revision changed after history was loaded. Refresh history, then try again.",
-          request.kind === "describe" ? { code: "description-stale" } : undefined,
+          isDescriptionRequest(request) ? { code: "description-stale" } : undefined,
         );
       }
       revisions.push(toPublicRevision(observed));
@@ -1313,7 +1463,7 @@ async function prepareMutation(
 
     let descriptionBefore: JjDescribeContentScope | undefined;
     let descriptionConfiguration: string | undefined;
-    if (request.kind === "describe" && descriptionOriginal) {
+    if (isDescriptionRequest(request) && descriptionOriginal) {
       if (
         facts.revisions[0]?.description !== descriptionOriginal.observation.revision.description
       ) {
@@ -1382,17 +1532,41 @@ async function prepareMutation(
     }
 
     let descriptionContent: JjDescribeContentPlan | undefined;
+    let editorAdmission: PreparedMutation["editorAdmission"];
     if (
-      request.kind === "describe" &&
+      isDescriptionRequest(request) &&
       descriptionOriginal &&
       descriptionBefore &&
       descriptionConfiguration
     ) {
       const end =
-        dryRun?.kind === "change"
-          ? (dryRun.change.operations.at(-1)?.operationId ?? operationId)
-          : operationId;
+        request.kind === "describe-editor"
+          ? (pending.snapshotId ?? operationId)
+          : dryRun?.kind === "change"
+            ? (dryRun.change.operations.at(-1)?.operationId ?? operationId)
+            : operationId;
       const expected = await readDescriptionContent(session, end, facts.revisions[0]!.logicalId!);
+      if (request.kind === "describe-editor") {
+        const metadata = await readEditorMetadata(
+          (args) => readJj(session, args),
+          operationId,
+          descriptionBefore,
+        );
+        const policy = await readEditorMetadataPolicy(
+          (name) => readEditorSetting(session, name),
+          async (command, stdin) => {
+            const result = await runNativeRead(session, [...command], stdin);
+            if (result.exitCode !== 0) throw new JjDescribeContentError();
+            return result.stdout;
+          },
+          metadata,
+        );
+        editorAdmission = {
+          metadata,
+          policy,
+          bookmarks: await editorBookmarkShape(session, end, expected),
+        };
+      }
       if (
         (await readCurrentOperation(session)) !== operationId ||
         (await readDescriptionConfiguration(session)) !== descriptionConfiguration
@@ -1441,11 +1615,12 @@ async function prepareMutation(
         ...(dryRun?.kind === "change" && dryRun.recovery ? { recovery: dryRun.recovery } : {}),
         ...(descriptionOriginal ? { descriptionOriginal } : {}),
         ...(descriptionContent ? { descriptionContent } : {}),
+        ...(editorAdmission ? { editorAdmission } : {}),
       },
     };
   } catch (error) {
     if (session.signal?.aborted) return { preparation: { kind: "cancelled" } };
-    if (request.kind === "describe")
+    if (isDescriptionRequest(request))
       return refuse("The complete description preview could not be verified.", {
         code:
           error instanceof TypeError
@@ -1544,6 +1719,7 @@ function confirmedShape(mutation: PreparedMutation): string {
           descriptionContent: describeContentShape(mutation.descriptionContent.expected),
           descriptionConfiguration: mutation.descriptionContent.configuration,
           descriptionInput: prepared.stdin,
+          editorAdmission: mutation.editorAdmission,
         }
       : {}),
   });
@@ -1600,6 +1776,7 @@ function followRecordedRevisions(
   };
   switch (request.kind) {
     case "describe":
+    case "describe-editor":
       return request;
     case "create":
       return request.mode === "on-top"
@@ -1649,6 +1826,7 @@ export function createJjMutationCapability({
   return {
     descriptions: {
       async read(source, context): Promise<ExtensionVcsDescriptionReadResult> {
+        const nativeEnv = captureNativeEnvironment(env ?? process.env);
         if (applying || descriptionWorks.hasPending())
           return {
             kind: "failed",
@@ -1673,6 +1851,7 @@ export function createJjMutationCapability({
           work.cwd = canonical;
           const session: JjSession = {
             ...openSession(canonical, work.abort.signal),
+            env: nativeEnv,
             descriptionWork: work,
             preserveOperationHeads: true,
           };
@@ -1734,6 +1913,7 @@ export function createJjMutationCapability({
                 configuration,
                 content,
                 readId: context.readId,
+                nativeEnv,
               });
             }
           }
@@ -1807,7 +1987,8 @@ export function createJjMutationCapability({
           kind: "supported",
           kinds: listJjMutationKinds().filter(
             (kind) =>
-              kind !== "describe" || supportsDescribeProfile(providerVersion, process.platform),
+              (kind !== "describe" && kind !== "describe-editor") ||
+              supportsDescribeProfile(providerVersion, process.platform),
           ),
           providerVersion,
         };
@@ -1826,7 +2007,7 @@ export function createJjMutationCapability({
           kind: "refused",
           reason: "Another native description operation is still settling.",
         };
-      if (request.kind !== "describe") {
+      if (!isDescriptionRequest(request)) {
         const { preparation, mutation } = await prepareMutation(
           openSession(context.cwd, context.signal),
           request,
@@ -1834,8 +2015,8 @@ export function createJjMutationCapability({
         if (mutation) handles.set(mutation.prepared.handleId, mutation);
         return preparation;
       }
-      const copied: Extract<ExtensionVcsMutationRequest, { kind: "describe" }> = {
-        kind: "describe",
+      const copied = {
+        kind: request.kind,
         source: {
           revisionId: request.source.revisionId,
           ...(request.source.logicalId === undefined
@@ -1843,8 +2024,8 @@ export function createJjMutationCapability({
             : { logicalId: request.source.logicalId }),
         },
         originalObservationId: request.originalObservationId,
-        description: request.description,
-      };
+        ...(request.kind === "describe" ? { description: request.description } : {}),
+      } as Extract<ExtensionVcsMutationRequest, { kind: "describe" | "describe-editor" }>;
       // Where no version is admitted, not even the version check runs: a platform without process
       // groups could never prove that its command closed.
       if (!supportsDescribeProfile(JJ_DESCRIBE_VERSION, process.platform))
@@ -1892,7 +2073,8 @@ export function createJjMutationCapability({
       handles.delete(handleId);
       if (execution.signal.aborted) return { kind: "not-run", reason: "cancelled" };
 
-      const isDescribe = confirmed.prepared.request.kind === "describe";
+      const isDescribe = isDescriptionRequest(confirmed.prepared.request);
+      const isEditor = confirmed.prepared.request.kind === "describe-editor";
       const canonical = isDescribe ? await realpath(context.cwd) : context.cwd;
       if (isDescribe && confirmed.descriptionOriginal?.cwd !== canonical)
         return { kind: "not-run", reason: "stale-handle" };
@@ -1913,6 +2095,7 @@ export function createJjMutationCapability({
             checkWork?.abort.signal ?? anySignal(execution.signal, context.signal),
           ),
           ...(checkWork ? { descriptionWork: checkWork } : {}),
+          ...(isEditor ? { env: confirmed.descriptionOriginal!.nativeEnv } : {}),
           preserveOperationHeads: confirmed.recovery !== undefined || isDescribe,
           original: confirmed.descriptionOriginal,
         };
@@ -2040,6 +2223,19 @@ export function createJjMutationCapability({
         const { kind, plan, prepared, args, commandWord } = running;
         const token = randomUUID();
         const terminal = plan.interactive ? "handed-over" : "captured";
+        // No awaited work may split this final environment guard from the host's first-statement capture.
+        if (
+          isEditor &&
+          !sameNativeEnvironment(running.descriptionOriginal!.nativeEnv, globalThis.process.env)
+        )
+          return {
+            kind: "not-run",
+            reason: "changed",
+            detail: "The editor environment changed. Try again.",
+            revisions: [],
+            refreshed: { kind: "refused", reason: "The editor environment changed. Try again." },
+          };
+        const commandStartedAt = Date.now();
         const nativeProcess = await execution.run({
           executable: jjExecutable,
           args: [
@@ -2059,6 +2255,7 @@ export function createJjMutationCapability({
             // jj accepts an unknown config key silently and records the command line on each operation it writes.
             "--config",
             `hunk.attempt=${token}`,
+            ...(isEditor ? ["--at-op", "@"] : []),
             ...args,
           ],
           cwd: context.cwd,
@@ -2066,6 +2263,7 @@ export function createJjMutationCapability({
             ? { terminal: "captured" as const, stdin: { ...plan.stdin } }
             : { terminal }),
         });
+        const commandEndedAt = Date.now();
         const process = isDescribe
           ? {
               ...nativeProcess,
@@ -2101,6 +2299,7 @@ export function createJjMutationCapability({
         const readingBack: JjSession = {
           ...openSession(canonical, readbackWork?.abort.signal ?? readbackSignal),
           ...(readbackWork ? { descriptionWork: readbackWork } : {}),
+          ...(isEditor ? { env: running.descriptionOriginal!.nativeEnv } : {}),
           preserveOperationHeads: running.recovery !== undefined || isDescribe,
         };
         let change: Extract<ExtensionVcsMutationResult, { kind: "ran" }>["change"];
@@ -2171,6 +2370,7 @@ export function createJjMutationCapability({
           };
           let content: JjDescribeJudgmentEvidence["content"] = "unknown";
           let consistent = false;
+          let targetVersions: number | undefined;
           try {
             const logicalId = prepared.facts.revisions[0]!.logicalId!;
             const targets = await readRevisions(
@@ -2178,12 +2378,14 @@ export function createJjMutationCapability({
               headOperationId,
               `change_id(${logicalId})`,
             );
+            targetVersions = targets.filter((target) => !target.isHidden).length;
             if (targets.length !== 1 || targets[0]!.isHidden || !running.descriptionContent)
               throw new JjDescribeContentError();
             const revision = toPublicRevision(targets[0]!);
             const submitted = prepared.description!;
-            const comparison =
-              revision.description === submitted
+            const comparison = isEditor
+              ? ("editor-authored" as const)
+              : revision.description === submitted
                 ? ("exact" as const)
                 : submitted !== "" &&
                     !submitted.endsWith("\n") &&
@@ -2192,10 +2394,90 @@ export function createJjMutationCapability({
                   : ("different" as const);
             const actual = await readDescriptionContent(readingBack, headOperationId, logicalId);
             content =
-              describeContentShape(actual) ===
-              describeContentShape(running.descriptionContent.expected)
+              describeContentShape(actual, isEditor ? logicalId : undefined) ===
+              describeContentShape(
+                running.descriptionContent.expected,
+                isEditor ? logicalId : undefined,
+              )
                 ? "matches"
                 : "different";
+            if (isEditor) {
+              const admission = running.editorAdmission;
+              const metadata = await readEditorMetadata(
+                (args) => readJj(readingBack, args),
+                headOperationId,
+                actual,
+              );
+              let metadataBefore = admission?.metadata;
+              let discardable = discardableRevisions(running.descriptionContent.before);
+              // Attest JJ's snapshot separately: it can reset an author time before the editor opens.
+              const snapshots =
+                change.kind === "read"
+                  ? change.value.operations.filter(
+                      (operation) => operation.isOwn && operation.isSnapshot,
+                    )
+                  : [];
+              if (admission && snapshots.length === 1) {
+                const snapshotOperation = snapshots[0]!.operationId;
+                const snapshotContent = await readDescriptionContent(
+                  readingBack,
+                  snapshotOperation,
+                  logicalId,
+                );
+                const snapshotMetadata = await readEditorMetadata(
+                  (args) => readJj(readingBack, args),
+                  snapshotOperation,
+                  snapshotContent,
+                );
+                if (
+                  !(await editorMetadataMatches(
+                    (args) => readJj(readingBack, args),
+                    snapshotOperation,
+                    admission.metadata,
+                    snapshotMetadata,
+                    admission.policy,
+                    commandStartedAt,
+                    commandEndedAt,
+                    discardable,
+                  ))
+                ) {
+                  throw new JjDescribeContentError();
+                }
+                metadataBefore = snapshotMetadata;
+                discardable = discardableRevisions(snapshotContent);
+              }
+              if (
+                !admission ||
+                !metadataBefore ||
+                !(await editorMetadataMatches(
+                  (args) => readJj(readingBack, args),
+                  headOperationId,
+                  metadataBefore,
+                  metadata,
+                  admission.policy,
+                  commandStartedAt,
+                  commandEndedAt,
+                  discardable,
+                )) ||
+                (await editorBookmarkShape(readingBack, headOperationId, actual)) !==
+                  admission.bookmarks ||
+                !after ||
+                after.isStale ||
+                after.isImportWaiting ||
+                after.files.kind !== "clean"
+              )
+                content = "different";
+              if (
+                change.kind !== "read" ||
+                !(await editorOperationChainMatches(
+                  readingBack,
+                  prepared.facts.operationId,
+                  headOperationId,
+                  change.value.operations,
+                ))
+              )
+                content = "unknown";
+            }
             const allowed = new Set(
               [
                 ...running.descriptionContent.before.witnesses,
@@ -2226,7 +2508,12 @@ export function createJjMutationCapability({
           } catch {
             /* Preserve unread evidence; never turn a matching exit or empty diff into success. */
           }
-          describeEvidence = { description, content, consistent };
+          describeEvidence = {
+            description,
+            content,
+            consistent,
+            ...(targetVersions === undefined ? {} : { targetVersions }),
+          };
         }
         const verdict = kind.judge({
           request: prepared.request,

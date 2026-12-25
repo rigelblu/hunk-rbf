@@ -1,4 +1,5 @@
 import type { HistoryQueryReplacement } from "../../core/history/queryReplacement";
+import type { HistoryMutationHandoffContext } from "../../core/session/mutationHandoff";
 import type { HistoryMutationApplyResult } from "../../core/session/mutationRefusal";
 import type {
   HistoryCommandInput,
@@ -58,6 +59,7 @@ export interface HistoryMutationRuntime {
     runHandedOver?: (
       invocation: ExtensionVcsMutationInvocation,
       signal: AbortSignal,
+      context: HistoryMutationHandoffContext,
     ) => Promise<ExtensionVcsMutationProcessOutcome>,
   ): Promise<HistoryMutationApplyResult>;
   dispose(handleId: string): Promise<void>;

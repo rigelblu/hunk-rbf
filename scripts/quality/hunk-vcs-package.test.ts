@@ -10,6 +10,7 @@ const EXPECTED_EXPORTS = [
   "./async-process",
   "./diff-target",
   "./large-file",
+  "./native-environment",
   "./path",
   "./process-group",
   "./review-info",
