@@ -358,7 +358,7 @@ for (const didRun of [true, false])
       if (didRun) {
         await clickSessionTestText(setup, "Commit");
         await clickSessionTestText(setup, "Abandon revision…");
-        expect(setup.captureCharFrame()).toContain("1 revision will be abandoned.");
+        expect(setup.captureCharFrame()).toContain('Abandon revision "Source A"?');
         await clickSessionTestText(setup, "Enter Abandon");
         expect(setup.captureCharFrame()).toContain("Abandoned Source A");
         await pressSessionTestEscape(setup);

@@ -519,9 +519,19 @@ for (const themeId of ["nord", "github-light-default"] as const)
     }
   });
 
+/** What Abandon asks about the first revision of the history `createTestOperationHistory` opens. */
+const ABANDON_TEST_QUESTION = 'Abandon 11111111 "History subject 0"?';
+
 /** Open history that can abandon, and read how its screen rows are drawn. */
-async function createTestAbandonBand(themeId: string, width = 80, height = 24, color = true) {
+async function createTestAbandonBand(
+  themeId: string,
+  width = 80,
+  height = 24,
+  color = true,
+  source: { sourceSubject?: string; uniqueLength?: number } = {},
+) {
   const f = await createTestOperationHistory(width, height, 12, false, 0, {
+    ...source,
     color,
     theme: themeId,
   });
@@ -586,10 +596,8 @@ for (const themeId of ["nord", "github-light-default"] as const)
 
       await act(async () => releasePrepare());
       await f.frame();
-      expect(f.bandRows()).toEqual(["1 revision will be abandoned."]);
-      expect(f.backgroundsOf("1 revision will be abandoned.")).toEqual(
-        new Set([f.theme.questionBand]),
-      );
+      expect(f.bandRows()).toEqual([ABANDON_TEST_QUESTION]);
+      expect(f.backgroundsOf(ABANDON_TEST_QUESTION)).toEqual(new Set([f.theme.questionBand]));
       expect(f.backgroundsOf("Enter Abandon")).toEqual(panel);
 
       await f.key("enter");
@@ -619,10 +627,9 @@ test("Abandon's question keeps the band at 32x12 and has none a column or a row 
     try {
       await f.key("a");
       if (fits) {
-        expect(f.bandRows()).toEqual(["1 revision will be abandoned."]);
-        expect(f.backgroundsOf("1 revision will be abandoned.")).toEqual(
-          new Set([f.theme.questionBand]),
-        );
+        expect(f.bandRows()).toEqual(['Abandon 11111111 "History', 'subject 0"?']);
+        for (const row of f.bandRows())
+          expect(f.backgroundsOf(row)).toEqual(new Set([f.theme.questionBand]));
         expect(f.backgroundsOf("Enter Abandon")).toEqual(new Set([f.theme.panel]));
       } else {
         expect(f.backgroundsOf("Resize to continue.")).toEqual(new Set([f.theme.panel]));
@@ -634,18 +641,135 @@ test("Abandon's question keeps the band at 32x12 and has none a column or a row 
   }
 });
 
-test("Abandon's question is drawn as plainly as its key row with color off", async () => {
+test("Abandon's question has no band with color off", async () => {
   const f = await createTestAbandonBand("github-light-default", 80, 24, false);
   try {
     await f.key("a");
-    expect(f.backgroundsOf("1 revision will be abandoned.")).toEqual(
-      f.backgroundsOf("Enter Abandon")!,
+    expect(f.backgroundsOf(ABANDON_TEST_QUESTION)).toEqual(f.backgroundsOf("Enter Abandon")!);
+    expect(f.attributesOf(ABANDON_TEST_QUESTION)).toEqual(
+      new Set([TextAttributes.NONE, TextAttributes.BOLD]),
     );
-    expect(f.attributesOf("1 revision will be abandoned.")).toEqual(new Set([TextAttributes.NONE]));
   } finally {
     await f.close();
   }
 });
+
+for (const [name, sourceSubject, lines] of [
+  ["no description", "(no description set)", ["Abandon 11111111 (no description set)?"]],
+  ["quotes in its title", 'say "hi"', ['Abandon 11111111 "say "hi""?']],
+  [
+    "a title wider than the window",
+    "keep every line of the notes I wrote",
+    ['Abandon 11111111 "keep every line of the', 'notes I wrote"?'],
+  ],
+] as const)
+  test(`Abandon asks about a revision with ${name}`, async () => {
+    const f = await createTestAbandonBand("nord", 44, 24, true, { sourceSubject });
+    try {
+      await f.key("a");
+      expect(f.bandRows()).toEqual([...lines]);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("Abandon's question keeps its colors on its own text, and its band off the scroll hint", async () => {
+  const f = await createTestAbandonBand("nord", 32, 12, true, {
+    sourceSubject: `${"long words ".repeat(30)}end`,
+    uniqueLength: 3,
+  });
+  /** Read the band's rows, and the text on them drawn in the change id's two styles or the verb's. */
+  const read = () => {
+    const rows = f.bandRows();
+    const apart = [f.theme.questionVerb, f.theme.questionIdUnique, f.theme.questionIdRest].map(
+      (color) => color.toLowerCase(),
+    );
+    const styled = f.setup
+      .captureSpans()
+      .lines.filter((line) =>
+        rows.includes(
+          line.spans
+            .map((span) => span.text)
+            .join("")
+            .trim(),
+        ),
+      )
+      .flatMap((line) => line.spans)
+      .filter((span) => span.text.trim() && apart.includes(capturedTestColorToHex(span.fg)!))
+      .map((span) => span.text.trim());
+    return { rows, styled };
+  };
+  try {
+    await f.key("a");
+    const top = read();
+    expect(top.rows[0]).toContain("Abandon 11111111");
+    expect(top.styled).toEqual(["Abandon", "111", "11111"]);
+    const hint = (await f.frame()).split("\n").find((line) => line.includes("PgUp"))!;
+    expect(hint).toBeDefined();
+    expect(f.backgroundsOf(hint.trim())).toEqual(new Set([f.theme.panel]));
+
+    await f.key("pagedown");
+    const lower = read();
+    expect(lower.rows.length).toBeGreaterThan(0);
+    expect(lower.rows.join(" ")).not.toContain("Abandon");
+    expect(lower.styled).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Abandon's question names the captured revision while another one is highlighted", async () => {
+  const f = await createTestAbandonBand("nord");
+  try {
+    await f.key("m");
+    await f.key("down");
+    await f.key("a");
+    expect(f.controller.getSnapshot().selected).toBe(1);
+    expect(f.bandRows()).toEqual([ABANDON_TEST_QUESTION]);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const [themeId, color] of [
+  ["nord", true],
+  ["github-light-default", true],
+  ["github-light-default", false],
+] as const)
+  test(`Abandon's question draws its verb and change id as Undo's does (${themeId}, color ${color})`, async () => {
+    const f = await createTestAbandonBand(themeId, 80, 24, color, { uniqueLength: 3 });
+    try {
+      await f.key("a");
+      const line = f.setup.captureSpans().lines.find((row) =>
+        row.spans
+          .map((span) => span.text)
+          .join("")
+          .includes(ABANDON_TEST_QUESTION),
+      )!;
+      const plain = capturedTestColorToHex(line.spans.at(-1)!.fg)!;
+      const drawn = line.spans
+        .filter((span) => span.text.trim())
+        .map((span) => ({
+          text: span.text.trim(),
+          fg: capturedTestColorToHex(span.fg),
+          bold: Boolean(span.attributes & TextAttributes.BOLD),
+        }));
+      const ink = (hex: string) => (color ? hex.toLowerCase() : plain);
+      expect(drawn).toEqual([
+        { text: "Abandon", fg: ink(f.theme.questionVerb), bold: true },
+        { text: "111", fg: ink(f.theme.questionIdUnique), bold: true },
+        ...(color
+          ? [
+              { text: "11111", fg: ink(f.theme.questionIdRest), bold: false },
+              { text: '"History subject 0"?', fg: ink(f.theme.text), bold: false },
+            ]
+          : // Neighbours with the same color and weight come back from the screen as one span.
+            [{ text: '11111 "History subject 0"?', fg: plain, bold: false }]),
+      ]);
+    } finally {
+      await f.close();
+    }
+  });
 
 for (const [themeId, color] of [
   ["nord", true],
@@ -993,7 +1117,7 @@ for (const [width, height] of [
       expect(f.flow.getSnapshot().phase).toBe("confirmation");
       expect(frame).not.toContain("Choose abandon sources");
       if (width >= 32 && height >= 12) {
-        expect(frame).toContain("1 revision will be abandoned.");
+        expect(frame).toContain(width === 32 ? 'Abandon 11111111 "History' : ABANDON_TEST_QUESTION);
         expect(frame).toContain("Enter Abandon");
         expect(frame).toContain("Esc Cancel");
         expect(frame).not.toContain("Abandon revision?");
@@ -1056,7 +1180,9 @@ for (const [width, height] of [
         const heading = `Abandon · sameid00 / ${exactPrefix}`;
         let frame = await f.frame();
         expect(frame).toContain(heading);
-        expect(frame).toContain("1 revision will be abandoned.");
+        expect(frame).toContain(
+          width === 32 ? 'Abandon sameid00 "Same' : 'Abandon sameid00 "Same divergent title"?',
+        );
         expect(frame).toContain("Enter Abandon");
         if (width === 80) expect(frame).toContain(`${heading} · Same divergent title`);
         else expect(frame).not.toContain("Same divergent title");
@@ -3038,7 +3164,7 @@ test("Abandon joins a watcher refresh with one mark and never reports it failed"
     await act(async () => f.release());
     await f.waitFor(() => f.flow.getSnapshot().phase === "confirmation", "the ready line");
     const frame = await f.frame();
-    expect(frame).toContain("1 revision will be abandoned.");
+    expect(frame).toContain(ABANDON_TEST_QUESTION);
     expect(frame).toContain("Enter Abandon · Esc Cancel");
     expect(frame).not.toContain("Cannot abandon");
     expect(frame).not.toContain("History refresh failed");

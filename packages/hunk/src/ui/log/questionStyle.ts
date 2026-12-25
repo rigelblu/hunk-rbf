@@ -1,7 +1,7 @@
 /**
- * Mark which characters of the Undo/Redo question and of Abandon's caption are drawn apart: the
- * question's verb, and each change id's unique letters and remainder. Roles follow the text through
- * wrapping and truncation, so styling never changes what either one says.
+ * Mark which characters of the Undo, Redo and Abandon questions and of Abandon's caption are drawn
+ * apart: the question's verb, and each change id's unique letters and remainder. Roles follow the
+ * text through wrapping and truncation, so styling never changes what either one says.
  */
 import type { ExtensionVcsMutationProjection } from "../../extension-api/types";
 import { sanitizedTextPositions } from "../../lib/terminalText";

@@ -1,5 +1,6 @@
 /** Draw the retained source/destination docks and shared mutation confirmation/result slot. */
 import { TextAttributes } from "@opentui/core";
+import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
@@ -21,6 +22,7 @@ import {
   mutationSafeLines,
   HISTORY_BUSY_NOTICE,
 } from "./mutationPresentation";
+import { HISTORY_NO_DESCRIPTION } from "../history/title";
 import { questionLineRoles, questionRuns, type QuestionRoles } from "./questionStyle";
 
 /** Reflow a factual notice and optional dismissal without adding operation chrome. */
@@ -134,6 +136,34 @@ function dockBody(
 }
 
 /**
+ * Wrap a question into the lines the footer both draws and styles. It is sanitized whole, so a
+ * control sequence cannot survive in halves across its lines.
+ */
+function wrapQuestion(headline: string, width: number) {
+  return mutationSafeLines([sanitizeTerminalText(headline)])
+    .filter(Boolean)
+    .flatMap((line) => wrapText(line, width));
+}
+
+/** Ask about the captured revision by change id and title, worded as Undo names a commit. */
+function abandonQuestion(source: ExtensionVcsHistoryCommit) {
+  const verb = "Abandon ";
+  const title = source.subject === HISTORY_NO_DESCRIPTION ? source.subject : `"${source.subject}"`;
+  return {
+    headline: `${verb}${source.displayId} ${title}?`,
+    changeIds: source.displayIdUniqueLength
+      ? [
+          {
+            start: verb.length,
+            length: source.displayId.length,
+            uniqueLength: source.displayIdUniqueLength,
+          },
+        ]
+      : [],
+  };
+}
+
+/**
  * Lay out Undo and Redo's footer: `Preparing…` while Hunk reads the repository, the question once
  * it is ready (JJ's operation named by change id, then JJ's warnings, then the key line), and
  * problems after a run. A clean run takes no rows. Below the confirmation minimum the question's
@@ -209,11 +239,7 @@ export function recoveryDockLayout(
         : [];
   const wrapMessages = (texts: readonly string[]) =>
     texts.filter(Boolean).flatMap((line) => wrapText(line, width));
-  // The headline is sanitized whole, so a control sequence cannot survive in halves across its
-  // lines, and these wrapped lines are both what the footer draws and what takes the styling.
-  const headlineLines = question
-    ? wrapMessages(mutationSafeLines([sanitizeTerminalText(question.headline)]))
-    : [];
+  const headlineLines = question ? wrapQuestion(question.headline, width) : [];
   const all = [
     ...headlineLines,
     ...wrapMessages(attention ? messages : mutationSafeLines(messages)),
@@ -253,8 +279,7 @@ export function abandonDockLayout(
   const actual = result && s.result?.kind === "ran";
   const tooSmall = historyOperationTooSmall(frame, false, actual);
   const ready = !tooSmall && s.phase === "confirmation" && s.prepared?.request.kind === "abandon";
-  const sourceCount =
-    ready && s.prepared?.request.kind === "abandon" ? s.prepared.request.sources.length : 0;
+  const question = ready && s.sources[0] ? abandonQuestion(s.sources[0]) : null;
   const close = () =>
     result ? flow.closeResult(s.attempt) : void flow.cancelVisit(s.visit!, s.attempt);
   const review = () => {
@@ -314,8 +339,8 @@ export function abandonDockLayout(
         ? [s.reason || "Running action…"]
         : s.phase === "preparing"
           ? [s.reason || (s.squashCheckingVisible ? "Preparing…" : "")]
-          : ready
-            ? [`${sourceCount} revision will be abandoned.`]
+          : question
+            ? []
             : result && s.result
               ? [
                   ...(s.result.kind === "ran"
@@ -328,9 +353,13 @@ export function abandonDockLayout(
                     : mutationOutcomeLines(s.result, [s.reason, s.providerText], s.operation)),
                 ]
               : [s.reason];
-  const all = mutationSafeLines(messages)
-    .filter(Boolean)
-    .flatMap((line) => wrapText(line, width));
+  const headlineLines = question ? wrapQuestion(question.headline, width) : [];
+  const all = [
+    ...headlineLines,
+    ...mutationSafeLines(messages)
+      .filter(Boolean)
+      .flatMap((line) => wrapText(line, width)),
+  ];
   const actionRows = layoutDialogActionRows(actions, width, 0);
   const body = dockBody(all, s.scroll, frame, actionRows.length);
   return {
@@ -338,7 +367,10 @@ export function abandonDockLayout(
     actions,
     actionRows,
     rows: body.lines.length + actionRows.length,
-    questionRows: ready ? body.lines.length - (body.overflow ? 1 : 0) : 0,
+    questionRows: question ? body.bodyRows : 0,
+    questionRoles: question
+      ? questionLineRoles(question, headlineLines).slice(body.top, body.top + body.bodyRows)
+      : [],
     tooSmall,
     destinationHint: null,
     inlineHint: false,

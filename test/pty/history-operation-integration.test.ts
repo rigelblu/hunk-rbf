@@ -147,6 +147,14 @@ async function launchOperationPtyTest(
   );
   return session;
 }
+/** Any Abandon question, for tests that ask about a revision they never name. */
+const ABANDON_QUESTION = /Abandon [k-z]{8} ["(].*\?/;
+
+/** The footer's question about one revision: its change id's first 8 letters, then its title. */
+function abandonQuestion(changeId: string, title: string) {
+  return `Abandon ${changeId.slice(0, 8)} ${title === "(no description set)" ? title : `"${title}"`}?`;
+}
+
 /** Choose a real source then enter its operation-local selection mode. */
 async function beginOperationPtyTest(session: Session, kind: "squash" | "rebase") {
   await session.click("A source");
@@ -257,7 +265,7 @@ for (const cols of [80, 120])
         await session.click("A source");
         const before = currentOperation();
         session.writeRaw("a");
-        let text = await session.waitForText(/1 revision will be abandoned\./);
+        let text = await session.waitForText(abandonQuestion(f.source[1], "A source"));
         const preview = session.getTerminalData();
         const spans = preview.lines.flatMap((line) => line.spans);
         const struck = spans.filter((span) => span.flags & StyleFlags.STRIKETHROUGH);
@@ -286,7 +294,7 @@ for (const cols of [80, 120])
         }
         await session.press("up");
         session.writeRaw("a");
-        text = await session.waitForText(/1 revision will be abandoned\./);
+        text = await session.waitForText(abandonQuestion(f.source[1], "A source"));
         expect(text).toContain(`Abandon · ${f.source[1].slice(0, 8)} / ${f.source[0].slice(0, 8)}`);
         await session.press("escape");
         await harness.waitForSnapshot(
@@ -303,7 +311,7 @@ for (const cols of [80, 120])
         expect(currentOperation()).toBe(before);
         await session.click("A source");
         await beginAbandonPtyTest(session);
-        await session.waitForText(/1 revision will be abandoned\./);
+        await session.waitForText(abandonQuestion(f.source[1], "A source"));
         await session.press("enter");
         text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
         const after = currentOperation();
@@ -367,7 +375,7 @@ for (const cols of [80, 32])
       await beginAbandonPtyTest(session);
       let text = await session.waitForText(/Enter Abandon/);
       expect(text).toContain(heading);
-      expect(text).toContain("1 revision will be abandoned.");
+      expect(text).toContain(abandonQuestion(f.source[1], "A source"));
       await session.press("end");
       await session.waitForText(/Abandon A so/);
       expect(await session.text({ immediate: true })).toContain(heading);
@@ -431,7 +439,7 @@ process.exit(await child.exited);
     try {
       await session.click("A source");
       await beginAbandonPtyTest(session);
-      await session.waitForText(/1 revision will be abandoned\./);
+      await session.waitForText(abandonQuestion(f.source[1], "A source"));
       await session.press("enter");
       const deadline = Date.now() + 10_000;
       while (!existsSync(started) && Date.now() < deadline) await Bun.sleep(20);
@@ -1348,9 +1356,12 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
         const session = await launchAbandonNoticePtyTest(f, cols, cols === 80 ? 24 : 30);
         try {
           session.writeRaw("a");
-          const ready = await session.waitForText(/1 revision will be abandoned\./, {
-            timeout: 15_000,
-          });
+          const ready = await session.waitForText(
+            abandonQuestion(workingCopy, "(no description set)"),
+            {
+              timeout: 15_000,
+            },
+          );
           expect(ready).toContain(`Abandon · ${workingCopy}`);
           await session.press("enter");
           const text = await session.waitForText(/1 revision was abandoned\b/, {
@@ -1375,7 +1386,7 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
     const session = await launchAbandonNoticePtyTest(f);
     try {
       session.writeRaw("a");
-      await session.waitForText(/1 revision will be abandoned\./, { timeout: 15_000 });
+      await session.waitForText(ABANDON_QUESTION, { timeout: 15_000 });
       await session.press("enter");
       const text = await session.waitForText(/1 revision was abandoned\./, { timeout: 15_000 });
       expect(abandonNoticePtyTestRows(text, "fx2-notice-count-only-80")).toEqual([
@@ -1394,7 +1405,7 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
     try {
       await session.click("X base");
       session.writeRaw("a");
-      const ready = await session.waitForText(/1 revision will be abandoned\./, {
+      const ready = await session.waitForText(abandonQuestion(target, "X base"), {
         timeout: 15_000,
       });
       expect(ready).toContain(`Abandon · ${target}`);
@@ -1421,7 +1432,7 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
       // Both working copies read "(no description set)"; pick the row by its change id.
       await clickOperationTestCell(session, target, 8);
       session.writeRaw("a");
-      const ready = await session.waitForText(/1 revision will be abandoned\./, {
+      const ready = await session.waitForText(abandonQuestion(target, "(no description set)"), {
         timeout: 15_000,
       });
       expect(ready).toContain(`Abandon · ${target}`);
@@ -1441,7 +1452,7 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
     const session = await launchAbandonNoticePtyTest(f);
     try {
       session.writeRaw("a");
-      await session.waitForText(/1 revision will be abandoned\./, { timeout: 15_000 });
+      await session.waitForText(ABANDON_QUESTION, { timeout: 15_000 });
       writeFileSync(join(f.cwd, "notes.txt"), "late note\n");
       await session.press("enter");
       const text = await session.waitForText(/1 revision was abandoned\b/, { timeout: 15_000 });
@@ -1475,7 +1486,7 @@ jjTest("refresh-only recovery after Abandon", async () => {
     await session.waitForText(/R1 older/, { timeout: 15_000 });
     await session.click("R1 older");
     session.writeRaw("a");
-    await session.waitForText(/1 revision will be abandoned\./, { timeout: 15_000 });
+    await session.waitForText(ABANDON_QUESTION, { timeout: 15_000 });
     await session.press("enter");
     let text = await session.waitForText(/History couldn’t be refreshed\./, { timeout: 15_000 });
     if (process.env.HK50_CAPTURE_DIR)
@@ -1528,7 +1539,7 @@ jjTest(
     try {
       await session.waitForText(/R2 newer/, { timeout: 15_000 });
       session.writeRaw("a");
-      const ready = await session.waitForText(/1 revision will be abandoned\./, {
+      const ready = await session.waitForText(ABANDON_QUESTION, {
         timeout: 15_000,
       });
       expect(ready).toContain("(@)");

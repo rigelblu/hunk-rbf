@@ -87,7 +87,8 @@ without leaving history. One marked revision takes precedence over the highlight
 separate review range. Without marks, highlight one revision and clear any review range.
 The captured revision is tagged **Abandon** and its content is struck through while the
 action is prepared or running. Browsing another row keeps that captured target. The graph,
-fixed target heading and controls stay unstruck. When ready, **Enter Abandon** runs it once;
+fixed target heading and controls stay unstruck. When ready, the footer names the revision and
+asks: `Abandon yxsxwuko "fix: try a shorter answer"?` **Enter Abandon** runs it once;
 **Esc Cancel** leaves it and restores normal styling. There is no separate confirmation. File edits belong to the
 working-copy revision and leave your files when that revision is abandoned.
 
