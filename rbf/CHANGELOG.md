@@ -50,6 +50,12 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-25 - fix (ux) | see that a new merge revision has conflicts, also when one of its parents already had some (#hk-40)
+
+- 2026-12-25 - fix (ux) | return to history once `r` refreshes it after I created a revision, instead of an empty footer with only `Esc Close` (#hk-40)
+
+- 2026-12-25 - fix (ux) | read why New between can't create any more when a chosen revision or my working copy changed, instead of only that something changed (#hk-40)
+
 - 2026-12-25 - fix (ux) | press `r` to retry a revision summary when saving it failed before JJ wrote anything, for example because signing failed: the draft stays, and Hunk no longer says the description changed differently (#hk-43.1)
 
 - 2026-12-25 - fix (ux) | press Esc on "Discard summary?" to keep editing, as a click on its `[Esc]` does (#hk-43.1)

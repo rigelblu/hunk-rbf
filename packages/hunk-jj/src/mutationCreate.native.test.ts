@@ -294,6 +294,32 @@ jjTest(
   60000,
 );
 jjTest(
+  "warns about a merge's own conflict when one parent already has another",
+  async () => {
+    const f = createNativeCreationTestRepo();
+    f.jj("new", "a", "-m", "X");
+    writeFileSync(join(f.repo, "b.txt"), "X\n");
+    f.jj("new", "b", "@", "-m", "conflicted in b.txt");
+    writeFileSync(join(f.repo, "c.txt"), "one\n");
+    f.jj("bookmark", "create", "conflicted");
+    f.jj("new", "a", "-m", "Y");
+    writeFileSync(join(f.repo, "c.txt"), "two\n");
+    f.jj("bookmark", "create", "y");
+    f.jj("edit", "work");
+    const { preparation, result } = await f.apply({
+      kind: "create",
+      mode: "on-top",
+      parents: [f.ref("conflicted"), f.ref("y")],
+    });
+    expect(f.jj("resolve", "--list", "-r", "@")).toContain("c.txt");
+    expect(preparation.prepared.projection.warnings).toEqual([
+      "JJ will leave conflicts in 1 revision.",
+    ]);
+    expect(result.verdict.warnings).toEqual(["JJ left conflicts in 1 revision."]);
+  },
+  60000,
+);
+jjTest(
   "refuses a cycle and immutable before target without integrating any operation",
   async () => {
     const f = createNativeCreationTestRepo();

@@ -1,3 +1,8 @@
+import {
+  creationOutcomeLines,
+  isCleanCreationResult,
+  MUTATION_STALE_NOTICE,
+} from "./mutationPresentation";
 import { creationPickerLayout } from "./HistoryCreationPicker";
 import {
   createTestCleanSquashResult,
@@ -2365,23 +2370,99 @@ for (const entry of ["direct", "insert"] as const)
       expect(f.applied).toHaveLength(1);
       expect(f.flow.getSnapshot().phase).toBe("result");
       expect(f.flow.getSnapshot().resultNotice).toBeNull();
-      if (evidence === "headline")
-        expect(
-          creationPickerLayout(
-            f.flow.getSnapshot(),
-            f.frame(),
-            f.flow.creationActions(f.frame()),
-          ).lines.join(" "),
-        ).toContain("inspect the retained bookmark consequence");
-      if (evidence === "note" || evidence === "both")
-        expect(
-          creationPickerLayout(
-            f.flow.getSnapshot(),
-            f.frame(),
-            f.flow.creationActions(f.frame()),
-          ).lines.join(" "),
-        ).toContain("Bookmark topic changed.");
+      expect(
+        creationPickerLayout(f.flow.getSnapshot(), f.frame(), f.flow.creationActions(f.frame()))
+          .lines,
+      ).toEqual([
+        evidence === "headline"
+          ? "Creation completed; inspect the retained bookmark consequence."
+          : "Bookmark topic changed.",
+      ]);
     });
+
+test("a creation that stays on screen always has a line, whatever its bookmark is called", async () => {
+  const f = await createTestFlow();
+  const prepared = f.prepareTest({
+    kind: "create",
+    mode: "on-top",
+    parents: [{ revisionId: "A", logicalId: "a-logical" }],
+  });
+  for (const name of ["new", "a", "edit", "topic"]) {
+    const result = createTestCleanCreationResult(prepared);
+    if (result.change.kind !== "read") throw new Error("fixture");
+    result.change.value.bookmarks.push({
+      name,
+      before: [{ revisionId: "A", logicalId: "a-logical" }],
+      after: [{ revisionId: "B", logicalId: "b-logical" }],
+      followsRevision: false,
+      isConflicted: false,
+    });
+    expect(isCleanCreationResult(result)).toBe(false);
+    expect(creationOutcomeLines(result), name).toEqual([`Bookmark ${name} changed.`]);
+  }
+  const foreign = createTestCleanCreationResult(prepared);
+  if (foreign.change.kind !== "read") throw new Error("fixture");
+  foreign.change.value.operations = [];
+  expect(isCleanCreationResult(foreign)).toBe(false);
+  expect(creationOutcomeLines(foreign).length).toBeGreaterThan(0);
+});
+
+for (const entry of ["direct", "insert"] as const)
+  test(`${entry} closes a clean creation once its failed refresh is retried`, async () => {
+    const f = await createTestFlow();
+    let prepared!: ExtensionVcsMutationPrepared;
+    let refresh = false;
+    f.runtime.prepare = async (r) => ({ kind: "ready", prepared: (prepared = f.prepareTest(r)) });
+    f.runtime.apply = async (id) => {
+      f.applied.push(id);
+      return createTestCleanCreationResult(prepared);
+    };
+    f.controller.refreshAfterMutation = async () => refresh;
+    if (entry === "direct") {
+      await f.flow.createRevision();
+      await tickTestFlow();
+      await tickTestFlow();
+    } else {
+      await f.flow.beginCreation();
+      await chooseTestCreationBefore(f);
+      f.flow.creationActions(f.frame()).create();
+    }
+    await tickTestFlow();
+    expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", refreshFailed: true });
+    refresh = true;
+    await f.flow.retryRefresh();
+    expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", modal: null, result: null });
+    expect(f.applied).toHaveLength(1);
+  });
+
+for (const isWorkingCopyStale of [false, true])
+  test(`New between keeps why its last check refused, stale working copy=${isWorkingCopyStale}`, async () => {
+    const f = await createTestFlow();
+    f.runtime.apply = async (id) => {
+      f.applied.push(id);
+      return {
+        kind: "not-run",
+        reason: "changed",
+        detail: "History or your files changed after this preview was shown.",
+        revisions: [],
+        refreshed: {
+          kind: "refused",
+          reason: "A chosen revision changed after history was loaded.",
+          ...(isWorkingCopyStale ? { isWorkingCopyStale } : {}),
+        },
+      };
+    };
+    await f.flow.beginCreation();
+    await chooseTestCreationBefore(f);
+    f.flow.creationActions(f.frame()).create();
+    await tickTestFlow();
+    expect(f.applied).toHaveLength(1);
+    expect(f.flow.getSnapshot().reason).toBe(
+      isWorkingCopyStale
+        ? MUTATION_STALE_NOTICE
+        : "A chosen revision changed after history was loaded.",
+    );
+  });
 
 test("creation refresh retry and Close never redispatch and retain unresolved recovery", async () => {
   const f = await createTestFlow();

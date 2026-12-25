@@ -1594,7 +1594,9 @@ export class HistoryMutationFlowController
           const nextAttempt = this.snapshot.attempt + 1;
           if (this.isCurrent(visit, attempt)) this.publish({ attempt: nextAttempt });
           await this.acceptPreparation(visit, nextAttempt, result.refreshed);
-          if (this.isCurrent(visit, nextAttempt))
+          // New between shows why the new check refused; "changed" alone would hide what to do.
+          const keepsRefusal = this.isInlineCreation() && result.refreshed.kind === "refused";
+          if (this.isCurrent(visit, nextAttempt) && !keepsRefusal)
             this.publish({
               reason:
                 this.snapshot.operation === "squash"
@@ -1697,7 +1699,7 @@ export class HistoryMutationFlowController
                     : cleanSquashResultNotice(result, prepared)
               : null;
           const quietCreation =
-            inlineCreate && refreshed && cleaned && isCleanCreationResult(result, prepared);
+            inlineCreate && refreshed && cleaned && isCleanCreationResult(result);
           const update = {
             result,
             prepared: retainsOperationDetails(this.snapshot.operation) ? prepared : null,
@@ -2608,7 +2610,8 @@ export class HistoryMutationFlowController
       this.snapshot.phase === "result" &&
       ((!this.snapshot.result && !this.unreadOutcome) ||
         (isHistoryRecoveryOperation(this.snapshot.operation) &&
-          isCleanRecoveryResult(this.snapshot.result))) &&
+          isCleanRecoveryResult(this.snapshot.result)) ||
+        (this.isInlineCreation() && isCleanCreationResult(this.snapshot.result))) &&
       !this.snapshot.visit
     )
       this.closeResult(attempt);
