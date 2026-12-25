@@ -747,7 +747,7 @@ export class LogController {
    * still restores on Esc. A row taller than the body scrolls back to its first line. Returns
    * whether a scrolled view was rejoined.
    */
-  rejoinSelection(viewportBodyHeight: number) {
+  rejoinSelection(viewportBodyHeight = this.viewportBodyHeight) {
     if (!this.snapshot.detachedView && !this.snapshot.entryScroll) return false;
     this.viewportAnchorOffset = null;
     this.publish({ detachedView: null, entryScroll: 0 });

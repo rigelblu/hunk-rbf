@@ -1183,3 +1183,50 @@ const child=Bun.spawn([${JSON.stringify(realJj)},...args],{stdin:"inherit",stdou
     },
     JjMutationTestTimeoutMs,
   );
+
+unixJjTest(
+  "unread aggregate comparison retains actual provider diagnostic after native completion",
+  async () => {
+    const repo = createMutationTestRepo();
+    const realJj = Bun.which("jj")!;
+    const flag = join(repo.dir, "..", "post-run-aggregate");
+    const shim = join(repo.dir, "..", "jj-unread-aggregate");
+    writeFileSync(
+      shim,
+      `#!${process.execPath}
+import {existsSync} from "node:fs";
+const args=process.argv.slice(2);
+if(existsSync(${JSON.stringify(flag)}) && args.includes("op") && args.includes("log") && args.includes("-n") && args[args.indexOf("-n")+1]==="200") {
+  process.stderr.write("ACTUAL_AGGREGATE_READBACK_ERROR\\n"); process.exit(1);
+}
+const child=Bun.spawn([${JSON.stringify(realJj)},...args],{stdin:"inherit",stdout:"inherit",stderr:"inherit"});process.exit(await child.exited);
+`,
+    );
+    chmodSync(shim, 0o755);
+    const cap = createJjMutationCapability({ jjExecutable: shim, env: repo.env });
+    const prep = await cap.prepare(
+      { kind: "abandon", sources: [repo.ref("@-")] },
+      { cwd: repo.dir },
+    );
+    if (prep.kind !== "ready") throw Error(JSON.stringify(prep));
+    const result = await cap.apply(
+      prep.prepared.handleId,
+      {
+        ...repo.execution,
+        run: async (invocation) => {
+          const process = await repo.execution.run(invocation);
+          writeFileSync(flag, "native finished");
+          return process;
+        },
+      },
+      { cwd: repo.dir },
+    );
+    if (result.kind !== "ran" || result.change.kind !== "unread")
+      throw Error(JSON.stringify(result));
+    expect(result.process.exitCode).toBe(0);
+    expect(result.change.reason).toContain("JJ could not read the repository.");
+    expect(result.change.reason).toContain("ACTUAL_AGGREGATE_READBACK_ERROR");
+    expect(repo.log()).not.toContain("two");
+  },
+  JjMutationTestTimeoutMs,
+);

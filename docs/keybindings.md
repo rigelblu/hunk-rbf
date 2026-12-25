@@ -60,7 +60,7 @@ deleted until its replies are removed.
 
 The built-in commands and the keys they ship with:
 
-On a terminal, `hunk log` opens its read-only history browser automatically. Its `hunk.history.*`
+On a terminal, `hunk log` opens its history browser automatically. Its `hunk.history.*`
 commands use the same configurable keybinding resolver as review while retaining history-specific effects.
 Shared application commands such as `hunk.app.quit`, `hunk.app.toggleHelp`, and
 `hunk.view.openThemeSelector` keep the same ids on both surfaces. `F10` opens File, View, Navigate, Commit, and Help menus;
@@ -135,6 +135,7 @@ History-specific commands:
 | `hunk.history.rebaseScope`             | Choose the admitted Rebase scope         | _(none)_                     |
 | `hunk.history.rebase`                  | Rebase revision…                         | `R`                          |
 | `hunk.history.abandon`                 | Abandon one revision                     | `a`                          |
+| `hunk.history.splitRevision`           | Split a revision in two                  | _(none)_                     |
 | `hunk.history.openFirstParent`         | Compare with first parent                | _(none)_                     |
 | `hunk.history.openParent`              | Choose a parent to compare               | _(none)_                     |
 | `hunk.history.showAbout`               | Show application information             | _(none)_                     |

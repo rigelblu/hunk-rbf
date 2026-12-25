@@ -12,6 +12,7 @@ import type { CreationDraft } from "./creationDraft";
 export type HistoryOperationKind =
   | "squash"
   | "rebase"
+  | "split"
   | "abandon"
   | "create"
   | "undo"
@@ -73,6 +74,8 @@ export interface HistoryOperationSnapshot {
   readonly details: boolean;
   /** Retain dismissible success presentation without holding the modal slot. */
   readonly resultNotice: string | null;
+  /** Keep Split's exact-first-part fallback visible during the current result. */
+  readonly selectionNotice?: string;
   readonly focus: number;
   readonly scroll: number;
   readonly refreshFailed: boolean;

@@ -61,6 +61,30 @@ const noopHandlers = Object.fromEntries(
   historyCommandKeyDefaults().map(({ id }) => [id, () => {}]),
 ) as unknown as HistoryCommandHandlers;
 
+test("Split stays enabled while active help exposes only captured action controls", () => {
+  expect(
+    isHistoryCommandEnabled("hunk.history.splitRevision", {
+      ...snapshot(),
+      stagingGraph: true,
+      sourceTransitionPending: true,
+    }),
+  ).toBe(true);
+  const { keys } = resolveCommandKeys({
+    defaults: historyCommandKeyDefaults(),
+    userBindings: { "hunk.history.splitRevision": "ctrl+s" },
+  });
+  const commands = buildHistoryCommands({
+    getSnapshot: snapshot,
+    handlers: noopHandlers,
+    resolvedKeys: keys,
+  });
+  expect(
+    buildHistoryHelpSections(commands, { phase: "confirmation", operation: "split" }).flatMap(
+      (section) => section.rows,
+    ),
+  ).toContainEqual({ keys: "Enter", description: "split the ready captured revision" });
+});
+
 /** Return the first canonical command matched by one synthetic terminal key. */
 function matchCommand(
   event: KeyEvent,

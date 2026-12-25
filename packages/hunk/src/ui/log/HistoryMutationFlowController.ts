@@ -56,6 +56,7 @@ import {
   cleanAbandonResultNotice,
   isCleanCreationResult,
   isCleanRecoveryResult,
+  cleanSplitResultNotice,
   mutationEffectKey,
   MUTATION_STALE_NOTICE,
   HISTORY_BUSY_NOTICE,
@@ -111,7 +112,7 @@ function leftHistoryUnchanged(
 
 /** Keep the preparation of an operation whose result still shows what was asked. */
 function retainsOperationDetails(operation: HistoryOperationKind | null) {
-  return operation === "rebase" || operation === "describe";
+  return operation === "rebase" || operation === "describe" || operation === "split";
 }
 
 /** Name a recovery direction in the messages its dock shows. */
@@ -242,7 +243,7 @@ export class HistoryMutationFlowController
               ? historySummaryLayout(this, frame).rows
               : this.isInlineCreation()
                 ? creationPickerLayout(this.snapshot, frame, this.creationActions(frame)).rows
-                : this.snapshot.operation === "abandon"
+                : this.snapshot.operation === "abandon" || this.snapshot.operation === "split"
                   ? abandonDockLayout(this, frame).rows
                   : this.snapshot.operation === "squash" &&
                       ["destination", "preparing", "result"].includes(this.snapshot.phase)
@@ -420,11 +421,13 @@ export class HistoryMutationFlowController
       !this.ending &&
       (s.operation === "abandon" ||
         s.operation === "squash" ||
+        s.operation === "split" ||
         (s.operation === "rebase" && !this.customVisit && !this.customModal)) &&
       (s.phase === "preparing" || (s.operation === "rebase" && s.phase === "applying")) &&
       s.visit !== null &&
       (s.operation === "abandon" ||
         s.operation === "rebase" ||
+        s.operation === "split" ||
         !s.request ||
         (s.request.kind === "squash" &&
           s.request.destination.revisionId === this.controller.getSelectedRow()?.commit.revisionId))
@@ -444,7 +447,7 @@ export class HistoryMutationFlowController
       ["preparing", "applying"].includes(next.phase) &&
       previous.visit === next.visit &&
       previous.attempt === next.attempt &&
-      (next.operation === "abandon" || previous.request === next.request);
+      (["abandon", "split"].includes(next.operation ?? "") || previous.request === next.request);
     if (!pending || !samePreparation) {
       if (this.checkingTimer !== null) clearTimeout(this.checkingTimer);
       this.checkingTimer = null;
@@ -458,7 +461,8 @@ export class HistoryMutationFlowController
           if (
             current.visit === visit &&
             current.attempt === attempt &&
-            (current.operation === "abandon" || current.request === request) &&
+            (["abandon", "split"].includes(current.operation ?? "") ||
+              current.request === request) &&
             this.isPendingPreparationFeedback(current)
           )
             this.publish({ checkingVisible: true });
@@ -512,7 +516,7 @@ export class HistoryMutationFlowController
   /** Project this session's modal presentation without changing its identity. */
   private show(update: Partial<HistoryOperationSnapshot>) {
     const phase = update.phase ?? this.snapshot.phase;
-    const operation = update.operation ?? this.snapshot.operation;
+    const operation = update.operation === undefined ? this.snapshot.operation : update.operation;
     const inlineRebase =
       operation === "rebase" &&
       !this.customVisit &&
@@ -528,10 +532,11 @@ export class HistoryMutationFlowController
             !this.isInlineCreation(operation) &&
             ((update.details ?? this.snapshot.details) ||
               (update.rebaseScopeOpen ?? this.snapshot.rebaseScopeOpen) ||
-              (phase === "confirmation" && operation !== "abandon") ||
+              (phase === "confirmation" && operation !== "abandon" && operation !== "split") ||
               (phase === "result" &&
                 operation !== "squash" &&
                 operation !== "abandon" &&
+                operation !== "split" &&
                 !(update.rebaseResultInline ?? this.snapshot.rebaseResultInline)) ||
               ((phase === "destination" || phase === "result") &&
                 (update.details ?? this.snapshot.details)));
@@ -696,9 +701,13 @@ export class HistoryMutationFlowController
     admission.cancel();
     return true;
   }
+  /** Prepare one exact Split source without opening source or destination selection. */
+  beginSplit(): Promise<boolean> {
+    return this.beginSources("split");
+  }
   /**
-   * Prepare recovery and stop at its question, or capture creation, Rebase, Abandon or Squash.
-   * Keys pressed meanwhile are held until the operation has read what it acts on.
+   * Prepare recovery and stop at its question, or capture creation, Rebase, Abandon, Split or
+   * Squash. Keys pressed meanwhile are held until the operation has read what it acts on.
    */
   async beginSources(
     operation: HistoryOperationKind,
@@ -828,6 +837,7 @@ export class HistoryMutationFlowController
       placement: "onto",
       find: null,
       foundDestination: null,
+      selectionNotice: "",
     });
     let entered = false;
     let launchEditor = false;
@@ -953,7 +963,12 @@ export class HistoryMutationFlowController
           }
           captured = Object.freeze([Object.freeze({ ...sourceCommit })]);
         }
-        if (operation === "squash" || operation === "abandon" || operation === "create") {
+        if (
+          operation === "squash" ||
+          operation === "abandon" ||
+          operation === "create" ||
+          operation === "split"
+        ) {
           const targets = this.controller.getOperationTargets();
           const range = this.controller.getSnapshot();
           const refusal =
@@ -964,7 +979,7 @@ export class HistoryMutationFlowController
                   ? "History refresh failed. Refresh before using this selection."
                   : operation === "abandon"
                     ? "The marked revision couldn’t be resolved."
-                    : `Review unresolved selections or clear them before ${operation === "create" ? "creating a revision" : "Squash"}.`
+                    : `Review unresolved selections or clear them before ${operation === "create" ? "creating a revision" : operation === "split" ? "Split" : "Squash"}.`
               : targets.kind === "empty"
                 ? operation === "abandon"
                   ? "No revisions to abandon in this view."
@@ -975,11 +990,19 @@ export class HistoryMutationFlowController
                   : operation === "abandon" && targets.revisionIds.length !== 1
                     ? `This action takes one revision. ${targets.revisionIds.length} are marked.`
                     : null;
-          if (refusal || targets.kind !== "ready") {
+          const transitionRefusal =
+            operation === "split" && (range.stagingGraph || range.sourceTransitionPending)
+              ? "History is changing. Wait for it to finish before Split."
+              : null;
+          const arityRefusal =
+            operation === "split" && targets.kind === "ready" && targets.revisionIds.length !== 1
+              ? "Split needs exactly one revision. Select one revision or clear the selection."
+              : null;
+          if (refusal || transitionRefusal || arityRefusal || targets.kind !== "ready") {
             this.finish(visit);
             this.show({
               phase: "result",
-              reason: refusal ?? "No revision is selected.",
+              reason: refusal ?? transitionRefusal ?? arityRefusal ?? "No revision is selected.",
               reviewUnresolved:
                 operation === "abandon" &&
                 targets.kind === "blocked" &&
@@ -994,8 +1017,17 @@ export class HistoryMutationFlowController
           );
           abandonFromHighlight = operation === "abandon" && targets.source === "highlight";
           this.abandonAdmitting = abandonFromHighlight;
-          if (operation === "abandon" && commits.length === 1 && commits[0])
+          if (
+            (operation === "abandon" || operation === "split") &&
+            commits.length === 1 &&
+            commits[0]
+          )
             this.publish({ sources: [Object.freeze({ ...commits[0] })] });
+          if (operation === "split" && commits[0]) {
+            this.highlight(commits[0]);
+            // Split's caption doesn't name its revision, so the row itself has to be in view.
+            this.controller.rejoinSelection();
+          }
           if (
             !commits.length ||
             commits.some((commit) => !commit || (operation !== "create" && commit.isImmutable))
@@ -1006,7 +1038,9 @@ export class HistoryMutationFlowController
               reason:
                 operation === "abandon" && commits.some((commit) => commit?.isImmutable)
                   ? "Cannot abandon immutable revision"
-                  : "A selected source is unavailable or immutable.",
+                  : operation === "split" && commits[0]?.isImmutable
+                    ? "Cannot split immutable revision"
+                    : "A selected source is unavailable or immutable.",
               result: null,
             });
             return;
@@ -1159,6 +1193,11 @@ export class HistoryMutationFlowController
           entered = true;
           return;
         }
+        if (operation === "split") {
+          this.show({ sources: captured });
+          entered = true;
+          return;
+        }
         if (operation === "squash") {
           this.squashCandidate = null;
           this.show({ phase: "destination", sources: captured, reason: "" });
@@ -1245,6 +1284,12 @@ export class HistoryMutationFlowController
     });
     if (entered && operation === "create") this.scheduleCreationPreview();
     if (launchEditor && this.isCurrent(visit, attempt)) this.apply(visit, attempt);
+    // Preparation owns a new tracked settlement only after entry releases its work guard.
+    if (operation === "split" && entered && this.isCurrent(visit, attempt))
+      this.start({
+        kind: "split",
+        source: toHistoryMutationRevisionRef(this.snapshot.sources[0]!),
+      });
     return entered;
   }
   /** Join in-flight mark validation without replacing the user's intent or leaving an unbounded wait. */
@@ -1959,7 +2004,10 @@ export class HistoryMutationFlowController
     if (
       this.snapshot.refreshFailed ||
       (!["destination", "creation"].includes(this.snapshot.phase) &&
-        !(this.snapshot.operation === "squash" && this.snapshot.phase === "preparing") &&
+        !(
+          (this.snapshot.operation === "squash" || this.snapshot.operation === "split") &&
+          this.snapshot.phase === "preparing"
+        ) &&
         !(
           this.snapshot.operation === "abandon" &&
           this.abandonCandidate !== null &&
@@ -1973,7 +2021,10 @@ export class HistoryMutationFlowController
     }
     this.options = options;
     if (options.reopen || options.toggles !== undefined) this.customVisit = true;
-    const attempt = this.snapshot.attempt + 1;
+    const attempt =
+      this.snapshot.operation === "split" && this.snapshot.phase === "preparing"
+        ? this.snapshot.attempt
+        : this.snapshot.attempt + 1;
     const abort = new AbortController();
     this.abort = abort;
     this.show({
@@ -2143,6 +2194,21 @@ export class HistoryMutationFlowController
       });
       return;
     }
+    if (this.snapshot.operation === "split") {
+      const visit = this.snapshot.visit;
+      if (visit) this.finish(visit);
+      this.show({
+        phase: "result",
+        prepared: null,
+        result: null,
+        reason,
+        providerText,
+        details: false,
+        focus: 0,
+        scroll: 0,
+      });
+      return;
+    }
     this.show({
       phase: this.snapshot.operation === "create" ? "creation" : "destination",
       prepared: null,
@@ -2203,7 +2269,7 @@ export class HistoryMutationFlowController
       this.work
     )
       return;
-    if (this.snapshot.operation === "abandon") {
+    if (this.snapshot.operation === "abandon" || this.snapshot.operation === "split") {
       await this.cancelVisit(visit, attempt);
       return;
     }
@@ -2427,9 +2493,11 @@ export class HistoryMutationFlowController
                     ? result.reason === "stale-handle"
                       ? "The prepared creation is no longer valid. Change the targets to check again."
                       : "The command was cancelled before it ran. Change the targets to check again."
-                    : result.reason === "stale-handle"
-                      ? "This preview is no longer valid. Preview again to continue."
-                      : "The command was cancelled before it ran. Preview again to continue.",
+                    : this.snapshot.operation === "split"
+                      ? "Split didn't run. Choose Split revision… again."
+                      : result.reason === "stale-handle"
+                        ? "This preview is no longer valid. Preview again to continue."
+                        : "The command was cancelled before it ran. Preview again to continue.",
             );
           return;
         }
@@ -2555,7 +2623,9 @@ export class HistoryMutationFlowController
                       ? cleanAbandonResultNotice(result, prepared)
                       : inlineRebase
                         ? cleanRebaseResultNotice(result, prepared)
-                        : cleanSquashResultNotice(result, prepared)
+                        : prepared.request.kind === "split"
+                          ? cleanSplitResultNotice(result, prepared)
+                          : cleanSquashResultNotice(result, prepared)
               : null;
           const quietCreation =
             inlineCreate && refreshed && cleaned && isCleanCreationResult(result);
@@ -2571,7 +2641,11 @@ export class HistoryMutationFlowController
             focus: 0,
             scroll: 0,
             details: false,
-            resultNotice: notice,
+            resultNotice:
+              notice && this.snapshot.selectionNotice
+                ? `${notice} ${this.snapshot.selectionNotice}`
+                : notice,
+            selectionNotice: this.snapshot.selectionNotice ?? "",
           };
           const quietRecovery =
             refreshed &&
@@ -3312,7 +3386,9 @@ export class HistoryMutationFlowController
       attempt: this.snapshot.attempt + 1,
       reason:
         this.snapshot.phase === "applying"
-          ? this.snapshot.operation === "abandon" || this.isInlineCreation()
+          ? this.snapshot.operation === "abandon" ||
+            this.snapshot.operation === "split" ||
+            this.isInlineCreation()
             ? "Interrupting action…"
             : "Interrupting. Checking what happened..."
           : "Cancelling action…",
@@ -3543,7 +3619,7 @@ export class HistoryMutationFlowController
     )
       this.closeResult(attempt);
   }
-  /** Apply the reported exact focus after accepted refresh; filtered Abandon keeps its row fallback. */
+  /** Apply the exact result hint after refresh, preserving Split's visible fallback. */
   private acceptResultFocus() {
     this.pendingRemovedIds = [];
     this.pendingSuccessor = undefined;
@@ -3554,7 +3630,13 @@ export class HistoryMutationFlowController
     ) {
       if (this.snapshot.operation === "abandon")
         this.controller.highlightLoadedRevision(this.pendingSelectAfter.revisionId);
-      else this.highlight(this.pendingSelectAfter);
+      else {
+        const selected = this.highlight(this.pendingSelectAfter);
+        if (this.snapshot.operation === "split")
+          this.publish({
+            selectionNotice: selected ? "" : "The first part is outside this history view.",
+          });
+      }
     }
     this.pendingSelectAfter = null;
   }
@@ -3671,7 +3753,8 @@ export class HistoryMutationFlowController
         this.snapshot.operation === "squash" ||
         this.snapshot.operation === "abandon" ||
         this.hasBuiltInRebasePresentation() ||
-        ["squash", "abandon"].includes(
+        this.snapshot.operation === "split" ||
+        ["squash", "abandon", "split"].includes(
           this.snapshot.prepared?.request.kind ?? this.snapshot.request?.kind ?? "",
         ))
     )
@@ -3855,14 +3938,19 @@ export class HistoryMutationFlowController
       return true;
     }
     const recovery = isHistoryRecoveryOperation(s.operation);
-    if (recovery || s.operation === "abandon") {
+    if (recovery || s.operation === "abandon" || s.operation === "split") {
       const layout = recovery ? recoveryDockLayout(this, frame) : abandonDockLayout(this, frame);
       if (!plain || repeat) return true;
       if (recovery && s.visit && key.name === "escape") {
         void this.cancelVisit(s.visit, s.attempt);
         return true;
       }
-      if (s.phase === "result" && s.result && ["enter", "return"].includes(key.name)) {
+      if (
+        (recovery || s.operation === "abandon") &&
+        s.phase === "result" &&
+        s.result &&
+        ["enter", "return"].includes(key.name)
+      ) {
         this.closeResult(s.attempt);
         return true;
       }
@@ -3890,7 +3978,8 @@ export class HistoryMutationFlowController
       if (action) action.run();
       else if (
         ["up", "down", "j", "k", "pageup", "pagedown", "home", "end"].includes(key.name) &&
-        s.phase !== "applying"
+        s.phase !== "applying" &&
+        s.operation !== "split"
       )
         return false;
       return true;

@@ -407,3 +407,81 @@ jjTest(
     }
   },
 );
+
+jjTest(
+  "bound Split key in a burst with arrows, click and Enter splits only the chosen revision",
+  async () => {
+    const repo = createFastKeysTestRepo("fresh");
+    // Give "five" a second file so the diff editor can split it cleanly into two non-empty parts.
+    repo.jj("edit", 'description(exact:"five\\n")');
+    writeFileSync(join(repo.cwd, "five-extra.txt"), "extra\n");
+    repo.jj("new");
+    const root = join(repo.cwd, "..");
+    const editor = join(root, "split-editor.cjs");
+    writeFileSync(
+      editor,
+      `
+      const fs = require("node:fs"), path = require("node:path");
+      const stage = process.argv[2];
+      if (stage === "diff") {
+        const right = process.argv.at(-1);
+        fs.rmSync(path.join(right, "five-extra.txt"), { force: true });
+      } else if (stage === "desc") {
+        const file = process.argv.at(-1);
+        const text = fs.readFileSync(file, "utf8");
+        let n = 0;
+        fs.writeFileSync(
+          file,
+          text.replace(/^five$/gm, () => \`five part \${++n}\`),
+        );
+      }
+      process.exit(0);
+    `,
+    );
+    writeFileSync(
+      repo.env.JJ_CONFIG,
+      `\n[ui]\ndiff-editor = ${JSON.stringify([process.execPath, editor, "diff", "$left", "$right"])}\neditor = ${JSON.stringify([process.execPath, editor, "desc"])}\n`,
+      { flag: "a" },
+    );
+    writeFileSync(
+      join(repo.env.XDG_CONFIG_HOME, "hunk", "config.toml"),
+      'history_view="jj"\nhistory_auto_refresh=false\nprompt_save_view_preferences=false\n\n[keybindings]\n"hunk.history.splitRevision"="alt+s"\n',
+    );
+    const before = repo.operation();
+    const session = await harness.launchHunk({
+      args: ["log", "::@", "--vcs", "jj", "--no-extensions"],
+      cwd: repo.cwd,
+      env: { ...repo.env, JJ_EDITOR: undefined },
+      cols: 120,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/one\b/, { timeout: 15_000 });
+      await session.waitIdle();
+      // Step onto "five", invoke bound Split, then send keys/click/Enter that must not retarget or run early.
+      session.writeRaw(
+        withClicksTest(`${DOWN}\x1bs${DOWN}<click two>\r`, await session.text({ trimEnd: true })),
+      );
+      await harness.waitForSnapshot(session, (text) => text.includes("Enter Split"), 15_000);
+      await session.waitIdle();
+      expect(repo.operation()).toBe(before);
+      await session.press("enter");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("1 revision was split."),
+        20_000,
+      );
+      expect(repo.shape()).toEqual({
+        one: "root [one.txt]",
+        two: "one [two.txt]",
+        three: "two [three.txt]",
+        four: "three [four.txt]",
+        "five part 1": "four [five.txt]",
+        "five part 2": "five part 1 [five-extra.txt]",
+        "@": "five part 2 []",
+      });
+    } finally {
+      session.close();
+    }
+  },
+);

@@ -9,7 +9,7 @@ import { matchesAnyKeyChord } from "../../lib/commandKeys";
 import type { HelpSection } from "../lib/helpContent";
 import { formatKeyChord, type CommandKeyDefaults } from "../lib/keymap";
 import type { AppCommand, ResolvedCommandKeys } from "../lib/appCommands";
-import type { HistoryOperationPhase, HistoryOperationSnapshot } from "./historyOperationTypes";
+import type { HistoryOperationSnapshot } from "./historyOperationTypes";
 import type { LogSnapshot } from "./controller";
 
 export type { HistoryCommandId } from "../../core/run/historyCommandCatalog";
@@ -25,7 +25,8 @@ export interface BuildHistoryCommandsOptions {
   canRebaseScope?: () => boolean;
   handlers: HistoryCommandHandlers;
   resolvedKeys?: ResolvedCommandKeys;
-  getOperation?: () => Pick<HistoryOperationSnapshot, "visit" | "phase">;
+  getOperation?: () => Pick<HistoryOperationSnapshot, "visit" | "phase"> &
+    Partial<Pick<HistoryOperationSnapshot, "operation">>;
   canSwitchRepository?: boolean;
 }
 
@@ -124,6 +125,7 @@ export function historyOperationCommandAllowed(
   operation?: Pick<HistoryOperationSnapshot, "visit" | "phase"> &
     Partial<Pick<HistoryOperationSnapshot, "operation">>,
 ) {
+  if (operation?.operation === "split" && operation.phase !== "idle") return id === "hunk.app.quit";
   if (!operation?.visit || operation.operation === "describe") return true;
   if (
     [
@@ -212,20 +214,8 @@ export function historyCommand(id: HistoryCommandId) {
 /** Build history help from effective session bindings rather than shipped defaults. */
 export function buildHistoryHelpSections(
   commands: readonly AppCommand[],
-  operation?: {
-    phase: HistoryOperationPhase;
-    creationEntry?: HistoryOperationSnapshot["creationEntry"];
-    operation:
-      | "squash"
-      | "rebase"
-      | "abandon"
-      | "create"
-      | "undo"
-      | "redo"
-      | "describe"
-      | "describe-editor"
-      | null;
-  },
+  operation?: Pick<HistoryOperationSnapshot, "phase" | "operation"> &
+    Partial<Pick<HistoryOperationSnapshot, "creationEntry">>,
 ): readonly HelpSection[] {
   const order: readonly HistoryCommandHelpSection[] = ["Navigation", "Commit", "Application"];
   const byId = new Map(commands.map((command) => [command.id, command]));
@@ -234,7 +224,9 @@ export function buildHistoryHelpSections(
     operation?.operation === "create" &&
     operation.creationEntry === "insert" &&
     ["creation", "preparing", "confirmation"].includes(operation.phase);
-  const context = operation ? { visit: Symbol("help"), phase: operation.phase } : undefined;
+  const context = operation
+    ? { visit: Symbol("help"), phase: operation.phase, operation: operation.operation }
+    : undefined;
   const sections: HelpSection[] = order.map((title) => ({
     title,
     rows: HISTORY_COMMAND_CATALOG.filter((entry) => entry.helpSection === title)
@@ -244,7 +236,9 @@ export function buildHistoryHelpSections(
           command !== undefined &&
           (entry.id !== "hunk.app.switchRepository" || command.isEnabled?.() !== false) &&
           command.keyLabels.length > 0 &&
-          ((!destination && !creation) ||
+          ((!destination &&
+            !creation &&
+            (operation?.operation !== "split" || operation.phase === "idle")) ||
             historyOperationCommandAllowed(entry.id as HistoryCommandId, context)),
       )
       .map(({ command }) => ({
@@ -253,7 +247,21 @@ export function buildHistoryHelpSections(
       }))
       .filter((row) => row.keys.length > 0),
   }));
-  if (creation)
+  if (operation?.operation === "split" && operation.phase !== "idle")
+    sections.unshift({
+      title: "Split",
+      rows: [
+        ...(operation.phase === "confirmation"
+          ? [{ keys: "Enter", description: "split the ready captured revision" }]
+          : []),
+        {
+          keys: "Esc",
+          description: operation.phase === "result" ? "close this result" : "cancel this action",
+        },
+        { keys: "PgUp / PgDn", description: "scroll messages when they overflow" },
+      ],
+    });
+  else if (creation)
     sections.unshift({
       title: "New between",
       rows: [

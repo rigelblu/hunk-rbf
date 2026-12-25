@@ -784,3 +784,16 @@ test("a control sequence running across the headline's newline is removed whole"
     ["Warning: Test warning.", []],
   ]);
 });
+
+for (const kind of ["undo", "redo"] as const)
+  for (const name of ["enter", "return"])
+    test(`${name} closes ${kind} attention without dispatching another mutation`, async () => {
+      const f = await createRecoveryTestFlow();
+      f.result.verdict.warnings = ["Native recovery needs attention."];
+      await confirmTestRecovery(f, kind);
+      await settleTestRecovery();
+      expect(f.flow.getSnapshot().phase).toBe("result");
+      expect(f.flow.handleKey({ name } as KeyEvent, f.frame())).toBe(true);
+      expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", modal: null });
+      expect(f.applied).toEqual(["test-1"]);
+    });

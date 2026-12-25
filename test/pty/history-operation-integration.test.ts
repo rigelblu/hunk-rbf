@@ -165,16 +165,31 @@ async function launchOperationPtyTest(
   f: ReturnType<typeof createOperationPtyTestRepo>,
   cols = 80,
   rows = 24,
+  all = true,
+  maxCount?: number,
+  revision?: string,
 ) {
   const session = await harness.launchHunk({
-    args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+    args: [
+      "log",
+      ...(revision === undefined ? [] : [revision]),
+      "--vcs",
+      "jj",
+      ...(all ? ["--all"] : []),
+      ...(maxCount === undefined ? [] : ["--max-count", String(maxCount)]),
+      "--color",
+      "never",
+      "--no-extensions",
+    ],
     cwd: f.cwd,
     env: f.env,
     cols,
     rows,
   });
   await session.waitForText(
-    f.recovery.length ? new RegExp(`Recovery ${f.recovery.length - 1}`) : /A source/,
+    f.recovery.length
+      ? new RegExp(`Recovery ${f.recovery.length - 1}`)
+      : new RegExp(`A source|${f.source[1].slice(0, 8)}`),
     { timeout: 15_000 },
   );
   return session;
@@ -596,6 +611,978 @@ async function waitForReadyRebaseTest(
   }
   throw new Error(`Rebase ${placement} never settled ready:\n${await session.text()}`);
 }
+
+/** Use JJ's real two editor stages and preserve its version-specific description headers. */
+function createSplitOperationPtyTestRepo(
+  mode: "partial" | "nothing" | "everything" | "fail" | "fail-desc" | "malformed-desc" = "partial",
+) {
+  const f = createOperationPtyTestRepo();
+  f.jj("edit", f.source[0]);
+  writeFileSync(join(f.cwd, "b.ts"), "export const second = true;\n");
+  f.jj("status");
+  f.source[0] = f
+    .jj("--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id")
+    .trim();
+  const parent = f
+    .jj("--ignore-working-copy", "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+    .trim();
+  f.jj("new", "-m", "Split descendant");
+  writeFileSync(join(f.cwd, "child.ts"), "export const child = true;\n");
+  f.jj("status");
+  const descendantChange = f
+    .jj("--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "change_id")
+    .trim();
+  f.jj("new", "-r", parent, "-m", "Split observer");
+  const root = join(f.cwd, "..");
+  const editor = join(root, "split-editor.cjs");
+  const stages = join(root, "split-editor-stages");
+  writeFileSync(
+    editor,
+    `
+    const fs = require('node:fs'), path = require('node:path');
+    const stage = process.argv[2];
+    fs.writeFileSync(${JSON.stringify(f.editorPid)}, String(process.pid));
+    fs.appendFileSync(${JSON.stringify(stages)}, stage+'\\n');
+    process.stdout.write('HK49_'+stage.toUpperCase()+'_READY '+process.stdout.columns+'x'+process.stdout.rows+'\\r\\n');
+    process.stdin.setRawMode(true);
+    const key = Buffer.alloc(1);
+    fs.read(0,key,0,1,null, () => {
+      process.stdin.setRawMode(false);
+      if(key[0]===120 || key[0]===3 || ${JSON.stringify(mode)}==='fail' || (${JSON.stringify(mode)}==='fail-desc' && stage==='desc')) {
+        process.stderr.write('HK49_EDITOR_FAILED\\n'); process.exit(7);
+      }
+      if(stage==='diff') {
+        const left=process.argv.at(-2), right=process.argv.at(-1);
+        const names=${JSON.stringify(mode)}==='nothing' ? ['a.ts','b.ts'] : ${JSON.stringify(mode)}==='partial' ? ['b.ts'] : [];
+        for(const name of names) {
+          const old=path.join(left,name), next=path.join(right,name);
+          if(fs.existsSync(old)) fs.copyFileSync(old,next); else fs.rmSync(next,{force:true});
+        }
+      }
+      if(stage==='desc' && ${JSON.stringify(mode)}==='malformed-desc') {
+        fs.writeFileSync(process.argv.at(-1),'Description without the required JJ split headers\\n');
+      }
+      process.exit(0);
+    });
+  `,
+  );
+  writeFileSync(
+    join(root, "jj.toml"),
+    "\n[ui]\ndiff-editor = " +
+      JSON.stringify([process.execPath, editor, "diff", "$left", "$right"]) +
+      "\neditor = " +
+      JSON.stringify([process.execPath, editor, "desc"]) +
+      "\n",
+    { flag: "a" },
+  );
+  return { ...f, parent, descendantChange, stages };
+}
+
+/** Reach Split through the production Commit menu, keeping it unbound by default. */
+async function beginSplitOperationPtyTest(session: Session, sourceLabel = "A source") {
+  await harness.waitForSnapshot(
+    session,
+    (text) => text.includes("Jujutsu history") && !text.includes("Enter Split"),
+    15_000,
+  );
+  await session.click(sourceLabel);
+  await session.press("f10");
+  await session.click("Commit", { first: true });
+  await session.waitForText(/Split revision…/, { timeout: 15_000 });
+  await session.click("Split revision…");
+  await session.waitForText(/Enter Split/, { timeout: 30_000 });
+}
+
+/** Fail an existing read boundary after one real native Split; release only restores reads. */
+function gateSplitReadbackPtyTest(
+  f: ReturnType<typeof createSplitOperationPtyTestRepo>,
+  mode: "comparison" | "refresh" | "working-copy",
+) {
+  const realJj = Bun.which("jj")!;
+  const shimDir = join(f.cwd, "..", "split-read-shim");
+  mkdirSync(shimDir);
+  const ran = join(shimDir, "ran");
+  const release = join(shimDir, "release");
+  const shim = join(shimDir, "jj");
+  const diagnostics =
+    mode === "comparison"
+      ? Array.from(
+          { length: 17 },
+          (_, i) => `ACTUAL_SPLIT_READBACK_${String(i + 1).padStart(2, "0")}`,
+        ).join("\n")
+      : mode === "refresh"
+        ? "ACTUAL_SPLIT_REFRESH_ERROR"
+        : "ACTUAL_SPLIT_WORKING_COPY_ERROR";
+  writeFileSync(
+    shim,
+    `#!${process.execPath}
+import { existsSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const failedRead = ${mode === "comparison" ? 'args.includes("op") && args.includes("log") && args.includes("-n") && args[args.indexOf("-n") + 1] === "200"' : mode === "refresh" ? 'args.includes("log") && !args.includes("op") && args.includes("--template")' : 'args.includes("status")'};
+if(existsSync(${JSON.stringify(ran)}) && !existsSync(${JSON.stringify(release)}) && failedRead) {
+  process.stderr.write(${JSON.stringify(diagnostics + "\n")}); process.exit(1);
+}
+const child = Bun.spawn([${JSON.stringify(realJj)}, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+const status = await child.exited;
+if(args.includes("split")) writeFileSync(${JSON.stringify(ran)}, "native finished");
+process.exit(status);
+`,
+  );
+  chmodSync(shim, 0o755);
+  return {
+    ...f,
+    release,
+    env: { ...f.env, PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}` },
+  };
+}
+
+describe("real Split operation PTY", () => {
+  for (const selection of ["range-only", "selected-with-range", "multiple", "immutable"] as const)
+    jjTest(`Split admits the exact singleton or refuses (${selection})`, async () => {
+      const f = createSplitOperationPtyTestRepo();
+      if (selection === "immutable") {
+        f.jj("bookmark", "create", "protected", "-r", f.source[0]);
+        writeFileSync(
+          join(f.cwd, "..", "jj.toml"),
+          readFileSync(join(f.cwd, "..", "jj.toml"), "utf8").replace(
+            '"immutable_heads()" = "none()"',
+            '"immutable_heads()" = "protected"',
+          ),
+        );
+      }
+      const withRange = selection === "range-only" || selection === "selected-with-range";
+      if (withRange) f.jj("edit", `change_id(${f.descendantChange})`);
+      const session = await launchOperationPtyTest(f, 120, 36, !withRange);
+      try {
+        await session.click("A source");
+        if (selection === "selected-with-range" || selection === "multiple") {
+          session.writeRaw("m");
+          await session.waitForText(/Selected/);
+          await session.click("Split descendant");
+        }
+        if (selection === "multiple") session.writeRaw("m");
+        if (withRange) {
+          session.writeRaw("v");
+          await session.waitForText(/1 in review range|Review range: 1/);
+        }
+        await session.waitIdle();
+        const before = f.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        await session.press("f10");
+        await session.click("Commit", { first: true });
+        await session.click("Split revision…");
+        if (selection === "selected-with-range") {
+          const text = await session.waitForText(/Enter Split/, { timeout: 30_000 });
+          expect(text).toMatch(new RegExp(`${f.source[1].slice(0, 8)}\\b`));
+          await session.press("escape");
+          await session.waitForText(/Jujutsu history/);
+        } else {
+          await session.waitForText(
+            selection === "range-only"
+              ? /review range/
+              : selection === "multiple"
+                ? /2 are selected|one revision/
+                : /immutable/,
+          );
+        }
+        expect(existsSync(f.stages)).toBe(false);
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+      } finally {
+        session.close();
+      }
+    });
+
+  for (const variant of ["working-copy", "undescribed", "empty-source"] as const)
+    jjTest(`Split reports actual parts for ${variant}`, async () => {
+      const f = createSplitOperationPtyTestRepo();
+      const source = `change_id(${f.source[1]})`;
+      if (variant === "working-copy") {
+        f.jj("edit", source);
+        writeFileSync(join(f.cwd, "a.ts"), "export const source = 'pending';\n");
+      } else if (variant === "undescribed") f.jj("describe", "-r", source, "-m", "");
+      else f.jj("restore", "--from", f.parent, "--into", source);
+      const session = await launchOperationPtyTest(f, 120, 36);
+      try {
+        await beginSplitOperationPtyTest(
+          session,
+          variant === "undescribed" ? "(no description set)" : "A source",
+        );
+        await session.click("Enter Split");
+        if (variant !== "empty-source") {
+          await session.waitForText(/HK49_DIFF_READY/, { timeout: 15000 });
+          session.writeRaw("e");
+        }
+        await session.waitForText(/HK49_DESC_READY/, { timeout: 15000 });
+        session.writeRaw("e");
+        const text = await session.waitForText(/1 revision was split./, { timeout: 20000 });
+        expect(text).not.toMatch(/First part:|Second part:|Details|Inspect/);
+        const second = `children(${source})`;
+        if (variant === "working-copy") {
+          expect(f.jj("--ignore-working-copy", "file", "show", "a.ts", "-r", source)).toBe(
+            "export const source = 'pending';\n",
+          );
+          expect(f.jj("--ignore-working-copy", "file", "show", "b.ts", "-r", second)).toBe(
+            "export const second = true;\n",
+          );
+        } else if (variant === "undescribed") {
+          expect(
+            f.jj("--ignore-working-copy", "log", "--no-graph", "-r", source, "-T", "description"),
+          ).toBe("");
+        } else {
+          expect(readFileSync(f.stages, "utf8")).toBe("desc\n");
+          expect(
+            f.jj("--ignore-working-copy", "log", "--no-graph", "-r", source, "-T", "empty").trim(),
+          ).toBe("true");
+          expect(
+            f.jj("--ignore-working-copy", "log", "--no-graph", "-r", second, "-T", "empty").trim(),
+          ).toBe("true");
+        }
+      } finally {
+        session.close();
+      }
+    });
+
+  for (const mode of ["fail-desc", "malformed-desc"] as const)
+    jjTest(`Split ${mode} preserves the original recorded revision`, async () => {
+      const f = createSplitOperationPtyTestRepo(mode);
+      const session = await launchOperationPtyTest(f, 120, 32);
+      try {
+        await beginSplitOperationPtyTest(session);
+        await session.click("Enter Split");
+        await session.waitForText(/HK49_DIFF_READY/, { timeout: 15000 });
+        session.writeRaw("e");
+        await session.waitForText(/HK49_DESC_READY/, { timeout: 15000 });
+        session.writeRaw("e");
+        await session.waitForText(/Press any key to return to Hunk/, { timeout: 15000 });
+        session.writeRaw(" ");
+        await session.waitForText(/Split failed./, { timeout: 15000 });
+        expect(readFileSync(f.stages, "utf8")).toBe("diff\ndesc\n");
+        expect(
+          f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `change_id(${f.source[1]})`,
+              "-T",
+              "commit_id",
+            )
+            .trim(),
+        ).toBe(f.source[0]);
+      } finally {
+        session.close();
+      }
+    });
+
+  jjTest("Split delegates actual Ctrl+C to its editor and keeps Hunk alive", async () => {
+    const f = createSplitOperationPtyTestRepo();
+    const session = await launchOperationPtyTest(f, 120, 36);
+    try {
+      await beginSplitOperationPtyTest(session);
+      const before = f.jj(
+        "--ignore-working-copy",
+        "op",
+        "log",
+        "--no-graph",
+        "-n",
+        "1",
+        "-T",
+        "id",
+      );
+      await session.click("Enter Split");
+      await session.waitForText(/HK49_DIFF_READY/, { timeout: 15_000 });
+      await session.press(["ctrl", "c"]);
+      await session.waitForText(/Press any key to return to Hunk/, { timeout: 15_000 });
+      session.writeRaw(" ");
+      await session.waitForText(/Split failed./, { timeout: 15_000 });
+      expect(session.isDead).toBe(false);
+      expect(readFileSync(f.stages, "utf8")).toBe("diff\n");
+      expect(f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id")).toBe(
+        before,
+      );
+    } finally {
+      session.close();
+    }
+  });
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const)
+    jjTest(
+      `Split host ${signal} settles the owned editor and preserves actual history`,
+      async () => {
+        const f = createSplitOperationPtyTestRepo();
+        const session = await launchOperationPtyTest(f, 120, 32);
+        try {
+          await beginSplitOperationPtyTest(session);
+          await session.click("Enter Split");
+          await session.waitForText(/HK49_DIFF_READY/, { timeout: 15000 });
+          const before = f.jj(
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            "1",
+            "-T",
+            "id",
+          );
+          const pid = Number(readFileSync(f.editorPid, "utf8"));
+          if (signal === "SIGTERM") {
+            session.killProcess();
+            expect(await session.waitForExit(10000)).toBe(true);
+          } else {
+            const jjPid = Bun.spawnSync(["ps", "-o", "ppid=", "-p", String(pid)], {
+              stdout: "pipe",
+            })
+              .stdout.toString()
+              .trim();
+            const hostPid = Number(
+              Bun.spawnSync(["ps", "-o", "ppid=", "-p", jjPid], { stdout: "pipe" })
+                .stdout.toString()
+                .trim(),
+            );
+            if (hostPid <= 1) throw new Error("Missing owned Split host PID");
+            process.kill(hostPid, "SIGINT");
+            await session.waitForText(/Press any key to return to Hunk/, { timeout: 15000 });
+            session.writeRaw(" ");
+            const text = await session.waitForText(/The command was interrupted/, {
+              timeout: 15000,
+            });
+            expect(text).toContain("Split failed.");
+            expect(session.isDead).toBe(false);
+          }
+          expect(() => process.kill(pid, 0)).toThrow();
+          expect(
+            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+          ).toBe(before);
+        } finally {
+          session.close();
+        }
+      },
+    );
+
+  for (const legacyBookmarkBehavior of [false, true])
+    jjTest(
+      `Split retains merge parents and bookmark policy (${legacyBookmarkBehavior})`,
+      async () => {
+        const f = createSplitOperationPtyTestRepo();
+        writeFileSync(
+          join(f.cwd, "..", "jj.toml"),
+          `\n[split]\nlegacy-bookmark-behavior = ${legacyBookmarkBehavior}\n`,
+          { flag: "a" },
+        );
+        f.jj("new", "-r", "root()", "-m", "Other merge parent");
+        writeFileSync(join(f.cwd, "side.ts"), "export const side = true;\n");
+        f.jj("status");
+        const other = f
+          .jj("--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id")
+          .trim();
+        f.jj("rebase", "-r", f.source[0], "-d", f.parent, "-d", other);
+        f.jj("bookmark", "create", "feature", "-r", `change_id(${f.source[1]})`);
+        f.jj("new", "-r", f.parent, "-m", "Merge split observer");
+        const session = await launchOperationPtyTest(f, 120, 40);
+        try {
+          await beginSplitOperationPtyTest(session);
+          await session.click("Enter Split");
+          await session.waitForText(/HK49_DIFF_READY/, { timeout: 15000 });
+          session.writeRaw("e");
+          await session.waitForText(/HK49_DESC_READY/, { timeout: 15000 });
+          session.writeRaw("e");
+          const result = await session.waitForText(/1 revision was split./, { timeout: 20000 });
+          expect(result).not.toMatch(/bookmark feature (moved|stayed)|Details|Operation result/);
+          const first = f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `change_id(${f.source[1]})`,
+              "-T",
+              "commit_id",
+            )
+            .trim();
+          const parents = f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              first,
+              "-T",
+              'parents.map(|p|p.commit_id()).join(" ")',
+            )
+            .trim()
+            .split(" ");
+          expect(parents.sort()).toEqual([f.parent, other].sort());
+          const second = f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `children(${first})`,
+              "-T",
+              "commit_id",
+            )
+            .trim();
+          const bookmark = f
+            .jj("--ignore-working-copy", "log", "--no-graph", "-r", "feature", "-T", "commit_id")
+            .trim();
+          expect(bookmark).toBe(legacyBookmarkBehavior ? second : first);
+          expect(f.jj("--ignore-working-copy", "file", "show", "side.ts", "-r", first)).toBe(
+            "export const side = true;\n",
+          );
+          expect(f.jj("--ignore-working-copy", "file", "show", "b.ts", "-r", second)).toBe(
+            "export const second = true;\n",
+          );
+        } finally {
+          session.close();
+        }
+      },
+    );
+
+  for (const mode of ["nothing", "everything"] as const)
+    jjTest(`Split retains completed empty parts when choosing ${mode}`, async () => {
+      const f = createSplitOperationPtyTestRepo(mode);
+      const session = await launchOperationPtyTest(f, 120, 32);
+      try {
+        await beginSplitOperationPtyTest(session);
+        await session.click("Enter Split");
+        await session.waitForText(/HK49_DIFF_READY/, { timeout: 15000 });
+        session.writeRaw("e");
+        await session.waitForText(/HK49_DESC_READY/, { timeout: 15000 });
+        session.writeRaw("e");
+        const text = await session.waitForText(/1 revision was split./, { timeout: 20000 });
+        expect(text).toContain(
+          mode === "nothing"
+            ? "No content was selected for the first part."
+            : "All content was selected for the first part.",
+        );
+        expect(text).toContain("Both revisions were kept.");
+        const first = `change_id(${f.source[1]})`;
+        const second = `children(${first})`;
+        expect(
+          f.jj("--ignore-working-copy", "log", "--no-graph", "-r", first, "-T", "empty").trim(),
+        ).toBe(String(mode === "nothing"));
+        expect(
+          f.jj("--ignore-working-copy", "log", "--no-graph", "-r", second, "-T", "empty").trim(),
+        ).toBe(String(mode === "everything"));
+        expect(f.jj("--ignore-working-copy", "file", "show", "a.ts", "-r", second)).toBe(
+          "export const source = true;\n",
+        );
+        expect(f.jj("--ignore-working-copy", "file", "show", "b.ts", "-r", second)).toBe(
+          "export const second = true;\n",
+        );
+      } finally {
+        session.close();
+      }
+    });
+
+  jjTest(
+    "Split final revalidation names new pending files and requires another deliberate Apply",
+    async () => {
+      const f = createSplitOperationPtyTestRepo();
+      const session = await launchOperationPtyTest(f, 120, 36);
+      try {
+        await beginSplitOperationPtyTest(session);
+        writeFileSync(join(f.cwd, "pending.ts"), "export const pending = true;\n");
+        await session.click("Enter Split");
+        let text = await session.waitForText(/History or your files changed/, { timeout: 15000 });
+        expect(text).toContain("pending.ts");
+        expect(existsSync(f.stages)).toBe(false);
+        await session.press("escape");
+        await harness.waitForSnapshot(
+          session,
+          (text) =>
+            !text.includes("Confirm action") &&
+            !text.includes("Enter Split") &&
+            text.includes("Jujutsu history"),
+          10000,
+        );
+        await beginSplitOperationPtyTest(session);
+        await session.click("Enter Split");
+        await session.waitForText(/HK49_DIFF_READY/, { timeout: 15000 });
+        session.writeRaw("e");
+        await session.waitForText(/HK49_DESC_READY/, { timeout: 15000 });
+        session.writeRaw("e");
+        text = await session.waitForText(/1 revision was split./, { timeout: 20000 });
+        expect(f.jj("--ignore-working-copy", "file", "show", "pending.ts", "-r", "@")).toBe(
+          "export const pending = true;\n",
+        );
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  jjTest(
+    "Split retains an outside-view result and clears unresolved intent without another write",
+    async () => {
+      const f = createSplitOperationPtyTestRepo();
+      f.jj("edit", `change_id(${f.descendantChange})`);
+      // Pin traversal to the descendant's ancestry, excluding unrelated visible heads.
+      const session = await launchOperationPtyTest(f, 120, 40, false, 2, "@");
+      try {
+        await session.click("A source");
+        session.writeRaw("m");
+        await session.waitForText(/Selected/);
+        await beginSplitOperationPtyTest(session, "Split descendant");
+        await session.click("Enter Split");
+        await session.waitForText(/HK49_DIFF_READY/, { timeout: 15_000 });
+        session.writeRaw("e");
+        await session.waitForText(/HK49_DESC_READY/, { timeout: 15_000 });
+        session.writeRaw("e");
+        let text = await session.waitForText(/1 revision was split./, { timeout: 20_000 });
+        for (
+          let i = 0;
+          i < 10 && !text.includes("The first part is outside this history view.");
+          i++
+        ) {
+          await session.press("pagedown");
+          text = await session.text();
+        }
+        expect(text).toContain("The first part is outside this history view.");
+        const before = f.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        await session.press("escape");
+        await harness.waitForSnapshot(
+          session,
+          (frame) =>
+            !frame.includes("Operation result") &&
+            !frame.includes("Close") &&
+            !frame.includes("Esc Dismiss") &&
+            frame.includes("Jujutsu history"),
+        );
+        session.writeRaw("M");
+        await session.waitForText(/No explicit selection/);
+        await session.press(["ctrl", "r"]);
+        await session.waitForText(/History refreshed/, { timeout: 15_000 });
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+        expect(readFileSync(f.stages, "utf8")).toBe("diff\ndesc\n");
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  jjTest(
+    "Split refuses an externally rewritten source until a fresh attempt after refresh",
+    async () => {
+      const f = createSplitOperationPtyTestRepo();
+      const session = await launchOperationPtyTest(f, 120, 36);
+      try {
+        await beginSplitOperationPtyTest(session);
+        f.jj(
+          "describe",
+          "-r",
+          `change_id(${f.source[1]})`,
+          "-m",
+          "Changed source before execution",
+        );
+        const before = f.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        await session.click("Enter Split");
+        await session.waitForText(/A chosen revision changed after history was loaded/, {
+          timeout: 15_000,
+        });
+        expect(existsSync(f.stages)).toBe(false);
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+        await session.press("escape");
+        await harness.waitForSnapshot(
+          session,
+          (frame) =>
+            !frame.includes("Enter Split") &&
+            !frame.includes("Enter Split") &&
+            frame.includes("Jujutsu history"),
+        );
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+        expect(existsSync(f.stages)).toBe(false);
+        await session.press(["ctrl", "r"]);
+        await session.waitForText(/Changed source before execution/, { timeout: 15_000 });
+        await beginSplitOperationPtyTest(session, "Changed source before execution");
+        await session.press("escape");
+        await harness.waitForSnapshot(
+          session,
+          (frame) =>
+            !frame.includes("Enter Split") &&
+            !frame.includes("Enter Split") &&
+            frame.includes("Jujutsu history"),
+        );
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+        expect(existsSync(f.stages)).toBe(false);
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  jjTest(
+    "Split editor failure reports terminal-only output without inventing repository success",
+    async () => {
+      const f = createSplitOperationPtyTestRepo("fail");
+      const session = await launchOperationPtyTest(f, 120, 32);
+      try {
+        await beginSplitOperationPtyTest(session);
+        const before = f.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        await session.click("Enter Split");
+        await session.waitForText(/HK49_DIFF_READY/, { timeout: 15000 });
+        session.writeRaw("e");
+        await session.waitForText(/HK49_EDITOR_FAILED/, { timeout: 15000 });
+        expect((await session.text()).includes("1 revision was split.")).toBe(false);
+        session.writeRaw(" ");
+        let text = await session.waitForText(/Split failed./, { timeout: 20000 });
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+        for (let i = 0; i < 10 && !text.includes("not captured"); i++) {
+          await session.press("pagedown");
+          text = await session.text();
+        }
+        expect(text).toContain("not captured");
+        expect(readFileSync(f.stages, "utf8")).toBe("diff\n");
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  jjTest(
+    "Split narrow unread diagnostics scroll with fixed controls and no inspection",
+    async () => {
+      const f = gateSplitReadbackPtyTest(createSplitOperationPtyTestRepo(), "comparison");
+      const session = await launchOperationPtyTest(f, 80, 24);
+      try {
+        await beginSplitOperationPtyTest(session);
+        await session.press("enter");
+        await session.waitForText(/HK49_DIFF_READY/);
+        session.writeRaw("e");
+        await session.waitForText(/HK49_DESC_READY/);
+        session.writeRaw("e");
+        await session.waitForText(/verify the result/, { timeout: 20_000 });
+        session.resize({ cols: 42, rows: 18 });
+        // Wait for Hunk's resized geometry, not the already-visible wide-screen cue.
+        let text = await session.waitForText(/PgUp\/PgDn · 1–4\/23/);
+        expect(text).toContain("ACTUAL_SPLIT_READBACK_01");
+        expect(text).not.toContain("ACTUAL_SPLIT_READBACK_17");
+        expect(text).not.toMatch(/Details|Inspect|First part:|Operation result/);
+        const actionsY = text.split("\n").findIndex((line) => line.includes("Esc Close"));
+        expect(actionsY).toBeGreaterThan(0);
+        await session.press("pagedown");
+        await session.press("pagedown");
+        await session.press("pagedown");
+        await session.press("pagedown");
+        text = await session.text();
+        expect(text).toContain("ACTUAL_SPLIT_READBACK_17");
+        expect(text.split("\n").findIndex((line) => line.includes("Esc Close"))).toBe(actionsY);
+        await session.scrollUp(30, 4, actionsY - 2);
+        text = await session.text();
+        expect(text).toContain("ACTUAL_SPLIT_READBACK_01");
+        await session.scrollDown(15, 4, actionsY - 2);
+        text = await session.text();
+        expect(text).toContain("ACTUAL_SPLIT_READBACK_17");
+        await session.scrollDown(30, 4, actionsY - 2);
+        text = await session.text();
+        expect(text).toContain("Check history before starting another");
+        expect(text.split("\n").findIndex((line) => line.includes("Esc Close"))).toBe(actionsY);
+        const before = f.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        await session.click("Esc Close");
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+        expect(readFileSync(f.stages, "utf8")).toBe("diff\ndesc\n");
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  jjTest(
+    "Split native working-copy read failure stays exceptional with actual diagnostics",
+    async () => {
+      const f = gateSplitReadbackPtyTest(createSplitOperationPtyTestRepo(), "working-copy");
+      const session = await launchOperationPtyTest(f, 120, 36);
+      try {
+        await beginSplitOperationPtyTest(session);
+        await session.press("enter");
+        await session.waitForText(/HK49_DIFF_READY/);
+        session.writeRaw("e");
+        await session.waitForText(/HK49_DESC_READY/);
+        session.writeRaw("e");
+        const text = await session.waitForText(/ACTUAL_SPLIT_WORKING_COPY_ERROR/, {
+          timeout: 20_000,
+        });
+        expect(text).toContain("Hunk couldn’t check whether the working copy is current.");
+        expect(text).toContain("Esc Close");
+        expect(text).not.toContain("Esc Dismiss");
+        const first = `change_id(${f.source[1]})`;
+        expect(f.jj("--ignore-working-copy", "file", "list", "-r", first)).not.toContain("b.ts");
+        expect(
+          f.jj("--ignore-working-copy", "file", "show", "b.ts", "-r", `children(${first})`),
+        ).toBe("export const second = true;\n");
+        expect(readFileSync(f.stages, "utf8")).toBe("diff\ndesc\n");
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  for (const closeBeforeRetry of [false, true])
+    jjTest(
+      `Split native refresh recovery never replays editors (close ${closeBeforeRetry})`,
+      async () => {
+        const f = gateSplitReadbackPtyTest(createSplitOperationPtyTestRepo(), "refresh");
+        const session = await launchOperationPtyTest(f, 120, 36);
+        try {
+          await beginSplitOperationPtyTest(session);
+          await session.press("enter");
+          await session.waitForText(/HK49_DIFF_READY/);
+          session.writeRaw("e");
+          await session.waitForText(/HK49_DESC_READY/);
+          session.writeRaw("e");
+          let text = await session.waitForText(/History couldn’t be refreshed/, {
+            timeout: 20_000,
+          });
+          expect(text).toContain("ACTUAL_SPLIT_REFRESH_ERROR");
+          expect(text).toContain("History out of date");
+          expect(text).toContain("r Retry refresh");
+          const before = f.jj(
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            "1",
+            "-T",
+            "id",
+          );
+          if (closeBeforeRetry) {
+            await session.click("Esc Close");
+            text = await session.waitForText(/Refresh history before changing it again/);
+            expect(text).toContain("ACTUAL_SPLIT_REFRESH_ERROR");
+            expect(text).not.toMatch(/Retry refresh|Esc Close|1 revision was split/);
+            await session.click("Commit", { first: true });
+            await session.click("Split revision…");
+            await session.waitForText(/before starting another action/);
+            await session.click("File", { first: true });
+            await session.click(/Refresh history\s+Ctrl\+R/);
+            await session.waitForText(/ACTUAL_SPLIT_REFRESH_ERROR/);
+          }
+          writeFileSync(f.release, "read recovery only");
+          if (closeBeforeRetry) await session.press(["ctrl", "r"]);
+          else await session.click("r Retry refresh");
+          await harness.waitForSnapshot(
+            session,
+            (frame) => !frame.includes("History out of date") && frame.includes("Jujutsu history"),
+            15_000,
+          );
+          expect(
+            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+          ).toBe(before);
+          expect(readFileSync(f.stages, "utf8")).toBe("diff\ndesc\n");
+          const first = f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `change_id(${f.source[1]})`,
+              "-T",
+              "commit_id",
+            )
+            .trim();
+          expect(f.jj("--ignore-working-copy", "file", "list", "-r", first)).not.toContain("b.ts");
+          if (!closeBeforeRetry) await session.click("Esc Close");
+          await session.press("enter");
+          await session.waitForText(/export const source = true/, { timeout: 15_000 });
+          expect(await session.text()).not.toContain("export const second = true");
+        } finally {
+          session.close();
+        }
+      },
+    );
+
+  for (const cols of [80, 120])
+    jjTest(`Split uses both real editors and exact readback at ${cols} columns`, async () => {
+      const f = createSplitOperationPtyTestRepo();
+      const session = await launchOperationPtyTest(f, cols, 32);
+      try {
+        await beginSplitOperationPtyTest(session);
+        const before = f.jj(
+          "--ignore-working-copy",
+          "op",
+          "log",
+          "--no-graph",
+          "-n",
+          "1",
+          "-T",
+          "id",
+        );
+        // Escape cancels without a native operation; Enter on readiness dispatches directly.
+        await session.press("escape");
+        await session.waitForText(/Jujutsu history/);
+        expect(
+          f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+        ).toBe(before);
+        await beginSplitOperationPtyTest(session);
+        if (cols === 80) await session.press("enter");
+        else await session.click("Enter Split");
+        await session.waitForText(new RegExp("HK49_DIFF_READY " + cols + "x32"), {
+          timeout: 15000,
+        });
+        session.writeRaw("e");
+        await session.waitForText(/HK49_DESC_READY/, { timeout: 15000 });
+        session.writeRaw("e");
+        let text = await session.waitForText(/1 revision was split./, { timeout: 20000 });
+        expect(text).not.toMatch(/First part:|Second part:|Details|Inspect/);
+        expect(text).not.toContain("combined description");
+        expect(readFileSync(f.stages, "utf8")).toBe("diff\ndesc\n");
+        const first = f
+          .jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            `change_id(${f.source[1]})`,
+            "-T",
+            "commit_id",
+          )
+          .trim();
+        const second = f
+          .jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            `children(${first})`,
+            "-T",
+            "commit_id",
+          )
+          .trim();
+        expect(first).toMatch(/^[a-f0-9]{40}$/);
+        expect(second).toMatch(/^[a-f0-9]{40}$/);
+        expect(
+          f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              first,
+              "-T",
+              'parents.map(|p|p.commit_id()).join(" ")',
+            )
+            .trim(),
+        ).toBe(f.parent);
+        expect(f.jj("--ignore-working-copy", "file", "list", "-r", first)).toContain("a.ts");
+        expect(f.jj("--ignore-working-copy", "file", "list", "-r", first)).not.toContain("b.ts");
+        expect(f.jj("--ignore-working-copy", "file", "show", "b.ts", "-r", second)).toBe(
+          "export const second = true;\n",
+        );
+        expect(
+          f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `change_id(${f.descendantChange})`,
+              "-T",
+              'parents.map(|p|p.commit_id()).join(" ")',
+            )
+            .trim(),
+        ).toBe(second);
+        expect(
+          f.jj(
+            "--ignore-working-copy",
+            "file",
+            "show",
+            "child.ts",
+            "-r",
+            `change_id(${f.descendantChange})`,
+          ),
+        ).toBe("export const child = true;\n");
+        await session.press("escape");
+        // Review follows the exact first-part focus, independent of equal source descriptions.
+        await harness.waitForSnapshot(
+          session,
+          (text) =>
+            text.includes("Jujutsu history") &&
+            !text.includes("Action result") &&
+            !text.includes("Esc Dismiss") &&
+            !text.includes("First part:"),
+          10000,
+        );
+        await session.press("enter");
+        await session
+          .waitForText(/export const source = true/, { timeout: 15000 })
+          .catch((error) => {
+            throw new Error(`Split first-part review did not open: ${String(error)}`);
+          });
+        expect(await session.text()).not.toContain("export const second = true");
+        await session.press("q");
+        await session.waitForText(/Jujutsu history/);
+        await session.press("f10");
+        text = await session.waitForText(/Refresh history/);
+        expect(text).not.toContain("Operation result");
+        await session.press("escape");
+        expect(readFileSync(f.stages, "utf8")).toBe("diff\ndesc\n");
+      } finally {
+        session.close();
+      }
+    });
+});
 
 describe("real operation selection PTY", () => {
   for (const placement of ["onto", "before"] as const)
@@ -3475,6 +4462,17 @@ prompt_save_view_preferences = false
               async () => {
                 session.writeRaw("a");
                 await session.waitForText(/Abandon \w{8} .+\?/, { timeout: 15_000 });
+              },
+              () => session.press("escape"),
+            );
+            await roundTrip(
+              t,
+              "Split",
+              async () => {
+                await session.press("f10");
+                await session.click("Commit", { first: true });
+                await session.click("Split revision…");
+                await session.waitForText(/Enter Split/, { timeout: 30_000 });
               },
               () => session.press("escape"),
             );
