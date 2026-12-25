@@ -496,12 +496,14 @@ export function DiffPane({
   const [addNoteHoverClearSignal, setAddNoteHoverClearSignal] = useState(0);
   const [addNoteHoverClearFileId, setAddNoteHoverClearFileId] = useState<string | null>(null);
   const hoveredFileIdRef = useRef<string | null>(null);
+  const addNoteHoverScrollTopRef = useRef<number | null>(null);
   const onActiveAddNoteAffordanceChangeRef = useRef(onActiveAddNoteAffordanceChange);
   onActiveAddNoteAffordanceChangeRef.current = onActiveAddNoteAffordanceChange;
 
   /** Hide hover-only row controls when content scrolls or terminal focus leaves Hunk. */
   const clearAddNoteHover = useCallback(() => {
     const hoveredFileId = hoveredFileIdRef.current;
+    addNoteHoverScrollTopRef.current = null;
     if (!hoveredFileId) {
       return;
     }
@@ -512,6 +514,13 @@ export function DiffPane({
     hoveredFileIdRef.current = null;
     onActiveAddNoteAffordanceChangeRef.current?.(null);
   }, []);
+
+  /** Record actual pointer motion; synthetic hover-over cannot renew a stale row control. */
+  const recordAddNoteHoverViewport = useCallback(() => {
+    if (hoveredFileIdRef.current) {
+      addNoteHoverScrollTopRef.current = scrollRef.current?.scrollTop ?? 0;
+    }
+  }, [scrollRef]);
 
   useEffect(() => {
     renderer.on("blur", clearAddNoteHover);
@@ -1003,7 +1012,8 @@ export function DiffPane({
         // now sit over a different row, but only an actual mouse move should reveal row actions.
         const previousTop = prevScrollTopRef.current;
         scrollbarRef.current?.show();
-        clearAddNoteHover();
+        // Coalesced bookkeeping may trail a pointer move over the newly painted viewport.
+        if (addNoteHoverScrollTopRef.current !== nextTop) clearAddNoteHover();
         const rapidOverscanRows = computeRapidScrollOverscanRows({
           deltaRows: nextTop - previousTop,
           viewportHeight: nextHeight,
@@ -2559,6 +2569,7 @@ export function DiffPane({
                 viewportCulling={true}
                 focused={pagerMode}
                 onMouseDown={beginCopySelection}
+                onMouseMove={recordAddNoteHoverViewport}
                 onMouseDrag={updateCopySelection}
                 onMouseDragEnd={endCopySelection}
                 onMouseScroll={handleMouseScroll}

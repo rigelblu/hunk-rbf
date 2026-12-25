@@ -1,3 +1,4 @@
+import { useSessionActivity } from "../session/useSessionActivity";
 import { HistoryResultNotice, historyResultNoticeLayout } from "./HistoryOperationView";
 import {
   MouseButton,
@@ -13,7 +14,15 @@ import {
   useTerminalDimensions,
 } from "@opentui/react";
 import { basename } from "node:path";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { APP_COMMAND_NAMES } from "../../core/run/commandCatalog";
 import type { PersistedViewPreferences } from "../../core/run/config";
 import type {
@@ -196,10 +205,13 @@ export function LogApp({
   controller,
   runtime,
   onOutcome,
+  onSwitchRepository,
+  onFirstFrameReady,
   sessionViewPreferences,
   onViewPreferencesChange,
   autoRefreshEnabled,
   onAutoRefreshEnabledChange,
+  onAutoRefreshOverride,
   refreshOnMountGeneration,
   themeController,
   configuredThemePreference,
@@ -213,11 +225,15 @@ export function LogApp({
   mutationFlow?: HistoryMutationFlowController;
   runtime: InteractiveHistoryRuntime;
   onOutcome: (outcome: LogAppOutcome) => void | Promise<void>;
+  onSwitchRepository?: () => void;
+  onFirstFrameReady?: () => void;
   /** Latest review preferences retained by the routed interactive session. */
   sessionViewPreferences: PersistedViewPreferences;
   onViewPreferencesChange?: (preferences: PersistedViewPreferences) => void;
   autoRefreshEnabled: boolean;
   onAutoRefreshEnabledChange: (enabled: boolean) => void;
+  /** Record only a direct user watcher choice, never a fallback after watcher failure. */
+  onAutoRefreshOverride?: (enabled: boolean) => void;
   refreshOnMountGeneration: number;
   themeController: ThemeController;
   /** Unresolved theme setting, which follows live appearance until the session picks a theme. */
@@ -242,7 +258,23 @@ export function LogApp({
       };
   }, [mutationFlow, operations]);
   const terminal = useTerminalDimensions();
+  const { activity, phase } = useSessionActivity();
   const renderer = useRenderer();
+  const firstFrameReported = useRef(false);
+  useEffect(() => {
+    if (!onFirstFrameReady || firstFrameReported.current) return;
+    let mounted = true;
+    renderer.requestRender();
+    void renderer.idle().then(() => {
+      if (mounted && !firstFrameReported.current) {
+        firstFrameReported.current = true;
+        onFirstFrameReady();
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [onFirstFrameReady, renderer]);
   const [showHelp, setShowHelp] = useState(false);
   const [marksDialogIndex, setMarksDialogIndex] = useState<number | null>(null);
   const [parentSelectorIndex, setParentSelectorIndex] = useState<number | null>(null);
@@ -262,6 +294,29 @@ export function LogApp({
   const interactionActive = useRef(false);
   const deferredAutoRefresh = useRef(false);
   const historyWatchSignal = useRef<AbortSignal | undefined>(undefined);
+  const historyWatchStop = useRef<(() => void) | undefined>(undefined);
+  const historyWatchWork = useRef(new Set<Promise<unknown>>());
+  const trackHistoryWatch = useCallback(
+    <T,>(run: () => T | Promise<T>) => {
+      if (!activity.active) return Promise.reject(new Error("Repository history watch is paused."));
+      const work = Promise.resolve().then(run);
+      historyWatchWork.current.add(work);
+      const done = () => {
+        historyWatchWork.current.delete(work);
+      };
+      void work.then(done, done);
+      return work;
+    },
+    [activity],
+  );
+  useLayoutEffect(
+    () =>
+      activity.registerDrain(async () => {
+        historyWatchStop.current?.();
+        while (historyWatchWork.current.size) await Promise.allSettled(historyWatchWork.current);
+      }),
+    [activity],
+  );
   const deferredRefreshResolvers = useRef<Array<(applied: boolean) => void>>([]);
   const quitRequestCaptured = useRef(false);
   const pendingExitCode = useRef<number | undefined>(undefined);
@@ -602,10 +657,12 @@ export function LogApp({
         ...(parentRevisionId === undefined ? {} : { parentRevisionId }),
       });
     } catch (error) {
+      controller.setNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      // A repository pause can cancel preparation without leaving this mounted history.
       reviewPending.current = false;
       reviewQuitEnabled.current = false;
       setOpeningCommit(null);
-      controller.setNotice(error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -679,6 +736,7 @@ export function LogApp({
   // The revset editor. Its state lives here while it is open; applying goes through the controller.
   const queryGeneration = snapshot.query?.generation ?? 0;
   const watchedQueryGeneration = useRef(queryGeneration);
+  const watchPaused = useRef(false);
   const [editor, setEditor] = useState<RevsetEditorState | null>(null);
   // Keys in one stdin chunk read the draft the previous key wrote without waiting for a render.
   // Opening and closing commit synchronously so those keys reach the correct native field.
@@ -731,6 +789,7 @@ export function LogApp({
   useEffect(
     () =>
       claimInterrupt?.(() => {
+        if (!activity.active) return false;
         if (reviewPending.current) return false;
         const currentOperation = operations.getSnapshot();
         if (currentOperation.modal) {
@@ -742,7 +801,7 @@ export function LogApp({
         cancelEditorRef.current();
         return true;
       }),
-    [claimInterrupt, operations],
+    [activity, claimInterrupt, operations],
   );
   /** Read current bounds for input events that precede React's resize commit. */
   const planEditorForInput = (state: RevsetEditorState) =>
@@ -849,6 +908,10 @@ export function LogApp({
   };
   // Keep paste away from a busy or hidden field, including one awaiting the resize commit.
   usePaste((event) => {
+    if (!activity.active) {
+      event.preventDefault();
+      return;
+    }
     const summary = operations.getSnapshot();
     if (summary.operation === "describe" && summary.modal) {
       event.preventDefault();
@@ -873,6 +936,17 @@ export function LogApp({
         if (query !== null) void controller.search(query);
       });
   };
+  /** Refuse repository changes until active history editing and cleanup have finished. */
+  const requestRepositorySwitch = () => {
+    if (!activity.active) return;
+    const reason = operations.repositorySwitchRefusal();
+    if (reason) {
+      setTransientNotice(reason);
+      return;
+    }
+    menu.closeMenu();
+    onSwitchRepository?.();
+  };
   const commandHandlers: HistoryCommandHandlers = {
     "hunk.history.openSelection": () => void requestOpenSelected(),
     "hunk.history.copyRevision": () => copySelected(),
@@ -880,6 +954,7 @@ export function LogApp({
       if (operations.getSnapshot().refreshFailed) void operations.retryRefresh();
       else void controller.refresh();
     },
+    "hunk.app.switchRepository": requestRepositorySwitch,
     "hunk.app.quit": (key) => requestLogQuit(key.ctrl && key.name === "c" ? 130 : undefined),
     "hunk.view.openThemeSelector": () => themeSelector.openThemeSelector(),
     "hunk.history.editRevset": () => openEditor(),
@@ -981,8 +1056,13 @@ export function LogApp({
       Object.entries(commandHandlers).map(([id, handler]) => [
         id,
         (key: KeyEvent, entry: Parameters<HistoryCommandHandlers[HistoryCommandId]>[1]) => {
+          // Repository switching refuses editing before any summary-close intent is stored.
           if (
-            !["hunk.history.copyRevision", "hunk.view.openThemeSelector"].includes(id) &&
+            ![
+              "hunk.history.copyRevision",
+              "hunk.view.openThemeSelector",
+              "hunk.app.switchRepository",
+            ].includes(id) &&
             operations.requestSummaryClose(() => handler(key, entry))
           )
             return;
@@ -991,6 +1071,7 @@ export function LogApp({
       ]),
     ) as HistoryCommandHandlers,
     resolvedKeys: historyKeymap.keys,
+    canSwitchRepository: Boolean(onSwitchRepository),
   });
   const reportedKeymapIssues = useRef(new Set<string>());
   useEffect(() => {
@@ -1035,7 +1116,11 @@ export function LogApp({
         kind: "item",
         label: `Auto-refresh history: ${autoRefreshEnabled ? "on" : "off"}`,
         disabled: !runtime.historyWatchSignature,
-        action: () => onAutoRefreshEnabledChange(!autoRefreshEnabled),
+        action: () => {
+          if (!activity.active) return;
+          onAutoRefreshEnabledChange(!autoRefreshEnabled);
+          onAutoRefreshOverride?.(!autoRefreshEnabled);
+        },
       },
       { kind: "separator" },
       commandItem("hunk.app.quit"),
@@ -1103,6 +1188,15 @@ export function LogApp({
     ],
     help: [commandItem("hunk.app.toggleHelp"), commandItem("hunk.history.showAbout")],
   };
+  if (onSwitchRepository) {
+    const reason = operations.repositorySwitchRefusal();
+    const item = commandItem("hunk.app.switchRepository");
+    menus.file?.unshift({
+      ...item,
+      disabled: reason !== null,
+      action: requestRepositorySwitch,
+    });
+  }
   const menu = useMenuController(menus, (id) => {
     selectionMenuIdentity.current =
       id === "navigate" ? (controller.getSelectedRow()?.commit.revisionId ?? null) : null;
@@ -1155,7 +1249,10 @@ export function LogApp({
     // for a restart caused by an Apply.
     const queryRestart = watchedQueryGeneration.current !== queryGeneration;
     watchedQueryGeneration.current = queryGeneration;
-    if (!autoRefreshEnabled) return;
+    // Rows loaded before a repository switch paused this history can be out of date when it resumes.
+    const resumed = activity.active && watchPaused.current;
+    watchPaused.current = !activity.active;
+    if (!activity.active || !autoRefreshEnabled) return;
     if (!runtime.historyWatchPlan || !runtime.historyWatchSignature) {
       controller.setNotice("This VCS provider supports manual history refresh only.");
       onAutoRefreshEnabledChange(false);
@@ -1170,7 +1267,7 @@ export function LogApp({
      * defer either one while a history interaction is open.
      */
     const refreshWhenIdle = () => {
-      if (closed) return Promise.resolve(false);
+      if (closed || !activity.active) return Promise.resolve(false);
       if (!interactionActive.current) {
         let deferred: Promise<boolean> | undefined;
         return automaticRefresh(() => {
@@ -1198,21 +1295,23 @@ export function LogApp({
         // Cover changes after the return read pins its rows with a pre-load watch baseline.
         let baseline: { signature: string } | { error: unknown };
         try {
-          baseline = { signature: await runtime.historyWatchSignature!(abort.signal) };
+          baseline = {
+            signature: await trackHistoryWatch(() => runtime.historyWatchSignature!(abort.signal)),
+          };
         } catch (error) {
           // A failed watch probe must not skip the independent return-from-review refresh.
           baseline = { error };
         }
         if (closed) return;
         // A new accepted query restarts the watch without a refresh: Apply already read it.
-        const returnedFromReview = refreshOnMountGeneration > 0 && !queryRestart;
-        const refreshedOnReturn = returnedFromReview ? await refreshWhenIdle() : true;
+        const rowsMayBeOld = resumed || (refreshOnMountGeneration > 0 && !queryRestart);
+        const refreshedOnReturn = rowsMayBeOld ? await refreshWhenIdle() : true;
         if ("error" in baseline) throw baseline.error;
         const initialSignature = refreshedOnReturn ? baseline.signature : undefined;
         if (closed) return;
         watchController = createWatchController({
           initialSignature,
-          getSignature: (signal) => runtime.historyWatchSignature!(signal),
+          getSignature: (signal) => trackHistoryWatch(() => runtime.historyWatchSignature!(signal)),
           createEventSource: createWatchEventSource(runtime.historyWatchPlan!),
           refresh: refreshWhenIdle,
           reportError: (error) => {
@@ -1231,8 +1330,10 @@ export function LogApp({
         onAutoRefreshEnabledChange(false);
       }
     };
-    void start();
-    return () => {
+    const starting = start();
+    historyWatchWork.current.add(starting);
+    void starting.finally(() => historyWatchWork.current.delete(starting));
+    const stop = () => {
       closed = true;
       abort.abort();
       if (historyWatchSignal.current === abort.signal) historyWatchSignal.current = undefined;
@@ -1240,7 +1341,15 @@ export function LogApp({
       deferredAutoRefresh.current = false;
       for (const resolve of deferredRefreshResolvers.current.splice(0)) resolve(false);
     };
+    historyWatchStop.current = stop;
+    return () => {
+      stop();
+      if (historyWatchStop.current === stop) historyWatchStop.current = undefined;
+    };
   }, [
+    trackHistoryWatch,
+    activity,
+    phase,
     autoRefreshEnabled,
     controller,
     onAutoRefreshEnabledChange,
@@ -1251,7 +1360,7 @@ export function LogApp({
   ]);
 
   useEffect(() => {
-    if (activeInteraction || !deferredAutoRefresh.current) return;
+    if (!activity.active || activeInteraction || !deferredAutoRefresh.current) return;
     const signal = historyWatchSignal.current;
     if (!signal || signal.aborted) return;
     deferredAutoRefresh.current = false;
@@ -1265,11 +1374,11 @@ export function LogApp({
     void refreshing.then((applied) => {
       for (const resolve of resolvers) resolve(applied);
     });
-  }, [activeInteraction, automaticRefresh]);
+  }, [activity, phase, activeInteraction, automaticRefresh]);
 
   useEffect(() => {
-    void controller.loadMore();
-  }, [controller]);
+    if (activity.active) void controller.loadMore();
+  }, [activity, phase, controller]);
   useEffect(() => {
     const timer = setInterval(() => setRelativeTimeNow(Date.now()), 60_000);
     timer.unref?.();
@@ -1297,6 +1406,7 @@ export function LogApp({
   ]);
 
   useKeyboard((key: KeyEvent) => {
+    if (!activity.active) return;
     clearTransientNotice();
     const consume = () => {
       key.preventDefault();
@@ -1764,6 +1874,7 @@ export function LogApp({
             /** Resolve the clicked exact row after the stored close intent, never an obsolete array index. */
             const selectCapturedRow = (after?: () => void, extend = false) => {
               const navigate = () => {
+                if (!activity.active) return;
                 const current = controller
                   .getSnapshot()
                   .rows.findIndex((entry) => entry.commit.revisionId === row.commit.revisionId);
@@ -1771,13 +1882,16 @@ export function LogApp({
                   controller.setNotice("The clicked revision is no longer in this history view.");
                   return;
                 }
-                void controller.select(current, viewportBodyHeight, { extend }).then(after);
+                void controller.select(current, viewportBodyHeight, { extend }).then(() => {
+                  if (activity.active) after?.();
+                });
               };
               if (!operations.requestSummaryClose(navigate)) navigate();
             };
             /** Apply revision-cell actions without treating source selection as review navigation. */
             const handleRevisionMouseUp = (event: TuiMouseEvent) => {
               event.stopPropagation();
+              if (!activity.active) return;
               if (event.button !== MouseButton.LEFT) return;
               clearTransientNotice();
               if (event.modifiers.ctrl) {

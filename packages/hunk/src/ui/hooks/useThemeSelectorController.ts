@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { resolveThemePreference, type ThemePreference } from "../../core/themePreference";
+import type { ThemePreference } from "../../core/themePreference";
 import type { ThemeSelectorItem } from "../components/chrome/ThemeSelectorDialog";
-import type { ThemeController } from "../theme/controller";
+import {
+  displayedThemeId as resolveDisplayedThemeId,
+  type ThemeController,
+} from "../theme/controller";
 import { availableThemes, resolveTheme, themeRenderSurfaces } from "../themes";
 
 interface ThemeSelectorControllerState {
@@ -43,14 +46,7 @@ export function useThemeSelectorController({
     () => availableThemes(customThemes, themeMode ?? null),
     [customThemes, themeMode, terminalColors],
   );
-  // Below a preview, a session pick beats the configured preference resolved against the live
-  // appearance, which beats the committed launch theme.
-  const displayedThemeId =
-    themeController.sessionThemeId ??
-    (configuredThemePreference === undefined
-      ? undefined
-      : resolveThemePreference(configuredThemePreference, themeMode)) ??
-    committedThemeId;
+  const displayedThemeId = resolveDisplayedThemeId(themeController, configuredThemePreference);
   const committedTheme = useMemo(
     () => resolveTheme(displayedThemeId, themeMode ?? null, customThemes),
     [customThemes, displayedThemeId, themeMode, terminalColors],

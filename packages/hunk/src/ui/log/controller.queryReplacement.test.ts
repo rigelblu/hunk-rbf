@@ -192,6 +192,48 @@ async function loadedController(options: Parameters<typeof createTestQueryRuntim
 }
 
 describe("LogController.replaceQuery", () => {
+  test("repository pause joins a late query cursor and resumes the accepted source unchanged", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { controller, log } = await loadedController({
+      queries: { late: { entries: [{ revisionId: "target" }], gate } },
+    });
+    try {
+      await controller.select(1, 8);
+      await controller.queueRevisionSelection();
+      const before = controller.getSnapshot();
+      const query = controller.replaceQuery({ kind: "apply", expression: "late" });
+      expect(log.opened).toContain("late");
+      let settled = false;
+      const pause = controller.quiesce().then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(() => controller.resume()).toThrow("finishing current work");
+      expect(await controller.replaceQuery({ kind: "reset" })).toEqual({ status: "obsolete" });
+      expect(await controller.refresh()).toBe(false);
+      await controller.select(2, 8);
+      expect(controller.getSnapshot().selected).toBe(before.selected);
+      release();
+      expect(await query).toEqual({ status: "obsolete" });
+      await pause;
+      expect(log.closed).toContain("late#2");
+      expect(log.closed).not.toContain("launch#1");
+      expect(log.accepted).toEqual([]);
+      expect(controller.getSnapshot().rows).toBe(before.rows);
+      expect(controller.getSnapshot().marks).toBe(before.marks);
+      controller.resume();
+      await controller.select(2, 8);
+      expect(controller.getSnapshot().selected).toBe(2);
+    } finally {
+      release();
+      await controller.close();
+    }
+  });
+
   test("starts a configured expression in Custom mode and keeps expression identity after Reset", async () => {
     const fixture = createTestQueryRuntime({
       queries: { other: { entries: [{ revisionId: "other" }] } },

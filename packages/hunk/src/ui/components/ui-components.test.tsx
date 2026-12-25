@@ -17,6 +17,7 @@ import {
 import { createVisibleAgentNote } from "../lib/agentAnnotations";
 import { hexColorDistance } from "../lib/color";
 import { RAPID_SCROLL_OVERSCAN_IDLE_MS } from "../lib/adaptiveScrollOverscan";
+import { VIEWPORT_READ_COALESCE_MS } from "../lib/viewportTiming";
 import { resolveTheme } from "../themes";
 import { measureDiffSectionGeometry } from "../diff/diffSectionGeometry";
 import { buildFileSectionLayouts, buildInStreamFileHeaderHeights } from "../lib/fileSectionLayout";
@@ -1430,8 +1431,34 @@ describe("UI components", () => {
       height: 14,
     });
 
+    const nativeSetTimeout = globalThis.setTimeout;
+    const heldReads: Array<() => void> = [];
+    const heldTimers = new Set<ReturnType<typeof setTimeout>>();
+    let holdViewportReads = false;
+    // The harness uses Bun's callable timer signature, independent of ambient DOM overloads.
+    const testTimerHost: {
+      setTimeout: (...parameters: Parameters<typeof setTimeout>) => ReturnType<typeof setTimeout>;
+    } = globalThis;
+    const timerSpy = spyOn(testTimerHost, "setTimeout").mockImplementation((...parameters) => {
+      const [callback, delay, ...args] = parameters;
+      if (holdViewportReads && delay === VIEWPORT_READ_COALESCE_MS) {
+        const timer = nativeSetTimeout(() => {}, 60_000);
+        timer.unref();
+        heldTimers.add(timer);
+        heldReads.push(() => {
+          clearTimeout(timer);
+          heldTimers.delete(timer);
+          callback(...args);
+        });
+        return timer;
+      }
+      return nativeSetTimeout(callback, delay, ...args);
+    });
+
     try {
       await settleDiffPane(setup);
+      // Native layout can paint navigation before the coalesced viewport observer runs.
+      holdViewportReads = true;
       await act(async () => {
         navigateToSecondHunk?.();
         await setup.renderOnce();
@@ -1461,6 +1488,10 @@ describe("UI components", () => {
       await act(async () => {
         await setup.mockMouse.moveTo(addNoteX + 1, addNoteY);
         await setup.renderOnce();
+        expect(heldReads.length).toBeGreaterThan(0);
+        holdViewportReads = false;
+        for (const read of heldReads.splice(0)) read();
+        await setup.renderOnce();
       });
       const stableAffordanceFrame = await waitForFrame(
         setup,
@@ -1479,7 +1510,18 @@ describe("UI components", () => {
       expect(calls).toEqual([
         { fileId: "target", hunkIndex: 1, target: { side: "new", line: 60 } },
       ]);
+
+      const liveTop = scrollRef.current!.scrollTop;
+      expect(liveTop).toBeGreaterThan(0);
+      await act(async () => {
+        scrollRef.current!.scrollTo({ x: 0, y: liveTop - 1 });
+        await setup.renderOnce();
+      });
+      const afterScroll = await waitForFrame(setup, (frame) => !frame.includes("[+]"), 12);
+      expect(afterScroll).not.toContain("[+]");
     } finally {
+      timerSpy.mockRestore();
+      for (const timer of heldTimers) clearTimeout(timer);
       await act(async () => {
         setup.renderer.destroy();
       });

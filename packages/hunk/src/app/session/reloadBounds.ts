@@ -34,6 +34,8 @@ export interface SessionReloadBounds {
   /** Exact initial resources allowed when startup had no safe directory root. */
   exactFiles: string[];
   defaultCwd: string;
+  /** Purpose-specific exact initial notes path and its attested canonical target. */
+  agentContextResource?: { path: string; canonicalPath: string };
 }
 
 /** Return whether the candidate path is the root itself or contained by it. */
@@ -79,7 +81,7 @@ function resolveRepoReloadRoots(initialCwd: string, paths: string[], vcsCatalog?
 /** Resolve the filesystem roots the initial Hunk command made available to session reloads. */
 export function createSessionReloadBounds(
   bootstrap: AppBootstrap,
-  { cwd = process.cwd() }: { cwd?: string } = {},
+  { cwd = bootstrap.reloadContext.cwd }: { cwd?: string } = {},
 ): SessionReloadBounds {
   const initialCwd = resolveCanonicalPath(cwd);
   let roots: string[] = [];
@@ -115,6 +117,7 @@ export function createSessionReloadBounds(
   }
 
   return {
+    agentContextResource: bootstrap.initialAgentContextResource,
     roots: normalizeRoots(roots),
     exactFiles: [...new Set(exactFiles.map(resolveCanonicalPath))],
     defaultCwd: initialCwd,
@@ -184,11 +187,15 @@ function validateCommonReloadOptions(
     throw new Error("Session reload does not support `--agent-context -`.");
   }
 
+  const resource = bounds.agentContextResource;
+  const path = resolve(cwd, options.agentContext);
+  if (resource && path === resource.path && resolveCanonicalPath(path) === resource.canonicalPath)
+    return;
   assertReloadFileWithinBounds(bounds, cwd, options.agentContext, "agent context path");
 }
 
 /**
- * Validate one daemon-driven reload request before it can read files from disk.
+ * Validate every manual, watch and daemon reload before it can read files from disk.
  * Returns the cwd that should be used for config layering and content loading.
  */
 export function validateSessionReloadWithinBounds(

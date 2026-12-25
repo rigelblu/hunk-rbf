@@ -30,7 +30,15 @@ describe("PTY moved-line coloring", () => {
         });
 
         try {
-          await session.waitForText(/MOVED BLOCK ALPHA/, { timeout: 15_000 });
+          // The PTY parser can expose a synchronized update before its remaining rows arrive.
+          // Wait for content, then test colors without waiting for a desired palette result.
+          await harness.waitForSnapshot(
+            session,
+            (text) =>
+              fixture.movedBlock.every((line) => text.includes(line)) &&
+              text.includes(fixture.plainAddition),
+            15_000,
+          );
 
           const movedTinted = await session.text({
             immediate: true,

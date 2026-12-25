@@ -8,6 +8,9 @@ import { createWatchTestRuntime } from "../../../../test/helpers/watchTest";
 import { loadAppBootstrap } from "../core/changeset/loaders";
 import { TestAppHost as AppHost } from "../../../../test/helpers/app-host";
 import { resolveTheme } from "./themes";
+import { SessionActivity } from "./session/sessionActivity";
+import { SessionActivityProvider } from "./session/useSessionActivity";
+import { createTestDeferred } from "../../../../test/helpers/diff-helpers";
 
 async function flush(setup: Awaited<ReturnType<typeof testRender>>) {
   await act(async () => {
@@ -221,4 +224,65 @@ describe("watched input lifecycle", () => {
       rmSync(dir, { force: true, recursive: true });
     }
   });
+});
+
+test("repository pause joins an admitted watch signature and ignores its late event until resume", async () => {
+  const dir = mkdtempSync(join(process.cwd(), ".hunk-watch-switch-ui-"));
+  const left = join(dir, "before.ts"),
+    right = join(dir, "after.ts");
+  writeFileSync(left, "export const answer = 41;\n");
+  writeFileSync(right, "export const answer = 42;\n");
+  const bootstrap = await loadAppBootstrap({ kind: "diff", left, right, options: { watch: true } });
+  const signature = createTestDeferred<string>();
+  const watch = createWatchTestRuntime();
+  let reads = 0;
+  watch.runtime.getSignature = () => {
+    reads++;
+    return signature.promise;
+  };
+  const activity = new SessionActivity();
+  const setup = await testRender(
+    <SessionActivityProvider activity={activity}>
+      <AppHost bootstrap={bootstrap} watchRuntime={watch.runtime} />
+    </SessionActivityProvider>,
+    { width: 120, height: 24 },
+  );
+  try {
+    await flush(setup);
+    watch.emit();
+    await advanceWatch(setup, watch, 200);
+    expect(reads).toBe(1);
+    let settled = false;
+    let drain!: Promise<void>;
+    await act(async () => {
+      drain = activity.quiesce().then(() => {
+        settled = true;
+      });
+    });
+    await flush(setup);
+    expect(settled).toBe(false);
+    expect(watch.sources[0]?.closeCount).toBe(1);
+    writeFileSync(right, "export const late = true;\n");
+    watch.emit(0);
+    signature.resolve("signature:late");
+    await drain;
+    await advanceWatch(setup, watch, 10_000);
+    expect(setup.captureCharFrame()).not.toContain("late = true");
+    expect(reads).toBe(1);
+    await act(async () => activity.activate());
+    await flush(setup);
+    expect(watch.sources).toHaveLength(2);
+    watch.emit();
+    await advanceWatch(setup, watch, 200);
+    await flushUntil(
+      setup,
+      () => setup.captureCharFrame().includes("late = true"),
+      "the resumed observer to reload",
+    );
+    expect(reads).toBeGreaterThan(1);
+  } finally {
+    signature.resolve("signature:late");
+    await act(async () => setup.renderer.destroy());
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

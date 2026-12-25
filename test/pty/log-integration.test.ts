@@ -776,10 +776,7 @@ describe("interactive hunk log", () => {
       await harness.pressAndWaitForText(session, "f10", /Auto-refresh history: off/, {
         timeout: 5_000,
       });
-      await session.press("down");
-      await session.press("down");
-      await session.press("down");
-      await session.press("enter");
+      await session.click("Auto-refresh history:");
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/, { timeout: 5_000 });
       await sleep(500);
@@ -796,10 +793,7 @@ describe("interactive hunk log", () => {
       expect(refreshed).toMatch(/Third history commit[\s\S]*Second history commit/);
 
       await session.press("f10");
-      await session.press("down");
-      await session.press("down");
-      await session.press("down");
-      await session.press("enter");
+      await session.click("Auto-refresh history:");
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: off/, { timeout: 5_000 });
       await session.press("escape");
@@ -840,10 +834,7 @@ describe("interactive hunk log", () => {
       expect(refreshed).toMatch(/Third history commit[\s\S]*Second history commit/);
 
       await session.press("f10");
-      await session.press("down");
-      await session.press("down");
-      await session.press("down");
-      await session.press("enter");
+      await session.click("Auto-refresh history:");
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: off/, { timeout: 5_000 });
       expect(readFileSync(join(cwd, ".hunk", "config.toml"), "utf8")).toBe(
@@ -971,10 +962,7 @@ describe("interactive hunk log", () => {
       const headSummary = initialLines[initialRow + 1]!.match(/\([^()]+\)/)?.[0];
       expect(headSummary).toBeDefined();
       await session.press("f10");
-      await session.press("down");
-      await session.press("down");
-      await session.press("down");
-      await session.press("enter");
+      await session.click("Auto-refresh history:");
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/, { timeout: 5_000 });
       await session.press("escape");
@@ -1014,10 +1002,7 @@ describe("interactive hunk log", () => {
     try {
       await session.waitForText(/Second history commit/, { timeout: 15_000 });
       await session.press("f10");
-      await session.press("down");
-      await session.press("down");
-      await session.press("down");
-      await session.press("enter");
+      await session.click("Auto-refresh history:");
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/, { timeout: 5_000 });
       await session.press("escape");
@@ -1557,7 +1542,7 @@ describe("HK-92 workspace history", () => {
         15_000,
       );
       await session.press("f10");
-      await session.press(["down", "down", "down", "enter"]);
+      await session.click("Auto-refresh history:");
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/);
       await session.press("escape");

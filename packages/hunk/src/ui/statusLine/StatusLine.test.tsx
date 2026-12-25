@@ -92,33 +92,45 @@ describe("StatusLine", () => {
     expect(frame).toContain("Vim navigation");
   });
 
-  test("the badge click runs the host exit callback and stops the outer click", () => {
+  test("the badge click runs the host exit callback and stops the outer click", async () => {
     let exits = 0;
-    let stopped = 0;
-    const element = StatusLine({
-      badge: "Vim navigation",
-      snapshot: { items: [], prompt: null },
-      terminalWidth: 80,
-      theme,
-      onPromptCancel: noop,
-      onPromptInput: noop,
-      onPromptSubmit: noop,
-      onExitMode: () => {
-        exits += 1;
-      },
-    }) as unknown as {
-      props: {
-        children: readonly [unknown, unknown, { props: { onMouseUp: (e: unknown) => void } }];
-      };
-    };
-
-    element.props.children[2].props.onMouseUp({
-      stopPropagation() {
-        stopped += 1;
-      },
-    });
-    expect(exits).toBe(1);
-    expect(stopped).toBe(1);
+    let outerClicks = 0;
+    const setup = await testRender(
+      <box
+        onMouseUp={() => {
+          outerClicks++;
+        }}
+      >
+        <StatusLine
+          badge="Vim navigation"
+          snapshot={{ items: [], prompt: null }}
+          terminalWidth={80}
+          theme={theme}
+          onPromptCancel={noop}
+          onPromptInput={noop}
+          onPromptSubmit={noop}
+          onExitMode={() => {
+            exits++;
+          }}
+        />
+      </box>,
+      { width: 80, height: 3 },
+    );
+    try {
+      await act(async () => {
+        await setup.renderOnce();
+      });
+      const lines = setup.captureCharFrame().split("\n");
+      const y = lines.findIndex((line) => line.includes("Vim navigation"));
+      expect(y).toBeGreaterThanOrEqual(0);
+      await act(async () => {
+        await setup.mockMouse.click(lines[y]!.indexOf("Vim navigation"), y);
+      });
+      expect(exits).toBe(1);
+      expect(outerClicks).toBe(0);
+    } finally {
+      await act(async () => setup.renderer.destroy());
+    }
   });
 
   test("statusLineHasContent ignores items with empty spans", () => {

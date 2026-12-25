@@ -13,6 +13,7 @@ import { symbolicTextAttributes, symbolicToneColor } from "../lib/symbolicSpans"
 import type { AppTheme } from "../themes";
 import { STATUS_LINE_PADDING, layoutStatusLine, type PlacedStatusItem } from "./layout";
 import type { StatusLineSnapshot } from "./types";
+import { useSessionActivity } from "../session/useSessionActivity";
 
 /** Report whether the row has anything to show, so the host can drop it entirely when idle. */
 export function statusLineHasContent(snapshot: StatusLineSnapshot, badge: string | null) {
@@ -84,6 +85,7 @@ export function StatusLine({
   onPromptInput: (id: number, value: string) => void;
   onPromptSubmit: (id: number) => void;
 }) {
+  const { activity } = useSessionActivity();
   const prompt = snapshot.prompt;
   // Cheap enough to run per render: a handful of items and one row of cells.
   const layout = layoutStatusLine({
@@ -126,11 +128,15 @@ export function StatusLine({
               width={layout.prompt.inputWidth}
               value={prompt.value}
               placeholder={prompt.placeholder}
-              focused={true}
-              onInput={(value) => onPromptInput(prompt.id, value)}
-              onSubmit={() => onPromptSubmit(prompt.id)}
+              focused={activity.active}
+              onInput={(value) => {
+                if (activity.active) onPromptInput(prompt.id, value);
+              }}
+              onSubmit={() => {
+                if (activity.active) onPromptSubmit(prompt.id);
+              }}
               onKeyDown={(key) => {
-                if (!isEscapeKey(key)) return;
+                if (!activity.active || !isEscapeKey(key)) return;
                 key.preventDefault();
                 key.stopPropagation();
                 // Two-step Escape: clear a non-empty buffer first, then leave the prompt.

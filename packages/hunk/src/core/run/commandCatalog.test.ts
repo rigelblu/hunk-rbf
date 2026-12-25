@@ -66,6 +66,7 @@ describe("app command catalog", () => {
         (command) => command.id,
       ),
     ).toEqual([
+      "hunk.app.switchRepository",
       "hunk.app.quit",
       "hunk.app.openAgentSkill",
       "hunk.app.refresh",

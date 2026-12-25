@@ -202,16 +202,21 @@ async function waitForTranscript(
   label: string,
   predicate: (output: string) => boolean,
 ) {
-  return waitUntil(label, async () => {
-    const raw = await readTranscript(transcript);
-    if (predicate(stripTerminalControl(raw))) {
-      return raw;
-    }
-    if (proc.exitCode !== null) {
-      throw new Error(`TTY process exited with ${proc.exitCode} before ${label}.`);
-    }
-    return null;
-  });
+  // Give process startup its own I/O budget before checking keyboard interactions.
+  return waitUntil(
+    label,
+    async () => {
+      const raw = await readTranscript(transcript);
+      if (predicate(stripTerminalControl(raw))) {
+        return raw;
+      }
+      if (proc.exitCode !== null) {
+        throw new Error(`TTY process exited with ${proc.exitCode} before ${label}.`);
+      }
+      return null;
+    },
+    30_000,
+  );
 }
 
 /** Wait for output appended after one keyboard action. */

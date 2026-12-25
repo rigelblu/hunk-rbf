@@ -118,6 +118,15 @@ const BUILTIN_COMMANDS = [
     publicToExtensions: true,
   },
   {
+    id: "hunk.app.switchRepository",
+    title: "Switch repository…",
+    category: "app",
+    defaultKeys: ["ctrl+o"],
+    locus: "host-only",
+    publicToExtensions: false,
+    closesMenu: true,
+  },
+  {
     id: "hunk.app.quit",
     title: "Quit",
     category: "app",

@@ -65,6 +65,7 @@ const HISTORY_COMMANDS = [
     group: "file",
     helpSection: "Application",
   },
+  sharedHistoryCommand("hunk.app.switchRepository", "file", "Application"),
   {
     id: "hunk.history.undo",
     title: "Undo",

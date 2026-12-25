@@ -1,3 +1,5 @@
+import { SessionActivity } from "./session/sessionActivity";
+import { SessionActivityProvider } from "./session/useSessionActivity";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -258,6 +260,7 @@ function createTestBrokerClient() {
   return {
     client,
     replacementCount: () => replacementCount,
+    captureBridge: () => bridge,
     reload: async (nextInput: CliInput) => {
       if (!bridge) throw new Error("App never registered a session bridge.");
       return await bridge.dispatchCommand({
@@ -279,16 +282,24 @@ async function withAppHost(
     hostClient?: HunkSessionBrokerClient;
     onQuit?: () => void;
     workspaceFileWriter?: WorkspaceFileWriter;
+    activity?: SessionActivity;
   } = {},
 ) {
-  const setup = await testRender(
+  const content = (
     <AppHost
       bootstrap={bootstrap}
       externalQuitSignal={options.externalQuitSignal}
       hostClient={options.hostClient}
       onQuit={options.onQuit ?? (() => {})}
       workspaceFileWriter={options.workspaceFileWriter}
-    />,
+    />
+  );
+  const setup = await testRender(
+    options.activity ? (
+      <SessionActivityProvider activity={options.activity}>{content}</SessionActivityProvider>
+    ) : (
+      content
+    ),
     {
       width: 140,
       height: 30,
@@ -636,6 +647,59 @@ describe("extension workspace writes", () => {
     );
   });
 
+  test("repository pause joins an actual admitted write and its mounted reload reconciliation", async () => {
+    const repo = createTestRepo("hunk-ext-write-switch-race-");
+    const extDir = createTempDir("hunk-ext-write-switch-race-ext-");
+    const logPath = join(extDir, "probe.log"),
+      extPath = join(extDir, "ext.ts");
+    writeWorkspaceFixture(extPath, logPath);
+    const bootstrap = await launchWithExtension(repo, extPath, {
+      kind: "vcs",
+      staged: false,
+      options: { mode: "unified", extensionPaths: [extPath] },
+    });
+    const writer = createDeferredWorkspaceWriter();
+    const broker = createTestBrokerClient();
+    const activity = new SessionActivity();
+    await withAppHost(
+      bootstrap,
+      async (setup) => {
+        await act(async () => setup.mockInput.typeText("Y"));
+        await flushUntil(
+          setup,
+          () => setup.captureCharFrame().includes("Write alpha.txt?"),
+          "write consent",
+        );
+        await act(async () => setup.mockInput.pressEnter());
+        await writer.started;
+        let settled = false;
+        let drain!: Promise<void>;
+        await act(async () => {
+          drain = activity.quiesce().then(() => {
+            settled = true;
+          });
+        });
+        await flush(setup);
+        expect(settled).toBe(false);
+        expect(activity.active).toBe(false);
+        writer.release();
+        await flushUntil(
+          setup,
+          () => settled && setup.captureCharFrame().includes("rewritten"),
+          "write reconciliation mount during pause",
+        );
+        await drain;
+        expect(readFileSync(join(repo, "alpha.txt"), "utf8")).toBe("rewritten\n");
+        expect(broker.replacementCount()).toBe(1);
+        expect(activity.getSnapshot()).toBe("inactive");
+        await act(async () => activity.activate());
+        await flush(setup);
+        expect(activity.active).toBe(true);
+      },
+      { activity, hostClient: broker.client, workspaceFileWriter: writer.writer },
+    );
+  });
+
   test("graceful quit waits for a write that already crossed the start boundary", async () => {
     const repo = createTestRepo("hunk-ext-write-quit-race-");
     const extDir = createTempDir("hunk-ext-write-quit-race-ext-");
@@ -902,4 +966,56 @@ describe("extension workspace writes", () => {
       expect(readFileSync(join(repo, "alpha.txt"), "utf8")).toBe("one\ntwo\n");
     });
   });
+});
+
+test("repository pause joins admitted broker reload through its mount and refuses the captured old bridge", async () => {
+  const repo = createTestRepo("hunk-broker-switch-race-");
+  const bootstrap = await loadAppBootstrap(
+    { kind: "vcs", staged: false, options: {} },
+    { cwd: repo },
+  );
+  const activity = new SessionActivity();
+  const broker = createTestBrokerClient();
+  await withAppHost(
+    bootstrap,
+    async (setup) => {
+      const oldBridge = broker.captureBridge()!;
+      expect(oldBridge).toBeTruthy();
+      writeFileSync(join(repo, "alpha.txt"), "admitted broker replacement\n");
+      let drainSettled = false;
+      let drain!: Promise<void>;
+      const reload = broker.reload({ kind: "vcs", staged: false, options: {} });
+      await act(async () => {
+        drain = activity.quiesce().then(() => {
+          drainSettled = true;
+        });
+      });
+      expect(drainSettled).toBe(false);
+      await expect(
+        oldBridge.dispatchCommand({
+          type: "command",
+          requestId: "stale-reload",
+          command: "reload_session",
+          input: {
+            sessionId: "test-session",
+            nextInput: { kind: "vcs", staged: false, options: {} },
+          },
+        }),
+      ).rejects.toThrow("switching");
+      await flushUntil(
+        setup,
+        () => drainSettled && setup.captureCharFrame().includes("admitted broker replacement"),
+        "the already admitted broker reload to mount during drain",
+      );
+      await Promise.all([reload, drain]);
+      expect(broker.replacementCount()).toBe(1);
+      expect(activity.getSnapshot()).toBe("inactive");
+      await act(async () => activity.activate());
+      await flush(setup);
+      const resumed = broker.reload({ kind: "vcs", staged: false, options: {} });
+      await flushUntil(setup, () => broker.replacementCount() === 2, "resumed broker reload");
+      await resumed;
+    },
+    { activity, hostClient: broker.client },
+  );
 });

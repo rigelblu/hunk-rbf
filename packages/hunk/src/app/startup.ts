@@ -1,3 +1,4 @@
+import { repositorySelectionPlan } from "./repositoryDiscovery/startup";
 import type { SessionBootstrapResult } from "./sessionBootstrap";
 import { createExtensionApplyNotices, createUnknownVcsNotice } from "../extensions/apply";
 import type { loadStartupExtensions } from "../extensions/startup";
@@ -55,6 +56,7 @@ function createBundledVcsCatalogLoader() {
 }
 
 export type StartupPlan =
+  | import("./repositoryDiscovery/startup").RepositorySelectionPlan
   | {
       kind: "help";
       text: string;
@@ -131,6 +133,12 @@ function isCapturedPagerHost(env: NodeJS.ProcessEnv) {
 }
 
 export interface StartupDeps {
+  /** Enable only at the main CLI boundary; embedded/delegated callers retain their context. */
+  allowRepositoryDiscovery?: boolean;
+  /** Keep invocation-owned notes stdin available to a selected-startup retry. */
+  readAgentContextStdin?: () => Promise<string>;
+  /** Force the chosen execution cwd and suppress recursive discovery during recovery. */
+  repositorySelectionResolved?: boolean;
   parseCliImpl?: (argv: string[]) => Promise<ParsedCliInput>;
   readStdinText?: () => Promise<string>;
   looksLikePatchInputImpl?: (text: string) => boolean;
@@ -225,6 +233,12 @@ export async function prepareStartupPlan(
   deps.signal?.throwIfAborted();
 
   let parsedCliInput = await parseCliImpl(argv);
+  const delegatedInvocation = parsedCliInput.kind === "extension-cli";
+  const canDiscover =
+    deps.allowRepositoryDiscovery &&
+    !deps.repositorySelectionResolved &&
+    !delegatedInvocation &&
+    !deps.borrowedExtensionLoad;
   let controllingTerminal: ControllingTerminal | null = null;
   let preloadedExtensions: import("../extensions/types").ExtensionLoadResult | undefined =
     deps.borrowedExtensionLoad;
@@ -248,6 +262,7 @@ export async function prepareStartupPlan(
     try {
       return await operation();
     } catch (error) {
+      controllingTerminal?.close();
       await retirePreloadedExtensions();
       throw error;
     }
@@ -451,14 +466,40 @@ export async function prepareStartupPlan(
 
   if (parsedCliInput.kind === "history") {
     const baseVcsCatalog = await loadBaseVcsCatalog();
-    const { loadHistoryBootstrap } = await import("./historyBootstrap");
+    const { loadHistoryBootstrap, prepareHistoryExtensions } = await import("./historyBootstrap");
     const useInteractiveHistory = shouldUseInteractiveHistory({
       forceStatic: parsedCliInput.static,
       stdinIsTTY,
       stdoutIsTTY,
     });
+    const prepared =
+      canDiscover && useInteractiveHistory
+        ? await prepareHistoryExtensions({
+            input: parsedCliInput,
+            cwd: startupCwd,
+            env,
+            baseVcsCatalog,
+            previousLoad: preloadedExtensions,
+            signal: deps.signal,
+          })
+        : undefined;
+    if (prepared) {
+      preloadedExtensions = prepared.extensions;
+      const selection = repositorySelectionPlan(
+        parsedCliInput,
+        prepared,
+        startupCwd,
+        baseVcsCatalog,
+      );
+      if (selection) {
+        await retirePreloadedExtensions();
+        return selection;
+      }
+    }
     const bootstrap = await loadHistoryBootstrap({
       input: parsedCliInput,
+      prepared,
+      signal: deps.signal,
       interactive: useInteractiveHistory,
       cwd: startupCwd,
       env,
@@ -663,6 +704,21 @@ export async function prepareStartupPlan(
     deps.signal.throwIfAborted();
   }
 
+  if (canDiscover && stdoutIsTTY && (stdinIsTTY || controllingTerminal)) {
+    const selection = repositorySelectionPlan(
+      runtimeCliInput,
+      resolvedExtensions,
+      startupCwd,
+      baseVcsCatalog,
+    );
+    if (selection) {
+      controllingTerminal?.close();
+      controllingTerminal = null;
+      await retirePreloadedExtensions();
+      return selection;
+    }
+  }
+
   let preparedSession: SessionBootstrapResult;
   try {
     preparedSession = await loadConfiguredSessionBootstrap({
@@ -673,6 +729,9 @@ export async function prepareStartupPlan(
       loadAppBootstrapImpl,
       baseVcsCatalog,
       signal: deps.signal,
+      loadAtCwd: deps.repositorySelectionResolved,
+      preserveInitialAgentContext: deps.repositorySelectionResolved,
+      readAgentContextStdin: deps.readAgentContextStdin,
     });
   } catch (error) {
     controllingTerminal?.close();

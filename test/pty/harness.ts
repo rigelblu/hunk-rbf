@@ -8,7 +8,7 @@ import type { Key, Session } from "tuistory";
 const integrationDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(integrationDir, "../..");
 const sourceEntrypoint = join(repoRoot, "packages/hunk/src/main.tsx");
-// Hunk renders atomically and tests wait on concrete UI predicates, so the safer 200ms default is unnecessary.
+// Concrete UI predicates acknowledge changes even when the PTY parser exposes a partial update.
 const tuistoryIdleDelayMs = 60;
 
 function resolveBunExecutable() {
@@ -169,17 +169,9 @@ export async function moveMouse(session: Session, x: number, y: number) {
 /** Reveal the hover-only add-note badge across fixture-specific row offsets. */
 export async function revealAddNoteAffordance(session: Session, x: number, yCandidates: number[]) {
   for (const y of yCandidates) {
-    const deadline = Date.now() + 1_000;
-    const rendered = session.waitForData({ timeout: 1_000 });
     sendMouseMove(session, x, y);
-    try {
-      await rendered;
-      await session.waitIdle({ timeout: Math.max(1, deadline - Date.now()) });
-      if (terminalRowIncludes(session, y, "[+]")) {
-        return await session.text({ immediate: true });
-      }
-    } catch {
-      // Keep trying nearby rows; hunk header visibility changes the diff row offset.
+    if (await waitForTestTerminalRowText(session, y, "[+]", 1_000)) {
+      return await session.text({ immediate: true });
     }
   }
 
@@ -233,20 +225,50 @@ export function rowCellBackgrounds(session: Session, row: number) {
   return line.spans.flatMap((span) => [...span.text].map(() => span.bg));
 }
 
-/** Locate a visible terminal row containing text so mouse tests can target rendered content. */
+/** Locate a line within a snapshot string; mouse coordinates use findTestTerminalRow. */
 export function lineIndexOf(text: string, needle: string) {
   return text.split("\n").findIndex((line) => line.includes(needle));
 }
 
-/** Match text rendered on the terminal row targeted by a raw mouse event. */
+/** Locate visible content in physical screen coordinates for test mouse events. */
+export function findTestTerminalRow(session: Session, needle: string) {
+  const data = session.getTerminalData();
+  const offset = Math.max(0, data.lines.length - data.rows);
+  return data.lines.slice(offset).findIndex((line) =>
+    line.spans
+      .map((span) => span.text)
+      .join("")
+      .includes(needle),
+  );
+}
+
+/** Match text rendered on the physical screen row targeted by a raw mouse event. */
 function terminalRowIncludes(session: Session, row: number, needle: string) {
-  const line = session.getTerminalData().lines[row];
+  const data = session.getTerminalData();
+  const line = data.lines[row + Math.max(0, data.lines.length - data.rows)];
   return (
     line?.spans
       .map((span) => span.text)
       .join("")
       .includes(needle) === true
   );
+}
+
+/** Observe the exact hover destination; waitForData only acknowledges lifetime first output. */
+async function waitForTestTerminalRowText(
+  session: Session,
+  row: number,
+  needle: string,
+  timeoutMs: number,
+) {
+  const deadline = performance.now() + timeoutMs;
+  while (!terminalRowIncludes(session, row, needle)) {
+    if (performance.now() >= deadline) {
+      return false;
+    }
+    await sleep(10);
+  }
+  return true;
 }
 
 /** Move near a rendered row until the hover-only add-note control appears. */
@@ -257,16 +279,9 @@ export async function revealAddNoteNear(session: Session, row: number) {
     }
 
     for (const x of [8, 20, 60]) {
-      const rendered = session.waitForData({ timeout: 200 });
       sendMouseMove(session, x, y);
-      try {
-        await rendered;
-        await session.waitIdle({ timeout: 200 });
-        if (terminalRowIncludes(session, y, "[+]")) {
-          return;
-        }
-      } catch {
-        // Try nearby cells; PTY snapshots and wrapped rows can differ by a column or row.
+      if (await waitForTestTerminalRowText(session, y, "[+]", 200)) {
+        return;
       }
     }
   }
@@ -277,20 +292,15 @@ export async function revealAddNoteNear(session: Session, row: number) {
 /** Reveal the add-note control without falling back to adjacent rows. */
 export async function revealAddNoteOnRow(session: Session, row: number) {
   for (const x of [8, 20, 60]) {
-    const rendered = session.waitForData({ timeout: 200 });
     sendMouseMove(session, x, row);
-    try {
-      await rendered;
-      await session.waitIdle({ timeout: 200 });
-      if (terminalRowIncludes(session, row, "[+]")) {
-        return;
-      }
-    } catch {
-      // Try nearby columns on the same rendered row, but do not mask row-target regressions.
+    if (await waitForTestTerminalRowText(session, row, "[+]", 200)) {
+      return;
     }
   }
 
-  throw new Error("Could not reveal add-note affordance on target row.");
+  throw new Error(
+    `Could not reveal add-note affordance on target row ${row}. Last snapshot:\n${await session.text({ immediate: true })}`,
+  );
 }
 
 function writeText(path: string, content: string) {
