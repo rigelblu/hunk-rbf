@@ -1,3 +1,5 @@
+import { resolve as resolveFilePath } from "node:path";
+import { resolveCanonicalPath } from "../run/paths";
 /**
  * Acquires a changeset from whichever source the CLI selected, and assembles the app's
  * bootstrap around it.
@@ -41,6 +43,8 @@ import type {
 import type { SidecarContext, Changeset, DiffFile } from "./model";
 
 export interface LoadAppBootstrapOptions {
+  preserveInitialAgentContext?: boolean;
+  readAgentContextStdin?: () => Promise<string>;
   cwd?: string;
   /** Selectable custom themes for this session, already merged into menu order. */
   customThemes?: readonly NamedCustomThemeConfig[];
@@ -279,7 +283,14 @@ async function loadPatchChangeset(
 /** Resolve CLI input into the fully loaded app bootstrap state. */
 export async function loadAppBootstrap(
   input: CliInput,
-  { cwd = process.cwd(), customThemes, vcsCatalog, signal }: LoadAppBootstrapOptions = {},
+  {
+    cwd = process.cwd(),
+    customThemes,
+    vcsCatalog,
+    signal,
+    preserveInitialAgentContext,
+    readAgentContextStdin,
+  }: LoadAppBootstrapOptions = {},
 ): Promise<AppBootstrap> {
   signal?.throwIfAborted();
   // Capture before loading content so watch mode can detect mutations that race initial loading.
@@ -295,7 +306,18 @@ export async function loadAppBootstrap(
   }
 
   signal?.throwIfAborted();
-  const sidecar = await loadSidecarContext(input.options.agentContext, { cwd });
+  const suppliedContext = input.options.agentContext;
+  const initialAgentContextResource =
+    preserveInitialAgentContext && suppliedContext && suppliedContext !== "-"
+      ? {
+          path: resolveFilePath(cwd, suppliedContext),
+          canonicalPath: resolveCanonicalPath(resolveFilePath(cwd, suppliedContext)),
+        }
+      : undefined;
+  const sidecar = await loadSidecarContext(
+    initialAgentContextResource?.canonicalPath ?? suppliedContext,
+    { cwd, readStdinText: readAgentContextStdin },
+  );
   signal?.throwIfAborted();
 
   let changeset: Changeset;
@@ -334,6 +356,7 @@ export async function loadAppBootstrap(
   };
 
   return {
+    ...(initialAgentContextResource ? { initialAgentContextResource } : {}),
     input,
     reloadContext: { cwd, repoRoot, initialWatchSignature, vcsCatalog },
     changeset,

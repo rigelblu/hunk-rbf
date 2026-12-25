@@ -674,14 +674,16 @@ describe("Hunk session daemon server", () => {
     process.env.HUNK_MCP_PORT = String(port);
 
     const server = await serveSessionBrokerDaemon({
-      idleTimeoutMs: 60,
-      staleSessionTtlMs: 500,
+      // Authentication is real I/O; keep startup admission separate from the registered hold.
+      idleTimeoutMs: 1_000,
+      staleSessionTtlMs: 5_000,
       staleSessionSweepIntervalMs: 25,
     });
     const socket = await openRegisteredSession(port);
 
     try {
-      await Bun.sleep(150);
+      // Stay connected beyond the idle deadline so an ignored registration still fails.
+      await Bun.sleep(1_100);
       await expect(waitForHealth(port)).resolves.toEqual({ ok: true });
     } finally {
       socket.close();

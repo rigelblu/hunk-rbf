@@ -183,10 +183,14 @@ describe("useHighlightedSource", () => {
 
   test("shows retryable fallback and recovers after one bounded retry", async () => {
     let calls = 0;
+    const initialResult = deferred<DocumentHighlightResult>();
+    const retryStarted = deferred<void>();
+    const retryResult = deferred<DocumentHighlightResult>();
     const load: SourceLoader = async () => {
       calls += 1;
-      await Bun.sleep(1);
-      return calls === 1 ? fallback("highlight-failed", true) : fallback("invalid-document", false);
+      if (calls === 1) return initialResult.promise;
+      retryStarted.resolve();
+      return retryResult.promise;
     };
     const harness = await renderHookHarness(
       { file, shouldLoadHighlight: true, text: "const value = 1;\n", theme },
@@ -195,7 +199,17 @@ describe("useHighlightedSource", () => {
     );
 
     try {
-      await flush(harness.setup, 10);
+      await act(async () => {
+        initialResult.resolve(fallback("highlight-failed", true));
+        await retryStarted.promise;
+      });
+      expect(calls).toBe(2);
+      expect(harness.current()).toMatchObject({
+        status: "fallback",
+        reason: "highlight-failed",
+        retryable: true,
+      });
+      await act(async () => retryResult.resolve(fallback("invalid-document", false)));
       expect(calls).toBe(2);
       expect(harness.current()).toMatchObject({
         status: "fallback",

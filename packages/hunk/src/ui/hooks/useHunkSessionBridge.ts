@@ -1,4 +1,5 @@
-import { useEffect, useMemo } from "react";
+import { useSessionActivity } from "../session/useSessionActivity";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { ReviewProducer } from "../../app/review/producer";
 import type { DiffFile } from "../../core/changeset/model";
 import type { CliInput } from "../../core/run/commandInputs";
@@ -75,21 +76,17 @@ export function useHunkSessionBridge({
   selectedHunkIndex: number;
   showAgentNotes: boolean;
 }) {
-  const bridge = useMemo(
+  const { activity } = useSessionActivity();
+  const commands = useRef(new Set<Promise<unknown>>());
+  useLayoutEffect(
     () =>
-      createHunkSessionBridge({
-        addAgentLineHighlight,
-        addLiveComment,
-        addLiveCommentBatch,
-        clearAgentLineHighlights,
-        clearLiveComments,
-        navigateToLocation,
-        openAgentNotes,
-        reloadSession: (nextInput, options) => reloadSession(nextInput, { ...options }),
-        removeLiveComment,
-        reviewProducer,
+      activity.registerDrain(async () => {
+        while (commands.current.size) await Promise.allSettled(commands.current);
       }),
-    [
+    [activity],
+  );
+  const bridge = useMemo(() => {
+    const delegate = createHunkSessionBridge({
       addAgentLineHighlight,
       addLiveComment,
       addLiveCommentBatch,
@@ -97,11 +94,38 @@ export function useHunkSessionBridge({
       clearLiveComments,
       navigateToLocation,
       openAgentNotes,
-      reloadSession,
+      reloadSession: (nextInput, options) => reloadSession(nextInput, { ...options }),
       removeLiveComment,
       reviewProducer,
-    ],
-  );
+    });
+    return {
+      dispatchCommand: (message: Parameters<typeof delegate.dispatchCommand>[0]) => {
+        if (!activity.active)
+          return Promise.reject(
+            new Error("The repository session is switching and cannot accept commands."),
+          );
+        const command = delegate.dispatchCommand(message);
+        commands.current.add(command);
+        const settled = () => {
+          commands.current.delete(command);
+        };
+        void command.then(settled, settled);
+        return command;
+      },
+    };
+  }, [
+    activity,
+    addAgentLineHighlight,
+    addLiveComment,
+    addLiveCommentBatch,
+    clearAgentLineHighlights,
+    clearLiveComments,
+    navigateToLocation,
+    openAgentNotes,
+    reloadSession,
+    removeLiveComment,
+    reviewProducer,
+  ]);
 
   useEffect(() => {
     if (!hostClient) {

@@ -26,7 +26,7 @@ import {
   resolveDetectedVcsIdWithExtensions,
 } from "../extensions/apply";
 import { loadStartupExtensions } from "../extensions/startup";
-import { emitExtensionCustomEvent } from "../extensions/events";
+import { emitExtensionCustomEvent, revokeExtensionLoadResult } from "../extensions/events";
 import { TestAppHost as AppHost } from "../../../../test/helpers/app-host";
 
 /** Specialize the core loader result with extension state assigned by these tests. */
@@ -206,28 +206,6 @@ function writeDelayedFactoryExtension(path: string, logPath: string, releasePath
   );
 }
 
-/** Write a probe whose original instance holds shutdown until the test releases it. */
-function writeDelayedOriginalShutdownExtension(path: string, logPath: string, releasePath: string) {
-  mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(
-    path,
-    `import { appendFileSync, existsSync } from "node:fs";\n` +
-      `export default function (hunk) {\n` +
-      `  const replacement = existsSync(${JSON.stringify(logPath)});\n` +
-      `  const instance = replacement ? "replacement" : "original";\n` +
-      `  appendFileSync(${JSON.stringify(logPath)}, "factory:" + instance + "\\n");\n` +
-      `  hunk.on("startup", () => appendFileSync(${JSON.stringify(logPath)}, "startup:" + instance + "\\n"));\n` +
-      `  hunk.on("shutdown", async () => {\n` +
-      `    appendFileSync(${JSON.stringify(logPath)}, "shutdown:start:" + instance + "\\n");\n` +
-      `    while (!replacement && !existsSync(${JSON.stringify(releasePath)})) {\n` +
-      `      await new Promise((resolve) => setTimeout(resolve, 5));\n` +
-      `    }\n` +
-      `    appendFileSync(${JSON.stringify(logPath)}, "shutdown:end:" + instance + "\\n");\n` +
-      `  });\n` +
-      `}\n`,
-  );
-}
-
 function readProbeLog(logPath: string) {
   try {
     return readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean);
@@ -293,7 +271,9 @@ async function flushUntil(
  * the session was launched with. The interactive refresh key cannot stand in for
  * it — that path reuses the live bootstrap input and so never loses anything.
  */
-function createTestBrokerClient(options: { replaceSessionError?: Error } = {}) {
+function createTestBrokerClient(
+  options: { replaceSessionError?: Error; beforeReplaceSession?: () => void } = {},
+) {
   let bridge: { dispatchCommand: (message: unknown) => Promise<unknown> } | null = null;
   let registration = { sessionId: "test-session" };
   let replacementCount = 0;
@@ -309,6 +289,7 @@ function createTestBrokerClient(options: { replaceSessionError?: Error } = {}) {
     replaceSession(nextRegistration: typeof registration) {
       replacementCount += 1;
       if (options.replaceSessionError) throw options.replaceSessionError;
+      options.beforeReplaceSession?.();
       registration = nextRegistration;
     },
     updateSnapshot() {},
@@ -774,58 +755,107 @@ describe("reload keeps launch extension authority", () => {
   test("waits for an adopted runtime's in-flight retirement before quit", async () => {
     const repo = createTestRepo("hunk-apphost-retirement-reload-quit-");
     const logPath = join(repo, "probe.log");
-    const releasePath = join(repo, "release-shutdown");
     const extPath = join(repo, "ext.ts");
-    writeDelayedOriginalShutdownExtension(extPath, logPath, releasePath);
+    writeProbeExtension(extPath, logPath);
     useTempConfigHome();
 
     const bootstrap = await launchInSubdirectory(repo, { extensionPaths: [extPath] });
-    bootstrap.extensions = await loadStartupExtensions({
+    const originalExtensions = await loadStartupExtensions({
       extensions: { enabled: true, paths: [], repoPaths: [], extensionConfigs: {} },
       cwd: join(repo, "sub"),
       cliExtensionPaths: [extPath],
     });
-    const broker = createTestBrokerClient();
+    bootstrap.extensions = originalExtensions;
+    let releasePriorRetirement!: () => void;
+    let priorRetirementSettled = false;
+    const priorRetirement = new Promise<void>((resolve) => {
+      releasePriorRetirement = resolve;
+    });
+    void priorRetirement.then(() => {
+      priorRetirementSettled = true;
+    });
+    const broker = createTestBrokerClient({
+      beforeReplaceSession: () => {
+        // Model an already-retiring predecessor; event tests own handler dispatch and its bound.
+        revokeExtensionLoadResult(originalExtensions);
+        originalExtensions.registry.retirementPromise = priorRetirement;
+      },
+    });
     const quitController = new AbortController();
     let quits = 0;
+    let quitAfterPriorRetirement = false;
 
     await withAppHost(
       bootstrap,
       async (setup) => {
-        await flushUntil(
-          setup,
-          () => readProbeLog(logPath).includes("startup:original"),
-          "the original extension instance to start",
-        );
+        let reload: Promise<unknown> | undefined;
+        let reloadSettled = false;
+        try {
+          await flushUntil(
+            setup,
+            () => readProbeLog(logPath).includes("startup"),
+            "the original extension instance to start",
+          );
 
-        const reload = broker.reload({ kind: "vcs", staged: false, options: {} }, repo);
-        await flushUntil(
-          setup,
-          () => readProbeLog(logPath).includes("shutdown:start:original"),
-          "the original runtime retirement to suspend",
-        );
+          reload = broker.reload({ kind: "vcs", staged: false, options: {} }, repo);
+          void reload.then(
+            () => (reloadSettled = true),
+            () => (reloadSettled = true),
+          );
+          // Observe the real replacement mount before testing the held retirement's quit barrier.
+          await flushUntil(
+            setup,
+            () =>
+              broker.replacementCount() === 1 &&
+              readProbeLog(logPath).filter((line) => line === "startup").length === 2,
+            "the replacement extension instance to mount",
+            15_000,
+          );
 
-        quitController.abort();
-        await pumpFrames(setup, 1);
-        expect(quits).toBe(0);
-        expect(readProbeLog(logPath)).not.toContain("shutdown:end:original");
+          quitController.abort();
+          await flushUntil(
+            setup,
+            () => readProbeLog(logPath).includes("shutdown"),
+            "the replacement runtime shutdown to start",
+            15_000,
+          );
+          await pumpFrames(setup, 1);
+          expect(quits).toBe(0);
+          expect(priorRetirementSettled).toBe(false);
 
-        writeFileSync(releasePath, "continue\n");
-        await reload;
-        await flushUntil(
-          setup,
-          () => quits === 1,
-          "quit to wait for the adopted runtime's prior retirement",
-        );
-
-        const events = readProbeLog(logPath);
-        expect(events).toContain("shutdown:end:original");
-        expect(events).toContain("shutdown:end:replacement");
+          releasePriorRetirement();
+          await reload;
+          await flushUntil(
+            setup,
+            () => quits === 1,
+            "quit to wait for the adopted runtime's prior retirement",
+            15_000,
+          );
+          expect(quitAfterPriorRetirement).toBe(true);
+          expect(readProbeLog(logPath).filter((line) => line === "shutdown")).toHaveLength(1);
+        } finally {
+          releasePriorRetirement();
+          if (reload) {
+            await flushUntil(
+              setup,
+              () => reloadSettled,
+              "the replacement reload to settle",
+              15_000,
+            );
+            await reload.catch(() => undefined);
+          }
+        }
       },
       broker.client,
-      { externalQuitSignal: quitController.signal, onQuit: () => (quits += 1) },
+      {
+        externalQuitSignal: quitController.signal,
+        onQuit: () => {
+          quits += 1;
+          quitAfterPriorRetirement = priorRetirementSettled;
+        },
+      },
     );
-  });
+  }, 90_000);
 
   test("serializes concurrent reloads so every replacement receives a full lifecycle", async () => {
     const repo = createTestRepo("hunk-apphost-concurrent-extension-reload-");

@@ -158,3 +158,66 @@ describe("interactive log lifecycle", () => {
     expect(events).toEqual(["cursor", "extensions"]);
   });
 });
+
+test("startup abort reaches the pending first history read and joins owned cleanup", async () => {
+  const events: string[] = [];
+  const startup = new AbortController();
+  let began!: () => void;
+  const reading = new Promise<void>((done) => {
+    began = done;
+  });
+  let readAborted = false;
+  const runtime = {
+    input: { kind: "history", ascii: false, static: false, extensionPaths: [] },
+    initialViewPreferences: persistedViewPreferencesFromOptions({}),
+    notices: [],
+    source: {
+      read({ signal }: { signal: AbortSignal }) {
+        began();
+        return new Promise((_, reject) =>
+          signal.addEventListener(
+            "abort",
+            () => {
+              readAborted = true;
+              reject(signal.reason);
+            },
+            { once: true },
+          ),
+        );
+      },
+    },
+    acceptSource: async () => {},
+    close: async () => {
+      events.push("source:close");
+    },
+    extensionSession: {
+      shutdown: async () => {
+        events.push("extensions:shutdown");
+      },
+    },
+  } as unknown as InteractiveHistoryRuntime;
+  const terminal = new Proxy(
+    { isTTY: true, setRawMode() {} },
+    {
+      get(target, key) {
+        if (key === "isTTY" || key === "setRawMode") return Reflect.get(target, key);
+        throw new Error("Renderer touched before first read settled");
+      },
+    },
+  );
+  const running = runInteractiveLog(runtime, {
+    stdin: terminal as never,
+    stdout: terminal as never,
+    startupSignal: startup.signal,
+    throwInitialErrors: true,
+  }).catch((error: unknown) => error);
+  await reading;
+  startup.abort(new Error("startup cancelled"));
+  const outcome = await Promise.race([
+    running,
+    Bun.sleep(1000).then(() => new Error("Did not settle")),
+  ]);
+  expect(outcome).toMatchObject({ message: "startup cancelled" });
+  expect(readAborted).toBe(true);
+  expect(events).toEqual(["source:close", "extensions:shutdown"]);
+});

@@ -131,6 +131,7 @@ export interface BuildAppCommandsOptions {
   openAgentSkill: () => void;
   openThemeSelector: () => void;
   requestQuit: () => void;
+  switchRepository?: () => void;
   /** Chords resolved against the user's `[keybindings]`; defaults apply where absent. */
   resolvedKeys?: ResolvedCommandKeys;
   scrollCodeHorizontally: (delta: number) => void;
@@ -190,6 +191,10 @@ function builtinCommandHandlers(
     "hunk.review.jumpToBottom": { run: () => options.scrollDiff(1, "content") },
     "hunk.review.jumpToTop": { run: () => options.scrollDiff(-1, "content") },
     "hunk.app.quit": { run: () => options.requestQuit() },
+    "hunk.app.switchRepository": {
+      isEnabled: () => Boolean(options.switchRepository),
+      run: () => options.switchRepository?.(),
+    },
     "hunk.app.toggleHelp": { run: () => options.toggleHelp() },
     "hunk.app.openAgentSkill": { run: () => options.openAgentSkill() },
     "hunk.app.toggleFocusArea": { run: () => options.toggleFocusArea() },
@@ -362,6 +367,7 @@ const NOOP_COMMAND_OPTIONS: BuildAppCommandsOptions = (() => {
     openAgentSkill: noop,
     openThemeSelector: noop,
     requestQuit: noop,
+    switchRepository: noop,
     scrollCodeHorizontally: noop,
     scrollDiff: noop,
     stepDiffLine: noop,

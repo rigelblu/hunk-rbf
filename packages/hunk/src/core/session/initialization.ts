@@ -9,6 +9,8 @@ export interface SessionThemeInitialization {
   initialThemeMode?: TerminalThemeMode;
   /** The theme setting before it is resolved, for a surface that follows light and dark. */
   configuredPreference?: ThemePreference;
+  /** A theme picked before a repository switch, carried into the new checkout's session. */
+  sessionThemeId?: string;
   customThemes: readonly NamedCustomThemeConfig[];
 }
 
@@ -43,6 +45,7 @@ export function createInteractiveSessionInitialization({
       ...(theme.configuredPreference === undefined
         ? {}
         : { configuredPreference: theme.configuredPreference }),
+      ...(theme.sessionThemeId === undefined ? {} : { sessionThemeId: theme.sessionThemeId }),
       customThemes: theme.customThemes ?? [],
     },
     viewPreferences,

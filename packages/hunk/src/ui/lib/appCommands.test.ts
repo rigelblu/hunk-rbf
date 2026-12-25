@@ -56,6 +56,7 @@ function createTestCommands(resolvedKeys?: ResolvedCommandKeys) {
     openAgentSkill: record("openAgentSkill"),
     openThemeSelector: record("openThemeSelector"),
     requestQuit: record("requestQuit"),
+    switchRepository: record("switchRepository"),
     resolvedKeys,
     scrollCodeHorizontally: record("scrollCodeHorizontally"),
     scrollDiff: record("scrollDiff"),
@@ -268,7 +269,9 @@ describe("builtinCommandKeyDefaults", () => {
     const { commands } = createTestCommands();
 
     expect(defaults.map((entry) => entry.id)).toEqual(commands.map((command) => command.id));
-    expect(commands.every((command) => command.publicToExtensions)).toBe(true);
+    expect(
+      commands.filter((command) => !command.publicToExtensions).map((command) => command.id),
+    ).toEqual(["hunk.app.switchRepository"]);
     expect(defaults.find((entry) => entry.id === "hunk.review.pageDown")?.defaultKeys).toEqual([
       "pagedown",
       "space",
@@ -514,5 +517,26 @@ describe("command catalog parity", () => {
         .filter((row) => row.keys.length === 0),
     ).toEqual([]);
     expect(HELP_COMMAND_IDS.filter((id) => !catalogued.has(id))).toEqual([]);
+  });
+});
+
+// Exercise actual resolution, dispatch and help rather than mirroring the key matcher.
+test("repository switch shares remapping, dispatch and help without a remote capability", () => {
+  const keys = resolveCommandKeys({
+    defaults: builtinCommandKeyDefaults(),
+    userBindings: { "hunk.app.switchRepository": "ctrl+k" },
+  }).keys;
+  const { commands, ran } = createTestCommands(keys);
+  expect(dispatchAppCommand(commands, keyEvent({ name: "o", ctrl: true }))).toBeUndefined();
+  expect(dispatchAppCommand(commands, keyEvent({ name: "k", ctrl: true }))?.id).toBe(
+    "hunk.app.switchRepository",
+  );
+  expect(ran).toEqual(["switchRepository"]);
+  expect(
+    commands.find((command) => command.id === "hunk.app.switchRepository")?.publicToExtensions,
+  ).toBe(false);
+  expect(buildHelpSections(commands).flatMap((section) => section.rows)).toContainEqual({
+    keys: "Ctrl+K",
+    description: "switch repository",
   });
 });

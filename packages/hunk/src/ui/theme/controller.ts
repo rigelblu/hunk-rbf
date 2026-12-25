@@ -4,8 +4,31 @@ import {
   setDetectedTerminalColors,
   type TerminalColors,
 } from "../../core/theme/terminalColors";
+import { resolveThemePreference, type ThemePreference } from "../../core/themePreference";
 import type { NamedCustomThemeConfig } from "../../extension-api/types";
 import { availableThemes, resolveTheme } from "../themes";
+
+/** Return whether the built-in and custom themes include `themeId`. */
+export function catalogOffers(
+  themeId: string,
+  customThemes: readonly NamedCustomThemeConfig[] | undefined,
+  themeMode: TerminalThemeMode | null | undefined,
+) {
+  return availableThemes(customThemes, themeMode ?? null).some((theme) => theme.id === themeId);
+}
+
+/**
+ * Return the theme a surface displays outside a preview. A session pick beats the configured theme
+ * resolved against the live appearance, which beats the committed launch theme.
+ */
+export function displayedThemeId(controller: ThemeController, configured?: ThemePreference) {
+  const { themeId, themeMode } = controller.getSnapshot();
+  return (
+    controller.sessionThemeId ??
+    (configured === undefined ? undefined : resolveThemePreference(configured, themeMode)) ??
+    themeId
+  );
+}
 
 export interface ThemeSnapshot {
   themeId: string;
@@ -38,14 +61,29 @@ export class ThemeController {
     initialThemeMode,
     customThemes,
     systemAppearanceResolved = false,
+    sessionThemeId,
   }: {
     initialTheme?: string;
     initialThemeMode?: TerminalThemeMode | null;
     customThemes?: readonly NamedCustomThemeConfig[];
     /** Whether `initialThemeMode` came from a successful macOS read, which stays authoritative. */
     systemAppearanceResolved?: boolean;
+    /**
+     * A theme picked before a repository switch. When the catalog offers it, it stays the session
+     * pick and the launch theme, so the quit prompt doesn't ask about it again.
+     */
+    sessionThemeId?: string;
   }) {
-    this.initialThemeId = resolveTheme(initialTheme, initialThemeMode ?? null, customThemes).id;
+    if (
+      sessionThemeId !== undefined &&
+      catalogOffers(sessionThemeId, customThemes, initialThemeMode)
+    )
+      this.pickedThemeId = sessionThemeId;
+    this.initialThemeId = resolveTheme(
+      this.pickedThemeId ?? initialTheme,
+      initialThemeMode ?? null,
+      customThemes,
+    ).id;
     this.liveThemeMode = initialThemeMode ?? undefined;
     this.systemAppearanceAuthoritative = systemAppearanceResolved;
     this.snapshot = {
@@ -105,9 +143,7 @@ export class ThemeController {
     if (customThemes === this.snapshot.customThemes) return;
     const pickRemoved =
       this.pickedThemeId !== null &&
-      !availableThemes(customThemes, this.liveThemeMode ?? null).some(
-        (theme) => theme.id === this.pickedThemeId,
-      );
+      !catalogOffers(this.pickedThemeId, customThemes, this.liveThemeMode);
     if (pickRemoved) this.pickedThemeId = null;
     this.publish({
       ...this.snapshot,

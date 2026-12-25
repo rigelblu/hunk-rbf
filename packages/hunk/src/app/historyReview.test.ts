@@ -1,5 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { retireExtensionLoadResult } from "../extensions/events";
 import { createEmptyExtensionLoadResult } from "../extensions/types";
 import { persistedViewPreferencesFromOptions } from "../core/run/config";
 import { prepareEmbeddedHistoryReview } from "./historyReview";
@@ -99,3 +102,66 @@ describe("embedded history review bootstrap", () => {
     expect(called).toBe(false);
   });
 });
+
+for (const kind of ["revision-show", "revision-range"] as const) {
+  test(`embedded ${kind} reads the selected checkout instead of the process launch folder`, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-embedded-cwd-")));
+    const repo = join(root, "alpha");
+    mkdirSync(repo);
+    /** Run Git only in the independently identifiable target checkout. */
+    const git = (...args: string[]) => {
+      const result = Bun.spawnSync(["git", ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+      if (result.exitCode) throw new Error(result.stderr.toString());
+      return result.stdout.toString().trim();
+    };
+    let result: Awaited<ReturnType<typeof prepareEmbeddedHistoryReview>> | undefined;
+    try {
+      git("init");
+      writeFileSync(join(repo, "alpha.txt"), "alpha first content\n");
+      git("add", ".");
+      git(
+        "-c",
+        "user.name=Embedded Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        "alpha first",
+      );
+      const first = git("rev-parse", "HEAD");
+      writeFileSync(join(repo, "alpha.txt"), "alpha selected content\n");
+      git("add", ".");
+      git(
+        "-c",
+        "user.name=Embedded Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        "alpha selected",
+      );
+      const second = git("rev-parse", "HEAD");
+      result = await prepareEmbeddedHistoryReview(
+        {
+          action:
+            kind === "revision-show"
+              ? { kind, revisionId: second }
+              : { kind, fromRevisionId: first, toRevisionId: second },
+          startupCwd: repo,
+          providerId: "git",
+          extensionsEnabled: false,
+          extensionPaths: [],
+          themeMode: "dark",
+        },
+        { env: { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config") } },
+      );
+      expect(result.bootstrap.reloadContext.cwd).toBe(repo);
+      expect(result.bootstrap.reloadContext.repoRoot).toBe(repo);
+      expect(result.bootstrap.changeset.files.map((file) => file.path)).toEqual(["alpha.txt"]);
+      expect(JSON.stringify(result.bootstrap.changeset)).toContain("alpha selected content");
+    } finally {
+      if (result) await retireExtensionLoadResult(result.bootstrap.extensions);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

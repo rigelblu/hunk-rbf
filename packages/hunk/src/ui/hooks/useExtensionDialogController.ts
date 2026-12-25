@@ -32,11 +32,16 @@ export function useExtensionDialogController({
   const [inputValue, setInputValue] = useState("");
   const requestId = request?.id ?? null;
   const initialInput = request?.kind === "input" ? request.initial : "";
+  const immediateInputRef = useRef({ requestId, value: initialInput });
+  if (immediateInputRef.current.requestId !== requestId) {
+    immediateInputRef.current = { requestId, value: initialInput };
+  }
 
   useEffect(() => {
     // A promoted queued request must never inherit the previous request's answer state.
     setSelectedIndex(0);
-    setInputValue(initialInput);
+    // Input may already have arrived since mount; preserve its latest native value.
+    setInputValue(immediateInputRef.current.value);
   }, [initialInput, requestId]);
 
   const previousReviewGenerationRef = useRef(reviewGeneration);
@@ -57,14 +62,17 @@ export function useExtensionDialogController({
 
   /** Answer the visible request with the state appropriate to its dialog kind. */
   const accept = (selectedIndexOverride?: number) => {
-    if (!request) return;
+    if (!request || queue.current()?.id !== request.id) return;
 
     if (request.kind === "select") {
       queue.accept(request.id, request.options[selectedIndexOverride ?? selectedIndex]);
       return;
     }
 
-    queue.accept(request.id, request.kind === "input" ? inputValue : undefined);
+    queue.accept(
+      request.id,
+      request.kind === "input" ? immediateInputRef.current.value : undefined,
+    );
   };
 
   /** Dismiss the visible request with its kind-specific cancel value. */
@@ -80,6 +88,13 @@ export function useExtensionDialogController({
     setSelectedIndex((current) => (current + delta + optionCount) % optionCount);
   };
 
+  /** Keep native text authoritative when Enter arrives before React paints the edit. */
+  const updateInput = (value: string) => {
+    if (request?.kind !== "input" || queue.current()?.id !== request.id) return;
+    immediateInputRef.current = { requestId: request.id, value };
+    setInputValue(value);
+  };
+
   return {
     createDialogs: queue.createDialogs,
     request,
@@ -89,6 +104,6 @@ export function useExtensionDialogController({
     cancel,
     moveSelection,
     pickOption: setSelectedIndex,
-    updateInput: setInputValue,
+    updateInput,
   };
 }

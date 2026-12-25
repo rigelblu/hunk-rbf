@@ -450,6 +450,7 @@ test("rejected preview disposal reports recovery, never sticks or leaks an unhan
   expect(f.flow.getSnapshot().phase).toBe("result");
   expect(f.flow.getSnapshot().visit).toBeNull();
   expect(await f.flow.beginSources("squash")).toBe(false);
+  expect(f.flow.repositorySwitchRefusal()).toContain("Could not discard the preview");
   f.runtime.dispose = async (id) => {
     f.disposed.push(id);
   };
@@ -1925,6 +1926,24 @@ describe("a refusal before the command starts reads as nothing ran", () => {
     for (const claim of ["could not be read", "may be out of date", "Retry refresh"])
       expect(dock).not.toContain(claim);
   });
+});
+
+test("repository switch refusal uses active mutation ownership and closes delayed operation admission", async () => {
+  const f = await createTestFlow();
+  expect(f.flow.repositorySwitchRefusal()).toBeNull();
+  await f.confirm();
+  expect(f.flow.repositorySwitchRefusal()).toContain("Finish or cancel");
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  expect(f.flow.repositorySwitchRefusal()).toBeNull();
+  let active = true;
+  const gated = new HistoryMutationFlowController(f.controller, f.runtime, () => active);
+  try {
+    active = false;
+    expect(await gated.beginSources("rebase")).toBe(false);
+    expect(gated.getSnapshot().visit).toBeNull();
+  } finally {
+    await gated.shutdown();
+  }
 });
 
 /** Choose an explicit Before through the same retained actions as the live dock. */

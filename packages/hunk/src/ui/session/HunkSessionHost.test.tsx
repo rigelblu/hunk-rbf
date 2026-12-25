@@ -1,7 +1,15 @@
 import { expect, mock, test } from "bun:test";
 import { CliRenderEvents, type KeyEvent } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act } from "react";
@@ -13,6 +21,11 @@ import {
   TEST_LIGHT_HISTORY_THEME,
 } from "../../../../../test/helpers/history-theme";
 import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-helpers";
+import { captureRepositoryLaunch } from "../../app/repositorySwitch/input";
+import {
+  fileLanguageRegistrationSnapshot,
+  restoreFileLanguageRegistrations,
+} from "../../core/changeset/fileLanguage";
 import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import type { TerminalThemeMode } from "../../core/theme/detection";
 import { setDetectedTerminalColors } from "../../core/theme/terminalColors";
@@ -29,9 +42,13 @@ import { PreviousInputs } from "./previousInputs";
 import { availableThemes, resolveTheme } from "../themes";
 import {
   HunkSessionHost,
+  prepareRepositoryTarget,
   type HistorySurfaceRoute,
   type HunkSessionHostDeps,
+  type RepositoryHostControls,
 } from "./HunkSessionHost";
+import { SessionActivity } from "./sessionActivity";
+import { SessionActivityProvider } from "./useSessionActivity";
 
 mock.restore();
 
@@ -182,7 +199,7 @@ test("routes repeated history reviews through fresh runtimes and returns instead
     createReviewRuntime: (() => {
       const stop = mock(() => undefined);
       stops.push(stop);
-      return { hostClient: undefined, reviewProducer: undefined, stop };
+      return { activate: () => undefined, hostClient: undefined, reviewProducer: undefined, stop };
     }) as never,
   };
   const abort = new AbortController();
@@ -345,6 +362,7 @@ for (const didRun of [true, false])
         deps={{
           prepareReview: prepareReview as never,
           createReviewRuntime: (() => ({
+            activate: () => undefined,
             hostClient: undefined,
             reviewProducer: undefined,
             stop,
@@ -425,6 +443,7 @@ test("keeps one previous-input list across history reviews for the whole session
       };
     }) as never,
     createReviewRuntime: (() => ({
+      activate: () => undefined,
       hostClient: undefined,
       reviewProducer: undefined,
       stop: mock(() => undefined),
@@ -487,6 +506,7 @@ test("retains review view preferences across repeated history reviews", async ()
       };
     }) as never,
     createReviewRuntime: (() => ({
+      activate: () => undefined,
       hostClient: undefined,
       reviewProducer: undefined,
       stop: mock(() => undefined),
@@ -560,6 +580,7 @@ test("saving from history keeps the configured light and dark pair, and adds wha
       };
     }) as never,
     createReviewRuntime: (() => ({
+      activate: () => undefined,
       hostClient: undefined,
       reviewProducer: undefined,
       stop: mock(() => undefined),
@@ -626,6 +647,7 @@ test("shares committed themes across history and repeated review surfaces", asyn
       };
     }) as never,
     createReviewRuntime: (() => ({
+      activate: () => undefined,
       hostClient: undefined,
       reviewProducer: undefined,
       stop: mock(() => undefined),
@@ -759,6 +781,7 @@ test("opens an extended history selection as one inclusive comparison", async ()
       };
     }) as never,
     createReviewRuntime: (() => ({
+      activate: () => undefined,
       hostClient: undefined,
       reviewProducer: undefined,
       stop: mock(() => undefined),
@@ -812,6 +835,7 @@ test("quits the session from a standalone review route", async () => {
         instanceId: 1,
         bootstrap: bootstrap as never,
         runtime: {
+          activate: () => undefined,
           hostClient: undefined,
           reviewProducer: undefined,
           stop,
@@ -860,6 +884,7 @@ test("finishes review navigation even when broker shutdown throws", async () => 
         instanceId: 1,
         bootstrap: bootstrap as never,
         runtime: {
+          activate: () => undefined,
           hostClient: undefined,
           reviewProducer: undefined,
           stop,
@@ -1511,6 +1536,7 @@ test("operation inspection borrows singleton review and returns to the same mark
           };
         }) as never,
         createReviewRuntime: (() => ({
+          activate: () => undefined,
           hostClient: undefined,
           reviewProducer: undefined,
           stop,
@@ -1671,9 +1697,14 @@ function createTestMacOSAppearance(initial: TerminalThemeMode | null) {
 async function openThemedTestHistory({
   mode,
   preference = TEST_HISTORY_PAIR,
+  extraThemes = [{ id: "test-third", label: "Third", background: "#102030" }],
+  switchedFrom,
 }: {
   mode: TerminalThemeMode | null;
   preference?: ThemePreference;
+  extraThemes?: Array<{ id: string; label: string; background: string }>;
+  /** The host left behind by a repository switch, which hands over what `prepareTarget` does. */
+  switchedFrom?: RepositoryHostControls | null;
 }) {
   const history = await createHistoryRoute(
     Array.from({ length: 30 }, (_, index) => `History row ${index}`),
@@ -1691,14 +1722,17 @@ async function openThemedTestHistory({
     theme: {
       initialTheme,
       configuredPreference: preference,
-      customThemes: [
-        TEST_LIGHT_HISTORY_THEME,
-        TEST_DARK_HISTORY_THEME,
-        { id: "test-third", label: "Third", background: "#102030" },
-      ],
+      customThemes: [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME, ...extraThemes],
+      ...(switchedFrom
+        ? {
+            initialTheme: switchedFrom.viewPreferences().theme,
+            sessionThemeId: switchedFrom.sessionThemeId() ?? undefined,
+          }
+        : {}),
     },
     viewPreferences: runtime.initialViewPreferences,
   };
+  let controls: RepositoryHostControls | null = null;
   const appearance = createTestMacOSAppearance(mode);
   const requests: Array<{ themeId?: string; themeMode?: string }> = [];
   const quit = mock(() => undefined);
@@ -1710,6 +1744,9 @@ async function openThemedTestHistory({
       onQuit={quit}
       systemAppearanceResolver={appearance.resolve}
       systemAppearanceSubscriber={appearance.subscribe}
+      onRepositoryControls={(next) => {
+        controls = next ?? controls;
+      }}
       deps={{
         prepareReview: (async (request: { themeId?: string; themeMode?: string }) => {
           requests.push(request);
@@ -1721,6 +1758,7 @@ async function openThemedTestHistory({
           return { bootstrap, initialization: runtime.initialization, borrowsExtensions: true };
         }) as never,
         createReviewRuntime: (() => ({
+          activate: () => undefined,
           hostClient: undefined,
           reviewProducer: undefined,
           stop: () => undefined,
@@ -1735,6 +1773,7 @@ async function openThemedTestHistory({
     appearance,
     requests,
     quit,
+    controls: () => controls,
     /** Send keys one at a time, then let the screen settle. */
     async press(...keys: string[]) {
       for (const key of keys) {
@@ -1792,6 +1831,163 @@ test("quit prompt offers the dark member accepted in history opened in light", a
     await f.close();
   }
 });
+
+test("a theme picked before a repository switch stays through macOS switches, with no quit question", async () => {
+  const before = await openThemedTestHistory({ mode: "light" });
+  await before.press("t", "down", "down", "enter");
+  const after = await openThemedTestHistory({ mode: "light", switchedFrom: before.controls() });
+  try {
+    for (const mode of ["light", "dark", "light"] as const) {
+      await after.appearance.switchTo(after.setup, mode);
+      expect(readTestBackground(after.setup)).toBe("#102030");
+    }
+    await after.press("q");
+    expect(after.setup.captureCharFrame()).not.toContain("Save view preferences?");
+    expect(after.quit).toHaveBeenCalledTimes(1);
+  } finally {
+    for (const f of [before, after]) await f.close();
+  }
+});
+
+test("a repository switch with no picked theme, or one the target lacks, follows the target's setting", async () => {
+  for (const pick of [false, true]) {
+    const before = await openThemedTestHistory({
+      mode: "light",
+      ...(pick ? {} : { preference: "test-third" }),
+    });
+    if (pick) await before.press("t", "down", "down", "enter");
+    expect(readTestBackground(before.setup)).toBe("#102030");
+    const after = await openThemedTestHistory({
+      mode: "light",
+      switchedFrom: before.controls(),
+      ...(pick ? { extraThemes: [] } : {}),
+    });
+    try {
+      expect(readTestBackground(after.setup)).toBe(TEST_LIGHT_HISTORY_THEME.background);
+      await after.appearance.switchTo(after.setup, "dark");
+      expect(readTestBackground(after.setup)).toBe(TEST_DARK_HISTORY_THEME.background);
+      await after.press("q");
+      expect(after.setup.captureCharFrame()).not.toContain("Save view preferences?");
+      expect(after.quit).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const f of [before, after]) await f.close();
+    }
+  }
+});
+
+test("the repository chooser takes the theme on screen, not the launch theme", async () => {
+  const f = await openThemedTestHistory({ mode: "light" });
+  try {
+    expect(f.controls()!.theme().background).toBe(TEST_LIGHT_HISTORY_THEME.background);
+    await f.appearance.switchTo(f.setup, "dark");
+    expect(f.controls()!.theme().background).toBe(TEST_DARK_HISTORY_THEME.background);
+    await f.press("t", "down", "enter");
+    expect(f.controls()!.theme().background).toBe(readTestBackground(f.setup)!);
+  } finally {
+    await f.close();
+  }
+});
+
+/** Create a changed Git checkout whose own setting follows macOS. */
+function createTestSwitchTarget() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-theme-switch-")));
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode) throw new Error(result.stderr.toString());
+  };
+  git("init");
+  writeFileSync(join(root, "beta.txt"), "old beta\n");
+  git("add", ".");
+  git(
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "user.name=Switch Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "-m",
+    "beta history",
+  );
+  writeFileSync(join(root, "beta.txt"), "fresh beta\n");
+  mkdirSync(join(root, ".hunk"));
+  writeFileSync(join(root, ".hunk", "config.toml"), 'theme = "auto"\n');
+  return root;
+}
+
+test("a theme picked in a review stays in the review a repository switch opens", async () => {
+  const before = await openThemedTestHistory({ mode: "light" });
+  const root = createTestSwitchTarget();
+  const globals = fileLanguageRegistrationSnapshot();
+  let prepared: Awaited<ReturnType<typeof prepareRepositoryTarget>> | undefined;
+  let after: Awaited<ReturnType<typeof testRender>> | undefined;
+  const configHome = process.env.XDG_CONFIG_HOME;
+  try {
+    await before.press("enter");
+    expect(before.setup.captureCharFrame()).toContain("review.ts");
+    await before.press("t", "up", "enter");
+    const controls = before.controls()!;
+    expect(controls.kind()).toBe("review");
+    const picked = controls.sessionThemeId()!;
+    const pickedBackground = readTestBackground(before.setup);
+    expect([TEST_LIGHT_HISTORY_THEME.background, TEST_DARK_HISTORY_THEME.background]).not.toContain(
+      pickedBackground,
+    );
+
+    // The same request the switch controller hands to the real target preparation, which loads
+    // user config: keep the developer's own settings and extensions out of it.
+    process.env.XDG_CONFIG_HOME = join(root, "xdg");
+    prepared = await prepareRepositoryTarget({
+      kind: controls.kind(),
+      cwd: root,
+      launch: captureRepositoryLaunch(
+        { kind: "vcs", staged: false, options: {} },
+        root,
+        "entry.ts",
+      )!,
+      preferences: controls.viewPreferences(),
+      sessionThemeId: picked,
+      themeMode: controls.themeMode(),
+      signal: new AbortController().signal,
+    });
+    if (prepared.route.kind !== "review") throw new Error("Expected review");
+    const appearance = createTestMacOSAppearance("light");
+    after = await testRender(
+      <HunkSessionHost
+        // Nothing may register with a session daemon from a test.
+        initialRoute={{
+          ...prepared.route,
+          runtime: {
+            activate: () => undefined,
+            stop: () => undefined,
+            hostClient: undefined,
+            reviewProducer: undefined,
+          } as never,
+        }}
+        initialization={prepared.initialization}
+        externalQuitSignal={new AbortController().signal}
+        onQuit={() => undefined}
+        systemAppearanceResolver={appearance.resolve}
+        systemAppearanceSubscriber={appearance.subscribe}
+      />,
+      { width: 100, height: 24 },
+    );
+    await settle(after);
+    expect(after.captureCharFrame()).toContain("beta.txt");
+    for (const mode of ["light", "dark", "light"] as const) {
+      await appearance.switchTo(after, mode);
+      expect(readTestBackground(after)).toBe(pickedBackground);
+    }
+  } finally {
+    if (configHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = configHome;
+    if (after) await act(async () => after!.renderer.destroy());
+    await prepared?.dispose();
+    await before.close();
+    restoreFileLanguageRegistrations(globals);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
 
 /** Read every cell's character and colors, so a color kept from the other theme shows up. */
 function readTestScreen(setup: Awaited<ReturnType<typeof testRender>>) {
@@ -1915,5 +2111,151 @@ test("returning from a review shows the member macOS switched to, and the review
     expect(readTestBackground(f.setup)).toBe(TEST_LIGHT_HISTORY_THEME.background);
   } finally {
     await f.close();
+  }
+});
+
+test("history that changed while a repository switch was open refreshes when the switch is cancelled", async () => {
+  const history = await createHistoryRoute(["Before the switch"]);
+  const { runtime, controller } = history;
+  let subject = "Before the switch";
+  runtime.reopenSource = async () => ({
+    ...runtime.source,
+    read: async () => ({
+      commits: [{ ...controller.getSnapshot().rows[0]!.commit, subject }],
+      done: true,
+    }),
+  });
+  runtime.historyWatchPlan = { coverage: "poll-only", targets: [] };
+  runtime.historyWatchSignature = () => subject;
+  runtime.initialization = { ...runtime.initialization, historyAutoRefreshEnabled: true };
+  const activity = new SessionActivity();
+  let controls: RepositoryHostControls | null = null;
+  const setup = await testRender(
+    <SessionActivityProvider activity={activity}>
+      <HunkSessionHost
+        initialRoute={history}
+        initialization={runtime.initialization}
+        externalQuitSignal={new AbortController().signal}
+        onQuit={() => undefined}
+        onRepositoryControls={(next) => {
+          controls = next ?? controls;
+        }}
+      />
+    </SessionActivityProvider>,
+    { width: 100, height: 24 },
+  );
+  try {
+    await settle(setup);
+    expect(setup.captureCharFrame()).toContain("Before the switch");
+    await act(async () => activity.quiesce());
+    subject = "During the switch";
+    await act(async () => {
+      controls!.resume();
+      activity.activate();
+    });
+    await settle(setup);
+    await settle(setup);
+    expect(setup.captureCharFrame()).toContain("During the switch");
+  } finally {
+    await act(async () => {
+      await controls?.dispose();
+      setup.renderer.destroy();
+    });
+    await controller.close();
+    await runtime.extensionSession.shutdown();
+  }
+});
+
+test("repository pause joins non-cooperative embedded-review planning and resumes the same history", async () => {
+  const history = await createHistoryRoute();
+  const activity = new SessionActivity();
+  let entered = false,
+    release!: () => void;
+  const planning = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const originalPlan = history.runtime.planReview;
+  history.runtime.planReview = async (...args) => {
+    entered = true;
+    await planning;
+    return originalPlan(...args);
+  };
+  let controls: RepositoryHostControls | null = null;
+  const prepareReview = mock(async () => {
+    const bootstrap = {
+      ...createTestVcsAppBootstrap({
+        files: [createTestDiffFile({ id: "joined-review.ts", path: "joined-review.ts" })],
+      }),
+      extensions: history.runtime.extensionSession.current,
+    };
+    return { bootstrap, initialization: history.runtime.initialization, borrowsExtensions: true };
+  });
+  const setup = await testRender(
+    <SessionActivityProvider activity={activity}>
+      <HunkSessionHost
+        initialRoute={history}
+        initialization={history.runtime.initialization}
+        externalQuitSignal={new AbortController().signal}
+        onQuit={() => undefined}
+        onRepositoryControls={(next) => {
+          controls = next;
+        }}
+        deps={{
+          prepareReview,
+          createReviewRuntime: (() => ({
+            activate: () => undefined,
+            stop: () => undefined,
+            hostClient: undefined,
+            reviewProducer: undefined,
+          })) as never,
+        }}
+      />
+    </SessionActivityProvider>,
+    { width: 100, height: 24 },
+  );
+  try {
+    await settle(setup);
+    await act(async () => {
+      setup.mockInput.pressEnter();
+    });
+    await settle(setup);
+    expect(entered).toBe(true);
+    let drained = false;
+    let pause!: Promise<void>;
+    await act(async () => {
+      pause = activity.quiesce().then(() => {
+        drained = true;
+      });
+    });
+    await settle(setup);
+    expect(drained).toBe(false);
+    expect(prepareReview).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      release();
+    });
+    await settle(setup);
+    await pause;
+    expect(drained).toBe(true);
+    expect(controls!.kind()).toBe("history");
+    expect(prepareReview).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      controls!.resume();
+      activity.activate();
+    });
+    await settle(setup);
+    expect(setup.captureCharFrame()).toContain("History row");
+    await act(async () => {
+      setup.mockInput.pressEnter();
+    });
+    await settle(setup);
+    expect(setup.captureCharFrame()).toContain("joined-review.ts");
+  } finally {
+    release();
+    await act(async () => {
+      await controls?.dispose();
+      setup.renderer.destroy();
+    });
+    await history.controller.close();
+    await history.runtime.extensionSession.shutdown();
   }
 });

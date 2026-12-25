@@ -7,7 +7,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../..");
 const PACKAGE_ROOT = join(REPO_ROOT, "packages", "hunk-git");
 
 describe("@hunk/git package boundary", () => {
-  test("exports only the explicit Git provider entry", () => {
+  test("exports only the private Git provider and native discovery leaves", () => {
     const manifest = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")) as {
       name: string;
       private: boolean;
@@ -23,6 +23,14 @@ describe("@hunk/git package boundary", () => {
       ".": {
         types: "./src/index.ts",
         import: "./src/index.ts",
+      },
+      "./discovery": {
+        types: "./src/discovery.ts",
+        import: "./src/discovery.ts",
+      },
+      "./discovery-marker": {
+        types: "./src/discoveryMarker.ts",
+        import: "./src/discoveryMarker.ts",
       },
     });
     expect(manifest.dependencies).toEqual({

@@ -64,7 +64,10 @@ function createTestHoverSession() {
   const inputs: string[] = [];
   let screen = "stale [+]";
   let resolveData: (() => void) | undefined;
-  const session: Pick<Session, "waitForData" | "writeRaw" | "waitIdle" | "getTerminalData"> = {
+  const session: Pick<
+    Session,
+    "waitForData" | "writeRaw" | "waitIdle" | "getTerminalData" | "text"
+  > = {
     waitForData() {
       return new Promise<void>((resolve) => {
         resolveData = resolve;
@@ -77,12 +80,15 @@ function createTestHoverSession() {
       resolveData = undefined;
     },
     async waitIdle() {},
+    async text() {
+      return screen;
+    },
     getTerminalData() {
       const lines: Array<{ spans: Array<{ text: string }> }> = Array.from({ length: 7 }, () => ({
         spans: [],
       }));
       lines[6] = { spans: [{ text: screen }] };
-      return { lines } as unknown as ReturnType<Session["getTerminalData"]>;
+      return { lines, rows: 7 } as unknown as ReturnType<Session["getTerminalData"]>;
     },
   };
   return { inputs, session };
@@ -212,6 +218,7 @@ describe("PTY transition synchronization", () => {
       },
       getTerminalData() {
         return {
+          rows: 7,
           lines: Array.from({ length: 7 }, (_, y) => ({
             spans: [{ text: y === badgeRow ? "[+]" : "" }],
           })),

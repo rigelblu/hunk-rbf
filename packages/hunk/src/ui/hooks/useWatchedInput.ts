@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useSessionActivity } from "../session/useSessionActivity";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import {
   createWatchController,
   type WatchControllerClock,
@@ -46,6 +47,28 @@ export function useWatchedInput({
   refresh: () => void | Promise<void>;
   runtime?: WatchedInputRuntime;
 }) {
+  const { activity } = useSessionActivity();
+  const controllers = useRef(new Set<ReturnType<typeof createWatchController>>());
+  const settlements = useRef(new Set<Promise<unknown>>());
+  useLayoutEffect(
+    () =>
+      activity.registerDrain(async () => {
+        for (const controller of controllers.current) controller.close();
+        while (settlements.current.size) await Promise.allSettled(settlements.current);
+      }),
+    [activity],
+  );
+  /** Join actual signature/refresh work even when its abort is only advisory. */
+  const track = <T>(run: () => T | Promise<T>): Promise<T> => {
+    if (!activity.active) return Promise.reject(new Error("Repository watch is paused."));
+    const work = Promise.resolve().then(run);
+    settlements.current.add(work);
+    const done = () => {
+      settlements.current.delete(work);
+    };
+    void work.then(done, done);
+    return work;
+  };
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   const pendingRef = useRef(onReloadPending);
@@ -70,15 +93,21 @@ export function useWatchedInput({
     const controller = createWatchController({
       clock: runtime.clock,
       createEventSource: eventSourceFactory,
-      getSignature: (signal) => getSignature(input, { ...reloadContext, signal }),
+      getSignature: (signal) => track(() => getSignature(input, { ...reloadContext, signal })),
       healthyCheckMs: hasDirectFileContent(plan) ? DIRECT_FILE_WATCH_SAFETY_CHECK_MS : undefined,
       initialSignature: reloadContext.initialWatchSignature,
-      onReloadPending: () => pendingRef.current?.(),
+      onReloadPending: () => {
+        if (activity.active) pendingRef.current?.();
+      },
       pollOnly: plan.coverage === "poll-only",
-      refresh: () => refreshRef.current(),
+      refresh: () => track(() => refreshRef.current()),
       reportError: (error) => console.error("Failed to auto-reload the current diff.", error),
     });
 
-    return () => controller.close();
-  }, [enabled, input, reloadContext, runtime]);
+    controllers.current.add(controller);
+    return () => {
+      controller.close();
+      controllers.current.delete(controller);
+    };
+  }, [activity, enabled, input, reloadContext, runtime]);
 }

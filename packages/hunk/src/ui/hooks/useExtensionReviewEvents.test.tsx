@@ -12,6 +12,8 @@ import {
   type ExtensionDiffFile,
   type ExtensionLoadResult,
 } from "../../extensions/types";
+import { SessionActivity } from "../session/sessionActivity";
+import { SessionActivityProvider } from "../session/useSessionActivity";
 import {
   SELECTION_CHANGED_DEBOUNCE_MS,
   useExtensionReviewEvents,
@@ -143,7 +145,9 @@ async function renderReviewEvents({
   initialFacts,
   onLayoutCommit,
   scheduler = new TestScheduler(),
+  activity = new SessionActivity(),
 }: {
+  activity?: SessionActivity;
   initialFacts: ReviewEventFacts;
   onLayoutCommit?: () => void;
   scheduler?: TestScheduler;
@@ -161,7 +165,12 @@ async function renderReviewEvents({
     return <text>{facts.selectedFileId ?? "none"}</text>;
   }
 
-  const setup = await testRender(<Harness />, { width: 40, height: 2 });
+  const setup = await testRender(
+    <SessionActivityProvider activity={activity}>
+      <Harness />
+    </SessionActivityProvider>,
+    { width: 40, height: 2 },
+  );
 
   /** Flush React effects after changing review facts. */
   const settle = async () => {
@@ -236,6 +245,35 @@ describe("useExtensionReviewEvents", () => {
       ]);
       expect(seen[0]?.payload).toEqual({ fileId: "alpha", hunkIndex: 0 });
       expect((seen[1]!.payload as ExtensionEventPayloads["file_viewed"]).file.id).toBe("alpha");
+    } finally {
+      await destroy(harness.setup);
+    }
+  });
+
+  test("a review prepared behind a repository switch reports its first file once it takes over", async () => {
+    const extensions = createEmptyExtensionLoadResult("/repo");
+    const seen: SeenEvent[] = [];
+    observeReviewEvents(extensions, seen);
+    const file = createTestDiffFile({ id: "alpha", path: "alpha.ts" });
+    const activity = new SessionActivity("inactive");
+    const harness = await renderReviewEvents({
+      activity,
+      initialFacts: createFacts(extensions, file),
+    });
+
+    try {
+      for (const id of harness.scheduler.activeIds())
+        await act(async () => harness.scheduler.run(id));
+      expect(seen).toEqual([]);
+      await act(async () => activity.activate());
+      await harness.settle();
+      for (const id of harness.scheduler.activeIds())
+        await act(async () => harness.scheduler.run(id));
+      expect(seen.map(({ event }) => event)).toEqual([
+        "selection_changed",
+        "file_viewed",
+        "hunk_viewed",
+      ]);
     } finally {
       await destroy(harness.setup);
     }

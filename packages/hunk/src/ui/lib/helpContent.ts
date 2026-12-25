@@ -122,6 +122,7 @@ const HELP_SECTIONS: readonly HelpSectionSpec[] = [
       },
       { commandIds: ["hunk.app.toggleFocusArea"], description: "toggle files/filter focus" },
       { keys: "F10", description: "open menus" },
+      { commandIds: ["hunk.app.switchRepository"], description: "switch repository" },
       { commandIds: ["hunk.app.refresh"], description: "reload the review" },
       { commandIds: ["hunk.app.quit"], description: "quit" },
     ],

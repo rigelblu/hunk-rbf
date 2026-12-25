@@ -1,3 +1,4 @@
+import { useSessionActivity } from "../session/useSessionActivity";
 /**
  * Publishes review events to the current extension runtime.
  *
@@ -75,6 +76,13 @@ export function useExtensionReviewEvents({
   selectedHunkIndex: number;
   themeId: string;
 }): ExtensionReviewEventPublishers {
+  const { activity, phase } = useSessionActivity();
+  const emitActiveEvent: typeof emitExtensionEvent = useCallback(
+    (extensions, event, payload) => {
+      if (activity.active) emitExtensionEvent(extensions, event, payload);
+    },
+    [activity],
+  );
   // Commands, notes, and watch callbacks publish to the runtime that last committed.
   const activeExtensionsRef = useRef(extensions);
   useLayoutEffect(() => {
@@ -98,6 +106,8 @@ export function useExtensionReviewEvents({
     hunkIndex: number;
   } | null>(null);
   useEffect(() => {
+    // A review prepared behind a repository switch reports its file and hunk once it takes over.
+    if (!activity.active) return;
     const generation = ++selectionGenerationRef.current;
     const targetExtensions = extensions;
     const timer = scheduler.setTimeout(() => {
@@ -110,7 +120,7 @@ export function useExtensionReviewEvents({
       }
 
       const hunkIndex = selectedFileId === null ? null : selectedHunkIndex;
-      emitExtensionEvent(targetExtensions, "selection_changed", {
+      emitActiveEvent(targetExtensions, "selection_changed", {
         fileId: selectedFileId,
         hunkIndex,
       });
@@ -122,7 +132,7 @@ export function useExtensionReviewEvents({
           lastViewed.file !== selectedFile)
       ) {
         lastViewedFileRef.current = { extensions: targetExtensions, file: selectedFile };
-        emitExtensionEvent(targetExtensions, "file_viewed", { file: selectedFile, hunkIndex });
+        emitActiveEvent(targetExtensions, "file_viewed", { file: selectedFile, hunkIndex });
       }
       if (selectedFile && hunkIndex !== null) {
         const lastHunk = lastViewedHunkRef.current;
@@ -137,7 +147,7 @@ export function useExtensionReviewEvents({
             fileId: selectedFile.id,
             hunkIndex,
           };
-          emitExtensionEvent(targetExtensions, "hunk_viewed", { file: selectedFile, hunkIndex });
+          emitActiveEvent(targetExtensions, "hunk_viewed", { file: selectedFile, hunkIndex });
         }
       }
     }, SELECTION_CHANGED_DEBOUNCE_MS);
@@ -146,7 +156,7 @@ export function useExtensionReviewEvents({
       ++selectionGenerationRef.current;
       scheduler.clearTimeout(timer);
     };
-  }, [extensions, scheduler, selectedFile, selectedFileId, selectedHunkIndex]);
+  }, [activity, phase, extensions, scheduler, selectedFile, selectedFileId, selectedHunkIndex]);
 
   // Seed each runtime's notes without reporting the initial list or a reload remap as changes.
   const reportedNotesRef = useRef<
@@ -165,7 +175,7 @@ export function useExtensionReviewEvents({
       reported.generation === reviewGeneration
     ) {
       for (const change of diffExtensionReviewNotes(reported.notes, reviewNotes)) {
-        emitExtensionEvent(extensions, "note_changed", change);
+        emitActiveEvent(extensions, "note_changed", change);
       }
     }
     reportedNotesRef.current = { extensions, generation: reviewGeneration, notes: reviewNotes };
@@ -176,7 +186,7 @@ export function useExtensionReviewEvents({
   useEffect(() => {
     const reported = reportedFilterRef.current;
     if (reported && reported.extensions === extensions && reported.value !== filter) {
-      emitExtensionEvent(extensions, "filter_changed", { filter });
+      emitActiveEvent(extensions, "filter_changed", { filter });
     }
     reportedFilterRef.current = { extensions, value: filter };
   }, [extensions, filter]);
@@ -187,7 +197,7 @@ export function useExtensionReviewEvents({
   useEffect(() => {
     const reported = reportedLayoutRef.current;
     if (reported && reported.extensions === extensions && reported.value !== layoutSignature) {
-      emitExtensionEvent(extensions, "layout_changed", {
+      emitActiveEvent(extensions, "layout_changed", {
         mode: layoutMode === "unified" ? "stack" : layoutMode,
         layout: resolvedLayout === "unified" ? "stack" : resolvedLayout,
         canonicalMode: layoutMode,
@@ -202,29 +212,32 @@ export function useExtensionReviewEvents({
   useEffect(() => {
     const reported = reportedThemeIdRef.current;
     if (reported && reported.extensions === extensions && reported.value !== themeId) {
-      emitExtensionEvent(extensions, "theme_changed", { themeId });
+      emitActiveEvent(extensions, "theme_changed", { themeId });
     }
     reportedThemeIdRef.current = { extensions, value: themeId };
   }, [extensions, themeId]);
 
   // Keep action publishers stable while resolving the current runtime at call time.
-  const publishCommandExecuted = useCallback((commandId: string, canonicalCommandId?: string) => {
-    emitExtensionEvent(activeExtensionsRef.current, "command_executed", {
-      commandId,
-      ...(canonicalCommandId ? { canonicalCommandId } : {}),
-    });
-  }, []);
+  const publishCommandExecuted = useCallback(
+    (commandId: string, canonicalCommandId?: string) => {
+      emitActiveEvent(activeExtensionsRef.current, "command_executed", {
+        commandId,
+        ...(canonicalCommandId ? { canonicalCommandId } : {}),
+      });
+    },
+    [emitActiveEvent],
+  );
 
   const publishNoteEvent = useCallback(
     <Event extends NoteEventName>(event: Event, payload: ExtensionEventPayloads[Event]) => {
-      emitExtensionEvent(activeExtensionsRef.current, event, payload);
+      emitActiveEvent(activeExtensionsRef.current, event, payload);
     },
-    [],
+    [emitActiveEvent],
   );
 
   const publishWatchReloadPending = useCallback(() => {
-    emitExtensionEvent(activeExtensionsRef.current, "watch_reload_pending", {});
-  }, []);
+    emitActiveEvent(activeExtensionsRef.current, "watch_reload_pending", {});
+  }, [emitActiveEvent]);
 
   return {
     publishCommandExecuted,

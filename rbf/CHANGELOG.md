@@ -28,6 +28,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-29 - feat (ux) | edit one highlighted JJ summary in history with e, keeping its description body; an unsaved draft stays when the revision changes under it, and problems show inline; needs macOS and jj 0.47.1 (#hk-43)
 
+- 2026-10-28 - feat (ux) | switch to another JJ or Git checkout without quitting Hunk, with Ctrl+O or File > Switch repository…; pick the folder to search with F2 (#hk-84)
+
+- 2026-10-24 - feat (ux) | run `hunk log`, `diff` or `show` in a parent folder and choose which nested or linked JJ or Git checkout to open (#hk-84)
+
 ## 🟠⋯ Added for Technical Users
 
 - 2026-12-23 - feat (technical) | tell history how many leading letters of `displayId` are unique with the optional `displayIdUniqueLength` on `ExtensionVcsHistoryCommit`, still extension API 34 (#hk-106)
@@ -99,6 +103,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-31 - fix (ux) | use jjUI’s compact pending-file Undo/Redo messages; add u Undo, r Redo and Ctrl+R Refresh history (#hk-35)
 
 - 2026-10-29 - fix (ux) | keep menu commands under the pointer and scroll clipped menus with the mouse wheel (#hk-35)
+
+- 2026-10-25 - fix (ux) | submit the complete extension-dialog value when typing and Enter arrive together (#hk-84)
+
+- 2026-10-25 - fix (ux) | keep the note button on the newly hovered line after hunk navigation (#hk-84)
 
 ## 🟠⋯ Removed for End Users
 

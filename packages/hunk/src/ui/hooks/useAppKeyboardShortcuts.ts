@@ -1,3 +1,4 @@
+import { useSessionActivity } from "../session/useSessionActivity";
 import type { KeyEvent } from "@opentui/core";
 import { useKeyboard, useRenderer } from "@opentui/react";
 import { useRef } from "react";
@@ -23,7 +24,10 @@ import { handleViewPreferenceQuitPromptKey } from "../lib/viewPreferenceQuitKeys
 type FocusArea = "files" | "filter" | "note";
 
 export interface UseAppKeyboardShortcutsOptions {
-  activeMenuId: MenuId | null;
+  /** Read immediate menu ownership between decoded keys in one terminal chunk. */
+  getActiveMenuId: () => MenuId | null;
+  /** Keep the disabled repository-switch entry visible while a draft is focused. */
+  allowMenuWhileDraft?: boolean;
   activateCurrentMenuItem: () => void;
   closeAgentSkill: () => void;
   closeHelp: () => void;
@@ -103,7 +107,8 @@ export interface UseAppKeyboardShortcutsOptions {
  * full contract, including why a boolean cannot express it.
  */
 export function useAppKeyboardShortcuts({
-  activeMenuId,
+  allowMenuWhileDraft = false,
+  getActiveMenuId,
   activateCurrentMenuItem,
   closeAgentSkill,
   closeHelp,
@@ -145,8 +150,8 @@ export function useAppKeyboardShortcuts({
   toggleFocusArea,
   themeSelectorOpen,
 }: UseAppKeyboardShortcutsOptions) {
+  const { activity } = useSessionActivity();
   const renderer = useRenderer();
-  const activeMenuIdRef = useRef(activeMenuId);
   const commandsRef = useRef(commands);
   const handleOperationResultKeyRef = useRef(handleOperationResultKey);
   const clearVisualSelectionRef = useRef(clearVisualSelection);
@@ -172,7 +177,6 @@ export function useAppKeyboardShortcuts({
   const cancelExtensionDialogRef = useRef(cancelExtensionDialog);
   const moveExtensionDialogSelectionRef = useRef(moveExtensionDialogSelection);
 
-  activeMenuIdRef.current = activeMenuId;
   commandsRef.current = commands;
   handleOperationResultKeyRef.current = handleOperationResultKey;
   clearVisualSelectionRef.current = clearVisualSelection;
@@ -223,21 +227,18 @@ export function useAppKeyboardShortcuts({
     return true;
   };
 
-  /** F10 toggles the menu bar, except while a note draft outranks it. */
+  /** F10 keeps the File menu visible while repository editing disables its switch action. */
   const handleMenuToggleShortcut = (key: KeyEvent): KeyOwner => {
     if (key.name !== "f10") {
       return "notMine";
     }
 
-    // The note composer owns the whole keyboard except its own escape
-    // hatches; popping the menu bar over an in-progress draft would route the
-    // next keystrokes away from the user's text. Swallow rather than forward:
-    // the textarea has no use for F10 as text.
-    if (focusAreaRef.current === "note") {
+    // Repository sessions show the unavailable action and its reason without closing the editor.
+    if (focusAreaRef.current === "note" && !allowMenuWhileDraft) {
       return "mine";
     }
 
-    if (activeMenuIdRef.current) {
+    if (getActiveMenuId()) {
       closeMenu();
     } else {
       openMenu("file");
@@ -458,7 +459,7 @@ export function useAppKeyboardShortcuts({
    * and closes the menu via `closesMenu`.
    */
   const handleMenuShortcut = (key: KeyEvent): KeyOwner => {
-    if (!activeMenuIdRef.current) {
+    if (!getActiveMenuId()) {
       return "notMine";
     }
 
@@ -630,6 +631,7 @@ export function useAppKeyboardShortcuts({
   };
 
   useKeyboard((key: KeyEvent) => {
+    if (!activity.active) return;
     if (handleOperationResultKeyRef.current?.(key)) {
       consumeKey(key);
       return;
@@ -652,7 +654,25 @@ export function useAppKeyboardShortcuts({
     );
     if (surfaceOwned) return;
 
-    if (activeMenuIdRef.current && dispatchCommandShortcut(key)) return;
+    if (getActiveMenuId() && dispatchCommandShortcut(key)) return;
+
+    // Modified accelerators can explain a refusal during editing. A printable rebind keeps
+    // normal input ownership so typing a draft never loses characters to a disabled command.
+    const hostAccelerator = key.ctrl || key.meta || key.option || /^f\d+$/.test(key.name);
+    if (
+      hostAccelerator &&
+      !(focusAreaRef.current === "note" && (isSaveDraftNoteKey(key) || isEscapeKey(key))) &&
+      !isFileViewModeActiveRef.current() &&
+      !isKeyboardModeActiveRef.current() &&
+      dispatchAppCommand(
+        commandsRef.current.filter((command) => command.id === "hunk.app.switchRepository"),
+        key,
+      )
+    ) {
+      closeMenu();
+      consumeKey(key);
+      return;
+    }
 
     // Without an open-menu command match, focused inputs and extension modes
     // keep their ordinary precedence ahead of the command table.
