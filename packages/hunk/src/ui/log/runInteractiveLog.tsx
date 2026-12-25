@@ -1,3 +1,4 @@
+import { withinQuitLimit } from "../../core/process/quitLimit";
 import { HunkUserError } from "../../core/run/errors";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 import {
@@ -25,7 +26,14 @@ export async function runInteractiveLog(
   {
     stdin = process.stdin,
     stdout = process.stdout,
-  }: { stdin?: NodeJS.ReadStream; stdout?: NodeJS.WriteStream } = {},
+    quitLimitMs,
+    runSession = runHunkSession,
+  }: {
+    stdin?: NodeJS.ReadStream;
+    stdout?: NodeJS.WriteStream;
+    quitLimitMs?: number;
+    runSession?: typeof runHunkSession;
+  } = {},
 ) {
   if (!stdin.isTTY || !stdout.isTTY || typeof stdin.setRawMode !== "function") {
     try {
@@ -42,6 +50,7 @@ export async function runInteractiveLog(
   const initialRoute: HistorySurfaceRoute = { kind: "history", controller, runtime };
 
   let runnerOwnsCleanup = false;
+  let pendingWork: Promise<unknown> | undefined;
   try {
     const startupSetting = runtime.initialHistoryInput
       ? "history_revset"
@@ -63,7 +72,7 @@ export async function runInteractiveLog(
       );
     }
     runnerOwnsCleanup = true;
-    const exitCode = await runHunkSession({
+    const exitCode = await runSession({
       stdin,
       stdout,
       useMouse: true,
@@ -72,7 +81,11 @@ export async function runInteractiveLog(
       interruptExitCode: 130,
       beforeTeardown: async () => {
         try {
-          await controller.close();
+          // Work that ends here after all is no reason to say that something may still be running.
+          await withinQuitLimit(
+            Promise.all([controller.close(), pendingWork?.catch(() => undefined)]),
+            quitLimitMs,
+          );
         } finally {
           await runtime.extensionSession.shutdown();
         }
@@ -84,6 +97,9 @@ export async function runInteractiveLog(
           externalQuitSignal={externalQuitSignal}
           claimInterrupt={claimInterrupt}
           onQuit={finish}
+          onQuitPending={(work) => {
+            pendingWork = work;
+          }}
           systemAppearanceResolver={resolveSystemAppearanceMode}
           systemAppearanceSubscriber={subscribeToSystemAppearanceMode}
         />
@@ -94,7 +110,7 @@ export async function runInteractiveLog(
     if (!runnerOwnsCleanup) {
       try {
         try {
-          await controller.close();
+          await withinQuitLimit(controller.close(), quitLimitMs);
         } finally {
           await runtime.extensionSession.shutdown();
         }

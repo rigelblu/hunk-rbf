@@ -1389,6 +1389,78 @@ test("cancels stale preparation, retires its owned registry, and quits once", as
   }
 });
 
+test("quitting stops waiting for a review that never finishes opening, and hands that work on first", async () => {
+  const history = await createHistoryRoute();
+  const events: string[] = [];
+  const stopSignal = new AbortController();
+  const setup = await testRender(
+    <HunkSessionHost
+      initialRoute={history}
+      initialization={history.runtime.initialization}
+      externalQuitSignal={stopSignal.signal}
+      onQuit={() => events.push("quit")}
+      onQuitPending={() => events.push("pending")}
+      deps={{ quitLimitMs: 100, prepareReview: (() => new Promise(() => {})) as never }}
+    />,
+    { width: 100, height: 24 },
+  );
+  try {
+    await setup.renderOnce();
+    await act(async () => setup.mockInput.pressEnter());
+    await Bun.sleep(10);
+    await act(async () => stopSignal.abort());
+    expect(events).toEqual([]);
+    await act(async () => Bun.sleep(200));
+    expect(events).toEqual(["pending", "quit"]);
+  } finally {
+    setup.renderer.destroy();
+    await history.controller.close();
+  }
+});
+
+test("quitting stops waiting for a history change that never ends", async () => {
+  const history = await createHistoryRoute();
+  let prepares = 0;
+  history.runtime.mutations = {
+    availability: async () => ({ kind: "supported", kinds: ["undo"], providerVersion: "test" }),
+    prepare: () => {
+      prepares++;
+      return new Promise(() => {});
+    },
+    apply: async () => {
+      throw new Error("Nothing was ready to apply");
+    },
+    dispose: async () => {},
+  };
+  history.runtime.promptSaveViewPreferences = false;
+  const quit = mock(() => undefined);
+  const stopSignal = new AbortController();
+  const setup = await testRender(
+    <HunkSessionHost
+      initialRoute={history}
+      initialization={history.runtime.initialization}
+      externalQuitSignal={stopSignal.signal}
+      onQuit={quit}
+      deps={{ quitLimitMs: 100 }}
+    />,
+    { width: 100, height: 24 },
+  );
+  try {
+    await settle(setup);
+    await act(async () => setup.mockInput.typeText("u"));
+    await settle(setup);
+    expect(prepares).toBe(1);
+    await act(async () => stopSignal.abort());
+    await settle(setup);
+    expect(quit).not.toHaveBeenCalled();
+    await act(async () => Bun.sleep(200));
+    expect(quit).toHaveBeenCalledTimes(1);
+  } finally {
+    setup.renderer.destroy();
+    await history.controller.close();
+  }
+});
+
 /** Expose only operation entry for retained-inspection tests; no provider command runs here. */
 function enableSourceSelectionTestMutations(history: HistorySurfaceRoute) {
   history.runtime.mutations = {

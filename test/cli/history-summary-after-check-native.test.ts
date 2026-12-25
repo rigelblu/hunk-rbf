@@ -13,7 +13,9 @@ const nativeTest = process.platform === "darwin" && Bun.which("jj") ? test : tes
 
 for (const divergent of [false, true])
   nativeTest(
-    `review: post-final-check native Describe race reports actual selected-address effects, divergent=${divergent}`,
+    divergent
+      ? "review: a divergent change is refused before anything starts"
+      : "review: post-final-check native Describe race reports actual selected-address effects",
     async () => {
       const repo = createJjRecoveryTestRepo();
       const originalRaw = "Original summary\n\nORIGINAL BODY END\n";
@@ -163,8 +165,8 @@ for (const divergent of [false, true])
           },
         });
         const original = await host.descriptions!.read({ revisionId, logicalId });
-        if (original.kind !== "read") {
-          expect(divergent).toBe(true);
+        if (divergent) {
+          // No version of a divergent change can be edited yet, so nothing ever starts.
           expect(dispatches).toBe(0);
           expect(original.kind).toBe("unsupported");
           expect(original.completion?.settlement.kind).toBe("settled");
@@ -172,6 +174,7 @@ for (const divergent of [false, true])
           expect(heads()).toEqual(initialHeads);
           return;
         }
+        if (original.kind !== "read") throw new Error(JSON.stringify(original));
         expect(original.observation.revision.description).toBe(originalRaw);
         const prepared = await host.prepare({
           kind: "describe",
@@ -179,12 +182,7 @@ for (const divergent of [false, true])
           originalObservationId: original.observation.observationId,
           description: submitted,
         });
-        if (prepared.kind !== "ready") {
-          expect(divergent).toBe(true);
-          expect(prepared.kind).toBe("refused");
-          expect(dispatches).toBe(0);
-          return;
-        }
+        if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
         expect(heads()).toEqual(initialHeads);
         const actual = await host.apply(prepared.prepared.handleId, new AbortController().signal);
         const after = observe(logicalId);
@@ -218,21 +216,12 @@ for (const divergent of [false, true])
           false,
           true,
         ]);
-        expect(captured[0]!.args).toContain(
-          divergent ? `commit_id(${revisionId})` : `change_id(${logicalId})`,
-        );
+        expect(captured[0]!.args).toContain(`change_id(${logicalId})`);
         expect(externalOperationVersions).toContain(externalRaw);
         if (captured[0]!.exitCode === 0) {
-          expect(versions.some((row) => row.description === submitted)).toBe(true);
-          if (divergent) {
-            expect(versions.some((row) => row.description === externalRaw)).toBe(true);
-            expect(versions.some((row) => row.description === siblingRaw)).toBe(true);
-            expect(versions).toHaveLength(3);
-          } else {
-            // Native logical addressing may overwrite a concurrent body; the result must stay unexpected.
-            expect(versions).toHaveLength(1);
-            expect(versions[0]!.description).toBe(submitted);
-          }
+          // Native logical addressing may overwrite a concurrent body; the result must stay unexpected.
+          expect(versions).toHaveLength(1);
+          expect(versions[0]!.description).toBe(submitted);
         } else expect(versions.some((row) => row.description === externalRaw)).toBe(true);
         expect(heads()).toEqual(after.map((entry) => entry.head));
         await host.descriptions!.dispose(original.observation.observationId);

@@ -113,13 +113,6 @@ export const describeKind: JjMutationKind<"describe"> = {
     ) {
       return result("unexpected", "The description result could not be verified.");
     }
-    if (
-      evidence.content !== "matches" ||
-      evidence.description.comparison === "different" ||
-      change.operations.some((operation) => !operation.isOwn) ||
-      consequenceShape(change) !== consequenceShape(preview)
-    )
-      return result("unexpected", "The description changed differently than confirmed.");
     const input = process.stdin;
     const inputComplete =
       input?.write === "complete" &&
@@ -127,22 +120,42 @@ export const describeKind: JjMutationKind<"describe"> = {
       input.writtenBytes === input.expectedBytes &&
       !input.wasInterrupted &&
       !input.errorCode;
+    const isCommandClean =
+      inputComplete &&
+      process.exitCode === 0 &&
+      process.signal === null &&
+      !process.wasInterrupted &&
+      process.terminalRestored;
+    const unchanged =
+      change.operations.length === 0 &&
+      change.revisions.length === 0 &&
+      change.bookmarks.length === 0;
+    // A command that stopped before it wrote leaves the old text, which is not what was confirmed.
+    // So this comes before the comparison below: only a known unchanged result allows a retry.
     if (
-      !inputComplete ||
-      process.exitCode !== 0 ||
-      process.signal !== null ||
-      process.wasInterrupted ||
-      !process.terminalRestored
-    ) {
+      !isCommandClean &&
+      unchanged &&
+      evidence.description.operationId === facts.operationId &&
+      evidence.description.revision.revisionId === facts.revisions[0]?.revisionId &&
+      evidence.description.revision.description === facts.revisions[0]?.description
+    )
+      return result(
+        "failed",
+        "The description command did not finish cleanly. The description is unchanged.",
+      );
+    if (
+      evidence.content !== "matches" ||
+      evidence.description.comparison === "different" ||
+      change.operations.some((operation) => !operation.isOwn) ||
+      consequenceShape(change) !== consequenceShape(preview)
+    )
+      return result("unexpected", "The description changed differently than confirmed.");
+    if (!isCommandClean) {
       return result(
         "failed",
         "The description command did not finish cleanly. Check its actual result.",
       );
     }
-    const unchanged =
-      change.operations.length === 0 &&
-      change.revisions.length === 0 &&
-      change.bookmarks.length === 0;
     if (unchanged)
       return evidence.description.comparison === "exact" &&
         evidence.description.revision.description === facts.revisions[0]?.description

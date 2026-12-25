@@ -9,6 +9,7 @@ import {
   createReviewSessionRuntime,
   type ReviewSessionRuntime,
 } from "../../app/session/reviewRuntime";
+import { QuitUnfinishedError, withinQuitLimit } from "../../core/process/quitLimit";
 import type { StartupNotice } from "../../core/process/startupNotice";
 import type { AppBootstrap } from "../../core/bootstrap";
 import type { PersistedViewPreferences } from "../../core/run/config";
@@ -74,6 +75,7 @@ export interface HunkSessionHostDeps {
   viewPreferenceQuitScheduler?: ViewPreferenceQuitScheduler;
   /** Create the session's previous-input list; tests count calls to prove it is made once. */
   createPreviousInputs?: () => PreviousInputs;
+  quitLimitMs?: number;
 }
 
 /** Truncate one display field without splitting Unicode code points or exceeding transport bytes. */
@@ -150,6 +152,7 @@ export function HunkSessionHost({
   externalQuitSignal,
   claimInterrupt,
   onQuit,
+  onQuitPending,
   startupNoticeResolver,
   systemAppearanceResolver,
   systemAppearanceSubscriber,
@@ -161,6 +164,8 @@ export function HunkSessionHost({
   /** Lets the history surface keep raw-mode Ctrl-C for an open overlay instead of quitting. */
   claimInterrupt?: HunkSessionRenderContext["claimInterrupt"];
   onQuit: (exitCode?: number) => void;
+  /** Gets, before `onQuit`, the work the screen stopped waiting for, so closing can go on waiting. */
+  onQuitPending?: (work: Promise<unknown>) => void;
   startupNoticeResolver?: () => Promise<StartupNotice | null>;
   /** Read macOS appearance; production passes the macOS resolver and tests leave it unset. */
   systemAppearanceResolver?: typeof resolveSystemAppearanceMode;
@@ -276,8 +281,14 @@ export function HunkSessionHost({
   const completeQuit = useCallback(() => {
     if (quitRequestedRef.current) return;
     quitRequestedRef.current = true;
-    void Promise.resolve(mutationFlow?.shutdown()).then(() => onQuit(pendingExitCodeRef.current));
-  }, [onQuit, mutationFlow]);
+    // Neither a review that's still opening nor a history change may hold the screen forever.
+    const stopped = Promise.all([preparationSettlementRef.current, mutationFlow?.shutdown()]);
+    void withinQuitLimit(stopped, deps.quitLimitMs)
+      .catch((error: unknown) => {
+        if (error instanceof QuitUnfinishedError) onQuitPending?.(stopped);
+      })
+      .then(() => onQuit(pendingExitCodeRef.current));
+  }, [onQuit, onQuitPending, mutationFlow, deps.quitLimitMs]);
 
   const requestQuit = useCallback(
     (exitCode?: number) => {
@@ -287,7 +298,7 @@ export function HunkSessionHost({
       preparationControllerRef.current?.abort(
         new Error("Hunk surface preparation was cancelled during shutdown."),
       );
-      if (routeRef.current.kind === "history" && !preparingRef.current) completeQuit();
+      if (routeRef.current.kind === "history") completeQuit();
     },
     [completeQuit],
   );

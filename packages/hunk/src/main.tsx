@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
-import { formatCliError } from "./core/run/errors";
 import { pagePlainText } from "./core/process/pager";
+import { reportCliFailure } from "./core/process/quitLimit";
 import { writeStdout } from "./core/process/stdout";
 import { prepareStartupPlan } from "./app/startup";
 import { sanitizeTerminalLine, sanitizeTerminalText } from "./lib/terminalText";
@@ -183,7 +183,4 @@ async function main() {
   await runInteractiveApp(startupPlan);
 }
 
-await main().catch((error) => {
-  process.stderr.write(formatCliError(error));
-  process.exitCode = 1;
-});
+await main().catch(reportCliFailure);

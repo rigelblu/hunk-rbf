@@ -333,6 +333,18 @@ test("dirty close defaults to Keep editing; explicit discard settles and release
   expect(f.observationsDisposed).toContain("observation-1");
 });
 
+test("Esc closes the discard prompt and keeps the draft, unless it's the held Esc that opened it", async () => {
+  const f = await createSummaryTestFlow();
+  f.key("x");
+  f.key("escape");
+  f.key("escape", { repeated: true });
+  expect(f.flow.getSnapshot().summary?.discard).toBe(true);
+  f.key("escape");
+  expect(f.flow.getSnapshot().summary?.discard).toBe(false);
+  expect(f.flow.getSnapshot().summary?.draft?.text).toBe("beforex");
+  expect(f.observationsDisposed).toHaveLength(0);
+});
+
 test("resize disables a previously painted Save callback without losing draft", async () => {
   const f = await createSummaryTestFlow();
   const save = historySummaryLayout(f.flow, f.frame).actions.find((a) => a.id === "save")!;

@@ -6,6 +6,7 @@ import type { CliRenderer } from "@opentui/core";
 import type { createRoot } from "@opentui/react";
 import type { VcsAdapter, VcsCatalog } from "../core/vcs/types";
 import type { ExtensionVcsDescriptionReadResult } from "../extension-api/types";
+import { QuitUnfinishedError, withinQuitLimit } from "../core/process/quitLimit";
 import { runInteractiveLog } from "../ui/log/runInteractiveLog";
 import { LogController } from "../ui/log/controller";
 import { runHunkSession, type HunkSessionRunnerDeps } from "../ui/session/runHunkSession";
@@ -18,7 +19,10 @@ afterEach(() => {
 });
 
 /** Creates a real bootstrap whose admitted native work has a controlled original join. */
-async function createTestShutdown(mode: "description" | "history") {
+async function createTestShutdown(
+  mode: "description" | "history",
+  prepareTimeoutMs: number | undefined = 15,
+) {
   const cwd = mkdtempSync(join(tmpdir(), "hunk-native-shutdown-"));
   fixtures.push(cwd);
   const events: string[] = [];
@@ -109,7 +113,7 @@ async function createTestShutdown(mode: "description" | "history") {
   const factory = spyOn(
     mutationCoordinators,
     "createHistoryMutationCoordinator",
-  ).mockImplementation((options) => createCoordinator({ ...options, prepareTimeoutMs: 15 }));
+  ).mockImplementation((options) => createCoordinator({ ...options, prepareTimeoutMs }));
   try {
     const runtime = await loadHistoryBootstrap({
       input: {
@@ -263,3 +267,75 @@ test("actual interactive log teardown keeps extensions alive behind a pending bo
     await running;
   }
 }, 10_000);
+
+test("the real history teardown gives the terminal back when a description read never ends", async () => {
+  // The coordinator's own 30 s for a slow read must not be what quitting waits for.
+  const fixture = await createTestShutdown("description", 30_000);
+  let finish!: () => void;
+  const started = performance.now();
+  const running = runInteractiveLog(fixture.runtime, {
+    stdin: { isTTY: true, setRawMode() {} } as unknown as NodeJS.ReadStream,
+    stdout: { isTTY: true } as NodeJS.WriteStream,
+    quitLimitMs: 100,
+    runSession: (options) =>
+      runHunkSession(
+        {
+          ...options,
+          signals: [],
+          render: (context) => {
+            finish = context.finish;
+            return null;
+          },
+        },
+        createTestSessionDeps(fixture.events),
+      ),
+  }).catch((error: unknown) => error);
+  try {
+    while (!finish) await Bun.sleep(5);
+    finish();
+    expect(await running).toBeInstanceOf(QuitUnfinishedError);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(fixture.events).toEqual(["extensions:close", "root:unmount", "renderer:destroy"]);
+  } finally {
+    fixture.release();
+    await fixture.reading;
+  }
+}, 10_000);
+
+test("a history page that never ends loading doesn't hold up quitting either", async () => {
+  const fixture = await createTestShutdown("history");
+  try {
+    await expect(withinQuitLimit(fixture.controller.close(), 100)).rejects.toBeInstanceOf(
+      QuitUnfinishedError,
+    );
+  } finally {
+    fixture.release();
+    await fixture.reading;
+  }
+}, 10_000);
+
+for (const ends of [true, false])
+  test(`work the screen stopped waiting for ${ends ? "ends the run quietly once it's done" : "ends the run with the message when it never ends"}`, async () => {
+    const fixture = await createTestShutdown("description");
+    fixture.release();
+    await fixture.reading;
+    const outcome = await runInteractiveLog(fixture.runtime, {
+      stdin: { isTTY: true, setRawMode() {} } as unknown as NodeJS.ReadStream,
+      stdout: { isTTY: true } as NodeJS.WriteStream,
+      quitLimitMs: 300,
+      runSession: async (options) => {
+        const surface = options.render({
+          externalQuitSignal: new AbortController().signal,
+          finish: () => undefined,
+          claimInterrupt: () => () => undefined,
+        }) as { props: { onQuitPending(work: Promise<unknown>): void } };
+        surface.props.onQuitPending(ends ? Bun.sleep(100) : new Promise(() => {}));
+        await options.beforeTeardown?.();
+        return undefined;
+      },
+    }).catch((error: unknown) => error);
+    if (ends) expect(outcome).toBeUndefined();
+    else expect(outcome).toBeInstanceOf(QuitUnfinishedError);
+    // History itself closed as usual first.
+    expect(fixture.events.slice(-2)).toEqual(["source:close", "extensions:close"]);
+  }, 10_000);
