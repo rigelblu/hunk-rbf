@@ -8,11 +8,6 @@ export interface JjBookmarkFixtureTestOptions {
   colocate?: boolean;
 }
 
-/** Remove jj's trailing `*` from a label; the hk-111 slice emits it, hk-116 does not. */
-export function stripJjSyncMarkTestLabel(label: string) {
-  return label.endsWith("*") ? label.slice(0, -1) : label;
-}
-
 /**
  * Creates a jj repo with a bare Git `origin`, a teammate clone and a second workspace `peer`.
  *
@@ -175,9 +170,47 @@ export function createJjBookmarkFixtureTest(options: JjBookmarkFixtureTestOption
       jj("--at-op", op, "git", "fetch");
     },
     /**
-     * Map each commit id to jj's own `bookmarks` and `tags` labels in Hunk's kind order (local
-     * bookmarks, remote bookmarks, local tags, remote tags; jj's order within a kind), trailing
-     * `*` dropped.
+     * Add a second tracked remote, `upstream`, holding `feat-two`: pushed to both remotes, then
+     * moved on and pushed to `origin` only, so `feat-two*` sits beside `feat-two@upstream`.
+     */
+    addSecondRemote() {
+      const upstream = join(root, "upstream.git");
+      git(root, "init", "-q", "--bare", upstream);
+      jj("git", "remote", "add", "upstream", upstream);
+      commit("main", "two.txt", "t1", "feat: feature two");
+      jj("bookmark", "create", "feat-two", "-r", "@");
+      jj("git", "push", "--remote", "origin", "-b", "feat-two");
+      jj("bookmark", "track", "feat-two@upstream");
+      jj("git", "push", "--remote", "upstream", "-b", "feat-two");
+      commit("feat-two", "two2.txt", "t2", "feat: feature two, second step");
+      jj("bookmark", "set", "feat-two", "-r", "@");
+      jj("git", "push", "--remote", "origin", "-b", "feat-two");
+    },
+    /**
+     * Add `late`: the teammate pushes it, we fetch it (it stays untracked), then create a local
+     * `late` on `feat-synced`'s revision, so a same-named local sits beside an untracked remote.
+     */
+    addLocalBesideUntrackedRemote() {
+      git(teammate, "checkout", "-q", "-B", "late", "origin/main");
+      writeFileSync(join(teammate, "late.txt"), "late\n");
+      git(teammate, "add", "late.txt");
+      git(teammate, "commit", "-q", "-m", "feat: late, pushed by the teammate");
+      git(teammate, "push", "-q", "origin", "late");
+      jj("git", "fetch");
+      jj("bookmark", "create", "late", "-r", "feat-synced");
+    },
+    /**
+     * Describe the default workspace's `@`, put the bookmark `on-wc` on it and push it, so a later
+     * edit that jj records on `@` moves `on-wc` away from its remote.
+     */
+    addWorkingCopyBookmark() {
+      jj("describe", "-m", "wip: working copy that carries a bookmark");
+      jj("bookmark", "create", "on-wc", "-r", "@");
+      jj("git", "push", "-b", "on-wc");
+    },
+    /**
+     * Map each commit id to jj's own `bookmarks` and `tags` labels as printed, in Hunk's kind order
+     * (local bookmarks, remote bookmarks, local tags, remote tags; jj's order within a kind).
      */
     jjLabelsByCommit(): Map<string, string[]> {
       const text = jj(
@@ -199,8 +232,7 @@ export function createJjBookmarkFixtureTest(options: JjBookmarkFixtureTestOption
         if (!line) continue;
         const [id, rest] = [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)];
         const [bookmarks = "", tags = ""] = rest.split("|");
-        const clean = (list: string) =>
-          list.split("\x1f").filter(Boolean).map(stripJjSyncMarkTestLabel);
+        const clean = (list: string) => list.split("\x1f").filter(Boolean);
         byCommit.set(id, [...inKindOrder(clean(bookmarks)), ...inKindOrder(clean(tags))]);
       }
       return byCommit;

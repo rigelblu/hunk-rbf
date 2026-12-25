@@ -1889,7 +1889,8 @@ describe("HK-116 each bookmark once", () => {
     ]);
     const invalid = "Jujutsu returned an invalid history record.";
     // Wrong marker, no separator, and an empty name with a valid marker, in every ref field.
-    for (const field of ["main\x1dX", "main", "main\x1d?", "main\x1d*", "\x1d??", "\x1d", "??"]) {
+    // (`*` is valid on local names only; HK-111's markers test covers it.)
+    for (const field of ["main\x1dX", "main", "main\x1d?", "\x1d??", "\x1d", "??"]) {
       for (const refs of [
         [field, "", "", ""],
         ["", field, "", ""],
@@ -1929,6 +1930,8 @@ describe("HK-116 each bookmark once", () => {
       try {
         fixture.moveTagAwayFromRemote();
         fixture.addQuotedBookmarks();
+        fixture.addSecondRemote();
+        fixture.addLocalBesideUntrackedRemote();
         // Last: any later fetch would resolve the conflict.
         fixture.addConcurrentFetchConflict();
         const labels = await expectLabelsMatchJjTest(fixture);
@@ -1943,6 +1946,20 @@ describe("HK-116 each bookmark once", () => {
         expect(all).toContain('"q\\"uote"');
         expect(all).toContain('"r@mote"@origin');
         expect(all.filter((label) => label === "race@origin??")).toHaveLength(2);
+        // `*` on each out-of-sync local name, as jj prints it; the oracle checks it sits nowhere else.
+        for (const marked of ["feat-ahead*", "feat-back*", "v0.1*", "feat-two*", '"r@mote"*']) {
+          expect(all).toContain(marked);
+        }
+        expect(all).toContain("feat-two@upstream");
+        expect(all).not.toContain("feat-two@origin");
+        // A local name beside an untracked remote copy takes no `*`; the remote copy still shows.
+        expect(all).toContain("late");
+        expect(all).toContain("late@origin");
+        expect(all).not.toContain("late*");
+        for (const plain of ["local-only", "feat-synced", "v0.9", "main"]) {
+          expect(all).toContain(plain);
+        }
+        expect(all.filter((label) => label.endsWith("??*"))).toEqual([]);
         for (const hidden of [
           "main@git",
           "main@origin",
@@ -1956,8 +1973,9 @@ describe("HK-116 each bookmark once", () => {
           [...labels].find(([, entries]) => entries.includes(label))?.[0];
         expect(labels.get(byLabel("feat-synced")!)).toEqual([
           "feat-synced",
-          '"r@mote"',
-          "v0.1",
+          "late",
+          '"r@mote"*',
+          "v0.1*",
           "v0.9",
         ]);
         expect(labels.get(byLabel("v0.1@origin")!)).toEqual([
@@ -1986,6 +2004,78 @@ describe("HK-116 each bookmark once", () => {
       } finally {
         fixture.cleanup();
       }
+    },
+    60_000,
+  );
+});
+
+describe("HK-111 unpushed marks", () => {
+  test("ref markers accept * on local names and never on remote copies", () => {
+    const parsed = parseJjHistory(
+      refRecordTestFields(["feat\x1d*\x1fconf\x1d??", "", "v0.1\x1d*", "v0.2@o\x1d??"]),
+    );
+    expect(parsed[0]!.decorations).toEqual([
+      { kind: "local-branch", label: "feat*" },
+      { kind: "local-branch", label: "conf??" },
+      { kind: "tag", label: "v0.1*" },
+      { kind: "tag", label: "v0.2@o??" },
+    ]);
+    const native = parseJjHistory(
+      refRecordTestFields(['"a@b"\x1d*', '"x@origin"\x1d??', "", ""], true),
+      false,
+      false,
+      18,
+      true,
+    );
+    expect(native[0]!.decorations).toEqual([
+      { kind: "local-branch", label: "a@b*" },
+      { kind: "remote-branch", label: "x@origin??" },
+    ]);
+    const invalid = "Jujutsu returned an invalid history record.";
+    // `??*` is not one marker; a remote copy never takes `*`.
+    for (const refs of [
+      ["feat\x1d??*", "", "", ""],
+      ["", "feat@origin\x1d*", "", ""],
+      ["", "", "v0.1\x1d??*", ""],
+      ["", "", "", "v0.1@origin\x1d*"],
+    ] as [string, string, string, string][]) {
+      expect(() => parseJjHistory(refRecordTestFields(refs))).toThrow(invalid);
+    }
+  });
+
+  jjTest(
+    "a working-copy bookmark follows jj's recording, never ahead of it",
+    async () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wc-bookmark-")));
+      tempDirs.push(root);
+      const remote = join(root, "origin.git");
+      const repo = join(root, "repo");
+      Bun.spawnSync(["git", "init", "-q", "--bare", remote], { stdout: "pipe", stderr: "pipe" });
+      const init = Bun.spawnSync(["jj", "git", "init", "--colocate", repo], {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (init.exitCode !== 0) throw new Error(init.stderr.toString());
+      jj(repo, "git", "remote", "add", "origin", remote);
+      writeFileSync(join(repo, "notes.txt"), "one\n");
+      // jj won't push a revision without a description.
+      jj(repo, "describe", "-m", "work on @");
+      jj(repo, "bookmark", "create", "on-wc", "-r", "@");
+      jj(repo, "git", "push", "-b", "on-wc");
+      /** Every bookmark and tag label in the loaded rows. */
+      const labels = async () =>
+        [
+          ...(await readRefLabelsTest(await openJjHistory({ all: true }, { cwd: repo }))).values(),
+        ].flat();
+      expect(await labels()).toEqual(["on-wc"]);
+      writeFileSync(join(repo, "notes.txt"), "one\ntwo\n");
+      // History reads never record the working copy, so the edit is invisible.
+      expect(await labels()).toEqual(["on-wc"]);
+      jj(repo, "st");
+      const recorded = await labels();
+      expect(recorded).toContain("on-wc*");
+      expect(recorded).not.toContain("on-wc@origin");
     },
     60_000,
   );
