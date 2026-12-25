@@ -206,6 +206,7 @@ describe("config persistence", () => {
     );
 
     const savedPath = saveGlobalViewPreferences(
+      persistedViewPreferencesFromOptions({ theme: "github-dark-default", cursorLine: "off" }),
       {
         mode: "unified",
         theme: "dracula",
@@ -238,6 +239,148 @@ describe("config persistence", () => {
         'label = "Keep me"',
         "",
       ].join("\n"),
+    );
+  });
+
+  test("keeps the configured light and dark pair unless the theme itself changed", () => {
+    const home = createTempDir("hunk-save-config-home-");
+    const configPath = join(home, ".config", "hunk", "config.toml");
+    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
+    const pair = 'theme = { light = "catppuccin-latte", dark = "nord" }';
+    writeFileSync(configPath, `${pair}\nwrap_lines = false\n`);
+    const launched = persistedViewPreferencesFromOptions({ theme: "nord" });
+    const wrapped = { ...launched, wrapLines: true };
+
+    saveGlobalViewPreferences(launched, wrapped, { configPath });
+    expect(readFileSync(configPath, "utf8")).toBe(`${pair}\nwrap_lines = true\n`);
+
+    saveGlobalViewPreferences(wrapped, { ...wrapped, theme: "dracula" }, { configPath });
+    expect(readFileSync(configPath, "utf8")).toBe('theme = "dracula"\nwrap_lines = true\n');
+  });
+
+  test("a saved theme takes the place of a light and dark pair spelled as a table", () => {
+    const home = createTempDir("hunk-save-config-home-");
+    const configPath = join(home, "config.toml");
+    const launched = persistedViewPreferencesFromOptions({ theme: "nord" });
+    for (const [before, after] of [
+      [
+        [
+          "wrap_lines = false",
+          "",
+          "[theme] # follows macOS",
+          "# by day",
+          'light = "catppuccin-latte"',
+          'dark = "nord"',
+          "",
+          "# Two-file comparisons",
+          "[diff]",
+          'mode = "split"',
+        ],
+        [
+          "wrap_lines = false",
+          'theme = "dracula"',
+          "",
+          "# by day",
+          "# Two-file comparisons",
+          "[diff]",
+          'mode = "split"',
+        ],
+      ],
+      [["[theme]", 'light = "catppuccin-latte"', 'dark = "nord"'], ['theme = "dracula"']],
+      [
+        ['theme.light = "catppuccin-latte"', "wrap_lines = false", 'theme.dark = "nord"'],
+        ['theme = "dracula"', "wrap_lines = false"],
+      ],
+    ] as const) {
+      writeFileSync(configPath, `${before.join("\n")}\n`);
+      saveGlobalViewPreferences(launched, { ...launched, theme: "dracula" }, { configPath });
+      expect(readFileSync(configPath, "utf8")).toBe(`${after.join("\n")}\n`);
+    }
+  });
+
+  test("another saved preference leaves a pair spelled as a table, and its comments, alone", () => {
+    const configPath = join(createTempDir("hunk-save-config-home-"), "config.toml");
+    const launched = persistedViewPreferencesFromOptions({ theme: "nord" });
+    const table = '# follows macOS\n[theme]\nlight = "catppuccin-latte"\ndark = "nord"\n';
+    writeFileSync(configPath, table);
+    saveGlobalViewPreferences(launched, { ...launched, wrapLines: true }, { configPath });
+    expect(readFileSync(configPath, "utf8")).toBe(`wrap_lines = true\n\n${table}`);
+  });
+
+  test("a save that would break the config file is refused and changes nothing", () => {
+    const configPath = join(createTempDir("hunk-save-config-home-"), "config.toml");
+    const launched = persistedViewPreferencesFromOptions({ theme: "nord" });
+    const quoted = '"theme" = { light = "catppuccin-latte", dark = "nord" }\n';
+    writeFileSync(configPath, quoted);
+    expect(() =>
+      saveGlobalViewPreferences(launched, { ...launched, theme: "dracula" }, { configPath }),
+    ).toThrow(`Could not save: ${configPath} would no longer be valid TOML.`);
+    expect(readFileSync(configPath, "utf8")).toBe(quoted);
+  });
+
+  test("a save keeps a config file's Windows line endings", () => {
+    const configPath = join(createTempDir("hunk-save-config-home-"), "config.toml");
+    const launched = persistedViewPreferencesFromOptions({ theme: "nord" });
+    const windows = (...lines: string[]) => lines.map((line) => `${line}\r\n`).join("");
+    const table = ["[theme] # follows macOS", 'light = "catppuccin-latte"', 'dark = "nord"'];
+    const diff = ["", "[diff]", 'mode = "split"'];
+
+    writeFileSync(configPath, windows("line_numbers = true", "", ...table, ...diff));
+    const wrapped = { ...launched, wrapLines: true };
+    saveGlobalViewPreferences(launched, wrapped, { configPath });
+    expect(readFileSync(configPath, "utf8")).toBe(
+      windows("line_numbers = true", "wrap_lines = true", "", ...table, ...diff),
+    );
+
+    saveGlobalViewPreferences(wrapped, { ...wrapped, theme: "dracula" }, { configPath });
+    expect(readFileSync(configPath, "utf8")).toBe(
+      windows("line_numbers = true", "wrap_lines = true", 'theme = "dracula"', ...diff),
+    );
+  });
+
+  test("a save over a config file that is already broken says so and changes nothing", () => {
+    const configPath = join(createTempDir("hunk-save-config-home-"), "config.toml");
+    const launched = persistedViewPreferencesFromOptions({ theme: "nord" });
+    for (const broken of [
+      'theme = "unterminated\n',
+      'wrap_lines = false\ntheme = "unterminated\n',
+    ]) {
+      writeFileSync(configPath, broken);
+      expect(() =>
+        saveGlobalViewPreferences(launched, { ...launched, theme: "dracula" }, { configPath }),
+      ).toThrow(`Could not save: ${configPath} is not valid TOML.`);
+      expect(readFileSync(configPath, "utf8")).toBe(broken);
+    }
+  });
+
+  test("a save leaves text that only looks like a theme table alone, or is refused", () => {
+    const configPath = join(createTempDir("hunk-save-config-home-"), "config.toml");
+    const launched = persistedViewPreferencesFromOptions({ theme: "nord" });
+    const dracula = { ...launched, theme: "dracula" };
+    const prompt = '[extensions.foo]\nprompt = """\nintro\n[theme]\nkeep me\n[end]\nmore\n"""\n';
+
+    writeFileSync(configPath, prompt);
+    saveGlobalViewPreferences(launched, dracula, { configPath });
+    expect(readFileSync(configPath, "utf8")).toBe(`theme = "dracula"\n\n${prompt}`);
+
+    writeFileSync(configPath, `theme = { light = "a", dark = "b" }\n\n${prompt}`);
+    saveGlobalViewPreferences(launched, dracula, { configPath });
+    expect(readFileSync(configPath, "utf8")).toBe(`theme = "dracula"\n\n${prompt}`);
+
+    // Beside a real table, dropping lines would take the text too.
+    const withTable = `${prompt}\n[theme]\nlight = "catppuccin-latte"\ndark = "nord"\n`;
+    // A top-level string that holds a table-like line would swallow the new key.
+    const topLevel = 'note = """\n[theme]\n"""\n';
+    for (const source of [withTable, topLevel]) {
+      writeFileSync(configPath, source);
+      expect(() => saveGlobalViewPreferences(launched, dracula, { configPath })).toThrow(
+        `Could not save: another setting in ${configPath} would change.`,
+      );
+      expect(readFileSync(configPath, "utf8")).toBe(source);
+    }
+    writeFileSync(configPath, topLevel);
+    expect(() => saveViewPreferencesPromptPreference(false, { configPath })).toThrow(
+      `Could not save: another setting in ${configPath} would change.`,
     );
   });
 
@@ -1906,7 +2049,7 @@ test("workspace visibility defaults on, layers config, and persists through the 
   expect(diffPersistedViewPreferences(base, hidden)).toEqual([
     { configKey: "history_workspace_names", previousValue: "true", nextValue: "false" },
   ]);
-  saveGlobalViewPreferences(hidden, { configPath });
+  saveGlobalViewPreferences(base, hidden, { configPath });
   expect(resolve().input.options.historyWorkspaceNames).toBe(false);
   expect(readFileSync(configPath, "utf8")).toContain("history_workspace_names = false");
 });

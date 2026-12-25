@@ -250,7 +250,7 @@ History keeps your theme's colors and lightens or darkens only the ones too fain
 
 Set `theme = "terminal"` or pass `--theme terminal` to draw from the terminal's foreground, background, and ANSI palette. Palette notifications and window resizes refresh those colors during the session, including changes between two palettes with the same light/dark mode. Terminals that do not answer color queries use a bounded xterm-style fallback palette.
 
-A complete appearance pair can include `terminal`. Successful macOS reads choose the pair member; the terminal member draws from the terminal's actual colors even when its palette differs from macOS appearance. Later native read failures keep the last native mode. A theme accepted in the picker overrides the configured preference until quit; automatic appearance changes do not create a preference-save request.
+A complete appearance pair can include `terminal`. Successful macOS reads choose the pair member; the terminal member draws from the terminal's actual colors even when its palette differs from macOS appearance. Later native read failures keep the last native mode. A theme accepted in the picker overrides the configured preference until quit; automatic appearance changes do not create a preference-save request. Saving other view preferences on quit writes only the lines the prompt lists, so the pair stays as you wrote it; saving a theme you picked replaces it.
 
 # 🔵⋯ Use multiple named custom themes
 

@@ -1,7 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { CliRenderEvents, type KeyEvent } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act } from "react";
@@ -528,6 +528,76 @@ test("retains review view preferences across repeated history reviews", async ()
   } finally {
     setup.renderer.destroy();
     await history.controller.close();
+  }
+});
+
+test("saving from history keeps the configured light and dark pair, and adds what a review changed", async () => {
+  const history = await createHistoryRoute();
+  const configHome = mkdtempSync(join(tmpdir(), "hunk-log-keeps-pair-"));
+  const configPath = join(configHome, "config.toml");
+  const configuredPair = 'theme = { light = "github-light-default", dark = "github-dark-default" }';
+  writeFileSync(configPath, `# my themes\n${configuredPair}\n`);
+  const initialViewPreferences = persistedViewPreferencesFromOptions({ mode: "split" });
+  history.runtime.initialViewPreferences = initialViewPreferences;
+  history.runtime.initialization = {
+    ...history.runtime.initialization,
+    viewPreferences: initialViewPreferences,
+  };
+  history.runtime.viewPreferencesConfigPath = configPath;
+  history.runtime.keybindings = { "hunk.history.toggleWorkspaceNames": ["z"] };
+  const deps: HunkSessionHostDeps = {
+    prepareReview: (async () => {
+      const bootstrap = createTestVcsAppBootstrap({
+        changesetId: "pair-review",
+        files: [createTestDiffFile({ id: "review.ts", path: "review.ts" })],
+        initialMode: "split",
+      });
+      bootstrap.extensions = history.runtime.extensionSession.current;
+      return {
+        bootstrap,
+        initialization: history.runtime.initialization,
+        borrowsExtensions: true,
+      };
+    }) as never,
+    createReviewRuntime: (() => ({
+      hostClient: undefined,
+      reviewProducer: undefined,
+      stop: mock(() => undefined),
+    })) as never,
+  };
+  const setup = await testRender(
+    <HunkSessionHost
+      initialRoute={history}
+      initialization={history.runtime.initialization}
+      externalQuitSignal={new AbortController().signal}
+      onQuit={() => undefined}
+      deps={deps}
+    />,
+    { width: 120, height: 24 },
+  );
+  try {
+    await setup.renderOnce();
+    await act(async () => setup.mockInput.typeText("z"));
+    await setup.renderOnce();
+    await act(async () => setup.mockInput.pressEnter());
+    await settle(setup);
+    await act(async () => setup.mockInput.typeText("1q"));
+    await settle(setup);
+    await act(async () => setup.mockInput.typeText("q"));
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Save view preferences?");
+    expect(setup.captureCharFrame()).not.toContain("+ theme");
+
+    await act(async () => setup.mockInput.typeText("s"));
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Saved view preferences");
+    expect(readFileSync(configPath, "utf8")).toBe(
+      `# my themes\n${configuredPair}\nmode = "unified"\nhistory_workspace_names = false\n`,
+    );
+  } finally {
+    setup.renderer.destroy();
+    await history.controller.close();
+    rmSync(configHome, { recursive: true, force: true });
   }
 });
 

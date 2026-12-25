@@ -32,6 +32,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Improved for End Users
 
+- 2026-12-25 - improve (ux) | spot my working copy in history at a glance, as I can in jjui: its row is bold and its `@` is filled green (#hk-128)
+
 - 2026-12-24 - improve (ux) | see Abandon's footer question on the same pale band as Undo and Redo's, so one kind of question has one look (#hk-160)
 
 - 2026-12-25 - improve (ux) | see which revision Abandon will remove in its footer question, as Undo's question names its change: `Abandon yxsxwuko "fix: try a shorter answer"?` (#hk-160)
@@ -39,6 +41,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-11-16 - improve (perf) | check large Git repositories for history changes with far less memory, so automatic history refresh stays light (#hk-85.4)
 
 ## 🟠⋯ Fixed for End Users
+
+- 2026-12-25 - fix (ux) | start Hunk again after I save a theme picked with `t` over a pair written as a `[theme]` table — before, the save left a config Hunk refused to read. A config with Windows line endings keeps them, and one that's already broken is named as the reason (#hk-163)
+
+- 2026-12-25 - fix (ux) | keep my light and dark theme pair in config when I save another view preference on quit — before, saving line wrap also replaced the pair with one theme and wrote every other option (#hk-163)
 
 - 2026-12-24 - fix (ux) | keep `hunk log` in my light or dark theme when macOS switches appearance, as `hunk diff` does — before, it always opened in the dark one and stayed there (#hk-162)
 

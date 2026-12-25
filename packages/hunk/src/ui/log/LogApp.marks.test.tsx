@@ -30,7 +30,7 @@ import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 import { squashDockLayout } from "./HistoryOperationView";
 import { resolveSquashRolePalette } from "./colorPolicy";
-import { resolveTheme } from "../themes";
+import { resolveTheme, THEMES } from "../themes";
 
 /** Settle controller input, React commits and terminal geometry after a gesture. */
 async function flushTestFrame(setup: Awaited<ReturnType<typeof testRender>>) {
@@ -286,6 +286,16 @@ async function createTestOperationHistory(
     /** Give one row a new commit id, as `jj describe` does outside Hunk. */
     rewriteRevision: (index: number, revisionId: string) => {
       commits = commits.map((commit, at) => (at === index ? { ...commit, revisionId } : commit));
+    },
+    /** Change what the provider reports next, as another terminal would, and read history again. */
+    changeHistory: async (
+      revise: (commit: ExtensionVcsHistoryCommit, index: number) => ExtensionVcsHistoryCommit,
+    ) => {
+      commits = commits.map(revise);
+      await act(async () => {
+        await controller.refresh();
+      });
+      return flushTestFrame(setup);
     },
     failRefresh: () => {
       refreshFailure = true;
@@ -3784,6 +3794,8 @@ function readTestHistory(setup: Awaited<ReturnType<typeof testRender>>) {
         char,
         fg: capturedTestColorToHex(span.fg)!,
         bg: capturedTestColorToHex(span.bg)!,
+        bold: Boolean(span.attributes & TextAttributes.BOLD),
+        struck: Boolean(span.attributes & TextAttributes.STRIKETHROUGH),
       })),
     ),
   );
@@ -4100,3 +4112,273 @@ for (const theme of [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME])
       }
       expect([...failures]).toEqual([]);
     });
+
+/** Mark one row as the working copy and name the others after workspaces of their own. */
+function markTestWorkingCopy(at: number, names: readonly string[] = [], graph?: string) {
+  return (commit: ExtensionVcsHistoryCommit, index: number): ExtensionVcsHistoryCommit => ({
+    ...commit,
+    decorations: [
+      { kind: "ref", label: names[index] ?? `ws-${index}@` },
+      ...(index === at ? [{ kind: "head" as const, label: "@" }] : []),
+    ],
+    ...(graph === undefined
+      ? {}
+      : {
+          nativeGraph: {
+            body: [index === at ? graph : "○  ", "│  ", "│  "] as [string, string, string],
+            after: [],
+          },
+        }),
+  });
+}
+
+/** Mount five rows whose second row is the working copy, in the graph JJ draws unless it is null. */
+async function createTestWorkingCopyHistory(
+  theme: string,
+  {
+    graph = "@  ",
+    width = 100,
+    color = true,
+    names,
+  }: { graph?: string | null; width?: number; color?: boolean; names?: readonly string[] } = {},
+) {
+  const f = await createTestOperationHistory(width, 50, 5, false, 0, {
+    color,
+    theme,
+    customThemes: [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME],
+    nativeGraph: graph !== null,
+    uniqueLength: 2,
+    revise: markTestWorkingCopy(1, names, graph ?? undefined),
+  });
+  f.runtime.mutations!.availability = async () => ({
+    kind: "supported",
+    providerVersion: "test",
+    kinds: ["abandon", "squash", "rebase"],
+  });
+  return f;
+}
+
+/** Return the drawn lines of the entry that holds `id`, up to the next entry. */
+function readTestEntry(setup: Awaited<ReturnType<typeof testRender>>, id: string) {
+  const history = readTestHistory(setup);
+  const { at } = findTestLine(history, id);
+  const next = history.findIndex((line, y) => y > at && /\d{8} ⧉/u.test(line.text));
+  return history.slice(at, next < 0 ? undefined : next);
+}
+
+/** Return an entry's bold and plain text, without its graph, copy mark and blank cells. */
+function readTestWeights(entry: ReturnType<typeof readTestEntry>, graphWidth: number) {
+  const cells = entry
+    .flatMap((line) => line.cells.slice(graphWidth))
+    .filter((cell) => cell.char !== " " && cell.char !== "⧉");
+  const join = (bold: boolean) =>
+    cells
+      .filter((cell) => cell.bold === bold)
+      .map((cell) => cell.char)
+      .join("");
+  return { bold: join(true), plain: join(false) };
+}
+
+/** Return the background of an entry's row, read inside the window's one-cell margin. */
+function readTestBand(entry: ReturnType<typeof readTestEntry>) {
+  return entry[0]!.cells.at(-2)!.bg;
+}
+
+/** Return the filled cells at the start of an entry's first line, with a dot for the others. */
+function readTestBlock(entry: ReturnType<typeof readTestEntry>) {
+  const band = readTestBand(entry);
+  return entry[0]!.cells
+    .slice(1, 14)
+    .map((cell) => (cell.bg === band ? "." : cell.char === " " ? "_" : cell.char))
+    .join("")
+    .replace(/\.+$/u, "");
+}
+
+for (const theme of [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME])
+  for (const [length, names] of [
+    ["short", []],
+    ["long", ["ws-0@", TEST_LONG_NAME]],
+  ] as const)
+    test(`working copy row is bold, and no other row (${theme.id}, ${length} names)`, async () => {
+      const f = await createTestWorkingCopyHistory(theme.id, { names });
+      /** Return the ids of the rows whose every word is bold, checking the rest stayed plain. */
+      const boldRows = () =>
+        f.controller.getSnapshot().rows.flatMap(({ commit }) => {
+          const entry = readTestEntry(f.setup, commit.displayId);
+          const { bold, plain } = readTestWeights(entry, 8);
+          if (plain === "") return [commit.displayId];
+          expect(bold).toBe(commit.displayId.slice(0, 2));
+          return [];
+        });
+      try {
+        expect(boldRows()).toEqual(["22222222"]);
+        const entry = readTestEntry(f.setup, "22222222");
+        expect(readTestWeights(entry, 8).bold).toContain("Test·");
+        expect(entry.map((line) => line.text).join("")).toContain(names[1] ?? "ws-1@");
+        expect(entry[0]!.cells.find((cell) => cell.char === "⧉")!.bold).toBeFalse();
+
+        await f.changeHistory(markTestWorkingCopy(3, names, "@  "));
+        expect(boldRows()).toEqual(["44444444"]);
+        expect(readTestBlock(readTestEntry(f.setup, "44444444"))).toBe("._@_");
+        expect(readTestBlock(readTestEntry(f.setup, "22222222"))).toBe("");
+
+        await f.changeHistory(markTestWorkingCopy(-1, names, "@  "));
+        expect(boldRows()).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    });
+
+test("working copy block covers @ and the blank cell on each side", async () => {
+  const theme = TEST_LIGHT_HISTORY_THEME.id;
+  // Two focus cells come first, then four for Rebase's marks while it is open, then the graph.
+  for (const [name, graph, keys, block] of [
+    ["plain", "@  ", [], "._@_"],
+    ["highlighted", "@  ", ["down"], "._@_"],
+    ["marked", "@  ", ["down", "m", "down"], "._@_"],
+    ["second column", "│ @  ", [], "..._@_"],
+    ["third column", "│ │ @  ", [], "....._@_"],
+    ["end of the graph", "@", [], "._@_"],
+    ["range", "@  ", ["down", "shift+down"], "..@_"],
+    ["range, second column", "│ @  ", ["down", "shift+down"], "..._@_"],
+    ["Rebase before the source", "@  ", ["R"], "....._@_"],
+    ["Rebase on the source", "@  ", ["down", "R"], "....._@_"],
+    ["Rebase destination", "@  ", ["down", "R", "enter", "down"], "....._@_"],
+    ["cut after @", "@…", [], "._@"],
+    ["cut after @ in the second column", "│ @…", [], "..._@"],
+    ["a node with its own brackets", "[@]", [], "...@"],
+    ["JJ's own node", "◉  ", [], ""],
+    ["cut before @", "│ │…", [], ""],
+  ] as const) {
+    const f = await createTestWorkingCopyHistory(theme, { graph });
+    try {
+      for (const key of keys) await f.key(key);
+      const entry = readTestEntry(f.setup, "22222222");
+      expect([name, readTestBlock(entry)]).toEqual([name, block]);
+      const below = entry.slice(1);
+      expect([name, below.map((line) => readTestBlock([line]))]).toEqual([
+        name,
+        below.map(() => ""),
+      ]);
+      if (name === "range") {
+        const rail = entry[0]!.cells[2]!;
+        expect([rail.char, rail.fg]).toEqual(["|", TEST_ROW_INKS[0].rows.range.rail]);
+      }
+      if (name === "Rebase on the source") expect(entry[0]!.text).toContain("✓");
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test("working copy block covers nothing in Hunk's own views, whose row is still bold", async () => {
+  for (const view of ["timeline", "graph"] as const) {
+    const f = await createTestWorkingCopyHistory(TEST_LIGHT_HISTORY_THEME.id, { graph: null });
+    try {
+      if (view === "graph") await act(async () => f.controller.togglePresentation("graph"));
+      await f.frame();
+      const entry = readTestEntry(f.setup, "22222222");
+      expect([view, readTestBlock(entry), readTestWeights(entry.slice(0, 2), 6).plain]).toEqual([
+        view,
+        "",
+        "",
+      ]);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test("working copy block reads on every kind of row, in every theme", async () => {
+  const failures: string[] = [];
+  const ids = [...THEMES.map((theme) => theme.id), "test-dawn", "test-moon"];
+  for (const id of ids) {
+    for (const [kind, keys] of [
+      ["plain", []],
+      ["highlighted", ["down"]],
+      ["marked", ["down", "m", "down"]],
+      ["range", ["down", "shift+down"]],
+    ] as const) {
+      const f = await createTestWorkingCopyHistory(id);
+      try {
+        for (const key of keys) await f.key(key);
+        const entry = readTestEntry(f.setup, "22222222");
+        const node = entry[0]!.cells[entry[0]!.text.indexOf("@")]!;
+        const row = readTestBand(entry);
+        if (
+          node.fg !== row ||
+          node.bg !== readTestInk(entry[1]!, "ws-1@") ||
+          contrastRatio(node.fg, node.bg) < 4.5
+        )
+          failures.push(`${id}, ${kind}: ${node.fg} on ${node.bg}, row ${row}`);
+      } finally {
+        await f.close();
+      }
+    }
+  }
+  expect(failures).toEqual([]);
+}, 60_000);
+
+test("working copy keeps its unique letters apart with color off", async () => {
+  const f = await createTestWorkingCopyHistory("nord", { color: false });
+  try {
+    const entry = readTestEntry(f.setup, "22222222");
+    expect(readTestBlock(entry)).toBe("._@_");
+    const node = entry[0]!.cells[entry[0]!.text.indexOf("@")]!;
+    const title = entry[0]!.cells[entry[0]!.text.indexOf("History subject 1")]!;
+    expect([node.fg, node.bg]).toEqual([title.bg, title.fg]);
+    expect(readTestWeights(entry, 8).plain).toBe("222222");
+  } finally {
+    await f.close();
+  }
+});
+
+test("working copy keeps a whole bold id where no letters are unique, as in Git", async () => {
+  for (const color of [true, false]) {
+    const f = await createTestOperationHistory(100, 50, 3, false, 0, {
+      color,
+      theme: TEST_LIGHT_HISTORY_THEME.id,
+      customThemes: [TEST_LIGHT_HISTORY_THEME],
+      revise: (commit, index) => ({
+        ...commit,
+        decorations:
+          index === 1 ? [{ kind: "head", label: "HEAD", attachedLocalBranch: "main" }] : [],
+      }),
+    });
+    try {
+      const weights = (id: string) => readTestWeights(readTestEntry(f.setup, id).slice(0, 2), 6);
+      expect([color, weights("22222222").plain]).toEqual([color, ""]);
+      expect([color, weights("11111111").bold]).toEqual([color, ""]);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test("working copy keeps its weight while Abandon strikes it through", async () => {
+  for (const color of [true, false]) {
+    const f = await createTestWorkingCopyHistory(TEST_DARK_HISTORY_THEME.id, { color });
+    /** Return the struck text of the working copy's row and whether its title is bold. */
+    const read = () => {
+      const [top, below] = readTestEntry(f.setup, "22222222");
+      const struck = [...top!.cells, ...below!.cells]
+        .filter((cell) => cell.struck && cell.char !== " ")
+        .map((cell) => cell.char)
+        .join("");
+      return { struck, bold: top!.cells[top!.text.indexOf("History subject 1")]!.bold };
+    };
+    try {
+      await f.key("down");
+      await f.key("a");
+      const asking = read();
+      expect(asking.bold).toBeTrue();
+      for (const text of ["Historysubject1", "22222222", "Test·", "ws-1@"])
+        expect([color, asking.struck]).toEqual([color, expect.stringContaining(text)]);
+      expect(readTestBlock(readTestEntry(f.setup, "22222222"))).toBe("._@_");
+      await f.key("escape");
+      expect([color, read()]).toEqual([color, { struck: "", bold: true }]);
+    } finally {
+      await f.close();
+    }
+  }
+});
