@@ -9,6 +9,7 @@
  * ranges and reading position. Every callback carries its visit and preparation generation.
  */
 import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
+import type { HistoryGraphRow } from "../../core/history/types";
 import {
   HistoryDestinationSearch,
   historyDestinationSearchStatus,
@@ -111,6 +112,18 @@ function leftHistoryUnchanged(
   return !change.operations.length && !change.revisions.length && !change.bookmarks.length;
 }
 
+/** Tell whether JJ failed and did nothing but record the working copy, so the choice still stands. */
+function failedWithoutEffect(result: Parameters<typeof leftHistoryUnchanged>[0]) {
+  if (result.verdict.outcome !== "failed" || result.change.kind !== "read") return false;
+  const { operations, bookmarks } = result.change.value;
+  return (
+    leftHistoryUnchanged(result) ||
+    (operations.length > 0 &&
+      operations.every((operation) => operation.isSnapshot) &&
+      !bookmarks.length)
+  );
+}
+
 /** Keep the preparation of an operation whose result still shows what was asked. */
 function retainsOperationDetails(operation: HistoryOperationKind | null) {
   return operation === "rebase" || operation === "describe" || operation === "split";
@@ -131,6 +144,18 @@ function removedSourceIds(
   return sources
     .filter((source) => before.has(source.revisionId) && !after.has(source.revisionId))
     .map((source) => source.revisionId);
+}
+
+/** Tell whether a row is the revision from before, or the one new version of it. */
+function isSameRevision(now: ExtensionVcsHistoryCommit, before: ExtensionVcsHistoryCommit) {
+  if (now.revisionId === before.revisionId) return true;
+  // Divergent versions share a change id, so there it can't tell a new version from another one.
+  return (
+    now.logicalId !== undefined &&
+    now.logicalId === before.logicalId &&
+    !now.isDivergent &&
+    !before.isDivergent
+  );
 }
 
 /** Retain one operation visit even when its log surface unmounts. */
@@ -169,6 +194,13 @@ export class HistoryMutationFlowController
   /** The message for an action whose result could not be read. Shown until Close or the next action. */
   private unreadOutcome = "";
   private pendingRemovedIds: readonly string[] = [];
+  /** The revision that was highlighted when Rebase opened. */
+  private rebaseOpenedOn: ExtensionVcsHistoryCommit | null = null;
+  /**
+   * Rebase's endpoints that JJ gave a new id while the preview waited, because another command
+   * recorded the working copy. Rows and captured sources keep the id they were shown with.
+   */
+  private readonly shownIds = new Map<string, string>();
   private pendingSelectAfter: { revisionId: string; logicalId?: string } | null = null;
   private pendingSuccessor: Parameters<LogController["refreshAfterMutation"]>[4];
   private snapshot: HistoryOperationSnapshot;
@@ -643,12 +675,12 @@ export class HistoryMutationFlowController
   getNotice() {
     return this.controller.getSnapshot().notice;
   }
-  /** Draw marks from the locked rebase source, never another selection store. */
+  /** Draw marks from the locked rebase sources, never another selection store. */
   indicator(revisionId: string) {
     if (
       this.snapshot.visit &&
       this.snapshot.operation === "rebase" &&
-      this.snapshot.sources[0]?.revisionId === revisionId
+      this.snapshot.sources.some((source) => source.revisionId === revisionId)
     ) {
       return "✓";
     }
@@ -749,13 +781,26 @@ export class HistoryMutationFlowController
     if (usesMarks && marks.length) return true;
     const now = this.controller.getSelectedRow()?.commit;
     if (!now || !before) return !now && !rows.length;
-    if (now.revisionId === before.revisionId) return true;
-    // Divergent versions share a change id, so there it can't tell a new version from another one.
+    return isSameRevision(now, before);
+  }
+  /** Whether a review range is shown, or being made by a Shift key that still loads its rows. */
+  private hasRange() {
+    const { rangeWaiting, selectionAnchor, visualSelectionActive } = this.controller.getSnapshot();
+    return selectionAnchor !== null || visualSelectionActive || Boolean(rangeWaiting);
+  }
+  /** Read the highlighted revision, and every row of the review range if there is one. */
+  private readSelection() {
+    return {
+      highlighted: this.controller.getSelectedRow()?.commit ?? null,
+      range: this.hasRange() ? this.controller.getSelectedRows() : [],
+    };
+  }
+  /** Tell whether the review range still holds the revisions it held at the key, and no others. */
+  private stillOnRange(before: readonly HistoryGraphRow[]) {
+    const now = this.controller.getSelectedRows();
     return (
-      now.logicalId !== undefined &&
-      now.logicalId === before.logicalId &&
-      !now.isDivergent &&
-      !before.isDivergent
+      now.length === before.length &&
+      now.every((row, index) => isSameRevision(row.commit, before[index]!.commit))
     );
   }
   /** Open one operation for `beginSources`, which holds the keyboard around it. */
@@ -785,7 +830,7 @@ export class HistoryMutationFlowController
     const refreshesAtKey = this.controller.acceptedRefreshes();
     const markFailuresAtKey = this.controller.failedMarkEdits();
     let rangeBeforeRefresh = false;
-    let multiRangeBeforeRefresh = false;
+    let rangeChanged = false;
     // The opening view is the ordinary one: queued navigation has settled and no result dock
     // still covers the list. These operations read the rows and marks, so they also wait out a
     // refresh, which leaves the rows alone once it sees that an operation is opening.
@@ -802,23 +847,19 @@ export class HistoryMutationFlowController
       waitsForRefresh ||
       (pendingMarksAtKey && this.controller.isRefreshing())
     ) {
-      // The revision the key was pressed on, or the one that a jump still on its way lands on.
-      let highlighted = this.controller.hasPendingNavigation()
-        ? null
-        : (this.controller.getSelectedRow()?.commit ?? null);
+      // What the key was pressed on, or what a jump still on its way lands on.
+      let pressedOn = this.controller.hasPendingNavigation() ? null : this.readSelection();
+      const hadRange = this.hasRange();
       const admission = { cancelled: false, cancel: () => {} };
       const cancelled = new Promise<void>((resolve) => (admission.cancel = resolve));
       this.admission = admission;
       try {
         await Promise.race([this.controller.settleNavigation(), cancelled]);
+        // Rows that changed before the jump landed can't tell which revisions it was meant for.
+        if (this.controller.acceptedRefreshes() === refreshesAtKey)
+          pressedOn ??= this.readSelection();
+        rangeBeforeRefresh = pressedOn ? pressedOn.range.length > 0 : hadRange;
         if ((waitsForRefresh || pendingMarksAtKey) && !admission.cancelled) {
-          const settled = this.controller.getSnapshot();
-          rangeBeforeRefresh = settled.selectionAnchor !== null || settled.visualSelectionActive;
-          multiRangeBeforeRefresh =
-            rangeBeforeRefresh && (this.controller.getSelection()?.count ?? 0) > 1;
-          // Rows that changed before the jump landed can't tell which revision it was meant for.
-          if (this.controller.acceptedRefreshes() === refreshesAtKey)
-            highlighted ??= this.controller.getSelectedRow()?.commit ?? null;
           if (waitsForRefresh) await Promise.race([this.controller.settleRefresh(), cancelled]);
           // Marks still being set decide whether the highlight counts at all.
           if (!admission.cancelled)
@@ -837,13 +878,18 @@ export class HistoryMutationFlowController
       if (admission.cancelled) return false;
       if (!this.canInteract() || this.closed || this.ending || this.snapshot.visit || this.work)
         return false;
+      const highlighted = pressedOn?.highlighted ?? null;
+      rangeChanged =
+        operation === "rebase" &&
+        (pressedOn ? pressedOn.range.length > 1 && !this.stillOnRange(pressedOn.range) : hadRange);
       const marksShifted =
         pendingMarksAtKey &&
         (this.controller.acceptedRefreshes() !== refreshesAtKey ||
           this.controller.failedMarkEdits() !== markFailuresAtKey);
       if (
         !(isDescriptionOperation && rangeBeforeRefresh) &&
-        (marksShifted || (waitsForRefresh && !this.stillOnRevision(highlighted, usesMarks)))
+        (marksShifted ||
+          (waitsForRefresh && !rangeChanged && !this.stillOnRevision(highlighted, usesMarks)))
       ) {
         const refreshed = this.controller.acceptedRefreshes() !== refreshesAtKey;
         const highlightChanged =
@@ -994,24 +1040,20 @@ export class HistoryMutationFlowController
           const state = this.controller.getSnapshot();
           const range = this.controller.getSelection();
           const hasRange =
-            multiRangeBeforeRefresh ||
-            ((state.selectionAnchor !== null || state.visualSelectionActive) &&
-              range !== undefined &&
-              range.count > 1);
-          const marksCount = state.marks.length;
+            (state.selectionAnchor !== null || state.visualSelectionActive) &&
+            range !== undefined &&
+            range.count > 1;
           let refusal: string | null = null;
           if (targets.kind === "blocked") {
             refusal =
               targets.reason === "refresh-failed"
                 ? "History refresh failed. Refresh before using this selection."
                 : "Review unresolved selections or clear them before Rebase.";
-          } else if (hasRange && marksCount >= 1) {
+          } else if (rangeChanged) {
             refusal =
-              "Rebase moves one revision. Keep one selected or clear the selection with M and Esc.";
-          } else if (hasRange) {
-            refusal = "Rebase moves one revision. Keep one selected or clear the range with Esc.";
-          } else if (marksCount >= 2) {
-            refusal = "Rebase moves one revision. Keep one selected or clear the selection with M.";
+              "The selected range changed while history refreshed. Check your selection, then try again.";
+          } else if (hasRange && state.marks.length > 0) {
+            refusal = "Clear the marks with M or the range with Esc first.";
           } else if (targets.kind === "empty") {
             refusal = "No revision is highlighted.";
           }
@@ -1024,21 +1066,32 @@ export class HistoryMutationFlowController
             });
             return;
           }
-          const sourceCommit = state.rows.find(
-            (row) => row.commit.revisionId === targets.revisionIds[0],
-          )?.commit;
-          if (!sourceCommit || sourceCommit.isImmutable) {
+          // A range takes every row between its ends. Either way the topmost comes first.
+          const commits = hasRange
+            ? this.controller.getSelectedRows().map((row) => row.commit)
+            : state.rows
+                .map((row) => row.commit)
+                .filter((commit) => targets.revisionIds.includes(commit.revisionId));
+          const immutable = commits.find((commit) => commit.isImmutable);
+          const isMissing = !hasRange && commits.length !== targets.revisionIds.length;
+          if (!commits.length || isMissing || immutable) {
             this.finish(visit);
             this.show({
               phase: "result",
-              reason: sourceCommit?.isImmutable
-                ? "This revision is immutable."
-                : "The selected source is unavailable or immutable.",
+              reason: !immutable
+                ? "The selected source is unavailable or immutable."
+                : commits.length === 1
+                  ? "This revision is immutable."
+                  : `Revision ${sanitizeTerminalLine(immutable.displayId)} is immutable. Nothing was moved.`,
               result: null,
             });
             return;
           }
-          captured = Object.freeze([Object.freeze({ ...sourceCommit })]);
+          captured = Object.freeze(commits.map((commit) => Object.freeze({ ...commit })));
+          this.rebaseOpenedOn = this.controller.getSelectedRow()?.commit ?? null;
+          this.shownIds.clear();
+          // The rows say what moves from here on. Esc gives the range back with the view.
+          if (hasRange) this.controller.releaseRange();
         }
         if (
           operation === "squash" ||
@@ -1331,10 +1384,9 @@ export class HistoryMutationFlowController
           return;
         }
         if (operation === "rebase") {
-          const source = captured[0]!;
           const targets = this.controller.getOperationTargets();
-          if (targets.kind === "ready" && targets.source === "marks") {
-            this.controller.highlightLoadedRevision(source.revisionId);
+          if (captured.length > 1 || (targets.kind === "ready" && targets.source === "marks")) {
+            this.controller.highlightLoadedRevision(captured[0]!.revisionId);
           }
           this.rebaseCandidate = null;
           // The visit began with Onto. A placement key pressed since then counts.
@@ -1744,8 +1796,11 @@ export class HistoryMutationFlowController
       !s.rebaseScopeOpen &&
       !s.refreshFailed &&
       request?.kind === "rebase" &&
-      request.destination.revisionId === current?.revisionId &&
-      request.sources[0]?.revisionId === s.sources[0]?.revisionId &&
+      this.shownId(request.destination) === current?.revisionId &&
+      request.sources.length === s.sources.length &&
+      request.sources.every(
+        (source, index) => this.shownId(source) === s.sources[index]!.revisionId,
+      ) &&
       request.placement === s.placement &&
       !this.destinationRefusal(current)
     );
@@ -1765,7 +1820,7 @@ export class HistoryMutationFlowController
       !s.refreshFailed &&
       Boolean(s.reason) &&
       request?.kind === "rebase" &&
-      request.destination.revisionId === candidate?.revisionId &&
+      this.shownId(request.destination) === candidate?.revisionId &&
       request.placement === s.placement &&
       !this.destinationRefusal(candidate)
     );
@@ -1776,7 +1831,7 @@ export class HistoryMutationFlowController
     if (
       !s.visit ||
       !this.hasBuiltInRebasePresentation() ||
-      s.sources.length !== 1 ||
+      !s.sources.length ||
       this.ending ||
       this.closed ||
       s.find ||
@@ -1786,7 +1841,7 @@ export class HistoryMutationFlowController
       return;
     const destination = this.destinationCandidate(this.controller.getSelectedRow()?.commit ?? null);
     const candidate = JSON.stringify([
-      s.sources[0]!.revisionId,
+      s.sources.map((source) => source.revisionId),
       destination?.revisionId,
       s.placement,
     ]);
@@ -1828,8 +1883,8 @@ export class HistoryMutationFlowController
       }
       this.start({
         kind: "rebase",
-        sources: [toHistoryMutationRevisionRef(this.snapshot.sources[0]!)],
-        destination: toHistoryMutationRevisionRef(live!),
+        sources: this.rebaseSources(),
+        destination: this.recordedRef(live!),
         placement: this.snapshot.placement,
       });
     });
@@ -2004,7 +2059,9 @@ export class HistoryMutationFlowController
       this.snapshot.sources.some((source) => source.revisionId === commit.revisionId) &&
       (this.snapshot.operation !== "squash" || this.snapshot.sources.length === 1)
     )
-      return "This is the source. Pick another revision as the destination.";
+      return this.snapshot.sources.length === 1
+        ? "This is the source. Pick another revision as the destination."
+        : "This revision moves too. Pick another one as the destination.";
     if (
       commit.isImmutable &&
       (this.snapshot.operation === "squash" || this.snapshot.placement === "before")
@@ -2072,7 +2129,12 @@ export class HistoryMutationFlowController
       const request: ExtensionVcsMutationRequest =
         this.snapshot.operation === "squash"
           ? { kind: "squash", ...common }
-          : { kind: "rebase", ...common, placement: this.snapshot.placement };
+          : {
+              kind: "rebase",
+              sources: this.rebaseSources(),
+              destination: this.recordedRef(commit!),
+              placement: this.snapshot.placement,
+            };
       this.start(request);
     });
   }
@@ -2538,6 +2600,8 @@ export class HistoryMutationFlowController
             }
             return;
           }
+          if (result.refreshed.kind === "ready")
+            this.rememberShownIds(prepared.request, result.refreshed.prepared.request);
           const nextAttempt = this.snapshot.attempt + 1;
           if (this.isCurrent(visit, attempt)) this.publish({ attempt: nextAttempt });
           await this.acceptPreparation(visit, nextAttempt, result.refreshed);
@@ -2619,13 +2683,18 @@ export class HistoryMutationFlowController
                 return removedSourceIds(prepared.request.sources, before, after);
               })
             : [];
-        if (prepared.request.kind === "rebase" && result.kind === "ran") {
-          for (const source of prepared.request.sources) {
-            this.controller.removeRevisionMark(source.revisionId);
-          }
+        if (
+          prepared.request.kind === "rebase" &&
+          result.kind === "ran" &&
+          !failedWithoutEffect(result)
+        ) {
+          for (const source of prepared.request.sources)
+            this.controller.removeRevisionMark(this.shownId(source));
         }
         this.pendingSelectAfter =
-          result.kind === "ran" ? (result.verdict.selectAfter ?? null) : null;
+          result.kind === "ran"
+            ? (this.movedRevisionFrom(prepared, result) ?? result.verdict.selectAfter ?? null)
+            : null;
         const described =
           (prepared.request.kind === "describe" || prepared.request.kind === "describe-editor") &&
           result.kind === "ran" &&
@@ -3709,6 +3778,54 @@ export class HistoryMutationFlowController
       !this.snapshot.visit
     )
       this.closeResult(attempt);
+  }
+  /** Name an endpoint by the id its row shows. */
+  private shownId({ revisionId }: { revisionId: string }) {
+    return this.shownIds.get(revisionId) ?? revisionId;
+  }
+  /** Reference a shown commit by the id JJ has recorded for it since. */
+  private recordedRef(commit: ExtensionVcsHistoryCommit) {
+    const ref = toHistoryMutationRevisionRef(commit);
+    const recorded = [...this.shownIds].findLast(([, shown]) => shown === commit.revisionId);
+    return recorded ? { ...ref, revisionId: recorded[0] } : ref;
+  }
+  /** Compare the confirmed Rebase with its new preview, which follows what JJ only recorded. */
+  private rememberShownIds(
+    confirmed: ExtensionVcsMutationRequest,
+    refreshed: ExtensionVcsMutationRequest,
+  ) {
+    if (confirmed.kind !== "rebase" || refreshed.kind !== "rebase") return;
+    const before = [...confirmed.sources, confirmed.destination];
+    const after = [...refreshed.sources, refreshed.destination];
+    for (const [index, { revisionId }] of after.entries())
+      if (before[index] && before[index].revisionId !== revisionId)
+        this.shownIds.set(revisionId, this.shownId(before[index]));
+  }
+  /** Reference every captured source, topmost first, for one Rebase request. */
+  private rebaseSources() {
+    const [first, ...others] = this.snapshot.sources.map((source) => this.recordedRef(source));
+    return [first!, ...others] as const;
+  }
+  /** Find where the revision went that was highlighted at `R`, when it's one of several that moved. */
+  private movedRevisionFrom(
+    { request }: NonNullable<HistoryOperationSnapshot["prepared"]>,
+    result: Extract<NonNullable<HistoryOperationSnapshot["result"]>, { kind: "ran" }>,
+  ) {
+    const opened = this.rebaseOpenedOn?.revisionId;
+    if (
+      request.kind !== "rebase" ||
+      result.verdict.outcome !== "completed" ||
+      result.change.kind !== "read"
+    )
+      return undefined;
+    const source = request.sources.find((candidate) => this.shownId(candidate) === opened);
+    if (!source) return undefined;
+    const entry = result.change.value.revisions.find((change) =>
+      change.before.some((revision) => revision.revisionId === source.revisionId),
+    );
+    if (!entry) return source;
+    // One version before and one after leaves no doubt; the provider's own choice covers the rest.
+    return entry.before.length === 1 && entry.after.length === 1 ? entry.after[0] : undefined;
   }
   /** Apply the exact result hint after refresh, preserving Split's visible fallback. */
   private acceptResultFocus() {

@@ -274,6 +274,8 @@ interface OperationView {
   /** The scrolled view the operation opened with, if the wheel had detached it. */
   detachedView: LogDetachedView | null;
   bodyHeight: number;
+  /** The review range the operation took over, by the revision at its other end. */
+  takenRange?: { anchorId: string; isVisual: boolean };
   /** The user moved the highlight since: closing the operation leaves it where they put it. */
   userMoved?: boolean;
 }
@@ -981,6 +983,21 @@ export class LogController {
       : null;
   }
 
+  /** End a review range that an operation took over; `restoreOperationView` gives it back. */
+  releaseRange() {
+    const { rows, selectionAnchor, visualSelectionActive } = this.snapshot;
+    if (selectionAnchor === null) return;
+    if (this.operationView)
+      this.operationView = {
+        ...this.operationView,
+        takenRange: {
+          anchorId: rows[selectionAnchor]!.commit.revisionId,
+          isVisual: visualSelectionActive,
+        },
+      };
+    this.publish({ selectionAnchor: null, visualSelectionActive: false });
+  }
+
   /** Forget the captured view: the operation may have changed history, so its view is not coming back. */
   endOperationView() {
     this.operationView = null;
@@ -1032,6 +1049,7 @@ export class LogController {
         entryScroll: view.entryScroll,
         top: view.top,
         detachedView,
+        ...this.returnRange(view, index),
       });
     } else {
       // The row left the list while the operation ran: keep the selection the refresh chose, and
@@ -1042,6 +1060,18 @@ export class LogController {
     this.clampViewport(view.bodyHeight);
     this.viewportAnchorOffset = view.anchor;
     return index >= 0;
+  }
+
+  /** Find the range an operation took over again, unless its other end has left the rows. */
+  private returnRange({ takenRange }: OperationView, selected: number) {
+    if (!takenRange) return {};
+    const anchor = this.snapshot.rows.findIndex(
+      (row) => row.commit.revisionId === takenRange.anchorId,
+    );
+    // Rows that changed meanwhile must not come into a range nobody made.
+    return anchor < 0 || !rowsFormParentChain(this.snapshot.rows, anchor, selected)
+      ? {}
+      : { selectionAnchor: anchor, visualSelectionActive: takenRange.isVisual };
   }
 
   /** Highlight an exact loaded operation endpoint using current geometry and retained range state. */

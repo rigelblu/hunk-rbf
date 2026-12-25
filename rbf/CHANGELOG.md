@@ -6,6 +6,16 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Added for End Users
+
+- 2026-12-26 - feat (ux) | move several JJ revisions in one step: select them, press R and choose the place. They keep their order, and one Undo takes them back (#hk-88.1)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-26 - fix (ux) | go on with Enter when another jj command recorded my edits while a Rebase waited: Hunk asked for Enter and didn't take it (#hk-88.1)
+
+- 2026-12-26 - fix (ux) | keep my marks when JJ fails a Rebase and nothing moved (#hk-88.1)
+
 # 🔵⋯ v0.26.0 (2026-12-28)
 
 History says which workspaces hold no changes, can sit on your terminal's own background, and keeps the keys you press while it refreshes.

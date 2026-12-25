@@ -600,3 +600,189 @@ for (const phase of ["preview", "result"] as const) {
     ).toEqual([]);
   });
 }
+
+/** Build a request, its facts and the change for a stack A ← B ← C ← D with sources B and D. */
+function groupTest(
+  after: Record<string, string[]>,
+  { placement = "onto" as "onto" | "after" | "before", destination = "X" } = {},
+) {
+  const before = {
+    A: revisionTest("A", "A", ["R"]),
+    B: revisionTest("B", "B", ["A"]),
+    C: revisionTest("C", "C", ["B"]),
+    D: revisionTest("D", "D", ["C"]),
+    X: revisionTest("X", "X", ["R"]),
+  };
+  const names = Object.keys(after) as Array<keyof typeof before>;
+  const change: ExtensionVcsMutationChange = {
+    operations: [{ operationId: "own", description: "rebase", isOwn: true, isSnapshot: false }],
+    revisions: names.map((name) => ({
+      logicalId: name,
+      before: [before[name]],
+      // JJ gives every rewritten revision a new id and keeps its change id.
+      after: [
+        {
+          ...before[name],
+          revisionId: `${name}2`,
+          parents: after[name]!.map((parent) => ({
+            revisionId: names.includes(parent as keyof typeof before) ? `${parent}2` : parent,
+            logicalId: parent,
+          })),
+        },
+      ],
+    })),
+    bookmarks: [],
+  };
+  const ref = (name: string) => ({ revisionId: name, logicalId: name });
+  const request: Extract<ExtensionVcsMutationRequest, { kind: "rebase" }> = {
+    kind: "rebase",
+    sources: [ref("D"), ref("B")],
+    destination: ref(destination),
+    placement,
+  };
+  return {
+    change,
+    request,
+    facts: {
+      ...facts,
+      revisions: [before.D, before.B, before[destination as keyof typeof before]],
+    },
+  };
+}
+
+test.each([
+  ["onto X", { B: ["X"], D: ["B"], C: ["A"] }, {}, "completed"],
+  ["onto X, D left behind", { B: ["X"], D: ["C"], C: ["A"] }, {}, "unexpected"],
+  ["onto X, both beside each other", { B: ["X"], D: ["X"], C: ["A"] }, {}, "unexpected"],
+  ["onto X, B left behind", { D: ["B"], C: ["A"] }, {}, "unexpected"],
+  [
+    "after C",
+    { B: ["C"], D: ["B"], C: ["A"] },
+    { placement: "after", destination: "C" },
+    "completed",
+  ],
+  [
+    "before A",
+    { B: ["R"], D: ["B"], A: ["D"], C: ["A"] },
+    { placement: "before", destination: "A" },
+    "completed",
+  ],
+  [
+    "before A, on the lower one only",
+    { B: ["R"], D: ["B"], A: ["B"], C: ["A"] },
+    { placement: "before", destination: "A" },
+    "unexpected",
+  ],
+] as const)("Rebase of two revisions %s is %s", (_name, after, options, outcome) => {
+  const { change, ...input } = groupTest(
+    Object.fromEntries(Object.entries(after).map(([name, parents]) => [name, [...parents]])),
+    options as Parameters<typeof groupTest>[1],
+  );
+  const verdict = judgeTest(change, input);
+  expect(verdict.outcome).toBe(outcome);
+  if (outcome === "completed") {
+    expect(verdict.headline).toStartWith("Moved 2 revisions ");
+    expect(verdict.selectAfter).toMatchObject({ logicalId: "D" });
+    expect(verdict.named.map(({ label }) => label)).toEqual(["Source", "Source", "Destination"]);
+  }
+});
+
+test("Rebase of several names JJ's flags, one place in line and the words for all in place", () => {
+  const { request, facts: observed } = groupTest({});
+  const plan = rebaseKind.plan({ request, facts: observed });
+  if (isJjMutationRefusal(plan)) throw new Error(plan.refused);
+  expect(plan.args).toEqual([
+    "rebase",
+    "-r",
+    { revision: request.sources[0] },
+    "-r",
+    { revision: request.sources[1]! },
+    "-o",
+    { revision: request.destination },
+  ]);
+  for (const [text, reason] of [
+    [
+      "Skipped rebase of 3 commits that were already in place.\nNothing changed.",
+      "The revisions are already in that position. Nothing would change.",
+    ],
+    ["Unknown.\nNothing changed.", "Hunk could not recognize the rebase preview."],
+  ])
+    expect(
+      rebaseKind.project({
+        request,
+        facts: observed,
+        plan,
+        dryRun: { kind: "no-operation", text: text! },
+      }),
+    ).toMatchObject({ refused: reason });
+  // Without a source JJ would move the working copy's branch, and twice the same is one.
+  for (const [sources, reason] of [
+    [[], "Choose a revision to rebase."],
+    [[request.sources[0], request.sources[0]], "Choose each revision to rebase only once."],
+  ] as const)
+    expect(
+      rebaseKind.plan({
+        request: { ...request, sources: sources as unknown as typeof request.sources },
+        facts: observed,
+      }),
+    ).toEqual({ refused: reason });
+  // One of the moved revisions can't be the destination.
+  expect(
+    rebaseKind.plan({ request: { ...request, destination: request.sources[1]! }, facts: observed }),
+  ).toEqual({ refused: "Choose a destination that isn't one of the moved revisions." });
+});
+
+test("Rebase of several compares every parent with the preview, a kept one too", () => {
+  const preview = groupTest({ B: ["X"], D: ["B"], C: ["A"] });
+  // D also kept C as a parent: it sits on B, so only the preview can tell.
+  const { change } = groupTest({ B: ["X"], D: ["B", "C"], C: ["A"] });
+  const { request, facts: observed } = preview;
+  expect(judgeTest(change, { request, facts: observed, preview: change }).outcome).toBe(
+    "completed",
+  );
+  expect(judgeTest(change, { request, facts: observed, preview: preview.change })).toMatchObject({
+    outcome: "unexpected",
+    headline: "JJ ran, but the moved revisions are not in the position that was confirmed.",
+  });
+});
+
+test("Rebase of several blames divergence when it can't match versions", () => {
+  const { request, facts: observed, change } = groupTest({ B: ["X"], D: ["B"], C: ["A"] });
+  const plan = rebaseKind.plan({ request, facts: observed });
+  if (isJjMutationRefusal(plan)) throw new Error(plan.refused);
+  const entry = change.revisions.find(({ logicalId }) => logicalId === "B")!;
+  const sibling = revisionTest("Bx", "B", ["A"]);
+  const divergent = {
+    ...change,
+    revisions: change.revisions.map((item) =>
+      item === entry
+        ? {
+            ...entry,
+            before: [...entry.before, sibling],
+            after: [entry.after[0]!, { ...sibling, revisionId: "By", parents: [] }],
+          }
+        : item,
+    ),
+  };
+  const project = (isDivergent: boolean) =>
+    rebaseKind.project({
+      request,
+      facts: {
+        ...observed,
+        revisions: observed.revisions.map((revision) => ({
+          ...revision,
+          isDivergent: isDivergent && revision.revisionId === "B",
+        })),
+      },
+      plan,
+      dryRun: { kind: "change", text: "", change: divergent },
+    });
+  expect(project(true)).toMatchObject({
+    refused:
+      "One of these revisions is divergent, and Hunk can't tell its versions apart in the preview. Move them one at a time.",
+  });
+  // Moving one at a time wouldn't help when the doubt lies elsewhere.
+  expect(project(false)).toMatchObject({
+    refused: "Hunk could not recognize the sources and destination in this rebase preview.",
+  });
+});

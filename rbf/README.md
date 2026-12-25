@@ -643,13 +643,16 @@ After a verified clean Squash, the notice says **1 revision was squashed.** or *
 
 Warnings, failures, unread outcomes and refresh trouble show the actual outcome and available error text directly beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while **Esc Close** and necessary **r Retry refresh** stay visible. Retry refresh repeats reads/cleanup only and remains reachable through Ctrl+R / File > Refresh history after Close. Close clears result and preparation data even during unresolved recovery, preserving only the facts needed to finish that recovery. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
 
-## 🟠⋯ Rebase a revision
+## 🟠⋯ Rebase revisions
 
-Press **R**, or choose **Commit → Rebase revision…**. Hunk takes the one revision you selected with **m**, or the highlighted one. With several selected it says so and moves nothing.
+Press **R**, or choose **Commit → Rebase revision…**. Hunk takes every revision you selected with **m** or with a **Shift-↑↓** range, or the highlighted one. With marks and a range at once it moves nothing and says which key clears which. It also moves nothing when history refreshes just as you press **R** and your range no longer holds the same revisions.
+
+Several revisions move in one step. They keep their order, and what sat between them closes up. One **u** takes them all back.
 
 - **Choose where it goes** with the arrows. **o** puts it on top of the destination, **A** between the destination and its children, **B** between the destination and its parents
 - **Scroll with the mouse wheel** and the destination stays put. When it leaves the screen, **Destination (not in view)** shows it under history with its own `⧉`, and Enter still uses it. Squash does the same with **Into**
-- **Read what will happen** beside the graph: `<< move >>` marks the revision, and a line between the rows says where it goes. Conflicts, files JJ hasn't recorded yet and moved bookmarks show below. **PgUp/PgDn** scroll them
+- **Read what will happen** beside the graph: `<< move >>` marks every revision that moves, and a line between the rows says where it goes. Conflicts, files JJ hasn't recorded yet and moved bookmarks show below. **PgUp/PgDn** scroll them
+- **A revision that moves can't be the destination,** and one that can't be changed refuses the whole move. Hunk says which one
 - **Enter Rebase** runs it once, when the preview is ready. When your history or files changed since the preview, Hunk shows the new preview and waits for another Enter
 - **Esc Cancel** leaves everything as it was, and gives you back the view and the highlight you had
 - **A revision the move leaves empty stays in history,** as in JJ, and the preview says so. Press **a** later to abandon it
@@ -658,7 +661,7 @@ Press **R**, or choose **Commit → Rebase revision…**. Hunk takes the one rev
 
 **Click a row's `⧉`** to copy its full change ID (a divergent version's commit ID), or press **y** to copy the destination's commit ID. The destination stays where it is, and the Rebase line says what was copied.
 
-A clean Rebase ends with **Rebased.** and **Esc Dismiss**. Anything else stays on screen with what JJ said, **Esc Close**, and **r Retry refresh** when history couldn't be read again. Retry never runs the Rebase twice. **u** undoes a Rebase.
+A clean Rebase ends with **Rebased.**, or **3 revisions rebased.**, and **Esc Dismiss**. Anything else stays on screen with what JJ said, **Esc Close**, and **r Retry refresh** when history couldn't be read again. Retry never runs the Rebase twice. **u** undoes a Rebase.
 
 Rows, IDs and graph lines stay in the view you chose while an operation runs.
 

@@ -142,6 +142,15 @@ function createTestInlineView() {
 test("only a fully verified clean Rebase gets the quiet notice", () => {
   const f = createTestRebase();
   expect(cleanRebaseResultNotice(f.result, f.prepared)).toBe("Rebased.");
+  const { request } = f.prepared;
+  if (request.kind !== "rebase") throw new Error("Expected a Rebase");
+  const sources = [
+    ...request.sources,
+    { revisionId: "another" },
+  ] as unknown as typeof request.sources;
+  expect(
+    cleanRebaseResultNotice(f.result, { ...f.prepared, request: { ...request, sources } }),
+  ).toBe("2 revisions rebased.");
   const mutations: Array<(r: typeof f.result, p: typeof f.prepared) => void> = [
     (r) => {
       r.process.exitCode = 1;
