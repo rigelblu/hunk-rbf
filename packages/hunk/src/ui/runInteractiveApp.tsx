@@ -1,6 +1,7 @@
 import type { RepositoryLaunchContext } from "../core/run/repositorySelection";
 import { RepositorySessionHost } from "./repository/RepositorySessionHost";
 import { shouldUseMouseForApp, type ControllingTerminal } from "../core/process/terminal";
+import { withinQuitLimit } from "../core/process/quitLimit";
 import type { AppBootstrap } from "../core/bootstrap";
 import { resolveStartupUpdateNotice } from "../core/process/updateNotice";
 import {
@@ -27,6 +28,7 @@ export interface InteractiveAppDeps {
   onReady?: () => void;
   createReviewRuntime?: typeof createReviewSessionRuntime;
   runSession?: typeof runHunkSession;
+  quitLimitMs?: number;
 }
 
 // Leave fatal process faults to their default OS disposition.
@@ -75,7 +77,7 @@ export async function runInteractiveApp(
       extensionSession,
     };
     runnerOwnsFailureCleanup = true;
-    await runSession({
+    const exitCode = await runSession({
       startupSignal: deps.startupSignal,
       onReady: deps.onReady,
       stdin: rendererStdin,
@@ -87,7 +89,7 @@ export async function runInteractiveApp(
       onRendererDestroy: closeTerminal,
       onFailure: async () => {
         try {
-          await repositoryShutdown?.();
+          await withinQuitLimit(Promise.resolve(repositoryShutdown?.()), deps.quitLimitMs);
         } finally {
           try {
             reviewRuntime?.stop();
@@ -99,7 +101,7 @@ export async function runInteractiveApp(
       },
       beforeTeardown: async () => {
         try {
-          await repositoryShutdown?.();
+          await withinQuitLimit(Promise.resolve(repositoryShutdown?.()), deps.quitLimitMs);
         } finally {
           await extensionSession.shutdown();
           if (!runtimeCleanupAttempted) {
@@ -130,6 +132,7 @@ export async function runInteractiveApp(
         );
       },
     });
+    if (exitCode !== undefined) process.exitCode = exitCode;
   } catch (error) {
     if (!runnerOwnsFailureCleanup) await extensionSession.shutdown();
     throw error;

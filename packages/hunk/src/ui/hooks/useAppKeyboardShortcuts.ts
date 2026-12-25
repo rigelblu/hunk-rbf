@@ -233,7 +233,7 @@ export function useAppKeyboardShortcuts({
       return "notMine";
     }
 
-    // Repository sessions show the unavailable action and its reason without closing the editor.
+    // In a repository session F10 still opens File over a draft, to show Switch repository… greyed.
     if (focusAreaRef.current === "note" && !allowMenuWhileDraft) {
       return "mine";
     }

@@ -2,7 +2,9 @@ import { expect, mock, test } from "bun:test";
 import { createTestVcsAppBootstrap } from "../../../../test/helpers/app-bootstrap";
 import { persistedViewPreferencesFromOptions } from "../core/run/config";
 import { createEmptyExtensionLoadResult, type ExtensionLoadResult } from "../extensions/types";
+import { QuitUnfinishedError } from "../core/process/quitLimit";
 import { runInteractiveApp } from "./runInteractiveApp";
+import type { runHunkSession } from "./session/runHunkSession";
 
 const viewPreferences = persistedViewPreferencesFromOptions({});
 
@@ -146,3 +148,57 @@ test("retries broker cleanup before teardown when the exceptional stop attempt f
   expect(events).toEqual(["stop-1", "retire", "stop-2", "destroy"]);
   expect(stop).toHaveBeenCalledTimes(2);
 });
+
+test("exits with the code the session quit with", async () => {
+  const before = process.exitCode;
+  const run = async (exitCode: number | undefined) => {
+    process.exitCode = 0;
+    const bootstrap = createTestVcsAppBootstrap({ changesetId: "exit-code", files: [] });
+    onShutdown(bootstrap, () => undefined);
+    await runInteractiveApp(
+      {
+        bootstrap: bootstrap as never,
+        controllingTerminal: null,
+        initialization: { theme: { customThemes: [] }, viewPreferences },
+      },
+      {
+        createReviewRuntime: (() => ({ stop: () => undefined })) as never,
+        runSession: (async () => exitCode) as never,
+      },
+    );
+    return process.exitCode;
+  };
+  try {
+    expect(await run(130)).toBe(130);
+    expect(await run(undefined)).toBe(0);
+  } finally {
+    process.exitCode = before ?? 0;
+  }
+});
+
+test("quitting a review stops waiting for a repository switch that never ends", async () => {
+  const bootstrap = createTestVcsAppBootstrap({ changesetId: "stuck-switch", files: [] });
+  onShutdown(bootstrap, () => undefined);
+  const failure = await runInteractiveApp(
+    {
+      bootstrap: bootstrap as never,
+      controllingTerminal: null,
+      initialization: { theme: { customThemes: [] }, viewPreferences },
+    },
+    {
+      quitLimitMs: 50,
+      repositoryLaunch: { launch: "test" } as never,
+      createReviewRuntime: (() => ({ stop: () => undefined })) as never,
+      runSession: (async (options: Parameters<typeof runHunkSession>[0]) => {
+        const surface = options.render({
+          externalQuitSignal: new AbortController().signal,
+          finish: () => undefined,
+          claimInterrupt: () => () => undefined,
+        }) as { props: { onRegisterShutdown(shutdown: () => Promise<void>): void } };
+        surface.props.onRegisterShutdown(() => new Promise(() => {}));
+        await options.beforeTeardown?.();
+      }) as never,
+    },
+  ).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(QuitUnfinishedError);
+}, 5_000);

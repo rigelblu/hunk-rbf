@@ -167,6 +167,8 @@ export class RepositorySwitchController {
   openFolder() {
     if (this.snapshot.phase !== "choosing" && this.snapshot.phase !== "failed")
       return Promise.resolve();
+    // A switch that failed before it knew a folder has none to change.
+    if (!this.snapshot.searchFolder) return Promise.resolve();
     const recovering = this.snapshot.phase === "failed";
     const generation = this.generation;
     const discovery = this.snapshot.discovery;
@@ -336,7 +338,7 @@ export class RepositorySwitchController {
     this.pendingActivity = undefined;
   }
 
-  /** Report a joined cleanup failure without resuming beta or discarding provisional ownership. */
+  /** Report a joined cleanup failure without resuming the current checkout or discarding provisional ownership. */
   private publishFailure(error: unknown, prefix = "") {
     const detail = error instanceof Error ? error.message : String(error);
     this.publish({ phase: "failed", reason: prefix + detail, committing: false });
@@ -400,12 +402,16 @@ export class RepositorySwitchController {
   /** Retry inventory after an open failure without replaying target setup or old content inputs. */
   retry() {
     if (this.snapshot.phase !== "failed" || !this.snapshot.searchFolder) return Promise.resolve();
+    const generation = this.generation;
+    const discovery = this.snapshot.discovery;
     this.publish({ phase: "finishing" });
     return this.track(async () => {
       try {
+        await discovery?.dispose();
         await this.discardPending();
         if (this.languages) restoreFileLanguageRegistrations(this.languages);
-        if (this.closed) return;
+        // Cancelled meanwhile: a new search would outlive the switch.
+        if (this.closed || generation !== this.generation) return;
         ++this.generation;
         this.abort = new AbortController();
         this.startDiscovery();

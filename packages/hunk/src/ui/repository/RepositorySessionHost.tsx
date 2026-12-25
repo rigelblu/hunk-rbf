@@ -95,7 +95,7 @@ function createRepositorySurface(
   return surface;
 }
 
-/** Contain pending render failures so beta's retained host never leaves the React tree. */
+/** Contain pending render failures so the current checkout's host never leaves the React tree. */
 class RepositoryMountBoundary extends Component<
   { children: ReactNode; onError(error: Error): void },
   { failed: boolean }
@@ -200,6 +200,7 @@ export function RepositorySessionHost({
     pendingRef = useRef<RepositorySurface | undefined>(undefined);
   const nextId = useRef(2);
   const selectionMemory = useRef<RepositoryChooserMemory | undefined>(undefined);
+  const crash = useRef<Error | undefined>(undefined);
   const [controller] = useState(
     () =>
       new RepositorySwitchController(launch, {
@@ -279,6 +280,9 @@ export function RepositorySessionHost({
       const settled = Promise.allSettled([switching, pausing, active.controls?.dispose()]);
       const failure = (await settled).find((result) => result.status === "rejected");
       await active.prepared?.dispose();
+      // The boundary kept a crash of the shown checkout from the session. Report it as the session
+      // would, once the terminal is back.
+      if (crash.current) throw crash.current;
       if (failure?.status === "rejected") throw failure.reason;
     };
     onRegisterShutdown?.(shutdown);
@@ -304,8 +308,10 @@ export function RepositorySessionHost({
           requestSwitch={requestSwitch}
           onSurfaceError={(failed, error) => {
             failed.reportError(error);
-            if (failed === activeRef.current || controller.getSnapshot().committing)
+            if (failed === activeRef.current || controller.getSnapshot().committing) {
+              crash.current ??= error;
               hostProps.onQuit(1);
+            }
           }}
         />
       ))}
@@ -359,7 +365,13 @@ function RepositorySwitchOverlay({
     if (snapshot.phase === "folder") {
       if (key.name === "escape") controller.backFromFolder();
       if (key.name === "return") void controller.changeFolder(folder);
-    } else if ((key.name === "escape" || key.name === "return") && !snapshot.committing) cancel();
+    } else if (
+      // Enter only dismisses a refusal. In the other phases it's the second press of the Enter that
+      // opened the target, and must not cancel it.
+      (key.name === "escape" || (key.name === "return" && snapshot.phase === "blocked")) &&
+      !snapshot.committing
+    )
+      cancel();
     else if (key.ctrl && key.name === "r" && snapshot.phase === "failed") controller.retry();
     else if (key.name === "f2" && snapshot.phase === "failed") void controller.openFolder();
   });

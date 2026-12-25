@@ -95,6 +95,15 @@ for (const longNames of [false, true]) {
     let controls: RepositoryHostControls | null = null;
     let shutdown: (() => Promise<void>) | undefined;
     let prepares = 0;
+    let crashTarget = false;
+    const quits: (number | undefined)[] = [];
+    Object.defineProperty(target.route.bootstrap.input.options, "fast", {
+      get: () => {
+        if (crashTarget) throw new Error("alpha crashed after the switch");
+        return false;
+      },
+    });
+    const errorLog = spyOn(console, "error").mockImplementation(() => undefined);
     const launch = captureRepositoryLaunch(
       { kind: "vcs", staged: false, options: {} },
       folder,
@@ -106,7 +115,7 @@ for (const longNames of [false, true]) {
         initialization={{ theme: { customThemes: [] }, viewPreferences: preferences }}
         launch={launch}
         externalQuitSignal={new AbortController().signal}
-        onQuit={() => undefined}
+        onQuit={(code) => quits.push(code)}
         onRepositoryControls={(next) => {
           controls = next;
         }}
@@ -175,6 +184,10 @@ for (const longNames of [false, true]) {
       await act(async () => {
         setup.mockInput.pressEnter();
       });
+      // The second Enter of a double tap lands on `Opening alpha…` and changes nothing.
+      await act(async () => {
+        setup.mockInput.pressEnter();
+      });
     };
     try {
       await waitForTestFrame(setup, "beta.ts");
@@ -221,9 +234,22 @@ for (const longNames of [false, true]) {
       expect(controls!.reviewStore()?.getSnapshot().userNotes).toEqual([]);
       expect(target.starts).toHaveBeenCalledTimes(1);
       expect(old.route.extensionSession.closing).toBe(true);
-    } finally {
+      // A crash of the checkout now shown ends the session, and says why once the terminal is back.
+      crashTarget = true;
       await act(async () => {
-        await shutdown?.();
+        setup.resize(79, 24);
+        await setup.renderOnce();
+      });
+      expect(quits).toEqual([1]);
+      let reported: unknown;
+      await act(async () => {
+        reported = await shutdown!().catch((error: unknown) => error);
+      });
+      expect(String(reported)).toContain("alpha crashed after the switch");
+    } finally {
+      errorLog.mockRestore();
+      await act(async () => {
+        await shutdown?.().catch(() => undefined);
         setup.renderer.destroy();
       });
       old.route.runtime.stop();
