@@ -248,6 +248,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for Technical Users
 
+- 2026-12-25 - fix (technical) | install a new build with `bun run install:bin` while Hunk windows are open: they keep the program they started with. On macOS the install used to overwrite it under them, and on Linux it failed (#hk-131)
+
 - 2026-12-10 - fix (technical) | send Hunk SIGINT while a JJ command such as JJ's editor has the terminal, and Hunk keeps working even when the system won't let Hunk pass the signal on to that command: it takes the terminal back once that command ends (#hk-50.5)
 
 - 2026-11-23 - fix (technical) | expect the bundled JJ provider to send at most 256 decorations per commit, ending a long workspace-name group with one `+N workspaces` ref whose `workspaceName` is the first omitted workspace, not a workspace head of its own (#hk-92.2)

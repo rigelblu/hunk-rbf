@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 
-import { chmodSync, copyFileSync, cpSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { replaceProgram } from "./replace-program";
 
 const repoRoot = path.resolve(import.meta.dir, "../..");
 const isWindows = process.platform === "win32";
@@ -38,10 +39,7 @@ if (build.exitCode !== 0) {
 }
 
 mkdirSync(installDir, { recursive: true });
-copyFileSync(binaryPath, installPath);
-if (!isWindows) {
-  chmodSync(installPath, 0o755);
-}
+replaceProgram(binaryPath, installPath);
 rmSync(legacyInstallPath, { force: true });
 
 // Keep source installs compatible with npm/prebuilt skill discovery without placing
