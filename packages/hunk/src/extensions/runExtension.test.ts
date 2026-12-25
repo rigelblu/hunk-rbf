@@ -14,7 +14,7 @@ function bundledMetadata(id: string) {
 
 describe("runExtensionFactory", () => {
   test("advertises history expression input through the current extension API", () => {
-    expect(HUNK_EXTENSION_API_VERSION).toBe(38);
+    expect(HUNK_EXTENSION_API_VERSION).toBe(39);
   });
 
   test("applies a synchronous factory before returning, with nothing to await", () => {
@@ -1183,6 +1183,47 @@ describe("toInternalVcsAdapter history boundary", () => {
     expect(page.commits[0]?.decorations[0]?.label).toBe("HEAD");
     expect(page.commits[0]).not.toBe(commit);
     expect(closed).toBe(1);
+  });
+
+  test("passes followsLogicalChange on, and refuses any value but true", async () => {
+    const plan = async (followsLogicalChange?: unknown) => {
+      const adapter = toInternalVcsAdapter({
+        id: "demo",
+        name: "Demo",
+        detect: () => null,
+        history: {
+          open: () => ({ read: async () => ({ commits: [], done: true }), close: () => undefined }),
+          planReview: (selected) => ({
+            kind: "revision-show",
+            revisionId: selected.logicalId ?? selected.revisionId,
+            ...(followsLogicalChange === undefined
+              ? {}
+              : { followsLogicalChange: followsLogicalChange as true }),
+          }),
+        },
+      });
+      return await adapter.history!.planReview(
+        {
+          revisionId: "a".repeat(40),
+          displayId: "change",
+          logicalId: "change",
+          parentRevisionIds: [],
+          subject: "Subject",
+          authorName: "Ada",
+          authoredAt: "2026-01-01T00:00:00Z",
+          decorations: [],
+        },
+        { cwd: "/repo" },
+      );
+    };
+    expect(await plan()).toEqual({ kind: "revision-show", revisionId: "change" });
+    expect(await plan(true)).toEqual({
+      kind: "revision-show",
+      revisionId: "change",
+      followsLogicalChange: true,
+    });
+    for (const value of [false, "yes", 1])
+      await expect(plan(value)).rejects.toThrow("VCS history planReview() followsLogicalChange");
   });
 
   test("rejects unsafe revision ids and required display fields erased by sanitization", async () => {

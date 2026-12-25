@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 38;
+export const HUNK_EXTENSION_API_VERSION = 39;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -777,6 +777,12 @@ export interface ExtensionVcsShowInput {
   kind: "show";
   ref?: string;
   pathspecs?: string[];
+  /**
+   * The review was opened from a history action with `followsLogicalChange`, and `ref` is that
+   * action's `revisionId`. Hunk never sets it for a revision named at the command line, and calls
+   * `watchSignature` with it only while the user has automatic refresh on. Added in API 39.
+   */
+  followsLogicalChange?: true;
   options: ExtensionVcsReviewOptions;
 }
 
@@ -845,7 +851,11 @@ export interface ExtensionVcsHistoryCommit {
    * semantic subject or body. Added in API 30.
    */
   isEmpty?: boolean;
-  /** Native versions share this logical change. Omit when unknown; this display fact never changes write identity. Added in API 37. */
+  /**
+   * Whether the logical change has more than one visible version. `false` says this revision is its
+   * only one. Omit it when unknown, or when this revision is itself a hidden, older version. This
+   * display fact never changes write identity. Added in API 37.
+   */
   isDivergent?: boolean;
   /** The provider refuses to rewrite this revision. `undefined` when the provider does not say. Added in API 33. */
   isImmutable?: boolean;
@@ -979,6 +989,15 @@ export type ExtensionVcsHistoryReviewAction =
   | {
       kind: "revision-show";
       revisionId: string;
+      /**
+       * `revisionId` names the commit's logical change, not one version of it.
+       *
+       * Set it only when the provider's `revision-show` operation finds the newest version on every
+       * load and implements `watchSignature`. Hunk then shows the newest version whenever the review
+       * opens or reloads, and keeps it current while the user has automatic refresh on. Leave it out
+       * for a review that stays on one version. Added in API 39.
+       */
+      followsLogicalChange?: true;
     }
   | {
       kind: "revision-range";

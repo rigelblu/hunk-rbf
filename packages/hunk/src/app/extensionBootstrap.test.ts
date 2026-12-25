@@ -20,6 +20,7 @@ function createTestConfig(input: CliInput): HunkConfigResolution {
     customThemes: [],
     extensions: { enabled: true, paths: [], repoPaths: [], extensionConfigs: {} },
     keybindings: {},
+    historyAutoRefreshUserLevel: false,
   };
 }
 

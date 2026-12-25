@@ -21,6 +21,17 @@ export interface WatchedInputRuntime {
   createEventSource?: (plan: WatchPlan, callbacks: WatchEventSourceCallbacks) => { close(): void };
 }
 
+/**
+ * Hears how each check and reload ends, at its source. The controller's own error report leaves
+ * repeated errors out for a while, which is right for a log and wrong for a state on screen.
+ */
+export interface WatchedInputObserver {
+  /** A check found the version that is on screen. */
+  unchanged(): void;
+  /** A check or a reload failed. */
+  failed(error: unknown): void;
+}
+
 const defaultRuntime: WatchedInputRuntime = {};
 const DIRECT_FILE_WATCH_SAFETY_CHECK_MS = 2_000;
 
@@ -37,14 +48,18 @@ export function useWatchedInput({
   input,
   reloadContext,
   onReloadPending,
+  observer,
   refresh,
   runtime = defaultRuntime,
 }: {
   enabled: boolean;
   input: CliInput;
   onReloadPending?: () => void;
+  /** Replaces the console report of failed checks and reloads. */
+  observer?: WatchedInputObserver;
   reloadContext: ReloadContext;
-  refresh: () => void | Promise<void>;
+  /** Return `false` when the change had to wait; the next check then offers it again. */
+  refresh: () => void | boolean | Promise<void | boolean>;
   runtime?: WatchedInputRuntime;
 }) {
   const { activity } = useSessionActivity();
@@ -73,6 +88,8 @@ export function useWatchedInput({
   refreshRef.current = refresh;
   const pendingRef = useRef(onReloadPending);
   pendingRef.current = onReloadPending;
+  const observerRef = useRef(observer);
+  observerRef.current = observer;
 
   useEffect(() => {
     if (!enabled) return;
@@ -90,23 +107,48 @@ export function useWatchedInput({
     const eventSourceFactory = runtime.createEventSource
       ? (callbacks: WatchEventSourceCallbacks) => runtime.createEventSource!(plan, callbacks)
       : createWatchEventSource(plan);
+    // A changed check goes straight on to `refresh`, before any timer: no refresh means no change.
+    let unchanged: ReturnType<typeof setTimeout> | undefined;
     const controller = createWatchController({
       clock: runtime.clock,
       createEventSource: eventSourceFactory,
-      getSignature: (signal) => track(() => getSignature(input, { ...reloadContext, signal })),
+      async getSignature(signal) {
+        try {
+          const signature = await track(() => getSignature(input, { ...reloadContext, signal }));
+          if (observerRef.current)
+            unchanged = setTimeout(() => {
+              if (!signal.aborted) observerRef.current?.unchanged();
+            }, 0);
+          return signature;
+        } catch (error) {
+          if (!signal.aborted) observerRef.current?.failed(error);
+          throw error;
+        }
+      },
       healthyCheckMs: hasDirectFileContent(plan) ? DIRECT_FILE_WATCH_SAFETY_CHECK_MS : undefined,
       initialSignature: reloadContext.initialWatchSignature,
       onReloadPending: () => {
         if (activity.active) pendingRef.current?.();
       },
       pollOnly: plan.coverage === "poll-only",
-      refresh: () => track(() => refreshRef.current()),
-      reportError: (error) => console.error("Failed to auto-reload the current diff.", error),
+      async refresh() {
+        clearTimeout(unchanged);
+        try {
+          return await track(() => refreshRef.current());
+        } catch (error) {
+          observerRef.current?.failed(error);
+          throw error;
+        }
+      },
+      reportError(error) {
+        if (!observerRef.current) console.error("Failed to auto-reload the current diff.", error);
+      },
     });
 
     controllers.current.add(controller);
     return () => {
       controller.close();
+      clearTimeout(unchanged);
       controllers.current.delete(controller);
     };
   }, [activity, enabled, input, reloadContext, runtime]);

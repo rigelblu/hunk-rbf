@@ -472,6 +472,7 @@ describe("history bootstrap cursor ownership", () => {
         },
         viewPreferences: bootstrap.initialViewPreferences,
         historyAutoRefreshEnabled: true,
+        historyAutoRefreshUserLevel: true,
       });
       expect(bootstrap.initialViewPreferences).toMatchObject({
         theme: "github-dark-dimmed",
@@ -894,6 +895,7 @@ describe("history Graph view configuration", () => {
         },
         viewPreferences: enabled.viewPreferences,
         historyAutoRefreshEnabled: false,
+        historyAutoRefreshUserLevel: false,
       });
 
       writeFileSync(configPath, "");

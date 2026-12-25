@@ -24,6 +24,8 @@ export interface InteractiveSessionInitialization {
   viewPreferences: PersistedViewPreferences;
   /** Initial history watcher state; the session host owns later F10 overrides. */
   historyAutoRefreshEnabled?: boolean;
+  /** Whether the user, and not only a repository's config, turned automatic refresh on. */
+  historyAutoRefreshUserLevel?: boolean;
 }
 
 /** Package finalized cross-surface inputs into one interactive-session launch record. */
@@ -31,12 +33,14 @@ export function createInteractiveSessionInitialization({
   theme,
   viewPreferences,
   historyAutoRefreshEnabled,
+  historyAutoRefreshUserLevel,
 }: {
   theme: Omit<SessionThemeInitialization, "customThemes"> & {
     customThemes?: readonly NamedCustomThemeConfig[];
   };
   viewPreferences: PersistedViewPreferences;
   historyAutoRefreshEnabled?: boolean;
+  historyAutoRefreshUserLevel?: boolean;
 }): InteractiveSessionInitialization {
   return {
     theme: {
@@ -50,5 +54,6 @@ export function createInteractiveSessionInitialization({
     },
     viewPreferences,
     ...(historyAutoRefreshEnabled === undefined ? {} : { historyAutoRefreshEnabled }),
+    ...(historyAutoRefreshUserLevel === undefined ? {} : { historyAutoRefreshUserLevel }),
   };
 }

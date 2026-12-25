@@ -586,6 +586,15 @@ adapter. Add a `revision-show` operation for `revision-show` actions and a `work
 operation that accepts `rangeEndpoints` for `revision-range` actions before advertising interactive
 opening. Otherwise Enter reports that the corresponding review operation is unsupported.
 
+API version 39 adds the optional `followsLogicalChange: true` on a `revision-show` action from
+`planReview`. Set it when `revisionId` names a logical change that later edits rewrite, like a jj
+change ID, instead of one immutable commit. Your `revision-show` operation must then resolve that ID
+to its newest version on every load, and implement `watchSignature`. The input of both then carries
+`followsLogicalChange: true`; a revision named at the command line never does. Hunk reloads the open
+review when the signature changes, and only while the user has history auto-refresh on. The first
+line of an error from either appears in the review's status row, so keep it under 40 characters.
+Leave the field out, and the review stays on the revision it was opened with.
+
 API version 32 adds expression history input. A history provider that sets
 `acceptsExpression: true` on its `history` capability receives
 `{ kind: "expression", expression, maxCount? }` at `open`, `watchSignature` and `watchPlan`. The
@@ -679,7 +688,8 @@ without a `context.signal`; `watchSignature` receives one, which Hunk aborts whe
 stops observing. Providers without a signature remain compatible and keep manual refresh.
 Interactive `hunk log` starts with automatic refresh off unless the effective config sets
 `history_auto_refresh = true` at the top level, where repository config overrides user config; the F10
-item changes it for the current session only.
+item changes it for the current session only. Reviews that follow a logical change need the user's own
+config or that item: repository config alone never starts their background checks.
 
 History is deliberately separate from patch-producing `operations`. The built-in host owns command
 routing, graph planning, themes, terminal lifecycle, and static/interactive presentation. The

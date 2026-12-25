@@ -604,11 +604,16 @@ function normalizeHistoryReviewAction(value: unknown): ExtensionVcsHistoryReview
     "revisionId",
     "fromRevisionId",
     "toRevisionId",
+    "followsLogicalChange",
   ]);
   if (fields.kind === "revision-show") {
+    if (fields.followsLogicalChange !== undefined && fields.followsLogicalChange !== true) {
+      throw new Error("VCS history planReview() followsLogicalChange must be true or left out.");
+    }
     return {
       kind: "revision-show",
       revisionId: safeHistoryRevision(fields.revisionId, "revisionId"),
+      ...(fields.followsLogicalChange ? { followsLogicalChange: true } : {}),
     };
   }
   if (fields.kind === "revision-range") {

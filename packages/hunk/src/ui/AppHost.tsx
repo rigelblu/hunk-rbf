@@ -38,6 +38,7 @@ import type { HunkSessionBrokerClient } from "../session/broker/brokerClient";
 import type { ReloadSessionOptions } from "../session/types";
 import { App } from "./App";
 import type { WorkspaceRefreshRequest } from "./currentReviewRefresh";
+import { ReviewReloadHeldError } from "./reviewReloadHeld";
 import { useStartupNotices } from "./hooks/useStartupNotices";
 import type {
   WorkspaceFileWriter,
@@ -414,6 +415,11 @@ export function AppHost({
         restoreFileLanguageRegistrations(loaded.previousFileLanguages);
         await activeExtensionSession.retirePrepared(replacementExtensions);
         throw reloadRefusedDuringShutdown();
+      }
+      if (options?.canReplace?.() === false) {
+        restoreFileLanguageRegistrations(loaded.previousFileLanguages);
+        await activeExtensionSession.retirePrepared(replacementExtensions);
+        throw new ReviewReloadHeldError();
       }
 
       let nextBootstrap!: AppBootstrap;

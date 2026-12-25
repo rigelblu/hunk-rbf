@@ -333,7 +333,41 @@ after Hunk's last check. Hunk can't restore an operation further back in one ste
 
 Put `history_auto_refresh = true` at the top level of `~/.config/hunk/config.toml` or a repository's `.hunk/config.toml` to start interactive `hunk log` with automatic refresh on. The built-in default is off. Repository config takes precedence over user config. Write the key above the first `[table]` header in the file: below a header, TOML assigns it to that table, where Hunk ignores it or rejects it.
 
-F10 can turn automatic refresh on or off for the current log session without changing either config file. This setting applies only to interactive history; review `watch` is separate. If a history provider cannot report changes, manual Refresh remains available.
+F10 can turn automatic refresh on or off for the current log session without changing either config file. A repository's config refreshes history only. Set in your own config, or turned on with F10, it also keeps a jj revision you open from history current: see the next section. Review `watch` is separate. If a history provider cannot report changes, manual Refresh remains available.
+
+# 🔵⋯ Watch a revision's diff update live
+
+Open a revision from `hunk log` in a jj repository, and its review shows the newest version of that
+change: when you open it, and each time you press `r`.
+
+Turn auto-refresh on, and the review updates by itself, about 2 seconds after a file changes. This
+is made for watching an agent work:
+
+1. Put `history_auto_refresh = true` in `~/.config/hunk/config.toml`, above the first `[table]`
+   header. Or choose F10 → File → **Auto-refresh history** for this session only
+2. Run `hunk log`, and press Enter on your working copy, marked `(@)`, or on an agent's in another
+   workspace, marked `(agent@)`
+3. The bottom row ends with `● live`. After an update it also shows the time
+
+| The bottom row says               | What it means                                                                                            |
+| :-------------------------------- | :------------------------------------------------------------------------------------------------------- |
+| `● live`                          | Hunk watches this change                                                                                 |
+| `● live · updated 14:02:31`       | The newest version arrived then                                                                          |
+| `● live · update waiting`         | There's a newer version. It comes when you finish your note, or close the menu, the dialog or the prompt |
+| `○ live · can't update: <reason>` | The last good version stays on screen, and Hunk keeps trying                                             |
+
+- **Your place:** the line at the top stays at the top, also when files or lines above it come or go. When that line itself goes, the next one takes its place
+- **What Hunk writes:** while you watch a working copy live, jj records its edits, as `jj st` there
+  would. Hunk lets jj do that only for the working copy you watch, and only when you turned
+  auto-refresh on yourself. A repository's own `.hunk/config.toml` never starts it. As before,
+  opening or refreshing your own working copy's review records it once
+- **Undo after that:** `u` in history doesn't undo a recorded edit. In your workspace it says
+  "Nothing to undo". After an agent's workspace it says "Undo is unavailable"
+- **With auto-refresh off,** `r` on an agent's working copy shows what jj recorded there last
+- **An agent's workspace made before jj 0.38** has no recorded folder. Its edits show after its next
+  jj command
+- **What stays as you opened it:** ranges, immutable and divergent revisions, and Git commits
+- `watch = true` in the config is for reviews you start from the command line, and doesn't count here
 
 # 🔵⋯ Open history in Graph view from config
 

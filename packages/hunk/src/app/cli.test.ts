@@ -613,6 +613,7 @@ describe("parseCli", () => {
           kind: "revision-range",
           fromRevisionId: "-opaque:parent/α",
           toRevisionId: "opaque:commit/β",
+          watch: false,
         }),
         "--vcs",
         "-custom",
@@ -620,7 +621,7 @@ describe("parseCli", () => {
     ).toMatchObject({
       kind: "vcs",
       rangeEndpoints: { from: "-opaque:parent/α", to: "opaque:commit/β" },
-      options: { vcs: "-custom" },
+      options: { vcs: "-custom", watch: false },
     });
     expect(
       await parseCli([
@@ -628,15 +629,24 @@ describe("parseCli", () => {
         "hunk",
         "show",
         "--history-review",
-        encoded({ kind: "revision-show", revisionId: "-opaque:root/γ" }),
+        encoded({ kind: "revision-show", revisionId: "-opaque:root/γ", watch: true }),
         "--vcs",
         "demo",
       ]),
     ).toMatchObject({
       kind: "show",
       ref: "-opaque:root/γ",
-      options: { vcs: "demo" },
+      options: { vcs: "demo", watch: true },
     });
+    await expect(
+      parseCli([
+        "bun",
+        "hunk",
+        "show",
+        "--history-review",
+        encoded({ kind: "revision-show", revisionId: "opaque" }),
+      ]),
+    ).rejects.toThrow("Invalid history review handoff.");
   });
 
   test("parses show mode with optional ref and pathspecs", async () => {

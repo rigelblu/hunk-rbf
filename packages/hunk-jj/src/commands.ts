@@ -7,6 +7,7 @@ import {
 import { normalizePathForOS } from "@hunk/vcs/path";
 import { describeDiffTargets } from "@hunk/vcs/diff-target";
 import { runAbortableCommand } from "@hunk/vcs/async-process";
+import { followedChangeFailure } from "./followMessages";
 
 export type JjBackedInput = ExtensionVcsDiffInput | ExtensionVcsShowInput;
 
@@ -93,8 +94,13 @@ export function buildJjDiffArgs(
 }
 
 /** Build the `jj diff --git -r` arguments used for `hunk show` in Jujutsu mode. */
-export function buildJjShowArgs(input: ExtensionVcsShowInput, pinnedRevision?: string) {
+export function buildJjShowArgs(
+  input: ExtensionVcsShowInput,
+  pinnedRevision?: string,
+  ignoreWorkingCopy = false,
+) {
   const args = ["diff", "--git", "-r", pinnedRevision ?? input.ref ?? "@"];
+  if (ignoreWorkingCopy) args.unshift("--ignore-working-copy");
 
   appendJjFilesets(args, input.pathspecs);
   return args;
@@ -117,11 +123,14 @@ function trimJjPrefix(message: string) {
   return message.replace(/^error:\s*/i, "").trim();
 }
 
-function firstJjErrorLine(stderr: string) {
-  const line = stderr
+/** The line of a failed command that says why, without its `Error:`. */
+export function firstJjErrorLine(stderr: string) {
+  const lines = stderr
     .split("\n")
     .map((entry) => entry.trim())
-    .find(Boolean);
+    .filter(Boolean);
+  // JJ can print warnings and notes about a snapshot before the error itself.
+  const line = lines.find((entry) => /^error:/i.test(entry)) ?? lines[0];
 
   return trimJjPrefix((line ?? stderr.trim()) || "Jujutsu command failed.");
 }
@@ -207,6 +216,9 @@ function translateJjSpawnFailure(
 }
 
 function translateJjExitFailure(input: JjBackedInput, stderr: string) {
+  const followed = input.kind === "show" ? followedChangeFailure(input.ref, stderr) : undefined;
+  if (followed) return followed;
+
   if (isMissingJjRepoMessage(stderr)) {
     return createMissingJjRepoError(input);
   }
@@ -259,7 +271,11 @@ export async function runJjTextAsync({
   cwd = process.cwd(),
   jjExecutable = "jj",
   signal,
-}: RunJjTextOptions): Promise<string> {
+  describeFailure,
+}: RunJjTextOptions & {
+  /** Words a failed command for a caller that shows it somewhere else than at the prompt. */
+  describeFailure?: (stderr: string) => Error;
+}): Promise<string> {
   const command = [jjExecutable, "--no-pager", "--color", "never", ...args];
   let result: Awaited<ReturnType<typeof runAbortableCommand>>;
   try {
@@ -269,10 +285,8 @@ export async function runJjTextAsync({
     throw translateJjSpawnFailure(input, error, jjExecutable);
   }
   if (result.exitCode !== 0) {
-    throw translateJjExitFailure(
-      input,
-      result.stderr.trim() || `Command failed: ${command.join(" ")}`,
-    );
+    const stderr = result.stderr.trim() || `Command failed: ${command.join(" ")}`;
+    throw describeFailure?.(stderr) ?? translateJjExitFailure(input, stderr);
   }
   return result.stdout;
 }
@@ -364,11 +378,21 @@ export async function resolveJjDiffEndpointsAsync(
   input: JjBackedInput,
   revset: string,
   options: Omit<RunJjTextOptions, "input" | "args"> = {},
+  /** Leave the working copy unrecorded, for a revset that already names one commit. */
+  ignoreWorkingCopy = false,
 ): Promise<JjDiffEndpoints | undefined> {
   const commitIds = parseJjCommitIds(
     await runJjTextAsync({
       input,
-      args: ["log", "--no-graph", "-r", revset, "-T", JjCommitIdTemplate],
+      args: [
+        ...(ignoreWorkingCopy ? ["--ignore-working-copy"] : []),
+        "log",
+        "--no-graph",
+        "-r",
+        revset,
+        "-T",
+        JjCommitIdTemplate,
+      ],
       ...options,
     }),
   );

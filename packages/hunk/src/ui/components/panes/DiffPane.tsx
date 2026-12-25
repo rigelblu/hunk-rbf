@@ -83,8 +83,11 @@ import {
   VIEWPORT_READ_COALESCE_MS,
 } from "../../lib/viewportTiming";
 import {
+  awaitsFileView,
   findViewportRowAnchor,
+  resolveContentReloadScrollTop,
   resolveViewportRowAnchorTop,
+  type ReviewStreamFrame,
   type ViewportRowAnchor,
 } from "../../lib/viewportAnchor";
 import type { AppTheme, ThemeRenderSurfaces } from "../../themes";
@@ -312,6 +315,8 @@ const EMPTY_FILE_VIEWS: ReadonlyMap<string, ResolvedFileViewLayout> = new Map();
 const EMPTY_LINE_HIGHLIGHTS: ReadonlyMap<string, readonly ValidatedLineHighlight[]> = new Map();
 const EMPTY_SOURCE_STATUS_BY_FILE_ID: Record<string, FileSourceStatus> = {};
 const NOOP_TOGGLE_GAP = () => {};
+/** How long after a reload an extension's view may still bring the reading place back. */
+const FILE_VIEW_SETTLE_MS = 2_000;
 
 /** Render the main multi-file review stream. */
 export function DiffPane({
@@ -319,6 +324,7 @@ export function DiffPane({
   diffContentWidth,
   expandedGapsByFileId = EMPTY_EXPANDED_GAPS_BY_FILE_ID,
   fileViews = EMPTY_FILE_VIEWS,
+  content,
   files,
   semanticFileIdentities,
   offloadLargeDiff = false,
@@ -397,6 +403,8 @@ export function DiffPane({
   expandedGapsByFileId?: Record<string, ReadonlySet<string>>;
   /** Validated alternate layouts, keyed by file id; raw Pierre remains the fallback. */
   fileViews?: ReadonlyMap<string, ResolvedFileViewLayout>;
+  /** The loaded content these files come from. A new one means a reload, and not a filter. */
+  content?: object;
   files: DiffFile[];
   /** Already-projected semantic identities for selection invalidation. */
   semanticFileIdentities?: readonly string[];
@@ -877,6 +885,15 @@ export function DiffPane({
   const hasReadScrollViewportRef = useRef(false);
   const previousSectionGeometryRef = useRef<DiffSectionGeometry[] | null>(null);
   const previousFilesRef = useRef<DiffFile[]>(files);
+  const previousContentRef = useRef(content);
+  /** The place a reload has to put back, until the pane is laid out and every extension view is there. */
+  const unsettledPlaceRef = useRef<{
+    frame: ReviewStreamFrame;
+    scrollTop: number;
+    restoredTop: number;
+    /** A view that failed never comes back, and then this must not hold the pane any longer. */
+    deadline: number;
+  } | null>(null);
   const previousLayoutRef = useRef(layout);
   const previousWrapLinesRef = useRef(wrapLines);
   const previousViewportPaneHeightRef = useRef(height);
@@ -1991,6 +2008,8 @@ export function DiffPane({
     const wrapChanged = previousWrapLinesRef.current !== wrapLines;
     const previousSectionMetrics = previousSectionGeometryRef.current;
     const previousFiles = previousFilesRef.current;
+    const contentChanged = previousContentRef.current !== content;
+    previousContentRef.current = content;
     const currentDraftNoteId = draftNoteId;
     const draftChanged = previousDraftNoteIdRef.current !== currentDraftNoteId;
 
@@ -2085,17 +2104,24 @@ export function DiffPane({
       }
     }
 
-    if ((layoutChanged || wrapChanged) && previousSectionMetrics && previousFiles.length > 0) {
+    // Prefer the synchronously captured pre-toggle position so anchor restoration does not
+    // race the polling-based viewport snapshot.
+    const previousScrollTop =
+      wrapChanged && wrapToggleScrollTop != null
+        ? wrapToggleScrollTop
+        : layoutChanged && explicitLayoutToggle && layoutToggleScrollTop != null
+          ? layoutToggleScrollTop
+          : (scrollRef.current?.scrollTop ??
+            Math.max(prevScrollTopRef.current, scrollViewport.top));
+
+    // New content in the same frame has its own way to find the place, for the new layout too.
+    if (
+      (layoutChanged || wrapChanged) &&
+      !contentChanged &&
+      previousSectionMetrics &&
+      previousFiles.length > 0
+    ) {
       const previousSectionHeaderHeights = buildInStreamFileHeaderHeights(previousFiles);
-      const previousScrollTop =
-        // Prefer the synchronously captured pre-toggle position so anchor restoration does not
-        // race the polling-based viewport snapshot.
-        wrapChanged && wrapToggleScrollTop != null
-          ? wrapToggleScrollTop
-          : layoutChanged && explicitLayoutToggle && layoutToggleScrollTop != null
-            ? layoutToggleScrollTop
-            : (scrollRef.current?.scrollTop ??
-              Math.max(prevScrollTopRef.current, scrollViewport.top));
       const anchor = findViewportRowAnchor(
         previousFiles,
         previousSectionMetrics,
@@ -2136,6 +2162,67 @@ export function DiffPane({
       }
     }
 
+    const currentTop = scrollRef.current?.scrollTop ?? scrollViewport.top;
+    const unsettled = unsettledPlaceRef.current;
+    unsettledPlaceRef.current = null;
+    /** Whether someone moved the view, with the wheel or by jumping to a file. */
+    const movedFrom = (top: number) => {
+      const box = scrollRef.current;
+      if (!box || box.scrollTop === top) return false;
+      // Content that got shorter pulls the view up to its new end. Nobody asked for that.
+      const end = Math.max(0, box.scrollHeight - box.viewport.height);
+      return !(box.scrollTop < top && box.scrollTop === end);
+    };
+    const place =
+      unsettled && performance.now() < unsettled.deadline && !movedFrom(unsettled.restoredTop)
+        ? unsettled
+        : contentChanged && previousSectionMetrics && previousFiles.length > 0
+          ? {
+              frame: {
+                files: previousFiles,
+                sectionGeometry: previousSectionMetrics,
+                headerHeights: buildInStreamFileHeaderHeights(previousFiles),
+              },
+              scrollTop: previousScrollTop,
+              deadline: performance.now() + FILE_VIEW_SETTLE_MS,
+            }
+          : undefined;
+    if (place) {
+      const frame = { files, sectionGeometry, headerHeights: sectionHeaderHeights };
+      const nextTop = resolveContentReloadScrollTop(place.frame, frame, place.scrollTop, fileGap);
+      const awaitsView = awaitsFileView(place.frame, frame);
+      const settling = { ...place, restoredTop: currentTop };
+      if (awaitsView || nextTop !== currentTop) unsettledPlaceRef.current = settling;
+      if (nextTop !== currentTop) {
+        const restoreReadingPosition = () => {
+          const box = scrollRef.current;
+          if (!box || movedFrom(settling.restoredTop)) return;
+          box.scrollTo(nextTop);
+          settling.restoredTop = box.scrollTop;
+        };
+        // The old anchor names a line of the old content; the effect below takes the new one.
+        lastViewportRowAnchorRef.current = null;
+        suppressViewportSelectionSync();
+        restoreReadingPosition();
+        const timeouts = [0, 16, 48].map((delay) => setTimeout(restoreReadingPosition, delay));
+        // A frame drawn before this takes the place over, so it's only given up once it held.
+        if (!awaitsView)
+          timeouts.push(
+            setTimeout(() => {
+              if (unsettledPlaceRef.current === settling) unsettledPlaceRef.current = null;
+            }, 48),
+          );
+        previousLayoutRef.current = layout;
+        previousLayoutToggleRequestIdRef.current = layoutToggleRequestId;
+        previousWrapLinesRef.current = wrapLines;
+        previousSectionGeometryRef.current = sectionGeometry;
+        previousFilesRef.current = files;
+        return () => {
+          timeouts.forEach((timeout) => clearTimeout(timeout));
+        };
+      }
+    }
+
     previousDraftNoteIdRef.current = currentDraftNoteId;
     previousLayoutRef.current = layout;
     previousLayoutToggleRequestIdRef.current = layoutToggleRequestId;
@@ -2143,6 +2230,7 @@ export function DiffPane({
     previousSectionGeometryRef.current = sectionGeometry;
     previousFilesRef.current = files;
   }, [
+    content,
     draftNoteFileId,
     draftNoteId,
     fileGap,

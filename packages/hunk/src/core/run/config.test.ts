@@ -1398,6 +1398,34 @@ describe("config resolution", () => {
     expect(resolve()).toBe(true);
   });
 
+  test("knows whether the user, and not only a repository, turned auto-refresh on at user level", () => {
+    const home = createTempDir("hunk-history-user-level-home-");
+    const repo = createTempDir("hunk-history-user-level-repo-");
+    createRepo(repo);
+    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
+    mkdirSync(join(repo, ".hunk"), { recursive: true });
+    const user = join(home, ".config", "hunk", "config.toml");
+    const project = join(repo, ".hunk", "config.toml");
+    const resolve = (options: CommonOptions = {}) => {
+      const resolution = resolveConfiguredCliInput(
+        { kind: "show", ref: "HEAD", options },
+        { cwd: repo, env: { HOME: home } },
+      );
+      return [resolution.input.options.historyAutoRefresh, resolution.historyAutoRefreshUserLevel];
+    };
+
+    expect(resolve()).toEqual([false, false]);
+    writeFileSync(project, "history_auto_refresh = true\n");
+    expect(resolve()).toEqual([true, false]);
+    writeFileSync(user, "history_auto_refresh = true\n");
+    expect(resolve()).toEqual([true, true]);
+    writeFileSync(project, "history_auto_refresh = false\n");
+    expect(resolve()).toEqual([false, true]);
+    // A repository switch carries an F10 choice over, which is the user's own.
+    expect(resolve({ historyAutoRefresh: true })).toEqual([true, true]);
+    expect(resolve({ historyAutoRefresh: false })).toEqual([false, false]);
+  });
+
   test("layers top-level history graph view without inheriting review tables", () => {
     const home = createTempDir("hunk-history-graph-config-home-");
     const repo = createTempDir("hunk-history-graph-config-repo-");
