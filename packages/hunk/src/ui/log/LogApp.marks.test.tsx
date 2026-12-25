@@ -1853,7 +1853,7 @@ test("R opens destination directly on single selected mark or highlight with sou
   }
 });
 
-test("two or more marked revisions refuse with M notice, leaving labels visible and restoring highlight on Esc", async () => {
+test("Rebase of two marked revisions labels both, counts them, and Esc gives the marks back", async () => {
   const f = await createTestOperationHistory();
   try {
     await f.key("m");
@@ -1861,59 +1861,22 @@ test("two or more marked revisions refuse with M notice, leaving labels visible 
     await f.key("m");
     // Row 1 is highlighted; rows 0 and 1 are marked.
     const highlightedBefore = f.controller.getSelectedRow()!.commit.revisionId;
-    const frame = await f.key("R");
-    expect(frame).toContain("Rebase · Result");
-    expect(frame).toContain(
-      "Rebase moves one revision. Keep one selected or clear the selection with M.",
+    const opened = await f.key("R");
+    expect(opened).toContain("Rebase · 2 sources · Scope: Revisions");
+    expect(opened.match(/<< move >>/g)).toHaveLength(2);
+    expect(opened).toContain("This revision moves too. Pick another one as the destination.");
+    expect(opened).not.toContain("Enter Rebase");
+    await f.key("down");
+    await f.key("down");
+    const ids = f.flow.getSnapshot().sources.map((source) => source.displayId);
+    expect((await f.frame()).replace(/\s+/g, " ")).toContain(
+      `<< onto >> rebase revisions ${ids.join(" ")} onto`,
     );
-    expect(frame).toContain("Esc Close");
-    expect(frame).toContain("Selected");
-    expect(f.applied).toHaveLength(0);
-    // Esc closes refusal and restores row highlighted before R
     await f.key("escape");
     expect(f.flow.getSnapshot().visit).toBeNull();
     expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(highlightedBefore);
     expect(f.controller.getSnapshot().marks).toHaveLength(2);
-  } finally {
-    await f.close();
-  }
-});
-
-test("range selection of two or more revisions refuses naming Esc", async () => {
-  const f = await createTestOperationHistory();
-  try {
-    await act(async () => f.controller.select(1, 15, { extend: true }));
-    const highlightedBefore = f.controller.getSelectedRow()!.commit.revisionId;
-    const frame = await f.key("R");
-    expect(frame).toContain("Rebase · Result");
-    expect(frame).toContain(
-      "Rebase moves one revision. Keep one selected or clear the range with Esc.",
-    );
-    expect(frame).toContain("Esc Close");
     expect(f.applied).toHaveLength(0);
-    await f.key("escape");
-    expect(f.flow.getSnapshot().visit).toBeNull();
-    expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(highlightedBefore);
-  } finally {
-    await f.close();
-  }
-});
-
-test("mixed marks and range refuse naming M and Esc", async () => {
-  const f = await createTestOperationHistory();
-  try {
-    await f.key("m");
-    await f.key("down");
-    await act(async () => f.controller.select(2, 15, { extend: true }));
-    const frame = await f.key("R");
-    expect(frame).toContain("Rebase · Result");
-    expect(frame).toContain(
-      "Rebase moves one revision. Keep one selected or clear the selection with M and",
-    );
-    expect(frame).toContain("Esc.");
-    expect(frame).toContain("Esc Close");
-    expect(f.applied).toHaveLength(0);
-    await f.key("escape");
   } finally {
     await f.close();
   }
@@ -6861,17 +6824,19 @@ for (const mode of ["timeline", "default", "native"] as const)
   });
 
 for (const mode of ["timeline", "default", "native"] as const)
-  test(`the plural Rebase refusal keeps Selected bold in the text color in ${mode}`, async () => {
+  test(`a Rebase refused for one immutable revision names it and keeps Selected bold in ${mode}`, async () => {
     const f = await createTestRebaseViewHistory(mode, { color: true, theme: "nord" });
     const palette = resolveTheme("nord", null);
     try {
       await f.key("m");
       await f.key("down");
       await f.key("m");
+      const { commit } = f.controller.getSnapshot().rows[1]!;
+      Object.assign(commit, { isImmutable: true });
       const frame = await f.key("R");
       expect(f.flow.getSnapshot().phase).toBe("result");
       expect(frame.replace(/\s+/gu, " ")).toContain(
-        "Rebase moves one revision. Keep one selected or clear the selection with M.",
+        `Revision ${commit.displayId} is immutable. Nothing was moved.`,
       );
       const spans = f.setup
         .captureSpans()
@@ -6969,7 +6934,7 @@ test("Ctrl-click on row ID, row body, and secondary metadata is inert in ordinar
   }
 });
 
-test("1-row range takes highlight as source; 2-row range refuses naming Esc; m mark + 2-row range refuses naming M and Esc", async () => {
+test("a 1-row range moves one revision, a 2-row range two, and a mark beside it refuses", async () => {
   const f = await createTestOperationHistory(80, 24, 5);
   try {
     // 1. 1-row range (v count 1) takes highlight as source
@@ -6986,19 +6951,19 @@ test("1-row range takes highlight as source; 2-row range refuses naming Esc; m m
     // Clear range
     await f.key("escape");
 
-    // 2. 2-row range refuses naming Esc
+    // 2. A 2-row range moves both, and Esc gives it back
     await f.key("v");
     await f.key("down");
     expect(f.controller.getSelection()?.count).toBe(2);
     let frame = await f.key("R");
-    expect(f.flow.getSnapshot().phase).toBe("result");
-    expect(frame).toContain(
-      "Rebase moves one revision. Keep one selected or clear the range with Esc.",
-    );
-    expect(frame).toContain("Esc Close");
+    expect(f.flow.getSnapshot()).toMatchObject({ phase: "destination" });
+    expect(f.flow.getSnapshot().sources).toHaveLength(2);
+    expect(frame.match(/<< move >>/g)).toHaveLength(2);
     await f.key("escape");
+    expect(f.controller.getSelection()?.count).toBe(2);
+    expect(f.controller.getSnapshot().visualSelectionActive).toBe(true);
 
-    // 3. m mark + 2-row range refuses naming M and Esc
+    // 3. A mark and a 2-row range refuse, naming M and Esc
     await f.key("escape");
     await f.key("m");
     expect(f.controller.getSnapshot().marks).toHaveLength(1);
@@ -7008,10 +6973,7 @@ test("1-row range takes highlight as source; 2-row range refuses naming Esc; m m
     expect(f.controller.getSelection()?.count).toBe(2);
     frame = await f.key("R");
     expect(f.flow.getSnapshot().phase).toBe("result");
-    expect(frame).toContain(
-      "Rebase moves one revision. Keep one selected or clear the selection with M and",
-    );
-    expect(frame).toContain("Esc.");
+    expect(frame).toContain("Clear the marks with M or the range with Esc first.");
     expect(frame).toContain("Esc Close");
     await f.key("escape");
   } finally {
@@ -8233,7 +8195,7 @@ describe("keys pressed while an operation opens", () => {
     });
   }
 
-  for (const key of ["R", "S", "a", "n"])
+  for (const key of ["S", "a", "n"])
     test(`${key} refuses the review range it was pressed on, even when an arrow follows`, async () => {
       const t = await burstTest(`${SHIFT_DOWN}${key}${DOWN}`);
       try {
@@ -8246,6 +8208,18 @@ describe("keys pressed while an operation opens", () => {
         await t.f.close();
       }
     });
+
+  test("R takes the review range it was pressed on, and a following arrow chooses the destination", async () => {
+    const t = await burstTest(`${SHIFT_DOWN}R${DOWN}${DOWN}`);
+    try {
+      expect(t.f.flow.getSnapshot().operation).toBe("rebase");
+      expect(sourcesTest(t)).toEqual([0, 1]);
+      expect(t.row(t.f.controller.getSelectedRow()?.commit.revisionId)).toBe(2);
+      expect(t.f.applied).toEqual([]);
+    } finally {
+      await t.f.close();
+    }
+  });
 
   test("Abandon's target follows an arrow pressed in the same burst", async () => {
     const t = await burstTest(`${DOWN}a${DOWN}\r`);
@@ -8654,6 +8628,7 @@ test("Split reveals its offscreen marked source and Cancel restores the invocati
 
 describe("fast mark bursts and Shift+Up while loading (#hk-178)", () => {
   const DOWN = "\x1b[B";
+  const SHIFT_DOWN = "\x1b[1;2B";
   const SHIFT_UP = "\x1b[1;2A";
 
   test("marks three rows in one burst, toggles a double mark off, and honours M clear between marks", async () => {
@@ -8737,9 +8712,163 @@ describe("fast mark bursts and Shift+Up while loading (#hk-178)", () => {
       expect(f.controller.getSnapshot().rangeWaiting).toBe(true);
       release({ commits: [chain[3]!, chain[4]!], done: true });
       for (let i = 0; i < 8; i++) await f.frame();
+      expect(f.flow.getSnapshot().operation).toBe("rebase");
+      expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual([
+        chain[3]!.revisionId,
+        chain[4]!.revisionId,
+      ]);
+      await f.key("escape");
       expect(f.controller.getSelection()?.count).toBe(2);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("R never falls back to a mark when a refresh takes away the range a jump was still making", async () => {
+    const chain = Array.from({ length: 5 }, (_, index) =>
+      nativeTestCommit(index, {
+        nativeGraph: undefined,
+        parentRevisionIds: index < 4 ? [nativeTestCommit(index + 1).revisionId] : [],
+      }),
+    );
+    let release!: (page: { commits: ExtensionVcsHistoryCommit[]; done: boolean }) => void;
+    const second = new Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>(
+      (resolve) => (release = resolve),
+    );
+    const f = await createTestOperationHistory(100, 30, 3, false, 0, {
+      pages: async (call) =>
+        call === 1 ? { commits: [chain[0]!, chain[1]!, chain[2]!], done: false } : second,
+    });
+    try {
+      await f.key("m");
+      f.runtime.reopenSource = async () => ({
+        read: async () => ({
+          commits: [...chain.slice(0, 3), { ...chain[3]!, parentRevisionIds: [] }],
+          done: true,
+        }),
+        close: async () => {},
+      });
+      let refreshing!: Promise<boolean>;
+      await act(async () => {
+        f.setup.mockInput.pressKey(`G${SHIFT_UP}`);
+        await Bun.sleep(5);
+        refreshing = f.controller.refresh();
+        await Bun.sleep(5);
+        f.setup.mockInput.pressKey("R");
+        await Bun.sleep(5);
+      });
+      expect(f.flow.isAdmitting()).toBe(true);
+      await act(async () => {
+        release({ commits: [chain[3]!, chain[4]!], done: true });
+        await refreshing;
+      });
+      for (let i = 0; i < 8; i++) await f.frame();
+      expect(f.flow.getSnapshot().sources).toEqual([]);
       expect(f.flow.getSnapshot().phase).toBe("result");
-      expect(f.flow.getSnapshot().reason).toContain("range");
+      expect(f.flow.getSnapshot().reason).toContain("The selected range changed");
+    } finally {
+      release({ commits: [], done: true });
+      await f.close();
+    }
+  });
+
+  /** Select rows 0 to 2 as a range, press R while a refresh reads, and let it bring other rows. */
+  async function rangeRebaseDuringRefreshTest(
+    change: (rows: ExtensionVcsHistoryCommit[]) => ExtensionVcsHistoryCommit[],
+    mark = false,
+  ) {
+    const f = await createTestOperationHistory(100, 30, 6);
+    const requests: ExtensionVcsMutationRequest[] = [];
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      requests.push(request);
+      return prepare(request, signal);
+    };
+    if (mark) {
+      for (let i = 0; i < 4; i++) await f.key("down");
+      await f.key("m");
+      for (let i = 0; i < 4; i++) await f.key("up");
+    }
+    await act(async () => f.setup.mockInput.pressKey(`${SHIFT_DOWN}${SHIFT_DOWN}`));
+    await f.frame();
+    expect(f.controller.getSelection()?.count).toBe(3);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    f.runtime.reopenSource = async () => {
+      await gate;
+      const commits = change(f.controller.getSnapshot().rows.map((row) => row.commit));
+      return { read: async () => ({ commits, done: true }), close: async () => {} };
+    };
+    let refreshing!: Promise<boolean>;
+    await act(async () => {
+      refreshing = f.controller.refresh();
+    });
+    await act(async () => f.setup.mockInput.pressKey("R"));
+    await f.frame();
+    expect(f.flow.isAdmitting()).toBe(true);
+    await act(async () => {
+      release();
+      await refreshing;
+    });
+    for (let i = 0; i < 8; i++) await f.frame();
+    return { f, requests };
+  }
+  const rewrittenTest = (
+    commit: ExtensionVcsHistoryCommit,
+    parentRevisionIds = commit.parentRevisionIds,
+  ): ExtensionVcsHistoryCommit => ({
+    ...commit,
+    revisionId: `${commit.revisionId.slice(0, 8)}${"b".repeat(32)}`,
+    parentRevisionIds,
+  });
+
+  for (const [name, change] of [
+    ["lost its top revision", (rows) => rows.slice(1)],
+    [
+      "lost one in the middle",
+      (rows) => [rewrittenTest(rows[0]!, [rows[2]!.revisionId]), ...rows.slice(2)],
+    ],
+    [
+      "got one more in the middle",
+      (rows) => {
+        const added = nativeTestCommit(8, {
+          nativeGraph: undefined,
+          parentRevisionIds: [rows[1]!.revisionId],
+        });
+        return [rewrittenTest(rows[0]!, [added.revisionId]), added, ...rows.slice(1)];
+      },
+    ],
+  ] satisfies [string, (rows: ExtensionVcsHistoryCommit[]) => ExtensionVcsHistoryCommit[]][])
+    for (const mark of [false, true])
+      test(`R during a refresh moves nothing when its range ${name}${mark ? ", with a mark beside it" : ""}`, async () => {
+        const { f, requests } = await rangeRebaseDuringRefreshTest(change, mark);
+        try {
+          expect(f.flow.getSnapshot().sources).toEqual([]);
+          expect(f.flow.getSnapshot().visit).toBeNull();
+          expect(f.flow.getSnapshot().phase).toBe("result");
+          expect(f.flow.getSnapshot().reason).toBe(
+            "The selected range changed while history refreshed. Check your selection, then try again.",
+          );
+          expect(requests).toEqual([]);
+          expect(f.applied).toEqual([]);
+        } finally {
+          await f.close();
+        }
+      });
+
+  test("R during a refresh takes the whole range when its revisions were only rewritten", async () => {
+    const { f } = await rangeRebaseDuringRefreshTest((rows) => {
+      const middle = rewrittenTest(rows[1]!);
+      return [rewrittenTest(rows[0]!, [middle.revisionId]), middle, ...rows.slice(2)];
+    });
+    try {
+      expect(f.flow.getSnapshot().operation).toBe("rebase");
+      expect(f.flow.getSnapshot().sources.map((source) => source.logicalId)).toEqual([
+        "change-0",
+        "change-1",
+        "change-2",
+      ]);
+      expect(f.flow.getSnapshot().sources[0]!.revisionId).toEndWith("b".repeat(32));
     } finally {
       await f.close();
     }

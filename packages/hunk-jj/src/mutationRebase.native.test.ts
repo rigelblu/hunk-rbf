@@ -670,3 +670,108 @@ for (const pending of [false, true])
       },
       60_000,
     );
+
+/** Repeatable numbers from 0 up to `below`, so that a failing case can be run again by its seed. */
+function createTestRandom(seed: number) {
+  let state = seed;
+  return (below: number) => {
+    state = (state * 1103515245 + 12345) & 0x7fffffff;
+    return Math.floor((state / 0x7fffffff) * below) % below;
+  };
+}
+
+/** How many random groups to move. Raise it by hand after a change to the check. */
+const RANDOM_MOVES = 16;
+jjTest(
+  "native Rebase of several revisions agrees with JJ on random graphs",
+  async () => {
+    let moved = 0;
+    for (let seed = 1; moved < RANDOM_MOVES; seed += 1) {
+      const random = createTestRandom(seed);
+      const f = createNativeRebaseTestRepo();
+      const names = Array.from({ length: 9 }, (_, index) => `r${index}`);
+      for (const [index, name] of names.entries()) {
+        const parents = new Set(index ? [names[random(index)]!] : ["base"]);
+        if (index > 1 && random(3) === 0) parents.add(names[random(index)]!);
+        const revisions = [...parents].map((parent) =>
+          parent === "base" ? f.base.revisionId : `subject(exact:"${parent}")`,
+        );
+        f.jj("new", ...revisions, "-m", name);
+        writeFileSync(join(f.dir, `${name}.txt`), `${name}\n`);
+      }
+      f.jj("status");
+      /** Read each named revision's ids, topmost first. */
+      const read = () =>
+        new Map(
+          f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              'subject(regex:"^r[0-9]$")',
+              "-T",
+              'description.first_line() ++ " " ++ commit_id ++ " " ++ change_id ++ "\\n"',
+            )
+            .trim()
+            .split("\n")
+            .map((line) => {
+              const [name, revisionId, logicalId] = line.split(" ");
+              return [name!, { revisionId: revisionId!, logicalId: logicalId! }] as const;
+            }),
+        );
+      // Each move starts from the graph that the last one left.
+      for (let turn = 0; turn < 4 && moved < RANDOM_MOVES; turn += 1) {
+        const before = read();
+        const target = names[random(names.length)]!;
+        const chosen = [...before.keys()].filter((name) => name !== target && random(3) === 0);
+        if (chosen.length < 2) continue;
+        const placement = (["onto", "after", "before"] as const)[random(3)]!;
+        const label = `seed ${seed}, turn ${turn}: ${chosen.join(" ")} ${placement} ${target}`;
+        const preparation = await f.capability.prepare(
+          {
+            kind: "rebase",
+            sources: chosen.map((name) => before.get(name)!) as [ExtensionVcsMutationRevisionRef],
+            destination: before.get(target)!,
+            placement,
+          },
+          { cwd: f.dir },
+        );
+        if (preparation.kind === "refused") {
+          // Two equal moves within one second would give one commit id twice, which JJ rejects.
+          if (preparation.providerText?.includes("already exists")) continue;
+          expect(preparation.reason, label).toBe(
+            "The revisions are already in that position. Nothing would change.",
+          );
+          continue;
+        }
+        if (preparation.kind !== "ready")
+          throw new Error(`${label}: ${JSON.stringify(preparation)}`);
+        const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+          cwd: f.dir,
+        });
+        if (result.kind !== "ran") throw new Error(`${label}: ${JSON.stringify(result)}`);
+        expect(result.verdict, label).toMatchObject({
+          outcome: "completed",
+          headline: expect.stringContaining(`Moved ${chosen.length} revisions ${placement}`),
+          selectAfter: { logicalId: before.get(chosen[0]!)!.logicalId },
+        });
+        // JJ's own ids say which others were rewritten; the preview must have counted those.
+        const after = read();
+        const others = names.filter(
+          (name) =>
+            !chosen.includes(name) && before.get(name)!.revisionId !== after.get(name)!.revisionId,
+        ).length;
+        const counted = preparation.prepared.projection.notes.filter((note) =>
+          note.includes("other revision"),
+        );
+        expect(counted, label).toEqual(
+          others ? [`${others} other revision${others === 1 ? "" : "s"} will be rebased.`] : [],
+        );
+        await f.capability.dispose(preparation.prepared.handleId);
+        moved += 1;
+      }
+    }
+  },
+  120_000,
+);

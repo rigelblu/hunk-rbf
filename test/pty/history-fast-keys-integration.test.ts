@@ -639,32 +639,59 @@ jjTest(
         10_000,
       );
 
-      // Three marks + Rebase in one burst sees all 3 (base refuses multi-source Rebase).
-      session.writeRaw(`${UP}${UP}m${DOWN}m${DOWN}mR`);
-      const rebaseRefusal = await harness.waitForSnapshot(
-        session,
-        (text) => text.includes("Rebase moves one revision"),
-        10_000,
+      // Three marks + Rebase + click one in one burst moves all 3, and one Undo restores everything.
+      const beforeMove = repo.operation();
+      session.writeRaw(
+        withClicksTest(
+          `${UP}${UP}m${DOWN}m${DOWN}mR<click one>`,
+          await session.text({ trimEnd: true }),
+        ),
       );
-      expect(rebaseRefusal).toContain("Rebase moves one revision");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Rebase · 3 sources") && text.includes("Enter Rebase"),
+        15_000,
+      );
+      session.writeRaw("\r");
+      await harness.waitForSnapshot(
+        session,
+        (text) => repo.operation() !== beforeMove && text.includes("Moved 3 revisions onto"),
+        15_000,
+      );
+      expect(repo.shape()).toEqual({
+        one: "root [one.txt]",
+        two: "one [two.txt]",
+        three: "one [three.txt]",
+        four: "three [four.txt]",
+        five: "four [five.txt]",
+        "@": "two []",
+      });
       await session.press("escape");
       await harness.waitForSnapshot(
         session,
         (text) => !/Esc (Dismiss|Close|Cancel)/.test(text),
         10_000,
       );
-      session.writeRaw("M");
+      const afterMove = repo.operation();
+      session.writeRaw("u");
+      await harness.waitForSnapshot(session, (text) => text.includes("Enter Undo"), 15_000);
+      session.writeRaw("\r");
       await harness.waitForSnapshot(
         session,
-        (text) => text.includes("No explicit selection"),
-        10_000,
+        (text) =>
+          repo.operation() !== afterMove &&
+          !text.includes("Enter Undo") &&
+          text.indexOf("five") < text.indexOf("four"),
+        15_000,
       );
+      expect(repo.shape()).toEqual(BASE);
+      await session.waitIdle();
 
       // Three marks + Squash + click one in one burst squashes all 3 into one.
       const beforeSquash = repo.operation();
       session.writeRaw(
         withClicksTest(
-          `${UP}${UP}m${DOWN}m${DOWN}mS<click one>`,
+          `<click five>m${DOWN}m${DOWN}mS<click one>`,
           await session.text({ trimEnd: true }),
         ),
       );
@@ -690,37 +717,208 @@ jjTest(
   },
 );
 
-jjTest("End, Shift+Up and R in one burst across a page load keeps the range", async () => {
-  const repo = createMultiPageTestRepo();
-  const session = await harness.launchHunk({
-    args: ["log", "--vcs", "jj", "--no-extensions"],
-    cwd: repo.cwd,
-    env: repo.env,
-    cols: 120,
-    rows: 36,
-  });
-  try {
-    await session.waitForText(/\d+\+ commits/, { timeout: 15_000 });
-    await session.waitIdle();
-    session.writeRaw(`${END}${SHIFT_UP}R`);
-    const text = await harness.waitForSnapshot(
-      session,
-      (snapshot) =>
-        snapshot.includes("Rebase moves one revision") || snapshot.includes("Rebase · 1 source"),
-      20_000,
-    );
-    expect(text).toContain("Rebase moves one revision");
-    await session.press("escape");
-    const restored = await harness.waitForSnapshot(
-      session,
-      (snapshot) => snapshot.includes("Review range: 2") && snapshot.includes("c001"),
-      10_000,
-    );
-    expect(restored).toContain("Review range: 2");
-  } finally {
-    session.close();
-  }
-});
+jjTest(
+  "End, Shift+Up and R in one burst across a page load moves every revision in the range, and one Undo restores them",
+  async () => {
+    const repo = createMultiPageTestRepo();
+    const readBottomParents = () =>
+      Object.fromEntries(
+        repo
+          .jj(
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            'subject(regex:"^c00[1-5]$")',
+            "-T",
+            'description.first_line() ++ "=" ++ parents.map(|p| if(p.root(), "root", p.description().first_line())).join(",") ++ "\\n"',
+          )
+          .trim()
+          .split("\n")
+          .map((line) => line.split("=") as [string, string]),
+      );
+    const beforeParents = readBottomParents();
+    expect(beforeParents).toEqual({
+      c005: "c004",
+      c004: "c003",
+      c003: "c002",
+      c002: "c001",
+      c001: "root",
+    });
+    const op = () =>
+      repo.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id").trim();
+
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--no-extensions"],
+      cwd: repo.cwd,
+      env: repo.env,
+      cols: 120,
+      rows: 36,
+    });
+    try {
+      await session.waitForText(/\d+\+ commits/, { timeout: 15_000 });
+      await session.waitIdle();
+      const before = op();
+      session.writeRaw(`${END}${SHIFT_UP}${SHIFT_UP}R${UP}`);
+      await harness.waitForSnapshot(
+        session,
+        (snapshot) => snapshot.includes("Rebase · 3 sources") && snapshot.includes("Enter Rebase"),
+        20_000,
+      );
+      session.writeRaw("\r");
+      await harness.waitForSnapshot(
+        session,
+        (snapshot) =>
+          op() !== before &&
+          (snapshot.includes("Moved 3 revisions onto") ||
+            snapshot.includes("3 revisions rebased.")),
+        20_000,
+      );
+      expect(readBottomParents()).toEqual({
+        c005: "c004",
+        c004: "root",
+        c003: "c002",
+        c002: "c001",
+        c001: "c004",
+      });
+      await session.press("escape");
+      await harness.waitForSnapshot(
+        session,
+        (text) => !/Esc (Dismiss|Close|Cancel)/.test(text),
+        10_000,
+      );
+      const afterMove = op();
+      session.writeRaw("u");
+      await harness.waitForSnapshot(session, (text) => text.includes("Enter Undo"), 15_000);
+      session.writeRaw("\r");
+      await harness.waitForSnapshot(
+        session,
+        (text) => op() !== afterMove && !text.includes("Enter Undo"),
+        20_000,
+      );
+      expect(readBottomParents()).toEqual(beforeParents);
+    } finally {
+      session.close();
+    }
+  },
+);
+
+jjTest(
+  "a marked revision rewritten just before R still moves with one Undo, and one made divergent refuses",
+  async () => {
+    const repo = createFastKeysTestRepo("fresh");
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--no-extensions"],
+      cwd: repo.cwd,
+      env: repo.env,
+      cols: 120,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/one/, { timeout: 15_000 });
+      await session.waitIdle();
+      session.writeRaw(`${DOWN}m${DOWN}m`);
+      await harness.waitForSnapshot(session, (text) => text.includes("2 selected"), 10_000);
+
+      // Rewrite four uniquely externally, then refresh and press R + click two.
+      repo.jj("describe", "-r", 'description(exact:"four\\n")', "-m", "fourrewritten");
+      session.writeRaw("\x12");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("fourrewritten") && text.includes("2 selected"),
+        15_000,
+      );
+      const afterRewrite = repo.operation();
+      session.writeRaw(withClicksTest("R<click two>", await session.text({ trimEnd: true })));
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Rebase · 2 sources") && text.includes("Enter Rebase"),
+        15_000,
+      );
+      session.writeRaw("\r");
+      await harness.waitForSnapshot(
+        session,
+        (text) => repo.operation() !== afterRewrite && text.includes("Moved 2 revisions onto"),
+        15_000,
+      );
+      expect(repo.shape()).toEqual({
+        one: "root [one.txt]",
+        two: "one [two.txt]",
+        three: "two [three.txt]",
+        fourrewritten: "two [four.txt]",
+        five: "fourrewritten [five.txt]",
+        "@": "three []",
+      });
+      await session.press("escape");
+      await harness.waitForSnapshot(
+        session,
+        (text) => !/Esc (Dismiss|Close|Cancel)/.test(text),
+        10_000,
+      );
+      const afterMove = repo.operation();
+      session.writeRaw("u");
+      await harness.waitForSnapshot(session, (text) => text.includes("Enter Undo"), 15_000);
+      session.writeRaw("\r");
+      await harness.waitForSnapshot(
+        session,
+        (text) =>
+          repo.operation() !== afterMove &&
+          !text.includes("Enter Undo") &&
+          text.indexOf("five") < text.indexOf("fourrewritten") &&
+          text.indexOf("fourrewritten") < text.indexOf("three"),
+        15_000,
+      );
+      expect(repo.shape()).toEqual({
+        one: "root [one.txt]",
+        two: "one [two.txt]",
+        three: "two [three.txt]",
+        fourrewritten: "three [four.txt]",
+        five: "fourrewritten [five.txt]",
+        "@": "five []",
+      });
+      await session.waitIdle();
+
+      // Now mark five and fourrewritten, rewrite fourrewritten into two divergent versions externally, refresh, and press R.
+      session.writeRaw(
+        withClicksTest(
+          "<click five>m<click fourrewritten>m",
+          await session.text({ trimEnd: true }),
+        ),
+      );
+      await harness.waitForSnapshot(session, (text) => text.includes("2 selected"), 10_000);
+      const beforeDiverge = repo.operation();
+      repo.jj("describe", "-r", 'description(exact:"fourrewritten\\n")', "-m", "foursideA");
+      repo.jj(
+        "--at-op",
+        beforeDiverge,
+        "describe",
+        "-r",
+        'description(exact:"fourrewritten\\n")',
+        "-m",
+        "foursideB",
+      );
+      const afterDiverge = repo.operation();
+      session.writeRaw("\x12");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("foursideA") && text.includes("foursideB"),
+        15_000,
+      );
+      await session.waitIdle();
+      session.writeRaw("R");
+      const refused = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("unresolved") || text.includes("Enter Rebase"),
+        15_000,
+      );
+      expect(refused).toContain("unresolved");
+      expect(refused).not.toContain("Enter Rebase");
+      expect(repo.operation()).toBe(afterDiverge);
+    } finally {
+      session.close();
+    }
+  },
+);
 
 const nativeTest = Bun.which("jj") && process.platform === "darwin" ? test : test.skip;
 

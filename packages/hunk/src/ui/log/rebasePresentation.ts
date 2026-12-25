@@ -31,13 +31,16 @@ export interface RebaseLogRow {
   annotationOutdent: number;
 }
 
+const MAX_NAMED_SOURCES = 3;
+
 /** Collapse whitespace the way `wrapText` does, so offsets index the text it wraps. */
 function normalizeCaptionSegment(text: string) {
   return sanitizeTerminalLine(text).trim().replace(/\s+/gu, " ");
 }
 
 /**
- * Wrap `<< onto >> rebase revisions <src> onto <tgt>` to `width` and mark which runs are IDs.
+ * Wrap `<< onto >> rebase revisions <src> onto <tgt>` to `width` and mark which runs are IDs. More
+ * than three sources are counted, because the rows name them and the keys below need the room.
  * The lines are exactly `wrapText`'s, so the measured caption height never changes. ID ranges
  * come from where each ID was placed in the normalized text, never from searching it: right after
  * R the caption reads `<src> onto <src>`, and a change ID can spell a caption word.
@@ -47,8 +50,17 @@ export function planRebaseCaption(
   width: number,
 ): RebaseCaptionLine[] {
   const segments: RebaseCaptionRun[] = [
-    { text: `<< ${presentation.placement} >> rebase revisions`, role: "text" },
-    ...presentation.sourceLabels.map((label) => ({ text: label, role: "id" as const })),
+    ...(presentation.sourceLabels.length > MAX_NAMED_SOURCES
+      ? [
+          {
+            text: `<< ${presentation.placement} >> rebase ${presentation.sourceLabels.length} revisions`,
+            role: "text" as const,
+          },
+        ]
+      : [
+          { text: `<< ${presentation.placement} >> rebase revisions`, role: "text" as const },
+          ...presentation.sourceLabels.map((label) => ({ text: label, role: "id" as const })),
+        ]),
     { text: presentation.placement, role: "text" },
     ...(presentation.destinationLabel === undefined
       ? []

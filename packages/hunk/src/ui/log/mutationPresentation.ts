@@ -394,7 +394,9 @@ export function cleanRebaseResultNotice(
     return null;
   const change = result.change.value;
   const request = prepared.request;
-  const endpoints = new Set([request.sources[0]!.revisionId, request.destination.revisionId]);
+  const endpoints = new Set(
+    [...request.sources, request.destination].map((endpoint) => endpoint.revisionId),
+  );
   const entries = change.revisions.filter((entry) =>
     entry.before.some((r) => endpoints.has(r.revisionId)),
   );
@@ -421,7 +423,7 @@ export function cleanRebaseResultNotice(
     mutationEffectKey(prepared.preview) !== mutationEffectKey(change)
   )
     return null;
-  return "Rebased.";
+  return request.sources.length === 1 ? "Rebased." : `${request.sources.length} revisions rebased.`;
 }
 
 /** Trust the Abandon provider's command-edge verdict after native settlement, including unrelated writers. */

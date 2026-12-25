@@ -242,6 +242,18 @@ describe("Rebase caption runs", () => {
         expect(words.map((run) => run.text).join(" ")).not.toMatch(/krrktkyu|vzvpuxkp/u);
       }
   });
+  test("name up to three sources, and count more", () => {
+    const plan = (sourceLabels: string[]) =>
+      planRebaseCaption({ sourceLabels, destinationLabel: "xxxx", placement: "after" }, 120)
+        .map((line) => line.map((run) => run.text).join(""))
+        .join("");
+    expect(plan(["aaaa", "bbbb", "cccc"])).toBe(
+      "<< after >> rebase revisions aaaa bbbb cccc after xxxx",
+    );
+    expect(plan(["aaaa", "bbbb", "cccc", "dddd"])).toBe(
+      "<< after >> rebase 4 revisions after xxxx",
+    );
+  });
   test("mark both IDs when the source is the destination, and IDs that spell caption words", () => {
     const same = planRebaseCaption(
       { sourceLabels: ["krrktkyu"], destinationLabel: "krrktkyu", placement: "onto" },

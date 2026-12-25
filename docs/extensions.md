@@ -793,7 +793,7 @@ The capability has four methods:
 `ExtensionVcsMutationRequest` covers Abandon, Create, Squash, Rebase, Split, Undo, Redo and captured Describe. API 34
 adds the provider-selected `{ kind: "undo" }` and `{ kind: "redo" }` branches. They name no
 revision or caller-supplied operation; `facts.revisions` is empty. Advertise them only when
-the provider implements recovery. Unsupported providers retain their unavailable reason.
+the provider implements recovery. Unsupported providers retain their unavailable reason. A `rebase` request may name several `sources`, topmost first. Move all of them or refuse: a provider that can move only one must refuse the others.
 
 Bundled JJ binds full native target and restored-state operation IDs privately to the handle.
 Projection `headline` is the question the host asks (`Undo rebase commit zskonqns "sort dates newest first"?`):

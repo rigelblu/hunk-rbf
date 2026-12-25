@@ -802,38 +802,49 @@ test("R opens destination directly on single selected mark or highlight with sou
   expect(f.flow.indicator("A")).toBe("✓");
 });
 
-test("two or more marked revisions refuse with M notice, leaving labels visible and restoring highlight on Esc", async () => {
+test("R takes every marked revision, topmost first, and refuses one of them as the destination", async () => {
   const f = await createTestFlow();
+  await f.controller.select(2, 20);
+  f.controller.toggleMark(2);
   f.controller.toggleMark(0);
-  f.controller.toggleMark(1);
-  expect(await f.flow.beginSources("rebase")).toBe(false);
-  expect(f.flow.getSnapshot().phase).toBe("result");
-  expect(f.flow.getSnapshot().reason).toBe(
-    "Rebase moves one revision. Keep one selected or clear the selection with M.",
-  );
-  expect(f.applied).toEqual([]);
+  expect(await f.flow.beginSources("rebase")).toBe(true);
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["A", "C"]);
+  expect(["A", "B", "C"].map((id) => f.flow.indicator(id))).toEqual(["✓", " ", "✓"]);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  for (const index of [0, 2])
+    expect(f.flow.destinationRefusal(f.controller.getSnapshot().rows[index]!.commit)).toBe(
+      "This revision moves too. Pick another one as the destination.",
+    );
+  await f.controller.select(1, 20);
+  for (let turn = 0; turn < 20 && !f.flow.rebaseDestinationReady(); turn += 1) await tickTestFlow();
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+  expect(f.flow.getSnapshot().request).toMatchObject({
+    kind: "rebase",
+    sources: [{ revisionId: "A" }, { revisionId: "C" }],
+    destination: { revisionId: "B" },
+  });
 });
 
-test("range selection of two or more revisions refuses naming Esc", async () => {
+test("R takes every row of a range, and Esc gives the range back", async () => {
   const f = await createTestFlow();
-  await f.controller.select(1, 20, { extend: true });
-  expect(await f.flow.beginSources("rebase")).toBe(false);
-  expect(f.flow.getSnapshot().phase).toBe("result");
-  expect(f.flow.getSnapshot().reason).toBe(
-    "Rebase moves one revision. Keep one selected or clear the range with Esc.",
-  );
-  expect(f.applied).toEqual([]);
+  await f.controller.select(2, 20);
+  await f.controller.select(0, 20, { extend: true });
+  expect(await f.flow.beginSources("rebase")).toBe(true);
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["A", "B", "C"]);
+  // The rows say what moves from here on, not the range.
+  expect(f.controller.getSnapshot().selectionAnchor).toBeNull();
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  expect(f.controller.getSnapshot()).toMatchObject({ selected: 0, selectionAnchor: 2 });
 });
 
-test("mixed marks and range refuse naming M and Esc", async () => {
+test("marks and a range at once refuse and say which key clears which", async () => {
   const f = await createTestFlow();
   f.controller.toggleMark(0);
   await f.controller.select(2, 20, { extend: true });
   expect(await f.flow.beginSources("rebase")).toBe(false);
   expect(f.flow.getSnapshot().phase).toBe("result");
-  expect(f.flow.getSnapshot().reason).toBe(
-    "Rebase moves one revision. Keep one selected or clear the selection with M and Esc.",
-  );
+  expect(f.flow.getSnapshot().reason).toBe("Clear the marks with M or the range with Esc first.");
+  expect(f.controller.getSnapshot().selectionAnchor).not.toBeNull();
   expect(f.applied).toEqual([]);
 });
 
@@ -5776,6 +5787,46 @@ test("Rebase with unread readback clears the source mark without logical-ID fall
   await tickTestFlow();
   await tickTestFlow();
   expect(f.controller.getSnapshot().marks).toEqual([]);
+});
+
+test("a Rebase that JJ fails keeps the marks when it only recorded the working copy", async () => {
+  for (const isSnapshot of [true, false]) {
+    const f = await createTestFlow();
+    f.controller.toggleMark(0);
+    f.controller.toggleMark(2);
+    await f.controller.select(0, 20);
+    expect(await f.flow.beginSources("rebase")).toBe(true);
+    await f.controller.select(1, 20);
+    for (let turn = 0; turn < 20 && !f.flow.rebaseDestinationReady(); turn += 1)
+      await tickTestFlow();
+    f.runtime.apply = async () => ({
+      kind: "ran",
+      process: {
+        started: true,
+        exitCode: 1,
+        signal: null,
+        wasInterrupted: false,
+        terminal: "captured",
+        terminalRestored: true,
+        text: "no space left",
+      },
+      change: {
+        kind: "read",
+        value: {
+          operations: [{ operationId: "op", description: "", isOwn: true, isSnapshot }],
+          revisions: [],
+          bookmarks: [],
+        },
+      },
+      verdict: { outcome: "failed", headline: "failed", notes: [], warnings: [], named: [] },
+      isWorkingCopyStale: false,
+    });
+    f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+    for (let turn = 0; turn < 20 && f.flow.getSnapshot().phase !== "result"; turn += 1)
+      await tickTestFlow();
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(f.controller.getSnapshot().marks).toHaveLength(isSnapshot ? 2 : 0);
+  }
 });
 
 test("no-op Rebase that ran clears the source mark, while Esc and refused preview keep it", async () => {

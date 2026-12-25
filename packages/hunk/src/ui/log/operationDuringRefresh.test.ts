@@ -392,3 +392,114 @@ test("create, squash, rebase and describe refuse a review range broken by a refr
     }
   }
 });
+
+/** Build a stack from its newest revision down, each on the next one. */
+const stack = (...revisions: ExtensionVcsHistoryCommit[]): ExtensionVcsHistoryCommit[] =>
+  revisions.map((commit, index) => ({
+    ...commit,
+    parentRevisionIds: revisions[index + 1] ? [revisions[index + 1]!.revisionId] : [],
+  }));
+
+const RANGE_CHANGED =
+  "The selected range changed while history refreshed. Check your selection, then try again.";
+const [A, B, C, D] = ["A", "B", "C", "D"].map((id) => revision(id)) as [
+  ExtensionVcsHistoryCommit,
+  ExtensionVcsHistoryCommit,
+  ExtensionVcsHistoryCommit,
+  ExtensionVcsHistoryCommit,
+];
+
+/** Select A to C, press R `steps` turns after a refresh got its rows, and report what opened. */
+async function rebaseRangeTest(
+  after: ExtensionVcsHistoryCommit[],
+  { steps = 0, isUpward = false, before = stack(A, B, C, D) } = {},
+) {
+  let release = () => {};
+  let gate: Promise<void> | null = null;
+  let rows = before;
+  const controller = await createTestRevisionSourcePanelController(async () => {
+    if (gate) await gate;
+    return rows;
+  });
+  const flow = new HistoryMutationFlowController(
+    controller,
+    {
+      availability: async () => ({
+        kind: "supported",
+        kinds: ["rebase", "undo"],
+        providerVersion: "test",
+      }),
+      prepare: async () => ({ kind: "refused", reason: "recorded" }),
+      apply: async () => {
+        throw new Error("Nothing may run here.");
+      },
+      dispose: async () => {},
+    } as never,
+    () => true,
+    undefined,
+  );
+  try {
+    await controller.select(isUpward ? 2 : 0, 20);
+    await controller.select(isUpward ? 0 : 2, 20, { extend: true });
+    gate = new Promise((resolve) => (release = resolve));
+    const refresh = controller.refreshByHand(() => flow.getSnapshot().visit === null);
+    await Bun.sleep(1);
+    rows = after;
+    release();
+    for (let step = 0; step < steps; step++) await Promise.resolve();
+    const atKey = controller.getSelectedRows().map((row) => row.commit.logicalId);
+    const wasRefreshing = controller.isRefreshing();
+    const pressed = flow.beginSources("rebase");
+    await refresh;
+    await pressed;
+    const { phase, reason, sources } = flow.getSnapshot();
+    return { atKey, wasRefreshing, phase, reason, sources };
+  } finally {
+    release();
+    await flow.shutdown();
+    await controller.close();
+  }
+}
+
+const brokenRanges: [string, ExtensionVcsHistoryCommit[]][] = [
+  ["lost its newest revision", stack(B, C, D)],
+  ["lost one in the middle", stack(revision("A2", "A"), C, D)],
+  ["lost its oldest revision", stack(revision("A2", "A"), revision("B2", "B"), D)],
+  ["got one more in the middle", stack(revision("A2", "A"), revision("X"), B, C, D)],
+];
+
+for (const [name, after] of brokenRanges)
+  for (const isUpward of [false, true])
+    test(`Rebase refuses a range that ${name}, selected ${isUpward ? "upward" : "downward"}`, async () => {
+      const result = await rebaseRangeTest(after, { isUpward });
+      expect(result).toMatchObject({ phase: "result", reason: RANGE_CHANGED, sources: [] });
+    });
+
+test("Rebase takes what was selected at the key or nothing, wherever the refresh ends around it", async () => {
+  let refreshingAtKey = 0;
+  for (const [name, after] of brokenRanges)
+    for (let steps = 0; steps <= 60; steps += 1) {
+      const { atKey, wasRefreshing, sources } = await rebaseRangeTest(after, { steps });
+      refreshingAtKey += Number(wasRefreshing);
+      if (sources.length)
+        expect({ name, steps, moved: sources.map((source) => source.logicalId) }).toEqual({
+          name,
+          steps,
+          moved: atKey,
+        });
+    }
+  // Both sides of the moment the new rows arrive were tried.
+  expect(refreshingAtKey).toBeGreaterThan(brokenRanges.length);
+  expect(refreshingAtKey).toBeLessThan(brokenRanges.length * 61);
+});
+
+test("Rebase takes the new versions of a rewritten range, and refuses one with a new divergent version", async () => {
+  const rewritten = await rebaseRangeTest(
+    stack(revision("A2", "A"), revision("B2", "B"), revision("C2", "C"), D),
+  );
+  expect(rewritten.sources.map((source) => source.revisionId)).toEqual(["A2", "B2", "C2"]);
+  const divergent = await rebaseRangeTest(
+    stack(revision("A2", "A"), revision("B2", "B", true), C, D),
+  );
+  expect(divergent).toMatchObject({ phase: "result", reason: RANGE_CHANGED, sources: [] });
+});
