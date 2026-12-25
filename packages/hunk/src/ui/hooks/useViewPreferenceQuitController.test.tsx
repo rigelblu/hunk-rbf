@@ -258,6 +258,37 @@ describe("useViewPreferenceQuitController", () => {
     }
   });
 
+  test("saves only what the prompt lists, so an untouched config line keeps its own value", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "hunk-view-controller-listed-"));
+    const configPath = join(directory, "config.toml");
+    const untouched =
+      'theme = { light = "catppuccin-latte", dark = "nord" }\nline_numbers = false\n';
+    writeFileSync(configPath, untouched);
+    const quit = createTestQuitScheduler();
+    const harness = await renderController({
+      configPath,
+      currentPreferences: createTestPreferences({ theme: "nord" }),
+      quitScheduler: quit.scheduler,
+    });
+
+    try {
+      await harness.update({
+        currentPreferences: createTestPreferences({ theme: "nord", wrapLines: true }),
+      });
+      await act(async () => harness.controller().requestQuit());
+      expect(harness.controller().viewPreferenceDiffLines).toEqual([
+        { removed: true, text: "- wrap_lines = false" },
+        { removed: false, text: "+ wrap_lines = true" },
+      ]);
+
+      await act(async () => harness.controller().saveViewPreferencesAndQuit());
+      expect(readFileSync(configPath, "utf8")).toBe(`${untouched}wrap_lines = true\n`);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+      await destroyController(harness);
+    }
+  });
+
   test("locks persistence and quit actions after scheduling one successful quit", async () => {
     const directory = mkdtempSync(join(tmpdir(), "hunk-view-controller-duplicate-"));
     const configPath = join(directory, "config.toml");
