@@ -1841,6 +1841,14 @@ export function createJjMutationCapability({
         originalObservationId: request.originalObservationId,
         description: request.description,
       };
+      // Where no version is admitted, not even the version check runs: a platform without process
+      // groups could never prove that its command closed.
+      if (!supportsDescribeProfile(JJ_DESCRIBE_VERSION, process.platform))
+        return {
+          kind: "refused",
+          code: "description-profile-unsupported",
+          reason: "This native description profile is not verified.",
+        };
       const canonical = await realpath(context.cwd);
       const work = descriptionWorks.create(`prepare:${randomUUID()}`, canonical, context.signal);
       let prepared: Awaited<ReturnType<typeof prepareMutation>>;

@@ -46,6 +46,12 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-25 - fix (ux) | press `r` to retry a revision summary when saving it failed before JJ wrote anything, for example because signing failed: the draft stays, and Hunk no longer says the description changed differently (#hk-43.1)
+
+- 2026-12-25 - fix (ux) | press Esc on "Discard summary?" to keep editing, as a click on its `[Esc]` does (#hk-43.1)
+
+- 2026-12-25 - fix (ux) | quit history when a JJ command it started can't be stopped: within 10 seconds Hunk gives the prompt back and says that the command may still be running (#hk-43.1)
+
 - 2026-12-25 - fix (ux) | start Hunk again after I save a theme picked with `t` over a pair written as a `[theme]` table — before, the save left a config Hunk refused to read. A config with Windows line endings keeps them, and one that's already broken is named as the reason (#hk-163)
 
 - 2026-12-25 - fix (ux) | keep my light and dark theme pair in config when I save another view preference on quit — before, saving line wrap also replaced the pair with one theme and wrote every other option (#hk-163)

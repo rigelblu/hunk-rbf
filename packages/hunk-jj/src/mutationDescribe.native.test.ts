@@ -579,7 +579,7 @@ nativeTest(
     expect(result.kind).toBe("ran");
     if (result.kind !== "ran") return;
     expect(result.process.exitCode).not.toBe(0);
-    expect(["completed", "no-op"]).not.toContain(result.verdict.outcome);
+    expect(result.verdict.outcome).toBe("failed");
     expect(result.description).toMatchObject({
       kind: "read",
       revision: { description: "third\n" },

@@ -113,3 +113,29 @@ test("Describe requires an uninterrupted input receipt independently from proces
   input.process.stdin.wasInterrupted = true;
   expect(describeKind.judge(input).outcome).toBe("failed");
 });
+
+test("Describe calls a command that stopped before it wrote anything failed, so it can be retried", () => {
+  const input = createTestJudgment();
+  const [original] = input.facts.revisions;
+  // The old text is still there, and it differs from what was confirmed.
+  input.change = { operations: [], revisions: [], bookmarks: [] };
+  input.describeEvidence = {
+    description: { kind: "read", operationId: "B", revision: original!, comparison: "different" },
+    content: "different",
+    consistent: true,
+  } as never;
+  input.process.exitCode = 1;
+  expect(describeKind.judge(input)).toMatchObject({
+    outcome: "failed",
+    headline: "The description command did not finish cleanly. The description is unchanged.",
+  });
+  input.process.exitCode = 0;
+  input.process.wasInterrupted = true;
+  expect(describeKind.judge(input).outcome).toBe("failed");
+  // A clean exit that saved nothing, or another operation in between, is no known unchanged result.
+  input.process.wasInterrupted = false;
+  expect(describeKind.judge(input).outcome).toBe("unexpected");
+  input.process.exitCode = 1;
+  input.describeEvidence.description.operationId = "other";
+  expect(describeKind.judge(input).outcome).toBe("unexpected");
+});

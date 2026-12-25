@@ -13,6 +13,15 @@ function groupExists(pid: number) {
   }
 }
 
+/** Tell whether an owned group is proved empty, without signalling it. An unclear answer is no. */
+export function isMutationProcessGroupGone(pid: number) {
+  try {
+    return !groupExists(pid);
+  } catch {
+    return false;
+  }
+}
+
 /** Signal the owned group; an already empty group needs no further cleanup. */
 export function signalMutationProcessGroup(pid: number, signal: NodeJS.Signals) {
   try {

@@ -1998,6 +1998,12 @@ export class HistoryMutationFlowController
       this.summaryAction(s.phase === "applying" ? "interrupt" : "cancel", s.visit, s.attempt);
       return true;
     }
+    if (summary.discard && name === "escape") {
+      // Like a click on the prompt's `[Esc]`. A held Esc that opened the prompt doesn't answer it.
+      if (!key.repeated && key.eventType !== "repeat")
+        this.summaryAction("keep", s.visit, s.attempt);
+      return true;
+    }
     if (layout.overflow && (name === "pageup" || name === "pagedown")) {
       this.updateView({
         scroll: Math.max(
