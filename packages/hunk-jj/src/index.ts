@@ -8,7 +8,6 @@ import {
   resolveJjDiffEndpointsAsync,
   resolveJjRangeEndpointsAsync,
   resolveJjRepoRootAsync,
-  runJjText,
   runJjTextAsync,
   type JjDiffEndpoints,
 } from "./commands";
@@ -325,12 +324,14 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
             ...sourceCapability,
           };
         },
-        watchSignature(input, { cwd }) {
-          return runJjText({
+        // Watching repeats this while the screen is in use, so it must never run synchronously.
+        watchSignature(input, { cwd, signal }) {
+          return runJjTextAsync({
             input,
             args: buildJjDiffArgs(input, undefined, true),
             cwd,
             jjExecutable,
+            signal,
           });
         },
       },
@@ -375,8 +376,14 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
             ...sourceCapability,
           };
         },
-        watchSignature(input, { cwd }) {
-          return runJjText({ input, args: buildJjShowArgs(input), cwd, jjExecutable });
+        watchSignature(input, { cwd, signal }) {
+          return runJjTextAsync({
+            input,
+            args: buildJjShowArgs(input),
+            cwd,
+            jjExecutable,
+            signal,
+          });
         },
       },
     },
