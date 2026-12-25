@@ -557,7 +557,7 @@ export class HistoryMutationFlowController
   ): Promise<boolean> {
     if (
       this.requestSummaryClose(() => {
-        void this.beginSources(operation);
+        void this.beginSources(operation, creationEntry);
       })
     )
       return false;
@@ -850,6 +850,7 @@ export class HistoryMutationFlowController
         }
       }
     });
+    if (entered && operation === "create") this.scheduleCreationPreview();
     return entered;
   }
   /** Join in-flight mark validation without replacing the user's intent or leaving an unbounded wait. */
@@ -879,15 +880,11 @@ export class HistoryMutationFlowController
   }
   /** Create once from captured parents; the original invocation replaces a second ready action. */
   async createRevision() {
-    const entered = await this.beginSources("create", "direct");
-    if (entered) this.scheduleCreationPreview();
-    return entered;
+    return this.beginSources("create", "direct");
   }
   /** Open editable insertion boundaries through the shared retained lifecycle. */
   async beginCreation() {
-    const entered = await this.beginSources("create");
-    if (entered) this.scheduleCreationPreview();
-    return entered;
+    return this.beginSources("create");
   }
   /** Enable only the current prepared creation after provider work and cleanup settle. */
   private creationReady() {
