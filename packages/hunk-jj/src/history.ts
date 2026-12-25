@@ -279,10 +279,10 @@ export function buildJjHistoryArgs(
     "--no-pager",
     "--color",
     "never",
+    // Word wrap would put a newline inside machine records (names, authors, parent lists).
+    "--config",
+    "ui.log-word-wrap=false",
   ];
-  if (isNative) {
-    args.push("--config", "ui.log-word-wrap=false");
-  }
   args.push("log");
   if (!isNative) {
     args.push("--no-graph");
@@ -477,6 +477,31 @@ function appendDecorations(
   }
 }
 
+/** The host rejects a commit with more decorations than this (`normalizeHistoryCommit`). */
+const MAX_HISTORY_DECORATIONS = 256;
+
+/**
+ * Emit one ref per workspace within `slots`. When the names don't fit, the last slot counts the
+ * rest as `+N workspaces`, keyed by the first omitted name so hiding names hides the count too.
+ */
+function workspaceDecorations(names: string[], slots: number): ExtensionVcsHistoryDecoration[] {
+  const shown = names.length <= slots ? names : names.slice(0, Math.max(0, slots - 1));
+  const decorations: ExtensionVcsHistoryDecoration[] = shown.map((name) => ({
+    kind: "ref",
+    label: `@${name}`,
+    workspaceName: name,
+  }));
+  const omitted = names.length - shown.length;
+  if (slots > 0 && omitted > 0) {
+    decorations.push({
+      kind: "ref",
+      label: `+${omitted} workspace${omitted === 1 ? "" : "s"}`,
+      workspaceName: names[shown.length]!,
+    });
+  }
+  return decorations;
+}
+
 /** Decode JSON strings before sorting names; legal workspace names can contain the list separator. */
 function decodeWorkspaceNames(field: string) {
   const names = field
@@ -572,26 +597,19 @@ export function parseJjHistory(
     );
     const decorations: ExtensionVcsHistoryDecoration[] = [];
     if (currentWorkingCopy === "1") decorations.push({ kind: "head", label: "@" });
+    const refs: ExtensionVcsHistoryDecoration[] = [];
+    appendDecorations(refs, localBookmarks, "local-branch", decodeEscapedJson, LOCAL_REF_MARKERS);
+    appendDecorations(refs, remoteBookmarks, "remote-branch", decodeEscapedJson, REF_MARKERS);
+    appendDecorations(refs, localTags, "tag", decodeEscapedJson, LOCAL_REF_MARKERS);
+    appendDecorations(refs, remoteTags, "tag", decodeEscapedJson, REF_MARKERS);
     // JJ suppresses this field in singleton repositories; no inventory query is needed.
-    for (const name of decodeWorkspaceNames(workspaceNames)) {
-      decorations.push({ kind: "ref", label: `@${name}`, workspaceName: name });
-    }
-    appendDecorations(
-      decorations,
-      localBookmarks,
-      "local-branch",
-      decodeEscapedJson,
-      LOCAL_REF_MARKERS,
+    decorations.push(
+      ...workspaceDecorations(
+        decodeWorkspaceNames(workspaceNames),
+        MAX_HISTORY_DECORATIONS - decorations.length - refs.length,
+      ),
+      ...refs,
     );
-    appendDecorations(
-      decorations,
-      remoteBookmarks,
-      "remote-branch",
-      decodeEscapedJson,
-      REF_MARKERS,
-    );
-    appendDecorations(decorations, localTags, "tag", decodeEscapedJson, LOCAL_REF_MARKERS);
-    appendDecorations(decorations, remoteTags, "tag", decodeEscapedJson, REF_MARKERS);
 
     commits.push({
       revisionId,
@@ -679,7 +697,16 @@ async function runJjHistoryQuery(
   let result: Awaited<ReturnType<typeof runAbortableCommand>>;
   try {
     result = await runAbortableCommand(
-      [jjExecutable, "--ignore-working-copy", "--no-pager", "--color", "never", ...args],
+      [
+        jjExecutable,
+        "--ignore-working-copy",
+        "--no-pager",
+        "--color",
+        "never",
+        "--config",
+        "ui.log-word-wrap=false",
+        ...args,
+      ],
       { cwd, signal, env: { ...process.env } },
     );
   } catch (error) {

@@ -493,11 +493,11 @@ function normalizeHistoryCommit(value: unknown): ExtensionVcsHistoryCommit {
       throw new Error("Only a VCS history HEAD decoration may name an attached local branch.");
     }
     if (kind === "ref" && fields.workspaceName !== undefined) {
-      const workspaceName = assertNonEmptyString(
-        fields.workspaceName,
-        "VCS history workspace name must be non-empty.",
-      );
-      return { kind, label, workspaceName };
+      // A filter key, never trimmed: jj accepts names of only whitespace and refuses only "".
+      if (typeof fields.workspaceName !== "string" || fields.workspaceName.length === 0) {
+        throw new Error("VCS history workspace name must be non-empty.");
+      }
+      return { kind, label, workspaceName: fields.workspaceName };
     }
     return { kind, label };
   });

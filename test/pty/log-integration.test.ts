@@ -1835,7 +1835,7 @@ test("workspace toggle and quit in one input burst saves the current choice", as
   mkdirSync(configDir, { recursive: true });
   writeFileSync(
     join(configDir, "config.toml"),
-    '[keybindings]\n"hunk.history.toggleWorkspaceNames" = "w"\n',
+    'theme = "auto"\n\n[keybindings]\n"hunk.history.toggleWorkspaceNames" = "w"\n',
   );
   const session = await harness.launchHunk({
     args: ["log", "--no-extensions", "--color", "never"],
@@ -1858,9 +1858,10 @@ test("workspace toggle and quit in one input burst saves the current choice", as
     expect(prompt).toContain("history_workspace_names = false");
     await session.press("s");
     expect(await session.waitForExit(5000)).toBe(true);
-    expect(readFileSync(join(configDir, "config.toml"), "utf8")).toContain(
-      "history_workspace_names = false",
-    );
+    const saved = readFileSync(join(configDir, "config.toml"), "utf8");
+    expect(saved).toContain("history_workspace_names = false");
+    expect(saved).toContain('theme = "auto"');
+    expect(saved).not.toMatch(/line_numbers|wrap_lines|cursor_line|theme = "github/);
   } finally {
     session.close();
   }
@@ -3164,6 +3165,73 @@ function createWheelHistoryTestRepo(count: number) {
   git(cwd, ["checkout", "-q", "main"]);
   return cwd;
 }
+
+test("HK-92.2 End after a copy notice lands the oldest commit where a plain End does", async () => {
+  const endRow = async (copyFirst: boolean) => {
+    const session = await harness.launchHunk({
+      args: ["log", "--no-extensions", "--color", "never"],
+      cwd: createWheelHistoryTestRepo(40),
+      cols: 70,
+      rows: 24,
+    });
+    try {
+      await session.waitForText(/Wheel 040/, { timeout: 20_000 });
+      if (copyFirst) {
+        const lines = session
+          .getTerminalData()
+          .lines.map((line) => line.spans.map((span) => span.text).join(""));
+        const y = lines.findIndex((line) => line.includes("Wheel 040"));
+        const x = lines[y]!.indexOf("⧉");
+        session.writeRaw(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`);
+        await session.waitForText(/Copied [0-9a-f]{8}/, { timeout: 5_000 });
+      }
+      await harness.pressAndWaitForSnapshot(session, "end", (text) => text.includes("Wheel 001"));
+      await session.waitIdle({ timeout: 500 });
+      const settled = await session.text({ immediate: true });
+      return settled.split("\n").findIndex((line) => line.includes("Wheel 001"));
+    } finally {
+      session.close();
+    }
+  };
+  expect(await endRow(true)).toBe(await endRow(false));
+});
+
+test("HK-92.2 growing the terminal at the end of history doesn't jump", async () => {
+  const cwd = createWheelHistoryTestRepo(40);
+  const session = await harness.launchHunk({
+    args: ["log", "--no-extensions", "--color", "never"],
+    cwd,
+    cols: 70,
+    rows: 24,
+  });
+  const rowOf = (text: string) => text.split("\n").findIndex((line) => line.includes("Wheel 001"));
+  try {
+    await session.waitForText(/Wheel 040/, { timeout: 20_000 });
+    const atEnd = await harness.pressAndWaitForSnapshot(session, "end", (text) =>
+      text.includes("Wheel 001"),
+    );
+    session.resize({ cols: 70, rows: 40 });
+    // The status line on the last of 40 rows marks the first frame drawn at the new size.
+    const grown = await harness.waitForSnapshot(
+      session,
+      (text) => text.split("\n").findIndex((line) => /F10 Menu/iu.test(line)) >= 38,
+    );
+    // The end of history fills the grown body: the oldest commit sits on the last body rows.
+    const statusRow = grown.split("\n").findIndex((line) => /F10 Menu/iu.test(line));
+    expect(rowOf(grown)).toBeGreaterThan(rowOf(atEnd));
+    expect(statusRow - rowOf(grown)).toBeLessThanOrEqual(3);
+    await harness.pressAndWaitForText(session, "f10", /Refresh history/);
+    await harness.pressAndWaitForSnapshot(
+      session,
+      "escape",
+      (text) => !text.includes("Refresh history"),
+    );
+    await session.waitIdle({ timeout: 500 });
+    expect(await session.text({ immediate: true })).toBe(grown);
+  } finally {
+    session.close();
+  }
+});
 
 describe("hk-105 the wheel scrolls without moving the highlight", () => {
   const theme = "nord";

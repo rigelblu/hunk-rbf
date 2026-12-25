@@ -1053,6 +1053,40 @@ describe("real operation selection PTY", () => {
     },
   );
   jjTest(
+    "HK-92.2 a copy notice during a Rebase destination step leaves the list put when the dock changes",
+    async () => {
+      const f = createOperationPtyTestRepo(12);
+      const session = await launchOperationPtyTest(f, 80, 18);
+      const topId = (text: string) => text.match(/([a-z]{8}) ⧉/u)?.[1];
+      try {
+        await harness.pressAndWaitForSnapshot(session, "end", (text) => text.includes("C base"));
+        await beginOperationPtyTest(session, "rebase");
+        await session.waitForText(/This is the source/, { timeout: 10_000 });
+        const before = await session.text({ immediate: true });
+        // The copy notice has no body rows while the dock is up.
+        await clickOperationTestCell(
+          session,
+          "B destination",
+          before
+            .split("\n")
+            .find((line) => line.includes("B destination"))!
+            .indexOf("⧉"),
+        );
+        await session.waitForText(/Copied/, { timeout: 5_000 });
+        const copied = await session.text({ immediate: true });
+        await session.press("up");
+        const moved = await harness.waitForSnapshot(
+          session,
+          (text) => !text.includes("This is the source") && text.includes("Enter Rebase"),
+          15_000,
+        );
+        expect(topId(moved), moved).toBe(topId(copied));
+      } finally {
+        session.close();
+      }
+    },
+  );
+  jjTest(
     "narrow/short resize keeps destination Cancel and blocks hidden inline Rebase",
     async () => {
       const f = createOperationPtyTestRepo();
@@ -3392,12 +3426,14 @@ prompt_save_view_preferences = false
         name: string,
         open: () => Promise<void>,
         close: () => Promise<void>,
-        options: { mustScroll?: boolean } = {},
+        options: { mustScroll?: boolean; mustStay?: boolean } = {},
       ) => {
         const before = topHistoryId(t.pre);
         await open();
         const docked = topHistoryId(await t.session.text());
-        if (options.mustScroll !== false)
+        if (options.mustStay)
+          expect(docked, `${view}: ${name} moved the list while docked`).toBe(before);
+        else if (options.mustScroll !== false)
           expect(docked, `${view}: ${name} scrolled the list while docked`).not.toBe(before);
         await close();
         expect(await t.settled(), `${view}: after ${name}`).toBe(t.pre);
@@ -3450,6 +3486,8 @@ prompt_save_view_preferences = false
                 await session.waitForText(/Space Select Before/, { timeout: 10_000 });
               },
               () => session.press("escape"),
+              // Create's dock takes the status line's row, so the list keeps its height and stays put.
+              { mustStay: true },
             );
             if (describeOffered) {
               await roundTrip(

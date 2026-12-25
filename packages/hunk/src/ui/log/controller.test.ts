@@ -1958,6 +1958,98 @@ test("HK-93 latest tail scrolling cancels older pending End navigation", async (
   await controller.close();
 });
 
+test("HK-92.2 a navigation that swaps one notice for another leaves the next resize anchored", async () => {
+  const { runtime } = createTestRuntime(
+    Array.from({ length: 40 }, (_, index) => ({
+      revisionId: `commit-${index}`,
+      parentRevisionIds: [],
+    })),
+  );
+  const controller = new LogController(runtime);
+  while (!controller.getSnapshot().historyDone) await controller.loadMore();
+  controller.setViewport(70, 21);
+  await controller.select(20, 21);
+  controller.setNotice("A notice");
+  // The rows share no parent chain, so extending is refused with a notice of the same height.
+  await controller.select(22, 21, { extend: true });
+  expect(controller.getSnapshot().notice).not.toBe("");
+  const before = controller.planViewport();
+  // A real terminal grow, with enough history below to fill it: the reader's row holds.
+  controller.setViewport(70, 37);
+  expect(controller.planViewport().selectedRowOffset).toBe(before.selectedRowOffset);
+  await controller.close();
+});
+
+test("HK-92.2 End fills the body its own notice gives back, then later grows hold the row", async () => {
+  const { runtime } = createTestRuntime(
+    Array.from({ length: 40 }, (_, index) => `commit-${index}`),
+  );
+  const controller = new LogController(runtime);
+  while (!controller.getSnapshot().historyDone) await controller.loadMore();
+  // A startup notice takes two rows until the first navigation clears it.
+  controller.setViewport(70, 18);
+  controller.setNotice("A startup notice");
+  await controller.last(18);
+  // The cleared notice hands its rows back in the same frame as End: End plans unanchored.
+  expect(controller.planViewport(20, 70).selectedRowOffset).toBe(18);
+  controller.setViewport(70, 20);
+  const end = controller.planViewport();
+  expect(end.selectedRowOffset).toBe(18);
+  expect(end.usedHeight).toBe(20);
+  // A later grow at the end of history fills too, keeping the last commit at the bottom.
+  controller.setViewport(70, 36);
+  expect(controller.planViewport().selectedRowOffset).toBe(34);
+  await controller.close();
+});
+
+test("HK-92.2 a resize round trip without navigation restores the frame", async () => {
+  const { runtime } = createTestRuntime(
+    Array.from({ length: 40 }, (_, index) => `commit-${index}`),
+  );
+  const controller = new LogController(runtime);
+  while (!controller.getSnapshot().historyDone) await controller.loadMore();
+  controller.setViewport(80, 21);
+  await controller.select(5, 21);
+  const before = controller.planViewport();
+  expect(before.selectedRowOffset).toBeGreaterThan(0);
+  // A four-row body can't keep the selection's row; growing back restores it.
+  controller.setViewport(28, 4);
+  expect(controller.planViewport().selectedRowOffset).toBeLessThan(before.selectedRowOffset!);
+  expect(controller.planViewport(21, 80)).toEqual(before);
+  controller.setViewport(80, 21);
+  expect(controller.planViewport()).toEqual(before);
+  expect(controller.getSnapshot().top).toBe(before.top);
+  await controller.close();
+});
+
+test("HK-92.2 plans one viewport after a grow at the end of history", async () => {
+  const { runtime } = createTestRuntime(
+    Array.from({ length: 40 }, (_, index) => `commit-${index}`),
+  );
+  const controller = new LogController(runtime);
+  while (!controller.getSnapshot().historyDone) await controller.loadMore();
+  controller.setViewport(70, 21);
+  await controller.last(21);
+  const before = controller.planViewport();
+  // LogApp plans the grown body during render, before its layout effect stores the new size.
+  const rendered = controller.planViewport(37, 70);
+  controller.setViewport(70, 37);
+  const stored = controller.planViewport();
+  // Render's plan backfilled to the top the controller then stored: the same frame.
+  expect({ ...rendered, backfilled: false }).toEqual(stored);
+  // The end of history fills the grown body: no empty rows below the oldest commit.
+  expect(rendered.backfilled).toBe(true);
+  expect(stored.usedHeight).toBeGreaterThan(37 - 2);
+  expect(stored.selectedRowOffset).toBeGreaterThan(before.selectedRowOffset!);
+  // A redraw that isn't navigation draws the same plan.
+  controller.setNotice("A notice");
+  expect(controller.planViewport(37, 70)).toEqual(stored);
+  const selected = controller.getSnapshot().selected;
+  await controller.page(-1, 37);
+  expect(controller.getSnapshot().selected).toBe(selected - stored.entries.length);
+  await controller.close();
+});
+
 test("compact toggles and resize retain focused identity at the nearest whole-entry row", async () => {
   const entries = Array.from({ length: 20 }, (_, index) => ({
     revisionId: `revision-${index}`,

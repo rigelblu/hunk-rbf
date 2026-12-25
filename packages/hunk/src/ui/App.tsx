@@ -298,6 +298,8 @@ export function App({
   }>({ id: 0, alignment: "center" });
   const [showHunkHeaders, setShowHunkHeaders] = useState(bootstrap.initialShowHunkHeaders ?? true);
   const [showMenuBar, setShowMenuBar] = useState(bootstrap.initialShowMenuBar ?? true);
+  // History owns this preference; a review only carries it, so a reload never changes it.
+  const [historyWorkspaceNames] = useState(() => bootstrap.input.options.historyWorkspaceNames);
   const [showHelp, setShowHelp] = useState(false);
   const [showAgentSkill, setShowAgentSkill] = useState(false);
   const [storedFocusArea, setFocusArea] = useState<StoredFocusArea>("files");
@@ -357,12 +359,10 @@ export function App({
       showAgentNotes,
       copyDecorations,
       cursorLine,
-      ...(bootstrap.input.options.historyWorkspaceNames === undefined
-        ? {}
-        : { historyWorkspaceNames: bootstrap.input.options.historyWorkspaceNames }),
+      ...(historyWorkspaceNames === undefined ? {} : { historyWorkspaceNames }),
     }),
     [
-      bootstrap.input.options.historyWorkspaceNames,
+      historyWorkspaceNames,
       copyDecorations,
       cursorLine,
       layoutMode,

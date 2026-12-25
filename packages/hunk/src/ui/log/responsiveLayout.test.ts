@@ -9,7 +9,11 @@ import {
   historyDayKey,
   resolveHistoryAuthorLabel,
 } from "./formatting";
-import { projectResponsiveLogRow, resolveLogViewportBodyHeight } from "./responsiveLayout";
+import {
+  fitResponsiveDecorations,
+  projectResponsiveLogRow,
+  resolveLogViewportBodyHeight,
+} from "./responsiveLayout";
 
 const commitDate = new Date(2026, 8, 5, 12).toISOString();
 const commit: HistoryCommit = {
@@ -1158,5 +1162,141 @@ describe("JJ view metadata header", () => {
               }
           }
     expect(cases).toBeGreaterThan(5_000);
+  });
+});
+
+describe("HK-92.2 keeps the current identity whole in a narrow row-two summary", () => {
+  /** A row authored by `Hunk Test`: its `hunk-test` label sets how much the metadata reserves. */
+  const summaryRow = (decorations: HistoryCommit["decorations"], authorEmail?: string) =>
+    planHistoryPage([
+      {
+        ...commit,
+        authorName: "Hunk Test",
+        authorEmail: authorEmail ?? "hunk-test@example.invalid",
+        decorations,
+      },
+    ]).rows[0]!;
+  const jjCurrent = summaryRow([
+    { kind: "head", label: "@" },
+    { kind: "ref", label: "@default" },
+    { kind: "ref", label: "@feature" },
+    { kind: "local-branch", label: "main" },
+  ]);
+  const gitAttached = summaryRow([
+    { kind: "head", label: "HEAD", attachedLocalBranch: "main" },
+    { kind: "local-branch", label: "main" },
+    { kind: "remote-branch", label: "origin/main" },
+  ]);
+  const views = [presentation, { ...presentation, graph: false }];
+  const project = (input: typeof jjCurrent, width: number, view = presentation) =>
+    projectResponsiveLogRow({ row: input, presentation: view, width, now });
+  /** Every projected column stays inside the row, so a narrow pane never wraps. */
+  const expectInside = (projected: ReturnType<typeof project>, width: number, where: string) => {
+    expect(
+      projected.graphWidth + projected.leftWidth + projected.columnGap + projected.rightWidth,
+      where,
+    ).toBeLessThanOrEqual(width - 4);
+    expect(measureTextWidth(projected.secondary), where).toBeLessThanOrEqual(projected.textWidth);
+  };
+
+  test("keeps @ and the attached branch whole, marks the rest, and trims a cut separator", () => {
+    for (const view of views)
+      for (let width = 30; width <= 45; width += 1) {
+        const where = `${width} graph=${view.graph}`;
+        const jj = project(jjCurrent, width, view);
+        expectInside(jj, width, where);
+        expect(["(@…)", "(@, m…)", "(@, ma…)", "(@, main)"], where).toContain(jj.secondary);
+        expect(jj.refLine || jj.inlineRefLine, where).toStartWith("@default");
+        const git = project(gitAttached, width, view);
+        expectInside(git, width, where);
+        expect(git.secondary, where).toStartWith("(main");
+        expect(git.secondary, where).not.toMatch(/,\s*…\)$/u);
+      }
+  });
+
+  test("fits each budget to one exact summary", () => {
+    const jjSummary = summaryRow([
+      { kind: "head", label: "@" },
+      { kind: "local-branch", label: "main" },
+    ]);
+    const rowTwo = { 3: "(@)", 4: "(@…)", 5: "(@…)", 6: "(@…)", 7: "(@, m…)", 9: "(@, main)" };
+    for (const [width, expected] of Object.entries(rowTwo))
+      expect(fitResponsiveDecorations(jjSummary, Number(width)), width).toBe(expected);
+    const git = { 6: "(main)", 7: "(main…)", 8: "(main…)", 9: "(main…)", 10: "(main, o…)" };
+    for (const [width, expected] of Object.entries(git))
+      expect(fitResponsiveDecorations(gitAttached, Number(width)), width).toBe(expected);
+  });
+
+  test("shows a summary that is only the identity whole, and leaves a head-less row's clip", () => {
+    const alone = summaryRow([
+      { kind: "head", label: "HEAD", attachedLocalBranch: "main" },
+      { kind: "local-branch", label: "main" },
+    ]);
+    const detached = summaryRow([
+      { kind: "head", label: "HEAD" },
+      { kind: "tag", label: "v1.0.0" },
+    ]);
+    const bookmarkOnly = summaryRow([
+      { kind: "local-branch", label: "main" },
+      { kind: "remote-branch", label: "origin/main" },
+    ]);
+    // Head-less rows keep the plain clip.
+    const headless = ["(m…)", "(ma…)", "(mai…)"];
+    for (let width = 30; width <= 45; width += 1) {
+      expect(project(alone, width).secondary, `${width}`).toBe("(main)");
+      expect(project(detached, width).secondary, `${width}`).toStartWith("(HEAD");
+      expect(project(bookmarkOnly, width).secondary, `${width}`).toBe(
+        width <= 42 ? "(…)" : headless[width - 43]!,
+      );
+    }
+  });
+
+  test("HK-92.2 hides the omitted-names count with the names", () => {
+    const counted = summaryRow([
+      { kind: "head", label: "@" },
+      { kind: "ref", label: "@agent-000", workspaceName: "agent-000" },
+      { kind: "ref", label: "+48 workspaces", workspaceName: "agent-001" },
+      { kind: "local-branch", label: "main" },
+    ]);
+    const shown = project(counted, 120);
+    expect(shown.inlineRefLine || shown.refLine).toBe("@agent-000, +48 workspaces");
+    const hidden = project(counted, 120, { ...presentation, workspaceNames: false });
+    expect(hidden.inlineRefLine + hidden.refLine).toBe("");
+    expect(hidden.secondary).toBe("(@, main)");
+  });
+
+  test("gives a 15-cell author label at 45 columns (@…)", () => {
+    const longAuthor = summaryRow(jjCurrent.commit.decorations, "tom.hosiawa.dev@example.com");
+    expect(project(longAuthor, 45).secondary).toBe("(@…)");
+  });
+
+  test("clips a long attached branch inside its cells instead of overflowing", () => {
+    const longBranch = summaryRow([
+      { kind: "head", label: "HEAD", attachedLocalBranch: "feature/a-very-long-branch-name" },
+      { kind: "local-branch", label: "feature/a-very-long-branch-name" },
+      { kind: "remote-branch", label: "origin/feature/a-very-long-branch-name" },
+    ]);
+    for (const view of views)
+      expectInside(project(longBranch, 30, view), 30, `graph=${view.graph}`);
+  });
+
+  test("keeps (@ in a squeezed JJ-view summary beside an operation label", () => {
+    const native = {
+      ...jjCurrent,
+      commit: {
+        ...jjCurrent.commit,
+        nativeGraph: { body: ["@  ", "│  ", "│  "] as [string, string, string], after: [] },
+      },
+    };
+    for (let width = 30; width <= 45; width += 1) {
+      const header = projectResponsiveLogRow({
+        row: native,
+        presentation,
+        width,
+        now,
+        operationLabel: "Selected",
+      }).metadataHeader!;
+      expect(header.summary || header.spillSummary, `${width}`).toStartWith("(@");
+    }
   });
 });

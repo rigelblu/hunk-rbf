@@ -305,6 +305,8 @@ describe("Jujutsu history production", () => {
       "--no-pager",
       "--color",
       "never",
+      "--config",
+      "ui.log-word-wrap=false",
       "log",
       "--no-graph",
       "--revisions",
@@ -773,6 +775,121 @@ printf 'se\\0\\0true\\0false\\0b\\0'
     },
     20_000,
   );
+
+  test("HK-92.2 caps workspace refs so a commit stays within 256 decorations", () => {
+    const fields = [
+      "a".repeat(40),
+      "kkkkkkkk",
+      "k".repeat(32),
+      "",
+      "Ada",
+      "",
+      "2026-01-01T00:00:00Z",
+      "Subject",
+      "1",
+      "main\x1d\x1ffeature\x1d",
+      "",
+      "",
+      "",
+      "false",
+      "",
+      "false",
+      "false",
+      "k",
+    ];
+    const names = (count: number) =>
+      Array.from({ length: count }, (_, index) => `agent-${String(index).padStart(3, "0")}`);
+    const parse = (count: number) => {
+      fields[14] = names(count)
+        .map((name) => JSON.stringify(name))
+        .join("\x1f");
+      return parseJjHistory(fields.join("\0"))[0]!.decorations;
+    };
+    // Head and two bookmarks leave 253 slots for the name group.
+    const fits = parse(253);
+    expect(fits).toHaveLength(256);
+    expect(fits.some((entry) => entry.label.endsWith("workspaces"))).toBe(false);
+    expect(fits.slice(-2).map((entry) => entry.label)).toEqual(["main", "feature"]);
+    const overByOne = parse(254);
+    expect(overByOne).toHaveLength(256);
+    expect(overByOne[253]).toEqual({
+      kind: "ref",
+      label: "+2 workspaces",
+      workspaceName: "agent-252",
+    });
+    const many = parse(300);
+    expect(many).toHaveLength(256);
+    expect(many[0]).toEqual({ kind: "head", label: "@" });
+    expect(many[252]).toEqual({ kind: "ref", label: "@agent-251", workspaceName: "agent-251" });
+    expect(many[253]).toEqual({
+      kind: "ref",
+      label: "+48 workspaces",
+      workspaceName: "agent-252",
+    });
+    expect(many.slice(-2).map((entry) => entry.label)).toEqual(["main", "feature"]);
+  });
+
+  jjTest(
+    "HK-92.2 reads history with jj's log word-wrap on",
+    async () => {
+      const configRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wrap-config-")));
+      tempDirs.push(configRoot);
+      const configPath = join(configRoot, "config.toml");
+      writeFileSync(configPath, "[ui]\nlog-word-wrap = true\n");
+      process.env.JJ_CONFIG = configPath;
+
+      const repo = createJjOnlyTestRepo();
+      writeFileSync(join(repo, "base.txt"), "base\n");
+      jj(repo, "commit", "-m", "Base");
+      const base = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
+      writeFileSync(join(repo, "left.txt"), "left\n");
+      jj(repo, "commit", "-m", "Left");
+      const left = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
+      jj(repo, "new", base);
+      writeFileSync(join(repo, "right.txt"), "right\n");
+      jj(repo, "commit", "-m", "Right");
+      const right = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
+      jj(repo, "new", left, right, "-m", "Merge left and right");
+      const merge = jj(repo, "log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
+      jj(repo, "new");
+      const peerRoot = realpathSync(mkdtempSync(join(tmpdir(), "hunk-jj-wrap-peers-")));
+      tempDirs.push(peerRoot);
+      jj(repo, "workspace", "add", "--name", "fix flaky login test", join(peerRoot, "fix"));
+      const shared = jj(repo, "log", "--no-graph", "-r", "@", "-T", "commit_id").trim();
+      for (let index = 1; index <= 8; index += 1) {
+        const peer = join(peerRoot, String(index));
+        jj(repo, "workspace", "add", "--name", `review agent ${index}`, "-r", shared, peer);
+        jj(peer, "edit", shared);
+      }
+
+      const source = await openJjHistory({ all: true }, { cwd: repo });
+      try {
+        const page = await source.read({ limit: 20 });
+        const labels = page.commits.flatMap((commit) =>
+          commit.decorations.filter((entry) => entry.kind === "ref").map((entry) => entry.label),
+        );
+        expect(labels).toEqual(
+          expect.arrayContaining(["@fix flaky login test", "@review agent 8", "@default"]),
+        );
+        expect(page.commits.find((commit) => commit.revisionId === merge)).toMatchObject({
+          parentRevisionIds: [left, right],
+          authorName: "Ada Lovelace",
+        });
+      } finally {
+        await source.close();
+      }
+      const review = await loadJjReviewCommits(shared, { cwd: repo });
+      expect(review[0]?.revisionId).toBe(shared);
+      const signature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
+      expect(await getJjHistoryWatchSignature({ all: true }, { cwd: repo })).toBe(signature);
+      for (const graphStyle of ["default", "native"] as const) {
+        expect(buildJjHistoryArgs({ all: true }, undefined, graphStyle)).toEqual(
+          expect.arrayContaining(["--config", "ui.log-word-wrap=false"]),
+        );
+      }
+    },
+    30_000,
+  );
 });
 
 /** Create old-based and protected independent work around a configured mainline. */
@@ -1038,6 +1155,8 @@ describe("HK-19.1 JJ expression history", () => {
       "--no-pager",
       "--color",
       "never",
+      "--config",
+      "ui.log-word-wrap=false",
       "log",
       "--no-graph",
       "--revisions",

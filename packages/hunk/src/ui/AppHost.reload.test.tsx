@@ -1,5 +1,5 @@
 import { execSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
@@ -753,6 +753,83 @@ describe("reload agent attention marks", () => {
         setup.renderer.destroy();
       });
       await removeTestDirectory(dir);
+    }
+  });
+});
+
+describe("HK-92.2 owned review preferences", () => {
+  test("HK-92.2 an agent reload asks nothing about workspace names", async () => {
+    const { resolveConfiguredCliInput } = await import("../core/run/config");
+    const { loadConfiguredSessionBootstrap } = await import("../app/sessionBootstrap");
+    const { dir } = createReloadThemeRepository();
+    const xdg = mkdtempSync(join(tmpdir(), "hunk-reload-prefs-"));
+    const userConfigPath = join(xdg, "hunk", "config.toml");
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = xdg;
+    const launchInput = { kind: "vcs" as const, staged: false, options: {} };
+    const configured = resolveConfiguredCliInput(launchInput, {
+      cwd: dir,
+      env: process.env,
+      vcsCatalog: getBundledVcsCatalog(),
+    });
+    const { bootstrap } = await loadConfiguredSessionBootstrap({
+      configured,
+      cwd: dir,
+      loadAtCwd: true,
+    });
+    // Only its identity matters here: a new value means the reload landed.
+    let activeBootstrap: unknown = bootstrap;
+    let quits = 0;
+    const { hostClient, dispatchCommand } = createTestHostClient();
+    const setup = await testRender(
+      <AppHost
+        bootstrap={bootstrap}
+        hostClient={hostClient}
+        onQuit={() => {
+          quits += 1;
+        }}
+        onActiveBootstrapChange={(next) => {
+          activeBootstrap = next;
+        }}
+      />,
+      { width: 160, height: 30 },
+    );
+
+    try {
+      await flush(setup);
+      // Another Hunk session saves its view preferences while this review is open.
+      mkdirSync(join(xdg, "hunk"), { recursive: true });
+      writeFileSync(userConfigPath, 'theme = "dracula"\nhistory_workspace_names = false\n');
+      const before = activeBootstrap;
+      await act(async () => {
+        await dispatchCommand({
+          type: "command",
+          requestId: "agent-reload",
+          command: "reload_session",
+          input: { sessionId: "session-1", nextInput: launchInput },
+        } as HunkSessionServerMessage);
+      });
+      for (let attempt = 0; attempt < 50 && activeBootstrap === before; attempt += 1) {
+        await flush(setup);
+        await Bun.sleep(20);
+      }
+      expect(activeBootstrap).not.toBe(before);
+
+      await act(async () => setup.mockInput.typeText("q"));
+      for (let attempt = 0; attempt < 50 && quits === 0; attempt += 1) {
+        if (setup.captureCharFrame().includes("Save view preferences?")) break;
+        await flush(setup);
+        await Bun.sleep(20);
+      }
+      expect(setup.captureCharFrame()).not.toContain("Save view preferences?");
+      expect(quits).toBe(1);
+      expect(readFileSync(userConfigPath, "utf8")).toContain('theme = "dracula"');
+    } finally {
+      await act(async () => setup.renderer.destroy());
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
+      await removeTestDirectory(dir);
+      await removeTestDirectory(xdg);
     }
   });
 });

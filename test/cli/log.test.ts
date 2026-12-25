@@ -100,6 +100,37 @@ afterEach(() => {
 });
 
 describe("hunk log CLI contract", () => {
+  jjTest("HK-92.2 loads history when a workspace name is blank", () => {
+    const { cwd, env } = createJjRepo();
+    const peer = mkdtempSync(join(tmpdir(), "hunk-log-jj-blank-"));
+    tempDirs.push(peer);
+    rmSync(peer, { recursive: true, force: true });
+    expect(run(["jj", "workspace", "add", "--name", " ", peer], cwd, env).code).toBe(0);
+    const result = run(
+      [
+        "bun",
+        "run",
+        mainPath,
+        "log",
+        "--vcs",
+        "jj",
+        "--all",
+        "--static",
+        "--no-extensions",
+        "--color",
+        "never",
+        "--format",
+        "compact",
+      ],
+      cwd,
+      env,
+    );
+    expect(result.stderr).not.toContain("workspace name must be non-empty");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("JJ second commit");
+    expect(result.stdout).toContain("JJ first commit");
+  });
+
   jjTest("ignores history_revset for automatic piped and forced static output", () => {
     const { cwd, env } = createJjRepo();
     mkdirSync(join(env.XDG_CONFIG_HOME, "hunk"), { recursive: true });

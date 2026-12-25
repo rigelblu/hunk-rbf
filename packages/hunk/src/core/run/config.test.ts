@@ -218,7 +218,9 @@ describe("config persistence", () => {
         copyDecorations: true,
         cursorLine: "row",
       },
-      { env: { HOME: home } },
+      {
+        env: { HOME: home },
+      },
     );
 
     expect(savedPath).toBe(configPath);
@@ -2052,4 +2054,29 @@ test("workspace visibility defaults on, layers config, and persists through the 
   saveGlobalViewPreferences(base, hidden, { configPath });
   expect(resolve().input.options.historyWorkspaceNames).toBe(false);
   expect(readFileSync(configPath, "utf8")).toContain("history_workspace_names = false");
+});
+
+test("HK-92.2 saves only the changed keys", () => {
+  const configPath = join(mkdtempSync(join(tmpdir(), "hunk-config-changed-keys-")), "config.toml");
+  writeFileSync(configPath, '# personal defaults\ntheme = "auto"\nmode = "split"\n');
+  const previous = {
+    mode: "split",
+    theme: "github-dark-default",
+    showLineNumbers: true,
+    wrapLines: false,
+    showHunkHeaders: true,
+    showMenuBar: true,
+    showAgentNotes: false,
+    copyDecorations: false,
+    cursorLine: "row",
+    historyWorkspaceNames: true,
+  } as const;
+  saveGlobalViewPreferences(
+    previous,
+    { ...previous, historyWorkspaceNames: false },
+    { configPath },
+  );
+  expect(readFileSync(configPath, "utf8")).toBe(
+    '# personal defaults\ntheme = "auto"\nmode = "split"\nhistory_workspace_names = false\n',
+  );
 });
