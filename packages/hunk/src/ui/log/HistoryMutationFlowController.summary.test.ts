@@ -90,7 +90,7 @@ async function createSummaryTestFlow(
   const runtime: HistoryMutationRuntime = {
     availability: async () => ({
       kind: "supported",
-      kinds: ["describe", "undo", "redo"],
+      kinds: ["describe", "create", "undo", "redo"],
       providerVersion: "test",
     }),
     descriptions: {
@@ -401,6 +401,29 @@ test("stored leave intent is cancelled by Keep and runs exactly once after expli
   await waitTestState(() => left !== 0);
   expect(left).toBe(1);
   expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.applied).toHaveLength(0);
+});
+
+test("New on top over an unsaved summary creates one revision after Discard", async () => {
+  const f = await createSummaryTestFlow();
+  f.key("x");
+  expect(await f.flow.createRevision()).toBe(false);
+  expect(f.flow.getSnapshot().summary?.discard).toBe(true);
+  expect(f.requests.some((request) => request.kind === "create")).toBe(false);
+  f.action("discard");
+  await waitTestState(() => f.applied.length > 0);
+  expect(f.flow.getSnapshot().creationEntry).toBe("direct");
+  expect(f.applied).toHaveLength(1);
+  expect(f.requests.at(-1)).toMatchObject({ kind: "create", mode: "on-top" });
+});
+
+test("New between over an unsaved summary still opens its placement after Discard", async () => {
+  const f = await createSummaryTestFlow();
+  f.key("x");
+  expect(await f.flow.beginCreation()).toBe(false);
+  f.action("discard");
+  await waitTestState(() => f.flow.getSnapshot().phase === "creation");
+  expect(f.flow.getSnapshot().creationEntry).toBe("insert");
   expect(f.applied).toHaveLength(0);
 });
 
