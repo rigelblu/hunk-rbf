@@ -14,6 +14,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-25 - change (BREAKING technical) | tell from `hunk.apiVersion` 38 that a `rebase` mutation request no longer carries `skipEmptied`: a revision the move empties stays, as in JJ (#hk-122, #hk-124)
 
+- 2026-11-23 - fix (BREAKING technical) | expect no in-sync `@git`, `@origin` or other remote copies in `hunk log --static` or the bundled JJ provider's decorations, and `??` at the end of a conflicted bookmark's or tag's label, local or remote, and quotes around names that jj quotes (#hk-116)
+
 - 2026-11-16 - fix (BREAKING technical) | expect no `isEmpty` on a working-copy commit from the JJ provider: detect the field by presence and read `undefined` as unknown (#hk-91.2)
 
 ## 🟠⋯ Added for End Users
@@ -173,6 +175,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-06 - fix (ux) | keep automatic history refresh running after I close a menu or the revset editor while a held-back refresh is still finishing (#hk-94)
 
 - 2026-12-06 - fix (ux) | keep history opening in my configured graph view when the default history it replaced fails to close (#hk-94)
+
+- 2026-11-23 - fix (ux) | see each bookmark and tag once in jj history, with a remote copy only where it points somewhere else, `??` on a conflicted bookmark, and names quoted the way jj quotes them (#hk-116)
 
 - 2026-11-23 - fix (data) | press `u` in history after jj recorded my working copy's edits and get `Error: Nothing to undo`, instead of Undo putting the files on disk back (#hk-135)
 

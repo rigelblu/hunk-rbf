@@ -698,6 +698,11 @@ Jujutsu change id); Hunk treats it as metadata and continues to key graph and re
 immutable `revisionId`. A `head` decoration carries an optional `attachedLocalBranch`; use that field
 rather than embedding an arrow or branch identity in its display label.
 
+The bundled Jujutsu provider reports bookmark and tag labels the way `jj log` prints them, without
+jj's trailing `*`. A remote copy appears only when it is untracked or out of sync with its local
+name, and a name that needs quoting keeps jj's quotes (`"a@b"`). A conflicted bookmark or tag, local
+or remote, ends its `label` with jj's `??`.
+
 API version 30 adds optional `isEmpty?: boolean` history metadata. Detect the field by presence,
 not by API version: `true` means the provider knows the revision contributes no changes; `false`
 means known nonempty; `undefined` means unknown. The provider owns comparison semantics, and omits
