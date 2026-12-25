@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolveExtensionPanes } from "./apply";
+import { HunkExtensionUserError } from "../extension-api";
 import { runExtensionFactory, toInternalVcsAdapter } from "./runExtension";
 import {
   createEmptyExtensionRegistry,
@@ -14,7 +15,7 @@ function bundledMetadata(id: string) {
 
 describe("runExtensionFactory", () => {
   test("advertises history expression input through the current extension API", () => {
-    expect(HUNK_EXTENSION_API_VERSION).toBe(39);
+    expect(HUNK_EXTENSION_API_VERSION).toBe(40);
   });
 
   test("applies a synchronous factory before returning, with nothing to await", () => {
@@ -1145,6 +1146,32 @@ describe("toInternalVcsAdapter history boundary", () => {
     });
     expect(legacy.history!.watchPlan).toBeUndefined();
     expect(legacy.history!.watchSignature).toBeUndefined();
+  });
+
+  test("hands a provider's working-copy record step through, and refuses one that isn't callable", async () => {
+    const recorded: string[] = [];
+    const define = (recordWorkingCopy: unknown) =>
+      toInternalVcsAdapter({
+        id: "record",
+        name: "Record",
+        detect: () => null,
+        history: {
+          open: () => ({ read: async () => ({ commits: [], done: true }), close() {} }),
+          planReview: (commit) => ({ kind: "revision-show", revisionId: commit.revisionId }),
+          recordWorkingCopy: recordWorkingCopy as undefined,
+        },
+      }).history!;
+    await define(({ cwd }: { cwd: string }) => void recorded.push(cwd)).recordWorkingCopy!({
+      cwd: "/repo",
+    });
+    expect(recorded).toEqual(["/repo"]);
+    await expect(
+      define(() => {
+        throw new HunkExtensionUserError("The working copy is stale");
+      }).recordWorkingCopy!({ cwd: "/repo" }),
+    ).rejects.toThrow("The working copy is stale");
+    expect(define(undefined).recordWorkingCopy).toBeUndefined();
+    expect(() => define(true)).toThrow("open() and planReview() functions");
   });
 
   test("copies and sanitizes bounded history pages", async () => {

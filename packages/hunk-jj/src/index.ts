@@ -15,6 +15,7 @@ import {
   countJjReviewCommits,
   loadJjReviewCommits,
   openJjHistory,
+  recordJjWorkingCopy,
   getJjHistoryWatchSignature,
   planJjHistoryRangeReview,
 } from "./history";
@@ -220,6 +221,9 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
       acceptsExpression: true,
       open(input, { cwd, signal }) {
         return openJjHistory(input, { cwd, jjExecutable, signal });
+      },
+      recordWorkingCopy({ cwd, signal }) {
+        return recordJjWorkingCopy({ cwd, jjExecutable, signal });
       },
       watchSignature(input, { cwd, signal }) {
         return getJjHistoryWatchSignature(input, { cwd, jjExecutable, signal });

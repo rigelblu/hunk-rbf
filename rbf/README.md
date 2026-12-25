@@ -335,6 +335,8 @@ Put `history_auto_refresh = true` at the top level of `~/.config/hunk/config.tom
 
 F10 can turn automatic refresh on or off for the current log session without changing either config file. A repository's config refreshes history only. Set in your own config, or turned on with F10, it also keeps a jj revision you open from history current: see the next section. Review `watch` is separate. If a history provider cannot report changes, manual Refresh remains available.
 
+In a jj repository, `Ctrl+R` also shows edits that jj hasn't recorded yet. It lets jj record your working copy first, as `jj st` does. Opening history and its automatic refresh only read, so they never record files an agent is halfway through writing. Only a revision you watch live does, as the next section says. When jj can't record, for example because the working copy is stale, history still refreshes and says why your latest edits are missing.
+
 # 🔵⋯ Watch a revision's diff update live
 
 Open a revision from `hunk log` in a jj repository, and its review shows the newest version of that

@@ -691,6 +691,12 @@ Interactive `hunk log` starts with automatic refresh off unless the effective co
 item changes it for the current session only. Reviews that follow a logical change need the user's own
 config or that item: repository config alone never starts their background checks.
 
+API version 40 adds the optional `history.recordWorkingCopy(context)`. Implement it when your backend
+shows files edited in the working copy only after a command records them, as jj does. Hunk calls it
+when the user refreshes history by hand, right before it opens the new source, and at no other time:
+opening history and automatic refresh must write nothing. Throw a `HunkExtensionUserError` when the
+edits can't be recorded. History still refreshes, and shows your message.
+
 History is deliberately separate from patch-producing `operations`. The built-in host owns command
 routing, graph planning, themes, terminal lifecycle, and static/interactive presentation. The
 adapter owns every repository semantic: traversal and filtering, immutable identities, refs, and

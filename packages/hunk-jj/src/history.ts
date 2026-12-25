@@ -16,6 +16,7 @@ import {
 } from "hunkdiff/extension";
 import { runAbortableCommand } from "@hunk/vcs/async-process";
 import { normalizePathForOS } from "@hunk/vcs/path";
+import { firstJjErrorLine } from "./commands";
 import { NativeHistoryParser } from "./nativeHistoryParser";
 
 const HISTORY_FIELDS_PER_COMMIT = 18;
@@ -816,6 +817,16 @@ export function jjHistoryUsesBoundaryTopology(input: ExtensionVcsHistoryInput) {
       input.until !== undefined ||
       input.pathspecs?.length),
   );
+}
+
+/** Let JJ record the working copy, as any of its own commands would. */
+export async function recordJjWorkingCopy({ cwd, jjExecutable = "jj", signal }: JjHistoryOptions) {
+  // `util snapshot` says the same, but came in later than the oldest JJ Hunk works with.
+  const result = await runAbortableCommand(
+    [jjExecutable, "--no-pager", "--color", "never", "log", "--no-graph", "-r", "none()"],
+    { cwd, signal, env: { ...process.env } },
+  );
+  if (result.exitCode !== 0) throw new HunkExtensionUserError(firstJjErrorLine(result.stderr));
 }
 
 /** Open a bounded, cancellable cursor over one long-lived `jj log` process. */

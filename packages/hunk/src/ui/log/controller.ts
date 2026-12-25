@@ -258,6 +258,7 @@ export class LogController {
   private abort = new AbortController();
   private loadingPromise: Promise<boolean> | null = null;
   private refreshPromise: Promise<boolean> | null = null;
+  private handRefresh: Promise<boolean> | null = null;
   private refreshCandidate: HistoryRefreshCandidate | null = null;
   private navigationTarget: number | null = null;
   /** Range keys that wait for rows, and whether one of them is loading its own row now. */
@@ -1779,6 +1780,7 @@ export class LogController {
     removedRevisionIds: readonly string[] = [],
     noticePolicy: "all" | "problems-only" = "all",
     successor?: HistoryMutationSuccessor,
+    byHand = false,
   ) {
     if (!this.admissionOpen) return false;
     if (this.refreshPromise) return this.refreshPromise;
@@ -1787,6 +1789,7 @@ export class LogController {
       new Set(removedRevisionIds),
       noticePolicy,
       successor,
+      byHand,
     );
     this.refreshPromise = refreshing;
     try {
@@ -1794,6 +1797,23 @@ export class LogController {
     } finally {
       if (this.refreshPromise === refreshing) this.refreshPromise = null;
     }
+  }
+
+  /**
+   * Refresh because the user asked for it, with edits the provider has not recorded yet.
+   *
+   * A read already in flight may be older than those edits, so this one starts after it. Asking
+   * again meanwhile joins the refresh that is waiting or running. `shouldApply` is asked before it
+   * records anything too: what the user opened while it waited must not lose its rows.
+   */
+  refreshByHand(shouldApply: () => boolean = () => true): Promise<boolean> {
+    this.handRefresh ??= (async () => {
+      while (this.refreshPromise) await this.refreshPromise.catch(() => undefined);
+      return this.refresh(shouldApply, undefined, undefined, undefined, true);
+    })().finally(() => {
+      this.handRefresh = null;
+    });
+    return this.handRefresh;
   }
 
   /**
@@ -1836,7 +1856,8 @@ export class LogController {
     shouldApply: () => boolean,
     removedRevisionIds: ReadonlySet<string>,
     noticePolicy: "all" | "problems-only",
-    successor?: HistoryMutationSuccessor,
+    successor: HistoryMutationSuccessor | undefined,
+    byHand: boolean,
   ): Promise<boolean> {
     if (this.closed) return false;
     // A caller's guard that turns the refresh away defers it; it never fails the marks.
@@ -1858,7 +1879,15 @@ export class LogController {
     let rows: HistoryGraphRow[] = [];
     let checkpoint = createHistoryLaneCheckpoint();
     let historyDone = false;
+    let unrecorded: string | undefined;
     try {
+      if (byHand)
+        try {
+          await this.runtime.recordWorkingCopy?.(candidate.abort.signal);
+        } catch (error) {
+          // A stale working copy, say: history can still be read, without the latest edits.
+          unrecorded = error instanceof Error ? error.message : String(error);
+        }
       let replacement = await this.runtime.reopenSource(candidate.abort.signal);
       candidate.source = replacement;
       if (
@@ -2035,9 +2064,11 @@ export class LogController {
             ? `Couldn’t uniquely identify selected change; moved to ${anchorIndex >= 0 ? "range anchor" : "newest change"}.`
             : noticePolicy === "problems-only"
               ? ""
-              : rows.length === 0 && historyDone
-                ? "No commits found."
-                : "History refreshed.",
+              : unrecorded !== undefined
+                ? `History refreshed without your latest edits: ${unrecorded}`
+                : rows.length === 0 && historyDone
+                  ? "No commits found."
+                  : "History refreshed.",
         );
         if (accepted)
           void accepted.catch((error) => {

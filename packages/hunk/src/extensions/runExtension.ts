@@ -36,6 +36,7 @@ import type {
   ExtensionVcsMutationCapability,
   ExtensionVcsHistoryReviewAction,
   ExtensionVcsHistorySource,
+  ExtensionVcsLoadContext,
   ExtensionVcsOperation,
 } from "../extension-api/types";
 import type { VcsAdapter, VcsHistorySource, VcsOperation, VcsReviewInput } from "../core/vcs/types";
@@ -941,6 +942,7 @@ export function toInternalVcsAdapter(
         "planRangeReview",
         "watchSignature",
         "watchPlan",
+        "recordWorkingCopy",
         "acceptsExpression",
       ])
     : undefined;
@@ -949,6 +951,7 @@ export function toInternalVcsAdapter(
   const historyPlanRangeReview = historyFields?.planRangeReview;
   const historyWatchSignature = historyFields?.watchSignature;
   const historyWatchPlan = historyFields?.watchPlan;
+  const historyRecordWorkingCopy = historyFields?.recordWorkingCopy;
   const historyAcceptsExpression = historyFields?.acceptsExpression;
   if (historyAcceptsExpression !== undefined && typeof historyAcceptsExpression !== "boolean") {
     throw new Error("registerVcsAdapter history acceptsExpression must be a boolean.");
@@ -961,7 +964,8 @@ export function toInternalVcsAdapter(
       typeof historyPlanReview !== "function" ||
       (historyPlanRangeReview !== undefined && typeof historyPlanRangeReview !== "function") ||
       (historyWatchSignature !== undefined && typeof historyWatchSignature !== "function") ||
-      (historyWatchPlan !== undefined && typeof historyWatchPlan !== "function"))
+      (historyWatchPlan !== undefined && typeof historyWatchPlan !== "function") ||
+      (historyRecordWorkingCopy !== undefined && typeof historyRecordWorkingCopy !== "function"))
   ) {
     throw new Error("registerVcsAdapter history must provide open() and planReview() functions.");
   }
@@ -1083,6 +1087,15 @@ export function toInternalVcsAdapter(
                 );
               }
               return action;
+            } catch (error) {
+              throw toUserFacingError(error);
+            }
+          },
+        }),
+        ...(typeof historyRecordWorkingCopy === "function" && {
+          async recordWorkingCopy(context: ExtensionVcsLoadContext) {
+            try {
+              await historyRecordWorkingCopy.call(history, context);
             } catch (error) {
               throw toUserFacingError(error);
             }
