@@ -38,6 +38,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-25 - fix (ux) | start Hunk again after I save a theme picked with `t` over a pair written as a `[theme]` table — before, the save left a config Hunk refused to read. A config with Windows line endings keeps them, and one that's already broken is named as the reason (#hk-163)
+
 - 2026-12-25 - fix (ux) | keep my light and dark theme pair in config when I save another view preference on quit — before, saving line wrap also replaced the pair with one theme and wrote every other option (#hk-163)
 
 - 2026-12-24 - fix (ux) | keep `hunk log` in my light or dark theme when macOS switches appearance, as `hunk diff` does — before, it always opened in the dark one and stayed there (#hk-162)

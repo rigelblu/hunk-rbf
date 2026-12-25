@@ -226,25 +226,61 @@ function serializeTomlPreferenceValue(value: string | boolean) {
   return JSON.stringify(value);
 }
 
-/** Update one top-level TOML key while preserving sections and unrelated comments. */
-function upsertTopLevelTomlValue(source: string, key: string, value: string | boolean) {
-  const lines = source.length > 0 ? source.split("\n") : [];
+/** Drop a `[key]` table's header and values. Comments on their own lines and other tables stay. */
+function removeTomlTable(lines: readonly string[], keyPattern: string) {
+  const header = new RegExp(`^\\s*\\[\\s*${keyPattern}\\s*\\]\\s*(#.*)?$`);
+  let inside = false;
+  return lines.filter((line) => {
+    if (/^\s*\[/.test(line)) inside = header.test(line);
+    return !inside || /^\s*#/.test(line);
+  });
+}
+
+/**
+ * Update one top-level TOML key while preserving sections and unrelated comments. A key spelled as a
+ * table, `[key]` or `key.member = …`, gives way to the one value, because TOML refuses both at once.
+ * `holdsTable` says the key's value is a table now, so a `[key]` section may have to go.
+ *
+ * It reads lines, not TOML, so text inside a multi-line string can fool it. `saveTopLevelValues`
+ * checks the result.
+ */
+function upsertTopLevelTomlValue(
+  source: string,
+  key: string,
+  value: string | boolean,
+  holdsTable: boolean,
+) {
+  const keyPattern = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let lines = source.length > 0 ? source.split("\n") : [];
   const serialized = serializeTomlPreferenceValue(value);
   const assignment = `${key} = ${serialized}`;
-  let firstTableIndex = lines.findIndex((line) => /^\s*\[/.test(line));
-  if (firstTableIndex < 0) {
-    firstTableIndex = lines.length;
+  const findFirstTable = () => {
+    const index = lines.findIndex((line) => /^\s*\[/.test(line));
+    return index < 0 ? lines.length : index;
+  };
+  let firstTableIndex = findFirstTable();
+  const setsKey = new RegExp(`^\\s*${keyPattern}\\s*[.=]`);
+
+  const isAssignment = (line: string, index: number) =>
+    index < firstTableIndex && setsKey.test(line);
+  const assignedAt = lines.findIndex(isAssignment);
+  if (assignedAt >= 0) {
+    const updated = lines
+      .map((line, index) => (index === assignedAt ? assignment : line))
+      .filter((line, index) => index === assignedAt || !isAssignment(line, index));
+    return `${updated.join("\n").replace(/\n*$/, "")}\n`;
   }
 
-  const keyPattern = new RegExp(`^\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*=`);
-  for (let index = 0; index < firstTableIndex; index += 1) {
-    if (keyPattern.test(lines[index] ?? "")) {
-      lines[index] = assignment;
-      return `${lines.join("\n").replace(/\n*$/, "")}\n`;
-    }
+  if (holdsTable) {
+    lines = removeTomlTable(lines, keyPattern);
+    firstTableIndex = findFirstTable();
   }
 
   let insertAt = firstTableIndex;
+  // A comment right above the first table belongs to that table.
+  while (firstTableIndex < lines.length && insertAt > 0 && /^\s*#/.test(lines[insertAt - 1]!)) {
+    insertAt -= 1;
+  }
   const hasTableSpacer = insertAt > 0 && lines[insertAt - 1] === "";
   if (hasTableSpacer) {
     insertAt -= 1;
@@ -1296,10 +1332,43 @@ function resolveWritableConfigPath(configuredPath: string | undefined, env: Node
   return configPath;
 }
 
-/** Write an updated config source after ensuring the parent directory exists. */
-function writeConfigSource(configPath: string, source: string) {
+/** Parse TOML text, or return undefined when it is not valid. */
+function parseTomlSource(source: string) {
+  try {
+    const parsed = Bun.TOML.parse(source);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Set top-level keys in the config file, creating it when it is missing. Refuses, and leaves the
+ * file as it is, when it is already not valid TOML, when the new text would not be, which would stop
+ * every later launch, or when another setting would change.
+ */
+function saveTopLevelValues(configPath: string, values: Record<string, string | boolean>) {
+  const source = readConfigSource(configPath);
+  const previous = parseTomlSource(source);
+  if (!previous) {
+    throw new Error(`Could not save: ${configPath} is not valid TOML.`);
+  }
+  const lineEnding = source.includes("\r\n") ? "\r\n" : "\n";
+  let nextSource = source.replaceAll("\r\n", "\n");
+  for (const [key, value] of Object.entries(values)) {
+    nextSource = upsertTopLevelTomlValue(nextSource, key, value, isRecord(previous[key]));
+  }
+  nextSource = nextSource.replaceAll("\n", lineEnding);
+
+  const next = parseTomlSource(nextSource);
+  if (!next) {
+    throw new Error(`Could not save: ${configPath} would no longer be valid TOML.`);
+  }
+  if (!Bun.deepEquals(next, { ...previous, ...values }, true)) {
+    throw new Error(`Could not save: another setting in ${configPath} would change.`);
+  }
   fs.mkdirSync(dirname(configPath), { recursive: true });
-  fs.writeFileSync(configPath, source);
+  fs.writeFileSync(configPath, nextSource);
 }
 
 /** One view preference the quit prompt would rewrite, as TOML assignment text. */
@@ -1352,15 +1421,13 @@ export function saveGlobalViewPreferences(
   }: Pick<ConfigResolutionOptions, "env"> & { configPath?: string } = {},
 ) {
   const configPath = resolveWritableConfigPath(configuredPath, env);
-  let nextSource = readConfigSource(configPath);
+  const values: Record<string, string | boolean> = {};
   for (const key of PERSISTED_VIEW_PREFERENCE_KEYS) {
     const value = key.value(next);
-    if (value !== undefined && value !== key.value(previous)) {
-      nextSource = upsertTopLevelTomlValue(nextSource, key.configKey, value);
-    }
+    if (value !== undefined && value !== key.value(previous)) values[key.configKey] = value;
   }
 
-  writeConfigSource(configPath, nextSource);
+  saveTopLevelValues(configPath, values);
   return configPath;
 }
 
@@ -1373,13 +1440,9 @@ export function saveViewPreferencesPromptPreference(
   }: Pick<ConfigResolutionOptions, "env"> & { configPath?: string } = {},
 ) {
   const configPath = resolveWritableConfigPath(configuredPath, env);
-  const nextSource = upsertTopLevelTomlValue(
-    readConfigSource(configPath),
-    VIEW_PREFERENCES_PROMPT_CONFIG_KEY,
-    promptSaveViewPreferences,
-  );
-
-  writeConfigSource(configPath, nextSource);
+  saveTopLevelValues(configPath, {
+    [VIEW_PREFERENCES_PROMPT_CONFIG_KEY]: promptSaveViewPreferences,
+  });
   return configPath;
 }
 
