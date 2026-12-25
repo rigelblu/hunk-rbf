@@ -41,15 +41,22 @@ export interface HistoryMutationStartOptions {
 export interface HistoryMutationModalFrame {
   /** Reserve the mounted query/task rows before budgeting lower messages and focused history. */
   historyHeaderRows?: number;
+  /** Measure the complete focused entry using the current row projection, including annotations. */
+  historyEntryRows?: number;
+  /** Reserve actual chrome before dividing the remaining rows between history and the dock. */
+  historyBodyRows?: number;
   theme: AppTheme;
   terminalWidth: number;
   terminalHeight: number;
   /** The history's highlighted row. In a docked mode it is the candidate. */
   highlighted: ExtensionVcsHistoryCommit | null;
-  /** Borrow the highlighted singleton review while retaining this source visit. */
-  inspectHighlighted?: () => void;
   /** Open the existing unresolved-mark recovery overlay. */
   reviewMarks?: () => void;
+  /**
+   * Copy the exact revision ID through the existing terminal clipboard; `shownId` is the ID the
+   * screen paints, which the copy notice names.
+   */
+  copyRevision?: (revisionId: string, shownId?: string) => void;
 }
 
 /** What a docked mode draws on one history row while it is open. */

@@ -165,12 +165,18 @@ describe("native JJ graph terminal interactions", () => {
         session.resize({ cols: 80, rows: 5 });
         await harness.waitForSnapshot(
           session,
-          (text) => text.includes("Native merge focus") && !text.includes("Copied"),
+          // Five rows hold the menu, the status line, a spacer and a bottom notice, so history keeps
+          // one line: the selected row's ID line (the JJ view's primary content), not its description.
+          (text) =>
+            text.includes(identity!) &&
+            !text.includes("Native merge focus") &&
+            !text.includes("Copied"),
         );
         await harness.pressAndWaitForSnapshot(
           session,
           "pagedown",
-          (text) => text.includes("├─╮") && !text.includes("Native merge focus"),
+          // The merge connector now shares the description line, which scrolls into view with it.
+          (text) => text.includes("├─╮") && !text.includes(identity!),
         );
         session.resize({ cols: 120, rows: 24 });
         await waitNativeTestStyle(session, true);

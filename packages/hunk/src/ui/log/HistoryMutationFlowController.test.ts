@@ -3,6 +3,9 @@ import {
   isCleanCreationResult,
   MUTATION_STALE_NOTICE,
 } from "./mutationPresentation";
+import { MouseButton } from "@opentui/core";
+import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
+import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
 import { creationPickerLayout } from "./HistoryCreationPicker";
 import {
   createTestCleanSquashResult,
@@ -30,6 +33,9 @@ import {
   squashDockLayout,
   abandonDockLayout,
 } from "./HistoryOperationView";
+
+import { RebaseInlineView, rebaseDockLayout } from "./RebaseInlineView";
+import { rebaseEmptySourceChoice } from "./mutationPresentation";
 
 const retained: Array<{
   flow: HistoryMutationFlowController;
@@ -91,8 +97,14 @@ function deferredTestFlow<T>() {
 /** Observe the real controller and inject only the provider boundary. */
 async function createTestFlow(
   revisions?: () => ExtensionVcsHistoryCommit[] | Promise<ExtensionVcsHistoryCommit[]>,
+  destinationLookup?: HistoryDestinationLookup,
+  pages?: Parameters<typeof createTestRevisionSourcePanelController>[1],
+  options?: {
+    emptied?: boolean;
+    availability?: HistoryMutationRuntime["availability"];
+  },
 ) {
-  const controller = await createTestRevisionSourcePanelController(revisions);
+  const controller = await createTestRevisionSourcePanelController(revisions, pages);
   const disposed: string[] = [];
   const applied: string[] = [];
   let preparation = 0;
@@ -120,23 +132,80 @@ async function createTestFlow(
           bookmarks: [],
         })),
     },
+    preview:
+      request.kind === "rebase"
+        ? {
+            operations: [],
+            bookmarks: [],
+            revisions: controller
+              .getSnapshot()
+              .rows.slice(0, 2)
+              .map(({ commit }, i) => ({
+                logicalId: commit.logicalId,
+                before: [
+                  {
+                    revisionId: commit.revisionId,
+                    logicalId: commit.logicalId,
+                    parents: [],
+                    description: commit.subject,
+                    isEmpty: false,
+                    hasConflict: false,
+                    isDivergent: false,
+                    isWorkingCopy: false,
+                    isImmutable: false,
+                    isRoot: false,
+                    bookmarks: [],
+                  },
+                ],
+                after:
+                  options?.emptied && i === 0 && request.skipEmptied
+                    ? []
+                    : [
+                        {
+                          revisionId: `after-${commit.revisionId}`,
+                          logicalId: commit.logicalId,
+                          parents: [],
+                          description: commit.subject,
+                          isEmpty: Boolean(options?.emptied && i === 0),
+                          hasConflict: false,
+                          isDivergent: false,
+                          isWorkingCopy: false,
+                          isImmutable: false,
+                          isRoot: false,
+                          bookmarks: [],
+                        },
+                      ],
+              })),
+          }
+        : undefined,
     projection: {
       headline: "Preview this action",
-      notes: [],
-      warnings: [],
+      notes:
+        options?.emptied && request.kind === "rebase" && !request.skipEmptied
+          ? ["A will become empty and will stay in history."]
+          : [],
+      warnings:
+        options?.emptied && request.kind === "rebase" && request.skipEmptied
+          ? ["A will leave history in this rebase."]
+          : [],
       named: [
         { label: "Source", revision: { revisionId: "A" } },
         { label: "Destination", revision: { revisionId: "B" } },
       ],
+      ...(options?.emptied && request.kind === "rebase"
+        ? { emptiedSource: request.skipEmptied ? "leaves" : "stays" }
+        : {}),
     },
     isInteractive: false,
   });
   const runtime: HistoryMutationRuntime = {
-    availability: async () => ({
-      kind: "supported",
-      kinds: ["squash", "rebase", "create"],
-      providerVersion: "test",
-    }),
+    availability:
+      options?.availability ??
+      (async () => ({
+        kind: "supported",
+        kinds: ["squash", "rebase", "create"],
+        providerVersion: "test",
+      })),
     prepare: async (request) => ({ kind: "ready", prepared: prepareTest(request) }),
     apply: async (id) => {
       applied.push(id);
@@ -146,7 +215,12 @@ async function createTestFlow(
       disposed.push(id);
     },
   };
-  const flow = new HistoryMutationFlowController(controller, runtime);
+  const flow = new HistoryMutationFlowController(
+    controller,
+    runtime,
+    () => true,
+    destinationLookup,
+  );
   retained.push({ flow, controller });
   const frame = (width = 80, height = 24) => ({
     terminalWidth: width,
@@ -154,92 +228,369 @@ async function createTestFlow(
     theme: resolveTheme("github-dark-default", null),
     highlighted: controller.getSelectedRow()?.commit ?? null,
   });
-  const confirm = async (kind: "squash" | "rebase" = "rebase") => {
-    expect(await flow.beginSources(kind)).toBe(true);
-    flow.continueSources(flow.getSnapshot().visit!);
-    await tickTestFlow();
-    await controller.select(1, 20);
-    flow.previewDestination(flow.getSnapshot().visit!);
+  const readyRebase = async () => {
+    await readyInlineRebaseTest({ controller, flow });
+    expect(flow.getSnapshot().phase).toBe("destination");
+    expect(flow.rebaseDestinationReady()).toBe(true);
+  };
+  /** Exercise only extension-owned confirmation; built-in tests use readyRebase. */
+  const confirmCustom = async () => {
+    expect(await flow.beginSources("rebase")).toBe(true);
+    flow.start(testCustomRequest(), {
+      toggles: testCustomToggles,
+      reopen: () => {
+        flow.openModal(testCustomModal());
+      },
+    });
     await tickTestFlow();
     expect(flow.getSnapshot().phase).toBe("confirmation");
   };
-  return { controller, flow, runtime, disposed, applied, frame, confirm, prepareTest };
+  return {
+    controller,
+    flow,
+    runtime,
+    disposed,
+    applied,
+    frame,
+    readyRebase,
+    confirmCustom,
+    prepareTest,
+  };
 }
 
-test("explicit operation entry seeds highlight; empty and multiple intent never fall back", async () => {
-  const f = await createTestFlow();
-  expect(await f.flow.beginSources("rebase")).toBe(true);
-  const visit = f.flow.getSnapshot().visit!;
-  f.flow.toggleSource(visit);
-  f.flow.continueSources(visit);
-  await tickTestFlow();
-  expect(f.flow.sourceState().targets.kind).toBe("empty");
-  expect(f.flow.getSnapshot().phase).toBe("sources");
-  f.flow.toggleSource(visit, "A");
-  f.flow.toggleSource(visit, "C");
-  f.flow.continueSources(visit);
-  await tickTestFlow();
-  expect(f.flow.sourceState().continueRefusal).toContain("2 are selected");
-  expect(f.flow.getSnapshot().phase).toBe("sources");
-  expect(f.applied).toEqual([]);
-});
-test("queued Space completes before queued inspection and retains an unrelated review range", async () => {
-  const f = await createTestFlow();
-  await f.flow.beginSources("rebase");
-  const visit = f.flow.getSnapshot().visit!;
-  await f.controller.select(2, 20, { extend: true });
-  const range = f.controller.getSelection()!;
-  f.flow.toggleSource(visit, "A");
-  let token: ReturnType<typeof f.flow.beginInspection> = null;
-  f.flow.inspectSource(visit, (next) => {
-    token = next;
-  });
-  await tickTestFlow();
-  expect(f.controller.getSnapshot().marks).toHaveLength(0);
-  expect(f.flow.getSnapshot().suspended).toBe(true);
-  expect(f.controller.getSelection()?.count).toBe(range.count);
-  f.flow.finishInspection(token!);
-  expect(f.flow.getSnapshot().suspended).toBe(false);
-});
-test("low-level inspection cannot overtake queued source editing", async () => {
-  const f = await createTestFlow();
-  await f.flow.beginSources("rebase");
-  const visit = f.flow.getSnapshot().visit!;
-  f.flow.toggleSource(visit);
-  await Promise.resolve();
-  expect(f.flow.beginInspection(visit)).toBeNull();
-  await tickTestFlow();
-  expect(f.controller.getSnapshot().marks).toHaveLength(0);
-});
-test("stale source actions, placement and inspection tokens cannot alter a newer visit", async () => {
-  const f = await createTestFlow();
-  await f.flow.beginSources("rebase");
-  const oldVisit = f.flow.getSnapshot().visit!;
-  let inspections = 0;
-  const actions = f.flow.sourceActions({
-    ...f.frame(),
-    inspectHighlighted: () => {
-      inspections++;
+test("Find chooses and previews exact off-view destinations without accepting the query or applying", async () => {
+  const queries: string[] = [];
+  const closed: string[] = [];
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      async open(target) {
+        if (target.kind !== "expression") throw new Error("Unexpected launch read");
+        queries.push(target.expression);
+        return {
+          read: async () => ({
+            commits: [
+              {
+                revisionId: target.expression,
+                displayId: target.expression,
+                subject: "Found destination",
+                parentRevisionIds: [],
+                authorName: "Test",
+                authoredAt: "2026-10-23T00:00:00Z",
+                decorations: [],
+              },
+            ],
+            done: true,
+          }),
+          close: async () => {
+            closed.push(target.expression);
+          },
+        };
+      },
+      async accept() {
+        throw new Error("Find must never accept a query");
+      },
     },
   });
-  const token = f.flow.beginInspection(oldVisit)!;
-  f.flow.finishInspection(token);
-  await f.flow.cancelVisit(oldVisit);
   await f.flow.beginSources("rebase");
-  const newVisit = f.flow.getSnapshot().visit!;
-  actions.toggle();
-  actions.inspect?.();
-  f.flow.choosePlacement(oldVisit, "before");
-  f.flow.finishInspection(token);
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.choosePlacement(visit, "after");
   await tickTestFlow();
-  expect(f.flow.getSnapshot().visit).toBe(newVisit);
-  expect(f.flow.getSnapshot().placement).toBe("onto");
-  expect(inspections).toBe(0);
-  expect(f.controller.getSnapshot().marks).toHaveLength(1);
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.editDestinationSearch(visit, attempt, "outside");
+  f.flow.submitDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().find?.phase).toBe("matches");
+  f.flow.chooseDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({
+    phase: "destination",
+    placement: "after",
+    find: null,
+    foundDestination: { revisionId: "outside" },
+  });
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  expect(f.flow.getSnapshot().sources.map((commit) => commit.revisionId)).toEqual(["A"]);
+  expect(queries).toEqual(["outside"]);
+  expect(closed).toEqual(["outside"]);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().request).toMatchObject({
+    destination: { revisionId: "outside" },
+    placement: "after",
+  });
+  expect(f.applied).toEqual([]);
+  expect(
+    f.flow.destinationCandidate(f.controller.getSelectedRow()?.commit ?? null)?.revisionId,
+  ).toBe("outside");
+  await f.controller.select(1, 20);
+  expect(f.flow.getSnapshot().foundDestination).toBeNull();
+  expect(
+    f.flow.destinationCandidate(f.controller.getSelectedRow()?.commit ?? null)?.revisionId,
+  ).toBe("B");
 });
-test("confirmation cancel retains sources and tracked disposal blocks shutdown", async () => {
+
+for (const pointer of ["match", "choose"] as const) {
+  test(`Find ignores a retained ${pointer} control after a newer query completes`, async () => {
+    const f = await createTestFlow(undefined, {
+      expressions: (text) => ({ names: text }),
+      query: {
+        async open(target) {
+          if (target.kind !== "expression") throw new Error("Unexpected launch read");
+          return {
+            read: async () => ({
+              commits: [
+                {
+                  revisionId: target.expression,
+                  displayId: target.expression,
+                  subject: "Found destination",
+                  parentRevisionIds: [],
+                  authorName: "Test",
+                  authoredAt: "2026-10-27T00:00:00Z",
+                  decorations: [],
+                },
+              ],
+              done: true,
+            }),
+            close: async () => {},
+          };
+        },
+        async accept() {
+          throw new Error("Unexpected accept");
+        },
+      },
+    });
+    await f.flow.beginSources("rebase");
+    const visit = f.flow.getSnapshot().visit!;
+    const attempt = f.flow.getSnapshot().attempt;
+    f.flow.openDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    f.flow.editDestinationSearch(visit, attempt, "rendered-old");
+    f.flow.submitDestinationSearch(visit, attempt);
+    await tickTestFlow();
+
+    /** Retain the real rendered pointer route without rendering the next query. */
+    function retainedTestAction(tree: unknown): (() => void) | undefined {
+      if (Array.isArray(tree)) return tree.map(retainedTestAction).find(Boolean);
+      if (!isValidElement<Record<string, unknown>>(tree)) return undefined;
+      const props = tree.props;
+      if (pointer === "match" && typeof props.onMouseUp === "function") {
+        const handler = props.onMouseUp as (event: unknown) => void;
+        return () => handler({ button: MouseButton.LEFT, stopPropagation() {} });
+      }
+      if (pointer === "choose" && Array.isArray(props.actions)) {
+        const action = (props.actions as ConfirmDialogAction[]).find(
+          (item) => item.id === "search",
+        );
+        if (action) return action.run;
+      }
+      return retainedTestAction(props.children);
+    }
+    const stale = retainedTestAction(
+      HistoryDestinationSearchPanel({ flow: f.flow, frame: f.frame(), rows: 5 }),
+    );
+    expect(stale).toBeDefined();
+    f.flow.editDestinationSearch(visit, attempt, "unpainted-new");
+    f.flow.submitDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    stale!();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().find?.matches[0]?.commit.revisionId).toBe("unpainted-new");
+    expect(f.flow.getSnapshot().foundDestination).toBeNull();
+    expect(f.flow.getSnapshot().prepared).toBeNull();
+    expect(f.applied).toEqual([]);
+    const fresh = retainedTestAction(
+      HistoryDestinationSearchPanel({ flow: f.flow, frame: f.frame(), rows: 5 }),
+    );
+    fresh!();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("unpainted-new");
+  });
+}
+
+for (const pointer of ["back", "input", "search"] as const) {
+  test(`Find ignores a retained ${pointer} control after closing and reopening`, async () => {
+    const opened: string[] = [];
+    const f = await createTestFlow(undefined, {
+      expressions: (text) => ({ names: text }),
+      query: {
+        async open(target) {
+          if (target.kind !== "expression") throw new Error("Unexpected target");
+          opened.push(target.expression);
+          return { read: async () => ({ commits: [], done: true }), close: async () => {} };
+        },
+        async accept() {
+          throw new Error("Unexpected accept");
+        },
+      },
+    });
+    await f.flow.beginSources("rebase");
+    const visit = f.flow.getSnapshot().visit!;
+    const attempt = f.flow.getSnapshot().attempt;
+    f.flow.openDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    f.flow.editDestinationSearch(visit, attempt, "old draft");
+    /** Retain a production control from the closed search instance. */
+    function retainedTestAction(tree: unknown): (() => void) | undefined {
+      if (Array.isArray(tree)) return tree.map(retainedTestAction).find(Boolean);
+      if (!isValidElement<Record<string, unknown>>(tree)) return undefined;
+      if (pointer === "input" && typeof tree.props.onInput === "function") {
+        const handler = tree.props.onInput as (draft: string) => void;
+        return () => handler("stale draft");
+      }
+      if (pointer !== "input" && Array.isArray(tree.props.actions)) {
+        const action = (tree.props.actions as ConfirmDialogAction[]).find(
+          (item) => item.id === pointer,
+        );
+        if (action) return action.run;
+      }
+      return retainedTestAction(tree.props.children);
+    }
+    const stale = retainedTestAction(
+      HistoryDestinationSearchPanel({ flow: f.flow, frame: f.frame(), rows: 5 }),
+    );
+    expect(stale).toBeDefined();
+    f.flow.closeDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    f.flow.openDestinationSearch(visit, attempt);
+    await tickTestFlow();
+    f.flow.editDestinationSearch(visit, attempt, "new draft");
+    stale!();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().find?.draft).toBe("new draft");
+    expect(f.flow.getSnapshot().find?.phase).toBe("typed");
+    expect(opened).toEqual([]);
+    expect(f.applied).toEqual([]);
+  });
+}
+
+test("Find Back waits for late cursor cleanup and never leaks a result into a later visit", async () => {
+  const page = deferredTestFlow<Awaited<ReturnType<HistoryDestinationLookup["query"]["open"]>>>();
+  let closed = 0;
+  const f = await createTestFlow(undefined, {
+    expressions: () => ({ names: "pending" }),
+    query: {
+      open: async () => page.promise,
+      accept: async () => {
+        throw new Error("Unexpected accept");
+      },
+    },
+  });
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.editDestinationSearch(visit, attempt, "pending");
+  f.flow.submitDestinationSearch(visit, attempt);
+  f.flow.closeDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().find).not.toBeNull();
+  page.resolve({
+    read: async () => {
+      throw new Error("Aborted read must not run");
+    },
+    close: async () => {
+      closed += 1;
+    },
+  });
+  await tickTestFlow();
+  expect(closed).toBe(1);
+  expect(f.flow.getSnapshot().find).toBeNull();
+  expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe("A");
+  await f.flow.cancelVisit(visit);
+  await f.flow.beginSources("rebase");
+  f.flow.chooseDestinationSearch(visit, attempt);
+  expect(f.flow.getSnapshot().foundDestination).toBeNull();
+});
+
+test("R opens destination directly on single selected mark or highlight with source caption", async () => {
   const f = await createTestFlow();
-  await f.confirm();
+  expect(await f.flow.beginSources("rebase")).toBe(true);
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.getSnapshot().sources.map((s) => s.revisionId)).toEqual(["A"]);
+  expect(f.flow.indicator("A")).toBe("✓");
+});
+
+test("two or more marked revisions refuse with M notice, leaving labels visible and restoring highlight on Esc", async () => {
+  const f = await createTestFlow();
+  f.controller.toggleMark(0);
+  f.controller.toggleMark(1);
+  expect(await f.flow.beginSources("rebase")).toBe(false);
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.getSnapshot().reason).toBe(
+    "Rebase moves one revision. Keep one selected or clear the selection with M.",
+  );
+  expect(f.applied).toEqual([]);
+});
+
+test("range selection of two or more revisions refuses naming Esc", async () => {
+  const f = await createTestFlow();
+  await f.controller.select(1, 20, { extend: true });
+  expect(await f.flow.beginSources("rebase")).toBe(false);
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.getSnapshot().reason).toBe(
+    "Rebase moves one revision. Keep one selected or clear the range with Esc.",
+  );
+  expect(f.applied).toEqual([]);
+});
+
+test("mixed marks and range refuse naming M and Esc", async () => {
+  const f = await createTestFlow();
+  f.controller.toggleMark(0);
+  await f.controller.select(2, 20, { extend: true });
+  expect(await f.flow.beginSources("rebase")).toBe(false);
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.getSnapshot().reason).toBe(
+    "Rebase moves one revision. Keep one selected or clear the selection with M and Esc.",
+  );
+  expect(f.applied).toEqual([]);
+});
+
+test("e on ordinary preview is consumed, does nothing, and toggleRebaseEmpty guard holds", async () => {
+  const f = await createTestFlow();
+  await f.readyRebase();
+  const s = f.flow.getSnapshot();
+  expect(rebaseEmptySourceChoice(s.prepared)).toBeNull();
+  expect(f.flow.handleKey({ name: "e" } as KeyEvent, f.frame())).toBe(true);
+  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(false);
+  f.flow.toggleRebaseEmpty(s.visit!, s.attempt);
+  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(false);
+});
+
+test("in destination step, s key does nothing and e toggles toggleRebaseEmpty when source empties", async () => {
+  const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
+  await f.readyRebase();
+  const before = f.flow.getSnapshot();
+  expect(before.rebaseSkipEmptied).toBe(false);
+  f.flow.handleKey({ name: "s" } as KeyEvent, f.frame());
+  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(false);
+  expect(f.flow.getSnapshot().attempt).toBe(before.attempt);
+  f.flow.handleKey({ name: "e" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
+  expect(f.flow.getSnapshot().attempt).not.toBe(before.attempt);
+});
+
+test("native --skip-emptied is passed only when keep-or-drop toggle is on", async () => {
+  const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
+  await f.readyRebase();
+  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+    kind: "rebase",
+    skipEmptied: false,
+  });
+  f.flow.handleKey({ name: "e" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+    kind: "rebase",
+    skipEmptied: true,
+  });
+});
+test("custom confirmation cancel retains sources and tracked disposal blocks shutdown", async () => {
+  const f = await createTestFlow();
+  await f.confirmCustom();
   const s = f.flow.getSnapshot();
   const disposal = deferredTestFlow<void>();
   f.runtime.dispose = async () => disposal.promise;
@@ -258,9 +609,9 @@ test("confirmation cancel retains sources and tracked disposal blocks shutdown",
   await shutdown;
   expect(f.controller.getSnapshot().marks).toHaveLength(0);
 });
-test("confirmation cancel returns to destination on the same source tuple", async () => {
+test("custom confirmation cancel returns to destination on the same source tuple", async () => {
   const f = await createTestFlow();
-  await f.confirm();
+  await f.confirmCustom();
   const s = f.flow.getSnapshot();
   await f.flow.cancelConfirmation(s.visit!, s.attempt);
   expect(f.flow.getSnapshot().phase).toBe("destination");
@@ -272,8 +623,6 @@ test("terminal cancel disposes a late ready preparation before ending", async ()
   const f = await createTestFlow();
   await f.flow.beginSources("squash");
   const visit = f.flow.getSnapshot().visit!;
-  f.flow.continueSources(visit);
-  await tickTestFlow();
   await f.controller.select(1, 20);
   const pending = deferredTestFlow<ExtensionVcsMutationPreparation>();
   f.runtime.prepare = async () => pending.promise;
@@ -293,9 +642,9 @@ test("terminal cancel disposes a late ready preparation before ending", async ()
   expect(f.flow.getSnapshot().visit).toBeNull();
   expect(f.controller.getSnapshot().marks).toHaveLength(0);
 });
-test("changed preview requires new confirmation and rejects an old Apply closure", async () => {
+test("changed inline preview requires a fresh Enter and rejects an old Apply closure", async () => {
   const f = await createTestFlow();
-  await f.confirm();
+  await f.readyRebase();
   const s = f.flow.getSnapshot();
   const refreshed = f.prepareTest(s.prepared!.request);
   f.runtime.apply = async (id) => {
@@ -316,19 +665,213 @@ test("changed preview requires new confirmation and rejects an old Apply closure
   expect(f.applied).toEqual([s.prepared!.handleId]);
   expect(f.flow.getSnapshot().prepared?.handleId).toBe(refreshed.handleId);
   expect(f.flow.indicator("A")).toBe("✓");
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.getSnapshot().details).toBe(false);
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toEqual([s.prepared!.handleId, refreshed.handleId]);
 });
-test("small-terminal keys cannot apply a hidden action; Cancel starts focused", async () => {
+test("tiny layout rejects keyboard and retained Rebase action; resize never queues execution", async () => {
   const f = await createTestFlow();
-  await f.confirm();
-  expect(f.flow.getSnapshot().focus).toBe(0);
-  f.flow.handleKey({ name: "tab" } as KeyEvent, f.frame(28, 10));
-  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame(28, 10));
+  await f.readyRebase();
+  const ready = rebaseDockLayout(f.flow, f.frame())
+    .actionRows.flat()
+    .find((a) => a.id === "rebase")!;
+  expect(ready).toBeDefined();
+  f.flow.handleKey({ name: "tab" } as KeyEvent, f.frame(28, 7));
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame(28, 7));
+  ready.run();
   await tickTestFlow();
   expect(f.applied).toEqual([]);
+  expect(
+    rebaseDockLayout(f.flow, f.frame(28, 7))
+      .actionRows.flat()
+      .map((a) => a.id),
+  ).toEqual(["cancel"]);
+  f.flow.handleKey({ name: "tab" } as KeyEvent, f.frame());
+  expect(f.applied).toEqual([]);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
 });
+test("highlight names the destination while built-in Rebase chooses, re-prepares and applies", async () => {
+  const f = await createTestFlow();
+  const preparing: Array<{
+    request: ExtensionVcsMutationRequest;
+    settle: ReturnType<typeof deferredTestFlow<ExtensionVcsMutationPreparation>>;
+  }> = [];
+  f.runtime.prepare = (request) => {
+    const settle = deferredTestFlow<ExtensionVcsMutationPreparation>();
+    preparing.push({ request, settle });
+    return settle.promise;
+  };
+  const applying = deferredTestFlow<ExtensionVcsMutationResult>();
+  f.runtime.apply = (id) => {
+    f.applied.push(id);
+    return applying.promise;
+  };
+  expect(f.flow.highlightNamesDestination()).toBe(false);
+  expect(await f.flow.beginSources("rebase")).toBe(true);
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.highlightNamesDestination()).toBe(true);
+  // Moving the highlight starts a preparation the provider holds.
+  await f.controller.select(1, 20);
+  await settleTestProgress();
+  expect(preparing).toHaveLength(1);
+  expect(f.flow.getSnapshot().phase).toBe("preparing");
+  expect(f.flow.highlightNamesDestination()).toBe(true);
+  preparing[0]!.settle.resolve({ kind: "ready", prepared: f.prepareTest(preparing[0]!.request) });
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+  const s = f.flow.getSnapshot();
+  f.flow.apply(s.visit!, s.attempt);
+  await settleTestProgress();
+  expect(f.flow.getSnapshot().phase).toBe("applying");
+  expect(f.flow.highlightNamesDestination()).toBe(true);
+  applying.resolve({ kind: "not-run", reason: "start-failed", text: "Test command did not start" });
+  for (let i = 0; i < 30 && f.flow.getSnapshot().phase !== "result"; i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.highlightNamesDestination()).toBe(false);
+  f.flow.closeResult();
+  f.runtime.prepare = async (request) => ({ kind: "ready", prepared: f.prepareTest(request) });
+  await f.controller.select(0, 20);
+  await f.flow.beginSources("squash");
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.highlightNamesDestination()).toBe(false);
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  await tickTestFlow();
+  // An extension-owned Rebase destination keeps its own select-then-copy.
+  expect(await f.flow.beginSources("rebase")).toBe(true);
+  expect(f.flow.highlightNamesDestination()).toBe(true);
+  f.flow.openModal(testCustomModal());
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.highlightNamesDestination()).toBe(false);
+});
+
+test("the pinned line splits by the ID it paints, tabs as spaces", async () => {
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      async open() {
+        return {
+          read: async () => ({
+            commits: [
+              {
+                revisionId: "outside-commit",
+                displayId: "out\tside",
+                subject: "Found destination",
+                parentRevisionIds: [],
+                authorName: "Test",
+                authoredAt: "2026-10-23T00:00:00Z",
+                decorations: [],
+              },
+            ],
+            done: true,
+          }),
+          close: async () => {},
+        };
+      },
+      async accept() {
+        throw new Error("Find must never accept a query");
+      },
+    },
+  });
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.editDestinationSearch(visit, attempt, "outside");
+  f.flow.submitDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.chooseDestinationSearch(visit, attempt);
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().foundDestination?.displayId).toBe("out\tside");
+  // `out side` paints 8 cells; the raw tab measures none, which would keep 38 columns on one line.
+  const layout = (width: number) => rebaseDockLayout(f.flow, f.frame(width, 30));
+  expect(layout(8 + 29 + 2).splitPinned).toBe(false);
+  expect(layout(8 + 29 + 1).splitPinned).toBe(true);
+});
+
+test("a retained pinned copy control copies nothing once the attempt or pin changed", async () => {
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      async open(target) {
+        if (target.kind !== "expression") throw new Error("Unexpected launch read");
+        return {
+          read: async () => ({
+            commits: [
+              {
+                revisionId: "outside-commit",
+                displayId: "outside",
+                subject: "Found destination",
+                parentRevisionIds: [],
+                authorName: "Test",
+                authoredAt: "2026-10-23T00:00:00Z",
+                decorations: [],
+              },
+            ],
+            done: true,
+          }),
+          close: async () => {},
+        };
+      },
+      async accept() {
+        throw new Error("Find must never accept a query");
+      },
+    },
+  });
+  const copies: Array<[string, string | undefined]> = [];
+  const frame = () => ({
+    ...f.frame(),
+    copyRevision: (revisionId: string, shownId?: string) => copies.push([revisionId, shownId]),
+  });
+  /** Retain the pinned line's production copy handler from one render. */
+  function pinnedTestCopy(tree: unknown): (() => void) | undefined {
+    if (Array.isArray(tree)) return tree.map(pinnedTestCopy).find(Boolean);
+    if (!isValidElement<Record<string, unknown>>(tree)) return undefined;
+    if (typeof tree.props.onCopy === "function" && tree.props.displayRevision === "outside")
+      return tree.props.onCopy as () => void;
+    return pinnedTestCopy(tree.props.children);
+  }
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.editDestinationSearch(visit, attempt, "outside");
+  f.flow.submitDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.chooseDestinationSearch(visit, attempt);
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("outside-commit");
+  const current = pinnedTestCopy(RebaseInlineView({ flow: f.flow, frame: frame() }));
+  current!();
+  expect(copies).toEqual([["outside-commit", "outside"]]);
+  // A placement change re-prepares the same pinned destination under a new attempt.
+  const stale = pinnedTestCopy(RebaseInlineView({ flow: f.flow, frame: frame() }));
+  const staleAttempt = f.flow.getSnapshot().attempt;
+  f.flow.choosePlacement(visit, "after", staleAttempt);
+  for (let i = 0; i < 30 && f.flow.getSnapshot().placement !== "after"; i++) await tickTestFlow();
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().attempt).not.toBe(staleAttempt);
+  expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("outside-commit");
+  stale!();
+  expect(copies).toHaveLength(1);
+  pinnedTestCopy(RebaseInlineView({ flow: f.flow, frame: frame() }))!();
+  expect(copies).toHaveLength(2);
+  // Ordinary movement replaces the pin; the old control copies nothing.
+  const replaced = pinnedTestCopy(RebaseInlineView({ flow: f.flow, frame: frame() }));
+  await f.controller.select(1, 20);
+  expect(f.flow.getSnapshot().foundDestination).toBeNull();
+  replaced!();
+  expect(copies).toHaveLength(2);
+});
+
 test("one Apply runs once; closing a start failure clears the current result", async () => {
   const f = await createTestFlow();
-  await f.confirm();
+  await f.readyRebase();
   const s = f.flow.getSnapshot();
   f.flow.apply(s.visit!, s.attempt);
   f.flow.apply(s.visit!, s.attempt);
@@ -342,7 +885,7 @@ test("one Apply runs once; closing a start failure clears the current result", a
 });
 test("a later cancelled visit restores its invocation after a closed result", async () => {
   const f = await createTestFlow();
-  await f.confirm();
+  await f.readyRebase();
   const s = f.flow.getSnapshot();
   f.flow.apply(s.visit!, s.attempt);
   await tickTestFlow();
@@ -354,7 +897,7 @@ test("a later cancelled visit restores its invocation after a closed result", as
   await tickTestFlow();
   expect(f.controller.getSnapshot().selected).toBe(0);
 });
-test("failed provider preview retains sources and full diagnostics under Details", async () => {
+test("failed provider preview retains sources and full diagnostics inline without Details", async () => {
   const f = await createTestFlow();
   f.runtime.prepare = async () => ({
     kind: "refused",
@@ -362,24 +905,22 @@ test("failed provider preview retains sources and full diagnostics under Details
     providerText: "JJ full diagnostic\nHint: choose another destination",
   });
   await f.flow.beginSources("rebase");
-  const visit = f.flow.getSnapshot().visit!;
-  f.flow.continueSources(visit);
-  await tickTestFlow();
   await f.controller.select(1, 20);
-  f.flow.previewDestination(visit);
   await tickTestFlow();
   expect(f.flow.getSnapshot().phase).toBe("destination");
-  expect(f.flow.getSnapshot().providerText).toContain("Hint:");
-  f.flow.handleKey({ name: "tab" } as KeyEvent, f.frame());
-  f.flow.handleKey({ name: "tab" } as KeyEvent, f.frame());
-  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
-  expect(f.flow.getSnapshot().details).toBe(true);
-  expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
+  const layout = rebaseDockLayout(f.flow, f.frame());
+  expect(layout.lines.join("\n")).toContain("Hint: choose another destination");
+  expect(layout.actionRows.flat().map((a) => a.id)).toEqual(["retry-preview", "cancel"]);
+  expect(layout.actionRows.flat().find((a) => a.id === "retry-preview")?.label).toBe("Retry");
+  f.flow.handleKey({ name: "o" } as KeyEvent, f.frame());
+  expect(f.flow.getSnapshot().details).toBe(false);
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
   expect(f.flow.indicator("A")).toBe("✓");
+  expect(f.applied).toHaveLength(0);
 });
-test("old Details and Close callbacks are rejected after a newer visit/result", async () => {
+test("custom old Details and Close callbacks are rejected after a newer visit/result", async () => {
   const f = await createTestFlow();
-  await f.confirm();
+  await f.confirmCustom();
   const s = f.flow.getSnapshot();
   const view = HistoryOperationView({ flow: f.flow, frame: f.frame() });
   if (!isValidElement<{ actions: ConfirmDialogAction[] }>(view))
@@ -387,13 +928,13 @@ test("old Details and Close callbacks are rejected after a newer visit/result", 
   const details = view.props.actions.find((action) => action.id === "details")!.run;
   await f.flow.cancelVisit(s.visit!);
   await f.controller.select(0, 20);
-  await f.confirm();
+  await f.confirmCustom();
   details();
   expect(f.flow.getSnapshot().details).toBe(false);
 });
 test("aborted Apply retains actual readback and shutdown waits for its settlement", async () => {
   const f = await createTestFlow();
-  await f.confirm();
+  await f.readyRebase();
   const s = f.flow.getSnapshot();
   const result = deferredTestFlow<ExtensionVcsMutationResult>();
   let signal: AbortSignal | undefined;
@@ -437,16 +978,13 @@ test("aborted Apply retains actual readback and shutdown waits for its settlemen
 
 test("rejected preview disposal reports recovery, never sticks or leaks an unhandled rejection", async () => {
   const f = await createTestFlow();
-  await f.confirm();
+  await f.readyRebase();
   const s = f.flow.getSnapshot();
   f.runtime.dispose = async () => {
     throw new Error("Test cleanup failure");
   };
-  await f.flow.cancelConfirmation(s.visit!, s.attempt);
-  expect(f.flow.getSnapshot().phase).toBe("destination");
+  await f.flow.cancelVisit(s.visit!, s.attempt);
   expect(f.flow.getSnapshot().reason).toContain("Could not discard the preview");
-  expect(f.flow.indicator("A")).toBe("✓");
-  await f.flow.cancelVisit(s.visit!);
   expect(f.flow.getSnapshot().phase).toBe("result");
   expect(f.flow.getSnapshot().visit).toBeNull();
   expect(await f.flow.beginSources("squash")).toBe(false);
@@ -459,51 +997,26 @@ test("rejected preview disposal reports recovery, never sticks or leaks an unhan
   expect(await f.flow.beginSources("squash")).toBe(true);
 });
 test("rejected toggle disposal retains the same sources with a visible reason", async () => {
-  const f = await createTestFlow();
-  await f.confirm("rebase");
+  const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
+  await f.readyRebase();
   const s = f.flow.getSnapshot();
   f.runtime.dispose = async () => {
     throw new Error("Test cleanup failure");
   };
-  await f.flow.toggleConfirmation("skipEmptied", s.visit!, s.attempt);
+  f.flow.toggleRebaseEmpty(s.visit!, s.attempt);
+  await tickTestFlow();
   expect(f.flow.getSnapshot().phase).toBe("destination");
   expect(f.flow.getSnapshot().reason).toContain("Could not discard");
   expect(f.flow.indicator("A")).toBe("✓");
   f.runtime.dispose = async () => {};
 });
 
-test("a refused source edit does not block progression for the still-valid explicit source", async () => {
+test("immutable source refuses rebase admission directly", async () => {
   const f = await createTestFlow();
-  await f.flow.beginSources("rebase");
-  const visit = f.flow.getSnapshot().visit!;
-  f.controller.getSnapshot().rows[2]!.commit.isImmutable = true;
-  f.flow.toggleSource(visit, "C");
-  await tickTestFlow();
-  expect(f.flow.sourceState().notice).toContain("immutable");
-  expect(f.flow.sourceState().continueRefusal).toBeUndefined();
-  f.flow.continueSources(visit);
-  await tickTestFlow();
-  expect(f.flow.getSnapshot().phase).toBe("destination");
-});
-test("old source Cancel and destination callbacks cannot end or alter a newer preparation attempt", async () => {
-  const f = await createTestFlow();
-  await f.flow.beginSources("rebase");
-  const sourceState = f.flow.getSnapshot();
-  const actions = f.flow.sourceActions(f.frame());
-  f.flow.continueSources(sourceState.visit!);
-  await tickTestFlow();
-  const destinationState = f.flow.getSnapshot();
-  await f.controller.select(1, 20);
-  f.flow.previewDestination(destinationState.visit!, destinationState.attempt);
-  await tickTestFlow();
-  const confirmed = f.flow.getSnapshot();
-  actions.cancel();
-  f.flow.choosePlacement(destinationState.visit!, "before", destinationState.attempt);
-  await tickTestFlow();
-  expect(f.flow.getSnapshot().phase).toBe("confirmation");
-  expect(f.flow.getSnapshot().attempt).toBe(confirmed.attempt);
-  expect(f.flow.getSnapshot().placement).toBe("onto");
-  expect(f.flow.indicator("A")).toBe("✓");
+  f.controller.getSnapshot().rows[0]!.commit.isImmutable = true;
+  expect(await f.flow.beginSources("rebase")).toBe(false);
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.getSnapshot().reason).toBe("This revision is immutable.");
 });
 
 /** Wait for automatic inline preparation rather than assuming one event-loop tick. */
@@ -515,8 +1028,6 @@ test("Squash prepares in the graph and Enter executes once without a confirmatio
   const f = await createTestFlow();
   await f.flow.beginSources("squash");
   const visit = f.flow.getSnapshot().visit!;
-  f.flow.continueSources(visit);
-  await tickTestFlow();
   await f.controller.select(1, 20);
   await readySquashTest(f);
   expect(f.flow.getSnapshot().phase).toBe("destination");
@@ -541,8 +1052,6 @@ test("Squash disposes an obsolete candidate preview and never enables its handle
     return { kind: "ready", prepared: f.prepareTest(request) };
   };
   await f.flow.beginSources("squash");
-  f.flow.continueSources(f.flow.getSnapshot().visit!);
-  await tickTestFlow();
   await f.controller.select(1, 20);
   for (let i = 0; i < 5 && !stale; i++) await tickTestFlow();
   expect(stale).toBeDefined();
@@ -560,8 +1069,6 @@ test("Squash rejects routine Details and a changed final preview requires a fres
   const f = await createTestFlow();
   await f.flow.beginSources("squash");
   const visit = f.flow.getSnapshot().visit!;
-  f.flow.continueSources(visit);
-  await tickTestFlow();
   await f.controller.select(1, 20);
   await readySquashTest(f);
   const first = f.flow.getSnapshot();
@@ -614,8 +1121,6 @@ async function createTestPendingSquash() {
   };
   jest.useFakeTimers();
   await f.flow.beginSources("squash");
-  f.flow.continueSources(f.flow.getSnapshot().visit!);
-  await settleTestProgress();
   await f.controller.select(1, 20);
   await settleTestProgress();
   expect(pending).toHaveLength(1);
@@ -649,7 +1154,7 @@ test("Squash feedback waits400ms while keyboard execution stays blocked", async 
     expect(f.dock().lines).toEqual(["1 revision will be squashed."]);
     expect(f.dock().actions.map((a) => a.id)).toEqual(["squash", "cancel"]);
     jest.advanceTimersByTime(1_000);
-    expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+    expect(f.flow.getSnapshot().checkingVisible).toBe(false);
     await f.controller.select(2, 20);
     await settleTestProgress();
     expect(f.dock().lines).toEqual([]);
@@ -693,7 +1198,7 @@ for (const outcome of ["ready", "refused", "error"] as const)
       );
       jest.advanceTimersByTime(2_000);
       expect(f.dock().lines.join("\n")).not.toContain("Checking squash");
-      expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+      expect(f.flow.getSnapshot().checkingVisible).toBe(false);
     } finally {
       await f.close();
     }
@@ -736,20 +1241,20 @@ for (const end of ["cancel", "shutdown"] as const)
         end === "cancel" ? f.flow.cancelVisit(f.flow.getSnapshot().visit!) : f.flow.shutdown();
       expect(jest.getTimerCount()).toBe(0);
       jest.advanceTimersByTime(2_000);
-      expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+      expect(f.flow.getSnapshot().checkingVisible).toBe(false);
       f.pending[0]!.settle.resolve({
         kind: "ready",
         prepared: f.prepareTest(f.pending[0]!.request),
       });
       await settleTestProgress();
       await done;
-      expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+      expect(f.flow.getSnapshot().checkingVisible).toBe(false);
     } finally {
       await f.close();
     }
   });
 
-test("Rebase preparation never owns a delayed Squash feedback timer", async () => {
+test("Rebase starts preparation immediately and reveals checking only after400ms", async () => {
   const f = await createTestFlow();
   const pending = deferredTestFlow<ExtensionVcsMutationPreparation>();
   let request!: ExtensionVcsMutationRequest;
@@ -760,18 +1265,19 @@ test("Rebase preparation never owns a delayed Squash feedback timer", async () =
   jest.useFakeTimers();
   try {
     await f.flow.beginSources("rebase");
-    f.flow.continueSources(f.flow.getSnapshot().visit!);
-    await settleTestProgress();
     await f.controller.select(1, 20);
-    f.flow.previewDestination(f.flow.getSnapshot().visit!);
     await settleTestProgress();
     expect(f.flow.getSnapshot().phase).toBe("preparing");
-    expect(jest.getTimerCount()).toBe(0);
-    jest.advanceTimersByTime(2_000);
-    expect(f.flow.getSnapshot().squashCheckingVisible).toBe(false);
+    expect(request.kind).toBe("rebase");
+    expect(jest.getTimerCount()).toBe(1);
+    expect(f.flow.getSnapshot().checkingVisible).toBe(false);
+    jest.advanceTimersByTime(399);
+    expect(f.flow.getSnapshot().checkingVisible).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(f.flow.getSnapshot().checkingVisible).toBe(true);
     pending.resolve({ kind: "ready", prepared: f.prepareTest(request) });
     await settleTestProgress();
-    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    expect(f.flow.getSnapshot().phase).toBe("destination");
   } finally {
     if (request) pending.resolve({ kind: "ready", prepared: f.prepareTest(request) });
     await settleTestProgress();
@@ -989,6 +1495,33 @@ for (const refreshed of ["ready", "refused"] as const)
     expect(f.flow.getSnapshot().reason).toBe(
       refreshed === "ready"
         ? "History or files changed. Review the updated squash, then press Enter again."
+        : "A chosen revision changed after history was loaded.",
+    );
+  });
+
+for (const refreshed of ["ready", "refused"] as const)
+  test(`a Rebase whose source changed before Enter says what to do when the new preview is ${refreshed}`, async () => {
+    const f = await createTestFlow();
+    await readyInlineRebaseTest(f);
+    f.runtime.apply = async () => ({
+      kind: "not-run",
+      reason: "changed",
+      detail: "The operation changed.",
+      revisions: [],
+      refreshed:
+        refreshed === "ready"
+          ? { kind: "ready", prepared: f.prepareTest(f.flow.getSnapshot().request!) }
+          : {
+              kind: "refused",
+              reason: "A chosen revision changed after history was loaded.",
+              isWorkingCopyStale: false,
+            },
+    });
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    for (let i = 0; i < 4; i++) await tickTestFlow();
+    expect(f.flow.getSnapshot().reason).toBe(
+      refreshed === "ready"
+        ? "History or files changed. Review the updated rebase, then press Enter again."
         : "A chosen revision changed after history was loaded.",
     );
   });
@@ -2015,20 +2548,23 @@ describe("a refusal before the command starts reads as nothing ran", () => {
 
   test("a busy Rebase says it did not run and can be tried again", async () => {
     const f = await createTestFlow();
-    await f.confirm("rebase");
+    await readyInlineRebaseTest(f);
     const applied: string[] = [];
     f.runtime.apply = async (handleId) => {
       applied.push(handleId);
       return { kind: "not-run", reason: "busy", text: BUSY_TEXT };
     };
-    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
     for (let i = 0; i < 10; i++) await tickTestFlow();
     expect(applied).toHaveLength(1);
     expectNothingRanTest(f);
     expect(f.flow.getSnapshot().phase).toBe("destination");
-    f.flow.previewDestination(f.flow.getSnapshot().visit!);
+    expect(rebaseDockLayout(f.flow, f.frame()).lines.join("\n")).toContain(
+      `${BUSY_TEXT} Nothing ran.`,
+    );
+    f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
     await tickTestFlow();
-    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    expect(f.flow.getSnapshot().prepared).not.toBeNull();
   });
 
   test("a busy Abandon shows that it did not run", async () => {
@@ -2049,7 +2585,7 @@ describe("a refusal before the command starts reads as nothing ran", () => {
 test("repository switch refusal uses active mutation ownership and closes delayed operation admission", async () => {
   const f = await createTestFlow();
   expect(f.flow.repositorySwitchRefusal()).toBeNull();
-  await f.confirm();
+  await f.readyRebase();
   expect(f.flow.repositorySwitchRefusal()).toContain("Finish or cancel");
   await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
   expect(f.flow.repositorySwitchRefusal()).toBeNull();
@@ -3013,3 +3549,2042 @@ for (const scenario of [
       ]);
     else expect(f.controller.getSnapshot().marks).toEqual([]);
   });
+
+test("Rebase scope stays admitted, retains source intent and closes without preparing", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  await tickTestFlow();
+  const sourceMarks = f.controller.getSnapshot().marks;
+  expect(f.flow.hasBuiltInRebasePresentation()).toBe(true);
+  f.flow.openRebaseScope();
+  expect(f.flow.getSnapshot().rebaseScopeOpen).toBe(true);
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
+  const view = HistoryOperationView({ flow: f.flow, frame: f.frame() });
+  if (!isValidElement<{ children: unknown }>(view)) throw new Error("Scope view missing");
+  const scope = JSON.stringify(view.props.children);
+  expect(scope).toContain("Revisions [current]");
+  expect(scope).toContain("Branch — unavailable");
+  expect(scope).toContain("Descendants — unavailable");
+  f.flow.closeRebaseScope(f.flow.getSnapshot().visit!);
+  expect(f.controller.getSnapshot().marks).toEqual(sourceMarks);
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.applied).toHaveLength(0);
+});
+
+test("Rebase compact destination and Find share measured space; tiny destinations cannot preview", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  await f.controller.select(1, 20);
+  await tickTestFlow();
+  for (const width of [42, 80, 120]) {
+    const layout = rebaseDockLayout(f.flow, f.frame(width, 24));
+    expect(layout.tooSmall).toBe(false);
+    expect(layout.rows).toBeLessThanOrEqual(8);
+    expect(layout.actionRows.flat().some((a) => a.id === "rebase")).toBe(true);
+  }
+  const small = rebaseDockLayout(f.flow, f.frame(24, 8));
+  expect(small.tooSmall).toBe(true);
+  expect(small.actionRows.flat().some((a) => a.id === "rebase")).toBe(false);
+  f.flow
+    .getSnapshot()
+    .modal!.handleKey({ name: "enter", sequence: "\r" } as KeyEvent, f.frame(24, 8));
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+});
+
+test("custom rebase modal keeps its geometry and cannot acquire the built-in scope UI", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  f.flow.openModal(testCustomModal());
+  expect(f.flow.hasBuiltInRebasePresentation()).toBe(false);
+  f.flow.openRebaseScope();
+  expect(f.flow.getSnapshot().rebaseScopeOpen).not.toBe(true);
+  expect(f.flow.getSnapshot().modal!.rows!(f.frame())).toBe(4);
+});
+
+test("Rebase Scope owns Enter, Esc and Space during destination", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  await f.controller.select(1, 20);
+  f.flow.choosePlacement(f.flow.getSnapshot().visit!, "before");
+  await tickTestFlow();
+  const before = f.flow.getSnapshot();
+  const marks = f.controller.getSnapshot().marks;
+  for (const name of ["space", "enter", "escape"]) {
+    f.flow.openRebaseScope();
+    f.flow
+      .getSnapshot()
+      .modal!.handleKey({ name, sequence: name === "enter" ? "\r" : "" } as KeyEvent, f.frame());
+    await tickTestFlow();
+    expect(f.flow.getSnapshot()).toMatchObject({
+      phase: "destination",
+      visit: before.visit,
+      placement: before.placement,
+      rebaseScopeOpen: name === "space",
+    });
+    expect(f.controller.getSnapshot().marks).toEqual(marks);
+    expect(f.applied).toHaveLength(0);
+    f.flow.closeRebaseScope(before.visit!);
+  }
+  await f.flow.shutdown();
+});
+
+test("off-view invalid Rebase target explains why Preview is withheld", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  f.flow.choosePlacement(visit, "before");
+  await tickTestFlow();
+  // A retained Find result can be outside the mounted history rows.
+  const commit = {
+    ...f.controller.getSnapshot().rows[1]!.commit,
+    revisionId: "OFFVIEW",
+    isImmutable: true,
+  };
+  f.flow.destinationCandidate = () => commit;
+  const snapshot = { ...f.flow.getSnapshot(), foundDestination: commit, reason: "" };
+  const getSnapshot = jest.spyOn(f.flow, "getSnapshot").mockReturnValue(snapshot);
+  const layout = rebaseDockLayout(f.flow, f.frame());
+  expect(layout.actionRows.flat().some((action) => action.id === "rebase")).toBe(false);
+  expect(layout.lines.join(" ")).toContain("immutable");
+  getSnapshot.mockRestore();
+  await f.flow.shutdown();
+});
+
+test("wrapped Rebase refusal keeps destination, Find and Back at the same height", async () => {
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      open: async () => {
+        throw Error("Find must not query before Search");
+      },
+      accept: async () => {
+        throw Error("Find must not replace history");
+      },
+    },
+  });
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  await f.controller.select(1, 20);
+  const reason =
+    "The exact captured destination cannot be used because its parents have changed. ".repeat(4);
+  f.runtime.prepare = async () => ({ kind: "refused", reason });
+  await tickTestFlow();
+  const rows = rebaseDockLayout(f.flow, f.frame(42, 24)).rows;
+  expect(rows).toBeGreaterThan(4);
+  f.flow.openDestinationSearch(visit);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().find).not.toBeNull();
+  expect(rebaseDockLayout(f.flow, f.frame(42, 24)).rows).toBe(rows);
+  f.flow.closeDestinationSearch(visit, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  expect(rebaseDockLayout(f.flow, f.frame(42, 24)).rows).toBe(rows);
+  expect(f.flow.getSnapshot().reason).toBe(reason);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("quiet Rebase preparation retains a working mouse Cancel before Checking", async () => {
+  const f = await createTestFlow();
+  const pending = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  let request!: ExtensionVcsMutationRequest;
+  f.runtime.prepare = (value) => {
+    request = value;
+    return pending.promise;
+  };
+  await f.flow.beginSources("rebase");
+  await f.controller.select(1, 20);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().checkingVisible).toBe(false);
+  /** Find the actual shared action control rather than invoking keyboard cancellation. */
+  function cancelAction(tree: unknown): (() => void) | undefined {
+    if (Array.isArray(tree)) return tree.map(cancelAction).find(Boolean);
+    if (!isValidElement<Record<string, unknown>>(tree)) return;
+    if (Array.isArray(tree.props.actions)) {
+      const action = (tree.props.actions as ConfirmDialogAction[]).find(
+        (item) => item.id === "cancel",
+      );
+      if (action) return action.run;
+    }
+    return cancelAction(tree.props.children);
+  }
+  const cancel = cancelAction(RebaseInlineView({ flow: f.flow, frame: f.frame() }));
+  expect(cancel).toBeDefined();
+  cancel!();
+  pending.resolve({ kind: "ready", prepared: f.prepareTest(request) });
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.disposed).toHaveLength(1);
+  expect(f.applied).toHaveLength(0);
+});
+
+for (const custom of [false, true])
+  test(`${custom ? "custom" : "owned"} Rebase retains its actual-result presentation owner`, async () => {
+    const f = await createTestFlow();
+    if (custom) {
+      await f.flow.beginSources("rebase");
+      f.flow.start(testCustomRequest(), { reopen: () => {} });
+      await tickTestFlow();
+    } else await f.readyRebase();
+    const confirmed = f.flow.getSnapshot();
+    f.flow.apply(confirmed.visit!, confirmed.attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    const result = f.flow.getSnapshot();
+    expect(result.phase).toBe("result");
+    expect(result.modal?.presentation).toBe(custom ? "overlay" : "docked");
+    expect(Boolean(result.rebaseResultInline)).toBe(!custom);
+    if (!custom) {
+      const layout = rebaseDockLayout(f.flow, f.frame());
+      expect(layout.lines.join(" ")).toContain("Nothing ran");
+      expect(layout.actionRows.flat().map((action) => action.id)).toEqual(["cancel"]);
+      f.flow.handleKey({ name: "tab" } as KeyEvent, f.frame());
+      f.flow.handleKey({ name: "o" } as KeyEvent, f.frame());
+      expect(f.flow.getSnapshot().details).toBe(false);
+      expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+      expect(f.applied).toHaveLength(1);
+      layout.actionRows.flat()[0]!.run();
+      expect(f.flow.getSnapshot().phase).toBe("idle");
+    }
+  });
+
+test("unreadable owned Rebase result retains inline diagnostics and refresh-only recovery", async () => {
+  const f = await createTestFlow();
+  await f.readyRebase();
+  let applyCalls = 0;
+  f.runtime.apply = async () => {
+    applyCalls++;
+    throw Error("native readback unavailable. ".repeat(12));
+  };
+  const confirmed = f.flow.getSnapshot();
+  f.flow.apply(confirmed.visit!, confirmed.attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({
+    phase: "result",
+    rebaseResultInline: true,
+    refreshFailed: true,
+  });
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  const layout = rebaseDockLayout(f.flow, f.frame(42, 18));
+  expect(layout.actionRows.flat().map((action) => action.id)).toEqual(["retry", "cancel"]);
+  f.flow.handleKey({ name: "pagedown" } as KeyEvent, f.frame(42, 18));
+  expect(f.flow.getSnapshot().scroll).toBeGreaterThan(0);
+  await f.flow.retryRefresh(f.flow.getSnapshot().attempt);
+  expect(applyCalls).toBe(1);
+  // History is current again, but nobody read whether the Rebase ran, so that stays until Esc.
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", refreshFailed: false });
+  const settled = rebaseDockLayout(f.flow, f.frame());
+  expect(settled.lines.join(" ")).toContain("result could not be read");
+  expect(settled.actionRows.flat().map((action) => action.id)).toEqual(["cancel"]);
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+});
+
+for (const custom of [false, true])
+  test(`${custom ? "custom" : "owned"} interrupted Rebase keeps its result owner`, async () => {
+    const f = await createTestFlow();
+    await f.flow.beginSources("rebase");
+    if (custom) {
+      f.flow.start(testCustomRequest(), { reopen: () => {} });
+      await tickTestFlow();
+    } else {
+      await f.controller.select(1, 20);
+      await tickTestFlow();
+    }
+    const pending = deferredTestFlow<ExtensionVcsMutationResult>();
+    f.runtime.apply = () => pending.promise;
+    const visit = f.flow.getSnapshot().visit!;
+    f.flow.apply(visit, f.flow.getSnapshot().attempt);
+    const cancelled = f.flow.cancelVisit(visit);
+    pending.resolve({
+      kind: "ran",
+      process: {
+        started: true,
+        exitCode: null,
+        signal: "SIGINT",
+        wasInterrupted: true,
+        terminal: "captured",
+        terminalRestored: true,
+        text: "Interrupted",
+      },
+      change: { kind: "unread", reason: "Readback unavailable" },
+      verdict: {
+        outcome: "failed",
+        headline: "Interrupted after starting",
+        notes: [],
+        warnings: [],
+        named: [],
+      },
+      isWorkingCopyStale: false,
+    });
+    await cancelled;
+    expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", rebaseResultInline: !custom });
+    expect(f.flow.getSnapshot().modal?.presentation).toBe(custom ? "overlay" : "docked");
+  });
+
+test("inline result resize retains Close and recovery without introducing Details", async () => {
+  const f = await createTestFlow();
+  await f.readyRebase();
+  f.runtime.apply = async () => {
+    throw Error("Unreadable result");
+  };
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  const normal = rebaseDockLayout(f.flow, f.frame());
+  expect(normal.actionRows.flat().map((a) => a.id)).toEqual(["retry", "cancel"]);
+  for (const [width, height] of [
+    [80, 10],
+    [24, 8],
+  ]) {
+    const small = rebaseDockLayout(f.flow, { ...f.frame(width, height), historyEntryRows: 6 });
+    expect(small.actionRows.flat().map((a) => a.id)).toEqual(["cancel"]);
+    f.flow.handleKey({ name: "o" } as KeyEvent, f.frame(width, height));
+    expect(f.flow.getSnapshot().details).toBe(false);
+  }
+  expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame(24, 8));
+  expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+});
+
+test("owned Rebase admission refusal is inline without provider preparation", async () => {
+  const f = await createTestFlow(() => [
+    {
+      revisionId: "immutable",
+      displayId: "immut",
+      subject: "Protected",
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+      isImmutable: true,
+    },
+  ]);
+  let preparations = 0;
+  f.runtime.prepare = async () => {
+    preparations++;
+    return { kind: "cancelled" };
+  };
+  await f.flow.beginSources("rebase");
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "result", rebaseResultInline: true });
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+  expect(rebaseDockLayout(f.flow, f.frame()).lines.join(" ")).toContain("immutable");
+  expect(preparations).toBe(0);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("long Rebase refusal bounds its slot and keeps full native diagnostics scrollable inline", async () => {
+  const f = await createTestFlow();
+  const lines = Array.from(
+    { length: 40 },
+    (_, i) => `Native diagnostic ${i}: captured destination changed.`,
+  );
+  f.runtime.prepare = async () => ({
+    kind: "refused",
+    reason: "Native refusal",
+    providerText: lines.join("\n"),
+  });
+  await f.flow.beginSources("rebase");
+  await f.controller.select(1, 20);
+  await tickTestFlow();
+  const frame = { ...f.frame(42, 24), historyHeaderRows: 3 };
+  let layout = rebaseDockLayout(f.flow, frame);
+  expect(layout.rows).toBeLessThanOrEqual(13);
+  expect(layout.overflow).toBe(true);
+  expect(layout.lines.join(" ")).toContain("PgUp/PgDn Messages");
+  expect(layout.actionRows.flat().map((a) => a.id)).toEqual(["retry-preview", "cancel"]);
+  const observed: string[] = [];
+  for (let i = 0; i < 50; i++) {
+    layout = rebaseDockLayout(f.flow, frame);
+    observed.push(...layout.lines);
+    if (layout.top === layout.maxScroll) break;
+    f.flow.handleKey({ name: "pagedown" } as KeyEvent, frame);
+  }
+  expect(observed.join("\n")).toContain("Native diagnostic 39:");
+  expect(f.flow.getSnapshot().details).toBe(false);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("short off-view Rebase keeps complete pinned target or withholds Preview", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const commit = { ...f.controller.getSnapshot().rows[1]!.commit, revisionId: "OFFVIEW" };
+  f.flow.destinationCandidate = () => commit;
+  const getSnapshot = jest
+    .spyOn(f.flow, "getSnapshot")
+    .mockReturnValue({ ...f.flow.getSnapshot(), foundDestination: commit });
+  const layout = rebaseDockLayout(f.flow, { ...f.frame(42, 12), historyHeaderRows: 3 });
+  expect(layout.tooSmall).toBe(true);
+  expect(layout.actionRows.flat().map((action) => action.id)).toEqual(["cancel"]);
+  expect(layout.lines.join(" ")).toContain("Resize to continue.");
+  expect(layout.lines.join(" ")).not.toContain("More… Details");
+  getSnapshot.mockRestore();
+});
+
+test("retained destination actions cannot prepare or change placement beneath Rebase Scope", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  await f.controller.select(1, 20);
+  await tickTestFlow();
+  const prepared = f.flow.getSnapshot().prepared;
+  f.flow.openRebaseScope();
+  f.flow.choosePlacement(visit, "before");
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.getSnapshot().placement).toBe("onto");
+  expect(f.flow.getSnapshot().prepared).toBe(prepared);
+  expect(f.flow.getSnapshot().rebaseScopeOpen).toBe(true);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("retained Preview cannot prepare while Find owns the destination", async () => {
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      open: async () => {
+        throw new Error("No search requested");
+      },
+      accept: async () => {},
+    },
+  });
+  let prepared = 0;
+  f.runtime.prepare = async () => {
+    prepared++;
+    return { kind: "refused", reason: "Unexpected preparation" };
+  };
+  await f.flow.beginSources("rebase");
+  const visit = f.flow.getSnapshot().visit!;
+  await f.controller.select(1, 20);
+  await tickTestFlow();
+  const count = prepared;
+  const attempt = f.flow.getSnapshot().attempt;
+  f.flow.openDestinationSearch(visit, attempt);
+  await tickTestFlow();
+  f.flow.previewDestination(visit, attempt);
+  await tickTestFlow();
+  expect(prepared).toBe(count);
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.flow.getSnapshot().find).not.toBeNull();
+  expect(f.flow.getSnapshot().attempt).toBe(attempt);
+});
+
+/** Reach the ordinary built-in destination without an explicit preview command. */
+async function readyInlineRebaseTest(f: {
+  controller: Awaited<ReturnType<typeof createTestRevisionSourcePanelController>>;
+  flow: HistoryMutationFlowController;
+}) {
+  await f.flow.beginSources("rebase");
+  await f.controller.select(1, 20);
+  for (let i = 0; i < 30 && !f.flow.getSnapshot().prepared; i++) await tickTestFlow();
+}
+
+test("built-in Rebase prepares on destination navigation and Enter executes without a confirmation modal", async () => {
+  const f = await createTestFlow();
+  await readyInlineRebaseTest(f);
+  const ready = f.flow.getSnapshot();
+  expect(ready.prepared?.request).toMatchObject({
+    kind: "rebase",
+    destination: { revisionId: "B" },
+    placement: "onto",
+    skipEmptied: false,
+  });
+  expect(ready.phase).toBe("destination");
+  expect(ready.modal?.presentation).toBe("docked");
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
+  expect(f.flow.getSnapshot().modal?.presentation).toBe("docked");
+});
+
+test("busy Rebase Enter is consumed and never dispatches when its preview becomes ready", async () => {
+  const f = await createTestFlow();
+  const pending = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  let request!: ExtensionVcsMutationRequest;
+  f.runtime.prepare = (r) => {
+    request = r;
+    return pending.promise;
+  };
+  await f.flow.beginSources("rebase");
+  await f.controller.select(1, 20);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("preparing");
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  pending.resolve({ kind: "ready", prepared: f.prepareTest(request) });
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+  expect(f.applied).toHaveLength(0);
+});
+
+for (const edit of ["destination", "placement", "empty"] as const)
+  test(`built-in ready callbacks reject ${edit} replacement and dispose the old handle`, async () => {
+    const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
+    await f.readyRebase();
+    const before = f.flow.getSnapshot();
+    const layout = rebaseDockLayout(f.flow, f.frame());
+    const oldRebase = layout.actionRows.flat().find((a) => a.id === "rebase")!;
+    const oldEmpty = (layout.emptyRows.flat().find((a) => a.id === "empty") ??
+      layout.placementRows.flat().find((a) => a.id === "empty"))!;
+    const oldBefore = layout.placementRows.flat().find((a) => a.id === "before")!;
+    if (edit === "destination") await f.controller.select(2, 20);
+    else if (edit === "placement") f.flow.choosePlacement(before.visit!, "after", before.attempt);
+    else f.flow.toggleRebaseEmpty(before.visit!, before.attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    const current = f.flow.getSnapshot();
+    expect(current.attempt).not.toBe(before.attempt);
+    expect(f.disposed).toContain(before.prepared!.handleId);
+    oldRebase.run();
+    oldEmpty.run();
+    oldBefore.run();
+    await tickTestFlow();
+    expect(f.applied).toHaveLength(0);
+    expect(f.flow.getSnapshot().request).toEqual(current.request);
+    expect(f.flow.getSnapshot().prepared?.handleId).toBe(current.prepared?.handleId);
+    expect(f.flow.rebaseDestinationReady()).toBe(true);
+  });
+
+for (const chosen of ["B", "C"] as const)
+  test(`Find ${chosen === "B" ? "same" : "different"} destination ${chosen === "B" ? "retains" : "resets"} the source-only empty policy`, async () => {
+    const f = await createTestFlow(
+      undefined,
+      {
+        expressions: (text) => ({ names: text }),
+        query: {
+          open: async () => ({
+            read: async () => ({
+              commits: [
+                f.controller.getSnapshot().rows.find((r) => r.commit.revisionId === chosen)!.commit,
+              ],
+              done: true,
+            }),
+            close: async () => {},
+          }),
+          accept: async () => {
+            throw Error("Find must not accept history");
+          },
+        },
+      },
+      undefined,
+      { emptied: true },
+    );
+    await f.readyRebase();
+    let state = f.flow.getSnapshot();
+    f.flow.toggleRebaseEmpty(state.visit!, state.attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({ skipEmptied: true });
+    state = f.flow.getSnapshot();
+    f.flow.openDestinationSearch(state.visit!, state.attempt);
+    await tickTestFlow();
+    f.flow.closeDestinationSearch(state.visit!, state.attempt);
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
+    state = f.flow.getSnapshot();
+    f.flow.openDestinationSearch(state.visit!, state.attempt);
+    await tickTestFlow();
+    f.flow.editDestinationSearch(state.visit!, state.attempt, chosen);
+    f.flow.submitDestinationSearch(state.visit!, state.attempt);
+    await tickTestFlow();
+    f.flow.chooseDestinationSearch(state.visit!, state.attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+      destination: { revisionId: chosen },
+      skipEmptied: chosen === "B",
+    });
+    expect(f.applied).toHaveLength(0);
+  });
+
+test("inline material preview scroll exposes every pending path while history keeps navigation ownership", async () => {
+  const f = await createTestFlow();
+  const paths = Array.from({ length: 20 }, (_, i) => `src/long-wide-文-${i}/material-path.ts`);
+  f.runtime.prepare = async (request) => {
+    const prepared = f.prepareTest(request);
+    prepared.facts.files = { kind: "pending", paths };
+    prepared.projection.notes = [
+      "3 other revisions will be rebased.",
+      "bookmark release will move.",
+    ];
+    prepared.projection.warnings = [
+      "A retained revision will become empty.",
+      "Another exact version stays.",
+    ];
+    return { kind: "ready", prepared };
+  };
+  await f.readyRebase();
+  const frame = f.frame(80, 18);
+  const visible: string[] = [];
+  const initial = f.controller.getSnapshot().selected;
+  for (let i = 0; i < 50; i++) {
+    const layout = rebaseDockLayout(f.flow, frame);
+    expect(layout.tooSmall).toBe(false);
+    expect(layout.actionRows.flat().some((a) => a.id === "rebase")).toBe(true);
+    visible.push(...layout.lines);
+    if (layout.top === layout.maxScroll) break;
+    expect(f.flow.handleKey({ name: "pagedown" } as KeyEvent, frame)).toBe(true);
+  }
+  const text = visible.join("\n");
+  for (const path of paths) expect(text).toContain(path);
+  for (const fact of [
+    "3 other revisions",
+    "bookmark release",
+    "retained revision",
+    "Another exact version",
+  ])
+    expect(text).toContain(fact);
+  expect(f.controller.getSnapshot().selected).toBe(initial);
+  expect(f.flow.handleKey({ name: "down" } as KeyEvent, frame)).toBe(false);
+  expect(f.flow.handleKey({ name: "home" } as KeyEvent, frame)).toBe(false);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("navigation during an off-view Rebase preview retires that target and disposes its late handle", async () => {
+  const outside: ExtensionVcsHistoryCommit = {
+    revisionId: "outside",
+    displayId: "outside",
+    subject: "Off-view destination",
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-11-02T00:00:00Z",
+    decorations: [],
+  };
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      open: async () => ({
+        read: async () => ({ commits: [outside], done: true }),
+        close: async () => {},
+      }),
+      accept: async () => {
+        throw Error("Find must not replace history");
+      },
+    },
+  });
+  await f.readyRebase();
+  const pending = deferredTestFlow<ExtensionVcsMutationPreparation>();
+  let captured!: ExtensionVcsMutationRequest;
+  const prepare = f.runtime.prepare;
+  f.runtime.prepare = (request, signal) => {
+    if (request.kind === "rebase" && request.destination.revisionId === "outside") {
+      captured = request;
+      return pending.promise;
+    }
+    return prepare(request, signal);
+  };
+  const state = f.flow.getSnapshot();
+  f.flow.openDestinationSearch(state.visit!, state.attempt);
+  await tickTestFlow();
+  f.flow.editDestinationSearch(state.visit!, state.attempt, "outside");
+  f.flow.submitDestinationSearch(state.visit!, state.attempt);
+  await tickTestFlow();
+  f.flow.chooseDestinationSearch(state.visit!, state.attempt);
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("preparing");
+  expect(f.flow.getSnapshot().foundDestination?.revisionId).toBe("outside");
+  const oldAttempt = f.flow.getSnapshot().attempt;
+  await f.controller.select(2, 20);
+  expect(f.flow.getSnapshot().foundDestination).toBeNull();
+  f.flow.previewDestination(state.visit!, oldAttempt);
+  expect(f.applied).toHaveLength(0);
+  const late = f.prepareTest(captured);
+  pending.resolve({ kind: "ready", prepared: late });
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.disposed).toContain(late.handleId);
+  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+    destination: { revisionId: "C" },
+  });
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+  expect(f.applied).toHaveLength(0);
+});
+
+test("inline Rebase preserves held history navigation and consumes repeated execution", async () => {
+  const f = await createTestFlow();
+  await f.readyRebase();
+  for (const name of ["up", "down", "home", "end"])
+    expect(
+      f.flow.handleKey({ name, eventType: "repeat", repeated: true } as KeyEvent, f.frame()),
+    ).toBe(false);
+  expect(
+    f.flow.handleKey({ name: "enter", eventType: "repeat", repeated: true } as KeyEvent, f.frame()),
+  ).toBe(true);
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(0);
+});
+
+test("refused inline preview retries only its read and preserves empty policy until a fresh Enter", async () => {
+  const f = await createTestFlow(undefined, undefined, undefined, { emptied: true });
+  await f.readyRebase();
+  f.runtime.prepare = async () => ({
+    kind: "refused",
+    reason: "Temporary native preview read failed",
+  });
+  f.flow.toggleRebaseEmpty(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
+  expect(f.flow.rebasePreviewRetryable()).toBe(true);
+  expect(
+    rebaseDockLayout(f.flow, f.frame())
+      .actionRows.flat()
+      .find((a) => a.id === "retry-preview")?.label,
+  ).toBe("Retry");
+  f.runtime.prepare = async (request) => ({ kind: "ready", prepared: f.prepareTest(request) });
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+    kind: "rebase",
+    skipEmptied: true,
+  });
+  expect(f.applied).toHaveLength(0);
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
+});
+
+test("built-in Rebase refresh keeps routine success quiet while preserving problem notices", async () => {
+  const f = await createTestFlow();
+  let noticeMode: string | undefined;
+  f.controller.refreshAfterMutation = async (_active, _removed, _select, mode) => {
+    noticeMode = mode;
+    return true;
+  };
+  f.runtime.apply = async () => ({
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "",
+    },
+    change: { kind: "read", value: { revisions: [], bookmarks: [], operations: [] } },
+    verdict: { outcome: "completed", headline: "Moved", notes: [], warnings: [], named: [] },
+    isWorkingCopyStale: false,
+  });
+  await f.readyRebase();
+  const s = f.flow.getSnapshot();
+  f.flow.apply(s.visit!, s.attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(noticeMode).toBe("problems-only");
+});
+
+test("built-in Rebase discloses actual effects that differ from the preview inline", async () => {
+  const f = await createTestFlow();
+  let prepared!: ExtensionVcsMutationPrepared;
+  f.runtime.prepare = async (request) => {
+    prepared = f.prepareTest(request);
+    const source = prepared.facts.revisions[0]!;
+    prepared.preview = {
+      operations: [],
+      bookmarks: [],
+      revisions: [
+        {
+          before: [source],
+          after: [{ ...source, revisionId: "A2", parents: [{ revisionId: "B" }] }],
+        },
+      ],
+    };
+    return { kind: "ready", prepared };
+  };
+  f.runtime.apply = async () => {
+    const source = prepared.facts.revisions[0]!;
+    const other = { ...source, revisionId: "C" };
+    return {
+      kind: "ran",
+      process: {
+        started: true,
+        exitCode: 0,
+        signal: null,
+        wasInterrupted: false,
+        terminal: "captured",
+        terminalRestored: true,
+        text: "",
+      },
+      change: {
+        kind: "read",
+        value: {
+          operations: [
+            { operationId: "actual", description: "rebase", isOwn: true, isSnapshot: false },
+          ],
+          bookmarks: [],
+          revisions: [
+            ...prepared.preview!.revisions,
+            {
+              before: [other],
+              after: [{ ...other, revisionId: "C2", parents: [{ revisionId: "A2" }] }],
+            },
+          ],
+        },
+      },
+      verdict: {
+        outcome: "completed",
+        headline: "Moved source onto destination",
+        warnings: [],
+        notes: [],
+        named: [],
+      },
+      isWorkingCopyStale: false,
+    };
+  };
+  await f.readyRebase();
+  const ready = f.flow.getSnapshot();
+  f.flow.apply(ready.visit!, ready.attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().resultNotice).toBeNull();
+  expect(rebaseDockLayout(f.flow, f.frame()).lines.join("\n")).toContain(
+    "The actual changes differ from the preview.",
+  );
+});
+
+for (const custom of [false, true])
+  test(`${custom ? "private" : "built-in"} Rebase failed preview keeps provider diagnostics in its actual presentation`, async () => {
+    const f = await createTestFlow();
+    f.runtime.prepare = async () => ({
+      kind: "refused",
+      reason: "JJ refused this rebase. Read its message under Details.",
+      providerText: "Error: destination is protected",
+    });
+    await f.flow.beginSources("rebase");
+    if (custom) {
+      f.flow.start(testCustomRequest(), { reopen: () => {} });
+      await tickTestFlow();
+      expect(f.flow.getSnapshot().reason).toContain("under Details");
+    } else {
+      await f.controller.select(1, 20);
+      await tickTestFlow();
+      const text = rebaseDockLayout(f.flow, f.frame()).lines.join("\n");
+      expect(text).not.toContain("Details");
+      expect(text).toContain("JJ refused this rebase.");
+      expect(text).toContain("Error: destination is protected");
+    }
+    expect(f.applied).toHaveLength(0);
+  });
+
+test("an operation opened during in-flight navigation restores the settled row, not the stale one", async () => {
+  const row = (revisionId: string): ExtensionVcsHistoryCommit => ({
+    revisionId,
+    displayId: revisionId,
+    subject: revisionId,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  });
+  const second = deferredTestFlow<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>();
+  const f = await createTestFlow(undefined, undefined, async (call) =>
+    call === 1 ? { commits: [row("A"), row("B"), row("C")], done: false } : second.promise,
+  );
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  // Selecting past the loaded page leaves the highlight unsettled while the next page loads.
+  const moving = f.controller.select(4, 20);
+  expect(f.controller.hasPendingNavigation()).toBe(true);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  const entry = f.flow.beginSources("abandon");
+  second.resolve({ commits: [row("D"), row("E"), row("F")], done: true });
+  await moving;
+  expect(await entry).toBe(true);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("E");
+  // Browse away, then cancel: the settled row comes back, not the row highlighted at the gesture.
+  await f.controller.select(0, 20);
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("E");
+});
+
+test("a failed run that changed history keeps the refresh's focus when its result closes", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(p);
+  if (actual.kind !== "ran") throw Error("Expected actual result");
+  f.runtime.apply = async () => ({
+    ...actual,
+    verdict: { ...actual.verdict, selectAfter: { revisionId: "C" } },
+  });
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+});
+
+test("a failed run that read back no change closes to the view it opened with", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(p);
+  if (actual.kind !== "ran") throw Error("Expected actual result");
+  f.runtime.apply = async () => ({
+    ...actual,
+    change: { kind: "read" as const, value: { operations: [], bookmarks: [], revisions: [] } },
+    verdict: { ...actual.verdict, selectAfter: undefined },
+  });
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  f.controller.highlightLoadedRevision("C");
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+});
+
+test("the user moving the highlight while a result is docked keeps it there when the result closes", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(p);
+  if (actual.kind !== "ran") throw Error("Expected actual result");
+  f.runtime.apply = async () => ({
+    ...actual,
+    change: { kind: "read" as const, value: { operations: [], bookmarks: [], revisions: [] } },
+    verdict: { ...actual.verdict, selectAfter: undefined },
+  });
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  await f.controller.select(2, 20);
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+});
+
+test("finding a match while a result is docked keeps the found row when the result closes", async () => {
+  const f = await createTestFlow();
+  const p = await confirmAbandonTest(f);
+  const actual = abandonedTestResult(p);
+  if (actual.kind !== "ran") throw Error("Expected actual result");
+  f.runtime.apply = async () => ({
+    ...actual,
+    change: { kind: "read" as const, value: { operations: [], bookmarks: [], revisions: [] } },
+    verdict: { ...actual.verdict, selectAfter: undefined },
+  });
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  await f.controller.search("C");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+  f.flow.closeResult();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("C");
+});
+
+test("cancelling the admission wait frees the keyboard at once, before the navigation settles", async () => {
+  const row = (id: string): ExtensionVcsHistoryCommit => ({
+    revisionId: id,
+    displayId: id,
+    subject: id,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  });
+  const never = deferredTestFlow<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>();
+  const f = await createTestFlow(undefined, undefined, async (call) =>
+    call === 1 ? { commits: [row("A"), row("B"), row("C")], done: false } : never.promise,
+  );
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  void f.controller.select(4, 20);
+  const entry = f.flow.beginSources("abandon");
+  await tickTestFlow();
+  expect(f.flow.isAdmitting()).toBe(true);
+  expect(f.flow.cancelAdmission()).toBe(true);
+  // The page never arrives, yet the gesture ends and the wait is over.
+  expect(f.flow.isAdmitting()).toBe(false);
+  expect(await entry).toBe(false);
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  // A second cancel is the ordinary key again.
+  expect(f.flow.cancelAdmission()).toBe(false);
+});
+
+/** Twelve plain rows, so the list has somewhere to scroll. */
+function longTestRows(skip?: string): ExtensionVcsHistoryCommit[] {
+  return Array.from({ length: 12 }, (_, index) => `R${index}`)
+    .filter((id) => id !== skip)
+    .map((revisionId) => ({
+      revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    }));
+}
+
+test("closing after the opening row left the list still hands back the dock's scroll", async () => {
+  let skip: string | undefined;
+  const f = await createTestFlow(() => longTestRows(skip));
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  f.controller.setViewport(80, 8);
+  await f.controller.select(9, 8);
+  const opened = f.controller.getSnapshot().top;
+  expect(opened).toBeGreaterThan(0);
+  expect(await f.flow.beginSources("abandon")).toBe(true);
+  // The dock takes rows and the list scrolls; then another client abandons the opening row.
+  f.controller.setViewport(80, 3);
+  await f.controller.select(10, 3);
+  expect(f.controller.getSnapshot().top).not.toBe(opened);
+  skip = "R9";
+  await f.controller.refresh();
+  const selectedAfterRefresh = f.controller.getSelectedRow()?.commit.revisionId;
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  // The refresh's selection stands, and the list top is the opening view's.
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(selectedAfterRefresh);
+  expect(f.controller.getSnapshot().top).toBe(opened);
+});
+
+test("Esc while a gesture waits for in-flight navigation drops it, and switching repositories is refused", async () => {
+  const row = (revisionId: string): ExtensionVcsHistoryCommit => ({
+    revisionId,
+    displayId: revisionId,
+    subject: revisionId,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  });
+  const second = deferredTestFlow<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>();
+  const f = await createTestFlow(undefined, undefined, async (call) =>
+    call === 1 ? { commits: [row("A"), row("B"), row("C")], done: false } : second.promise,
+  );
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  const moving = f.controller.select(4, 20);
+  expect(f.flow.cancelAdmission()).toBe(false);
+  const entry = f.flow.beginSources("abandon");
+  await tickTestFlow();
+  expect(f.flow.repositorySwitchRefusal()).toContain("Finish or cancel");
+  expect(f.flow.cancelAdmission()).toBe(true);
+  second.resolve({ commits: [row("D"), row("E"), row("F")], done: true });
+  await moving;
+  expect(await entry).toBe(false);
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  expect(f.flow.repositorySwitchRefusal()).toBeNull();
+});
+
+describe("a closed result keeps the refresh's focus unless history is known unchanged", () => {
+  /** Apply Abandon with `outcome`, browse to the third row, close the result, and report the focus. */
+  async function focusAfter(
+    outcome: (
+      actual: Extract<ExtensionVcsMutationResult, { kind: "ran" }>,
+    ) => ExtensionVcsMutationResult,
+    options: { throws?: boolean } = {},
+  ) {
+    const f = await createTestFlow();
+    const p = await confirmAbandonTest(f);
+    const actual = abandonedTestResult(p);
+    if (actual.kind !== "ran") throw Error("Expected actual result");
+    f.runtime.apply = async () => {
+      if (options.throws) throw new Error("provider settlement lost");
+      return outcome(actual);
+    };
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    await tickTestFlow();
+    await tickTestFlow();
+    // Something other than the user moves the highlight while the result is docked.
+    f.controller.highlightLoadedRevision("C");
+    f.flow.closeResult();
+    expect(f.flow.getSnapshot().phase).toBe("idle");
+    return f.controller.getSelectedRow()?.commit.revisionId;
+  }
+  const noChange = { operations: [], bookmarks: [], revisions: [] };
+  test("a no-op whose read-back lists a change", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, outcome: "no-op", selectAfter: undefined },
+        change: { kind: "read", value: { ...noChange, bookmarks: [{ name: "main" } as never] } },
+      })),
+    ).toBe("C");
+  });
+  test("a no-op whose read-back lists an operation", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, outcome: "no-op", selectAfter: undefined },
+        change: { kind: "read", value: { ...noChange, operations: [{ id: "op" } as never] } },
+      })),
+    ).toBe("C");
+  });
+  test("a failed run whose read-back lists a revision change", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, selectAfter: undefined },
+        change: { kind: "read", value: { ...noChange, revisions: [{ before: [], after: [] }] } },
+      })),
+    ).toBe("C");
+  });
+  test("a failed run whose read-back could not be read", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, selectAfter: undefined },
+        change: { kind: "unread", reason: "the repository could not be read" },
+      })),
+    ).toBe("C");
+  });
+  for (const outcome of ["completed", "unexpected"] as const)
+    test(`${outcome === "unexpected" ? "an" : "a"} ${outcome} run with an empty read-back still keeps the refresh's focus`, async () => {
+      expect(
+        await focusAfter((actual) => ({
+          ...actual,
+          verdict: { ...actual.verdict, outcome, selectAfter: undefined },
+          change: { kind: "read", value: noChange },
+        })),
+      ).toBe("C");
+    });
+  test("a no-op on a stale working copy", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, outcome: "no-op", selectAfter: undefined },
+        change: { kind: "read", value: noChange },
+        isWorkingCopyStale: true,
+      })),
+    ).toBe("C");
+  });
+  test("an apply that throws", async () => {
+    expect(await focusAfter((actual) => actual, { throws: true })).toBe("C");
+  });
+  test("control: a no-op with an empty read-back returns to the opening row", async () => {
+    expect(
+      await focusAfter((actual) => ({
+        ...actual,
+        verdict: { ...actual.verdict, outcome: "no-op", selectAfter: undefined },
+        change: { kind: "read", value: noChange },
+      })),
+    ).toBe("A");
+  });
+});
+
+test("an operation key over an open result captures the un-docked view", async () => {
+  const f = await createTestFlow(() => longTestRows());
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  // A body tall enough for every row; the open result's dock then takes most of it.
+  f.controller.setViewport(80, 60);
+  expect(f.controller.getSnapshot().top).toBe(0);
+  // A review range refuses Abandon and leaves a result open.
+  await f.controller.select(3, 60, { extend: true });
+  await f.flow.beginSources("abandon");
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  f.controller.setViewport(80, 6);
+  await f.controller.select(11, 6);
+  expect(f.controller.getSnapshot().top).toBeGreaterThan(0);
+  expect(await f.flow.beginSources("abandon")).toBe(true);
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  // Every row fits the full body, so the first frame without the dock shows them all, and the
+  // list does not move again when the renderer reports that body.
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("R11");
+  expect(f.controller.planViewport(60).top).toBe(0);
+  f.controller.setViewport(80, 60);
+  expect(f.controller.getSnapshot().top).toBe(0);
+});
+
+test("closing restores how far an entry taller than the body was scrolled", async () => {
+  const f = await createTestFlow(() =>
+    longTestRows().map((row) => ({
+      ...row,
+      nativeGraph: { body: ["○  ", "│  ", "│  "] as [string, string, string], after: [] },
+    })),
+  );
+  f.runtime.availability = async () => ({
+    kind: "supported",
+    kinds: ["abandon"],
+    providerVersion: "test",
+  });
+  // A one-row body makes every JJ-view entry taller than the viewport, so the user scrolls inside it.
+  f.controller.setViewport(80, 1);
+  expect(f.controller.scrollEntry(1, 1)).toBe(true);
+  const scrolled = f.controller.getSnapshot().entryScroll;
+  expect(scrolled).toBeGreaterThan(0);
+  expect(await f.flow.beginSources("abandon")).toBe(true);
+  await f.controller.select(1, 1);
+  expect(f.controller.getSnapshot().entryScroll).toBe(0);
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("R0");
+  expect(f.controller.getSnapshot().entryScroll).toBe(scrolled);
+});
+
+test("deferred availability waits for resolution before preparing", async () => {
+  let resolveAvail!: (val: Awaited<ReturnType<HistoryMutationRuntime["availability"]>>) => void;
+  const availPromise = new Promise<Awaited<ReturnType<HistoryMutationRuntime["availability"]>>>(
+    (res) => {
+      resolveAvail = res;
+    },
+  );
+  const f = await createTestFlow(undefined, undefined, undefined, {
+    availability: () => availPromise,
+  });
+  const beginPromise = f.flow.beginSources("rebase");
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  resolveAvail({ kind: "supported", kinds: ["rebase"], providerVersion: "test" });
+  await beginPromise;
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().phase).toBe("destination");
+});
+
+test("unsupported availability shows refusal, nothing prepares, highlight and view unchanged", async () => {
+  const f = await createTestFlow(undefined, undefined, undefined, {
+    availability: async () => ({ kind: "unsupported", reason: "Rebase is not supported." }),
+  });
+  const beforeRow = f.controller.getSelectedRow()?.commit;
+  const result = await f.flow.beginSources("rebase");
+  expect(result).toBe(false);
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(f.controller.getSelectedRow()?.commit).toEqual(beforeRow);
+});
+
+test("deferred unsupported availability shows refusal, nothing prepares, highlight and view unchanged", async () => {
+  let markCalled!: () => void;
+  const calledPromise = new Promise<void>((res) => {
+    markCalled = res;
+  });
+  let resolveAvail!: (val: Awaited<ReturnType<HistoryMutationRuntime["availability"]>>) => void;
+  const availPromise = new Promise<Awaited<ReturnType<HistoryMutationRuntime["availability"]>>>(
+    (res) => {
+      resolveAvail = res;
+    },
+  );
+  let preparedCalls = 0;
+  const f = await createTestFlow(undefined, undefined, undefined, {
+    availability: () => {
+      markCalled();
+      return availPromise;
+    },
+  });
+  const origPrepare = f.runtime.prepare;
+  f.runtime.prepare = async (req) => {
+    preparedCalls++;
+    return origPrepare(req);
+  };
+  // Mark row 1 off the highlighted row 0 so we verify R does not move highlight to marked source while availability is pending
+  f.controller.toggleMark(1);
+  const beforeRow = f.controller.getSelectedRow()?.commit;
+  expect(beforeRow?.revisionId).toBe("A");
+  const beforeScroll = f.controller.getSnapshot().entryScroll;
+
+  const beginPromise = f.flow.beginSources("rebase");
+  await calledPromise;
+
+  // While availability is pending: assert highlight and view unchanged, phase has not reached destination, no preview started
+  expect(f.flow.getSnapshot().phase).not.toBe("destination");
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(preparedCalls).toBe(0);
+  expect(f.controller.getSelectedRow()?.commit).toEqual(beforeRow);
+  expect(f.controller.getSnapshot().entryScroll).toBe(beforeScroll);
+
+  resolveAvail({ kind: "unsupported", reason: "Rebase is not supported." });
+  const result = await beginPromise;
+  await tickTestFlow();
+
+  // After refusal: assert nothing prepares, refusal shown, highlight and view unchanged
+  expect(result).toBe(false);
+  expect(preparedCalls).toBe(0);
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+  expect(f.flow.getSnapshot().reason).toBe("Rebase is not supported.");
+  expect(f.controller.getSelectedRow()?.commit).toEqual(beforeRow);
+  expect(f.controller.getSnapshot().entryScroll).toBe(beforeScroll);
+});
+
+test("unresolved marks refusal reads Review unresolved selections or clear them before Rebase.", async () => {
+  const f = await createTestFlow();
+  (f.controller as any).getOperationTargets = () => ({
+    kind: "blocked",
+    reason: "unresolved",
+    unresolved: [],
+  });
+  const result = await f.flow.beginSources("rebase");
+  expect(result).toBe(false);
+  expect(f.flow.getSnapshot().phase).toBe("result");
+  expect(f.flow.getSnapshot().reason).toBe(
+    "Review unresolved selections or clear them before Rebase.",
+  );
+});
+
+test("completed Rebase rewrite clears the source mark", async () => {
+  let commits = ["A", "B", "C"];
+  const f = await createTestFlow(() =>
+    commits.map((revisionId) => ({
+      revisionId,
+      logicalId: revisionId.includes("A") ? "A" : revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    })),
+  );
+  f.controller.toggleMark(0);
+  const mark0 = f.controller.getSnapshot().marks[0];
+  expect(mark0?.kind === "resolved" ? mark0.revisionId : null).toBe("A");
+  await f.readyRebase();
+  const mockResult: ExtensionVcsMutationResult = {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [],
+        revisions: [
+          {
+            logicalId: "A",
+            before: [
+              {
+                revisionId: "A",
+                logicalId: "A",
+                description: "A",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: false,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+            after: [
+              {
+                revisionId: "rewritten-A",
+                logicalId: "A",
+                description: "A",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: false,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+          },
+        ],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "completed",
+      headline: "Rebased",
+      named: [],
+      warnings: [],
+      notes: [],
+      selectAfter: { revisionId: "rewritten-A" },
+    },
+    isWorkingCopyStale: false,
+  };
+  commits = ["rewritten-A", "B", "C"];
+  f.runtime.apply = async () => mockResult;
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+});
+
+test("completed Rebase where source left under Before and selectAfter is the would-be parent clears the source mark", async () => {
+  let commits = ["A1", "A2", "B", "C"];
+  const f = await createTestFlow(() =>
+    commits.map((revisionId) => ({
+      revisionId,
+      logicalId: revisionId.includes("A") ? "A" : revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    })),
+  );
+  f.controller.toggleMark(0);
+  const mark0 = f.controller.getSnapshot().marks[0];
+  expect(mark0?.kind === "resolved" ? mark0.revisionId : null).toBe("A1");
+  await f.readyRebase();
+  const mockResult: ExtensionVcsMutationResult = {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [],
+        revisions: [
+          {
+            logicalId: "A",
+            before: [
+              {
+                revisionId: "A1",
+                logicalId: "A",
+                description: "A1",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: true,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+              {
+                revisionId: "A2",
+                logicalId: "A",
+                description: "A2",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: true,
+                isWorkingCopy: true,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+            after: [
+              {
+                revisionId: "rewritten-A2",
+                logicalId: "A",
+                description: "A2 snapshot",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: false,
+                isWorkingCopy: true,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+          },
+        ],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "completed",
+      headline: "Rebased",
+      named: [],
+      warnings: [],
+      notes: [],
+      selectAfter: { revisionId: "rewritten-A2", logicalId: "A" },
+    },
+    isWorkingCopyStale: false,
+  };
+  commits = ["rewritten-A2", "B", "C"];
+  f.runtime.apply = async () => mockResult;
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+});
+
+test("Rebase with unread readback clears the source mark without logical-ID fallback", async () => {
+  let commits = ["A", "B", "C"];
+  const f = await createTestFlow(() =>
+    commits.map((revisionId) => ({
+      revisionId,
+      logicalId: revisionId.includes("A") ? "A" : revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    })),
+  );
+  f.controller.toggleMark(0);
+  expect(f.controller.getSnapshot().marks[0]?.mark.revisionId).toBe("A");
+  await f.readyRebase();
+  const mockResult: ExtensionVcsMutationResult = {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "",
+    },
+    change: {
+      kind: "unread",
+      reason: "Could not read repository state after rebase.",
+    },
+    verdict: {
+      outcome: "unexpected",
+      headline: "Rebase finished with unread state",
+      named: [],
+      warnings: [],
+      notes: [],
+    },
+    isWorkingCopyStale: false,
+  };
+  commits = ["rewritten-A", "B", "C"];
+  f.runtime.apply = async () => mockResult;
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+});
+
+test("no-op Rebase that ran clears the source mark, while Esc and refused preview keep it", async () => {
+  const commits = ["A", "B", "C"];
+  const f = await createTestFlow(() =>
+    commits.map((revisionId) => ({
+      revisionId,
+      logicalId: revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    })),
+  );
+  f.controller.toggleMark(0);
+  expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["A"]);
+
+  // Esc from destination step keeps the mark
+  await f.readyRebase();
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["A"]);
+
+  // Refused preview keeps the mark
+  const originalPrepare = f.runtime.prepare;
+  f.runtime.prepare = async (request) => ({
+    kind: "refused",
+    request,
+    reason: "Destination is not allowed.",
+    providerText: "",
+  });
+  await readyInlineRebaseTest({ controller: f.controller, flow: f.flow });
+  expect(f.flow.getSnapshot().reason).toContain("Destination is not allowed.");
+  f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["A"]);
+
+  // No-op that ran clears the source mark
+  f.runtime.prepare = originalPrepare;
+  await f.readyRebase();
+  const noopResult: ExtensionVcsMutationResult = {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "Skipped rebase of 1 commits that were already in place",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [],
+        revisions: [],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "no-op",
+      headline: "Already in place",
+      named: [],
+      warnings: [],
+      notes: [],
+      selectAfter: { revisionId: "A", logicalId: "A" },
+    },
+    isWorkingCopyStale: false,
+  };
+  f.runtime.apply = async () => noopResult;
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+});
+
+test("Rebase whose apply reports nothing ran keeps the source mark", async () => {
+  const commits = ["A", "B", "C"];
+  const f = await createTestFlow(() =>
+    commits.map((revisionId) => ({
+      revisionId,
+      logicalId: revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    })),
+  );
+  f.controller.toggleMark(0);
+  const notRun: ExtensionVcsMutationResult[] = [
+    { kind: "not-run", reason: "start-failed", text: "Test command did not start" },
+    { kind: "not-run", reason: "cancelled" },
+    { kind: "not-run", reason: "stale-handle" },
+  ];
+  for (const result of notRun) {
+    await f.readyRebase();
+    let applyCalls = 0;
+    f.runtime.apply = async () => {
+      applyCalls += 1;
+      return result;
+    };
+    f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+    await tickTestFlow();
+    await tickTestFlow();
+    expect(applyCalls).toBe(1);
+    expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["A"]);
+    f.flow.handleKey({ name: "escape" } as KeyEvent, f.frame());
+    await tickTestFlow();
+    expect(f.controller.getSnapshot().marks.map((m) => m.mark.revisionId)).toEqual(["A"]);
+  }
+});
+
+test("failed Rebase whose readback shows rewritten source drops mark", async () => {
+  let commits = ["A", "B", "C"];
+  const f = await createTestFlow(() =>
+    commits.map((revisionId) => ({
+      revisionId,
+      logicalId: revisionId.includes("A") ? "A" : revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    })),
+  );
+  f.controller.toggleMark(0);
+  const mark0 = f.controller.getSnapshot().marks[0];
+  expect(mark0?.kind === "resolved" ? mark0.revisionId : null).toBe("A");
+  await f.readyRebase();
+  const mockResult: ExtensionVcsMutationResult = {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 1,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "Hook failed",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [],
+        revisions: [
+          {
+            logicalId: "A",
+            before: [
+              {
+                revisionId: "A",
+                logicalId: "A",
+                description: "A",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: false,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+            after: [
+              {
+                revisionId: "rewritten-A",
+                logicalId: "A",
+                description: "A",
+                parents: [],
+                isEmpty: false,
+                hasConflict: true,
+                isDivergent: false,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+          },
+        ],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "failed",
+      headline: "Rebase stopped with hook failure",
+      named: [],
+      warnings: [],
+      notes: [],
+    },
+    isWorkingCopyStale: false,
+  };
+  commits = ["rewritten-A", "B", "C"];
+  f.runtime.apply = async () => mockResult;
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+});
+
+test("unexpected Rebase where source splits into two versions drops mark from both", async () => {
+  let commits = ["A", "B", "C"];
+  const f = await createTestFlow(() =>
+    commits.map((revisionId) => ({
+      revisionId,
+      logicalId: revisionId.includes("A") ? "A" : revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    })),
+  );
+  f.controller.toggleMark(0);
+  const mark0 = f.controller.getSnapshot().marks[0];
+  expect(mark0?.kind === "resolved" ? mark0.revisionId : null).toBe("A");
+  await f.readyRebase();
+  const mockResult: ExtensionVcsMutationResult = {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 1,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "Unexpected split",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [],
+        revisions: [
+          {
+            logicalId: "A",
+            before: [
+              {
+                revisionId: "A",
+                logicalId: "A",
+                description: "A",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: false,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+            after: [
+              {
+                revisionId: "split-A1",
+                logicalId: "A",
+                description: "A split 1",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: true,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+              {
+                revisionId: "split-A2",
+                logicalId: "A",
+                description: "A split 2",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: true,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+          },
+        ],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "unexpected",
+      headline: "Unexpected split during rebase",
+      named: [],
+      warnings: [],
+      notes: [],
+    },
+    isWorkingCopyStale: false,
+  };
+  commits = ["split-A1", "split-A2", "B", "C"];
+  f.runtime.apply = async () => mockResult;
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+});
+
+test("failed Rebase of divergent source where sibling working copy rewrites drops mark from sibling", async () => {
+  let commits = ["A1", "A2", "B", "C"];
+  const f = await createTestFlow(() =>
+    commits.map((revisionId) => ({
+      revisionId,
+      logicalId: revisionId.includes("A") ? "A" : revisionId,
+      displayId: revisionId,
+      subject: revisionId,
+      parentRevisionIds: [],
+      authorName: "Test",
+      authoredAt: "2026-10-14T00:00:00Z",
+      decorations: [],
+    })),
+  );
+  f.controller.toggleMark(0);
+  const mark0 = f.controller.getSnapshot().marks[0];
+  expect(mark0?.kind === "resolved" ? mark0.revisionId : null).toBe("A1");
+  await f.readyRebase();
+  const mockResult: ExtensionVcsMutationResult = {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 1,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "Failed rebase",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [],
+        revisions: [
+          {
+            logicalId: "A",
+            before: [
+              {
+                revisionId: "A1",
+                logicalId: "A",
+                description: "A1",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: true,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+              {
+                revisionId: "A2",
+                logicalId: "A",
+                description: "A2",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: true,
+                isWorkingCopy: true,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+            after: [
+              {
+                revisionId: "rewritten-A2",
+                logicalId: "A",
+                description: "A2 snapshot",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: true,
+                isWorkingCopy: true,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+          },
+        ],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "failed",
+      headline: "Failed rebase",
+      named: [],
+      warnings: [],
+      notes: [],
+    },
+    isWorkingCopyStale: false,
+  };
+  commits = ["rewritten-A2", "B", "C"];
+  f.runtime.apply = async () => mockResult;
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+});
+
+test("divergent Rebase with skip-emptied drops the mark when the source leaves history", async () => {
+  const row = (revisionId: string, logicalId: string): ExtensionVcsHistoryCommit => ({
+    revisionId,
+    logicalId,
+    displayId: revisionId,
+    subject: revisionId,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  });
+  let rows = [row("A", "same"), row("B", "same"), row("C", "other")];
+  const f = await createTestFlow(() => rows, undefined, undefined, { emptied: true });
+  f.controller.toggleMark(0);
+  expect(f.controller.getSnapshot().marks[0]?.mark.revisionId).toBe("A");
+  await f.readyRebase();
+  f.flow.handleKey({ name: "e" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.flow.getSnapshot().rebaseSkipEmptied).toBe(true);
+  const mockResult: ExtensionVcsMutationResult = {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [],
+        revisions: [
+          {
+            logicalId: "same",
+            before: [
+              {
+                revisionId: "A",
+                logicalId: "same",
+                description: "A",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: true,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+              {
+                revisionId: "B",
+                logicalId: "same",
+                description: "B",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: true,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+            after: [
+              {
+                revisionId: "B",
+                logicalId: "same",
+                description: "B",
+                parents: [],
+                isEmpty: false,
+                hasConflict: false,
+                isDivergent: false,
+                isWorkingCopy: false,
+                isImmutable: false,
+                isRoot: false,
+                bookmarks: [],
+              },
+            ],
+          },
+        ],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "completed",
+      headline: "1 revision rebased.",
+      named: [],
+      warnings: [],
+      notes: [],
+      selectAfter: { revisionId: "B" },
+    },
+    isWorkingCopyStale: false,
+  };
+  rows = [row("B", "same"), row("C", "other")];
+  f.runtime.apply = async () => mockResult;
+  f.flow.handleKey({ name: "enter" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  await tickTestFlow();
+  expect(f.controller.getSnapshot().marks).toEqual([]);
+});

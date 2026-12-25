@@ -1003,9 +1003,17 @@ describe("interactive hunk log", () => {
       await session.waitForText(/Second history commit/, { timeout: 15_000 });
       await session.press("f10");
       await session.click("Auto-refresh history:");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Open") && !text.includes("Auto-refresh history:"),
+      );
       await session.press("f10");
       await session.waitForText(/Auto-refresh history: on/, { timeout: 5_000 });
       await session.press("escape");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Enter Open") && !text.includes("Auto-refresh history:"),
+      );
 
       await session.press("enter");
       await session.waitForText(/historyValue = 'second'/, { timeout: 15_000 });
@@ -1602,6 +1610,80 @@ describe("HK-92 workspace history", () => {
         expect(await session.text({ immediate: true })).toContain("Workspace current");
         clickWorkspaceTestCell(session, x, nameLine);
         await session.waitForText(/value = 'ancestor'/, { timeout: 15000 });
+      } finally {
+        session.close();
+      }
+    });
+  }
+});
+
+describe("HK-92 workspace label clicks in the JJ view", () => {
+  for (const cols of [70, 45, 30]) {
+    test(`JJ view workspace names are a bare group that selects, extends and double-opens at ${cols} columns`, async () => {
+      const workspaceName = "peer-workspace-with-a-long-name";
+      const { cwd, peer, ancestorId } = createWorkspaceHistoryTestRepo(workspaceName);
+      jj(peer, "edit", ancestorId);
+      jj(cwd, "bookmark", "forget", "ancestor");
+      const configHome = harness.createIsolatedConfigHome();
+      mkdirSync(join(configHome, "hunk"), { recursive: true });
+      writeFileSync(
+        join(configHome, "hunk", "config.toml"),
+        'history_view = "jj"\nprompt_save_view_preferences = false\n',
+      );
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--no-extensions", "--color", "never"],
+        cwd,
+        cols,
+        rows: 20,
+        env: { XDG_CONFIG_HOME: configHome },
+      });
+      const screen = async () =>
+        (await session.text({ immediate: true })).replace(/^\n/, "").split("\n");
+      try {
+        await session.waitForText(/@peer-wo/, { timeout: 15_000 });
+        let lines = await screen();
+        const y = lines.findIndex((line) => line.includes("@peer-wo"));
+        expect(y).toBeGreaterThan(0);
+        // A bare group: no parentheses around the names, which are not part of the summary.
+        expect(lines[y]).not.toMatch(/\(\s*@peer/u);
+        const x = lines[y]!.indexOf("@peer-wo");
+        const home = lines.findIndex((line) => line.includes("@default"));
+        // One click on a name selects the ancestor row without opening it: Enter opens that row.
+        clickWorkspaceTestCell(session, x, y);
+        await session.waitIdle();
+        expect(await session.text({ immediate: true })).toContain("Workspace current");
+        expect(session.getRawOutput()).not.toContain("history.ts (new)");
+        await session.press("enter");
+        await session.waitForText(/history\.ts \(new\)/, { timeout: 15_000 });
+        await harness.pressAndWaitForSnapshot(
+          session,
+          "q",
+          (text) => text.includes("Workspace current") && text.includes("F10 Menu"),
+          15_000,
+        );
+        // A cut name's `…` selects and never opens (the unit test covers the comma between names).
+        lines = await screen();
+        const cut = lines.findIndex((line) => line.includes("…") && line.includes("@peer"));
+        if (cols === 30) expect(cut, "the long name is cut at 30 columns").toBeGreaterThan(0);
+        if (cut >= 0) {
+          await sleep(450);
+          const before = session.getRawOutput().length;
+          clickWorkspaceTestCell(session, lines[cut]!.indexOf("…"), cut);
+          await session.waitIdle();
+          expect(session.getRawOutput().slice(before)).not.toContain("history.ts (new)");
+        }
+        // Shift-click on the other row's name extends the range to two rows.
+        await sleep(450);
+        clickWorkspaceTestCell(session, x, y);
+        await sleep(450);
+        clickWorkspaceTestCell(session, lines[home]!.indexOf("@default"), home, true);
+        await session.waitForText(/Review range: 2/, { timeout: 5000 });
+        await session.press("escape");
+        await sleep(450);
+        // A second click inside the double-click window opens the review.
+        clickWorkspaceTestCell(session, x, y);
+        clickWorkspaceTestCell(session, x, y);
+        await session.waitForText(/history\.ts \(new\)/, { timeout: 15_000 });
       } finally {
         session.close();
       }
@@ -2637,7 +2719,12 @@ describe("HK-19.1 revset editor", () => {
         session.sendKey("tab");
         await session.waitForText(/Enter insert/, { timeout: 5_000 });
         session.sendKey("enter");
-        const inserted = await session.waitForText(/Revset: @-/, { timeout: 5_000 });
+        // The native field updates before React paints the draft's mode label.
+        const inserted = await session.text({
+          timeout: 5_000,
+          waitFor: (frame) =>
+            frame.includes("Revset: @-") && frame.includes("Custom revset · Limit: 100"),
+        });
         expect(inserted).toContain("Edit revset");
         expect(inserted).toContain("Custom revset · Limit: 100");
         session.sendKey("f2");

@@ -19,7 +19,7 @@ type ColorFloor = "text" | "graphic" | "dimmed";
 const FLOOR_RATIOS: Record<ColorFloor, number> = { text: 4.5, graphic: 3, dimmed: 3 };
 
 const ROLE_FLOORS: Record<
-  keyof RowPalette | "graph" | "graphText" | "accent" | "muted" | "text",
+  keyof RowPalette | "graph" | "graphText" | "accent" | "accentText" | "muted" | "text",
   ColorFloor
 > = {
   dayHeading: "text",
@@ -28,6 +28,7 @@ const ROLE_FLOORS: Record<
   decoration: "text",
   graphText: "text",
   text: "text",
+  accentText: "text",
   timeline: "graphic",
   graph: "graphic",
   separator: "graphic",
@@ -84,6 +85,8 @@ export function planHistoryRowColors({
     /** Colors words on a graph line, such as JJ's `(elided revisions)`. */
     graphText: raise("graphText", palette.timeline),
     accent: raise("accent", theme.accent),
+    /** Colors accent words between rows, such as the ids in a Rebase caption. */
+    accentText: raise("accentText", theme.accent),
     muted: raise("muted", theme.muted),
     text: raise("text", theme.text),
   };

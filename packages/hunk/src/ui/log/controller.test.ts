@@ -4,7 +4,6 @@ import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import type { HistoryRuntime } from "../history/types";
 import { LogController } from "./controller";
 import type { HistoryCommit } from "../../core/history/types";
-import { RevisionSourceSelection } from "./revisionSourceSelection";
 import { isHistoryCommandEnabled } from "./commands";
 import { planLogViewportGeometry } from "./geometry";
 
@@ -2397,101 +2396,6 @@ describe("revision marks under a revision or first-parent filter", () => {
       });
       await controller.close();
     });
-});
-
-describe("operation source selection preparation", () => {
-  test("seeds the highlight, toggles without moving focus, and leaves explicit empty sources", async () => {
-    const { runtime } = createTestRuntime(["A", "B", "C"]);
-    const controller = new LogController(runtime);
-    await controller.last(8);
-    const selection = new RevisionSourceSelection(controller, () => ({ eligible: true }));
-    const visit = Symbol("operation");
-    expect(selection.begin(visit)).toEqual({ kind: "changed" });
-    expect(selection.targets(visit)).toMatchObject({ source: "marks", revisionIds: ["C"] });
-    expect(selection.indicator("C")).toBe("✓");
-    const { selected, top, entryScroll } = controller.getSnapshot();
-    expect(selection.toggle(visit)).toEqual({ kind: "changed" });
-    expect(selection.targets(visit)).toEqual({ kind: "empty" });
-    expect(selection.lock(visit)).toEqual({ kind: "empty" });
-    expect(selection.indicator("C")).toBe(" ");
-    expect(controller.getSnapshot()).toMatchObject({ selected, top, entryScroll });
-    // Other consumers retain their existing highlighted fallback until host wiring changes.
-    expect(controller.getOperationTargets()).toMatchObject({
-      source: "highlight",
-      revisionIds: ["C"],
-    });
-    expect(selection.toggle(visit, 0)).toEqual({ kind: "changed" });
-    expect(selection.targets(visit)).toMatchObject({ revisionIds: ["A"] });
-    expect(controller.getSnapshot().selected).toBe(selected);
-    selection.end(visit);
-    await controller.close();
-  });
-
-  test("keeps exact provider order and a frozen source indication through a locked phase", async () => {
-    const { runtime } = createTestRuntime(["A", "B", "C"]);
-    const controller = new LogController(runtime);
-    await controller.last(8);
-    const selection = new RevisionSourceSelection(controller, () => ({ eligible: true }));
-    const visit = Symbol("operation");
-    selection.begin(visit);
-    selection.toggle(visit, 0);
-    const targets = selection.lock(visit);
-    expect(targets).toMatchObject({ source: "marks", revisionIds: ["A", "C"] });
-    expect(Object.isFrozen(targets)).toBeTrue();
-    if (targets.kind === "ready") expect(Object.isFrozen(targets.revisionIds)).toBeTrue();
-    await controller.select(1, 8);
-    expect(selection.toggle(visit)).toEqual({ kind: "inactive" });
-    expect(selection.targets(visit)).toBe(targets);
-    expect(selection.indicator("A")).toBe("✓");
-    expect(selection.indicator("B")).toBe(" ");
-    expect(selection.indicator("C")).toBe("✓");
-    selection.end(visit);
-    expect(controller.getSnapshot().selected).toBe(1);
-    expect(selection.indicator("A")).toBe(" ");
-    await controller.close();
-  });
-
-  test("leaves eligibility and its refusal wording with the host", async () => {
-    const { runtime } = createTestRuntime(["A", "B"]);
-    const controller = new LogController(runtime);
-    await controller.loadMore();
-    let allowed = false;
-    const selection = new RevisionSourceSelection(controller, () =>
-      allowed ? { eligible: true } : { eligible: false, reason: "Host source refusal" },
-    );
-    const visit = Symbol("operation");
-    expect(selection.begin(visit)).toEqual({ kind: "refused", reason: "Host source refusal" });
-    expect(controller.getSnapshot().marks).toEqual([]);
-    allowed = true;
-    expect(selection.begin(visit)).toEqual({ kind: "changed" });
-    allowed = false;
-    expect(selection.toggle(visit, 1)).toEqual({ kind: "refused", reason: "Host source refusal" });
-    expect(selection.targets(visit)).toMatchObject({ revisionIds: ["A"] });
-    expect(selection.toggle(visit)).toEqual({ kind: "changed" });
-    expect(selection.targets(visit)).toEqual({ kind: "empty" });
-    selection.end(visit);
-    await controller.close();
-  });
-
-  test("rejects overlapping visits and ignores stale callbacks after a new visit starts", async () => {
-    const { runtime } = createTestRuntime(["A", "B"]);
-    const controller = new LogController(runtime);
-    await controller.loadMore();
-    const selection = new RevisionSourceSelection(controller, () => ({ eligible: true }));
-    const first = Symbol("first");
-    const second = Symbol("second");
-    selection.begin(first);
-    expect(selection.begin(second).kind).toBe("refused");
-    expect(selection.end(first)).toBeTrue();
-    await controller.select(1, 8);
-    selection.begin(second);
-    expect(selection.end(first)).toBeFalse();
-    expect(selection.toggle(first)).toEqual({ kind: "inactive" });
-    expect(selection.lock(first)).toEqual({ kind: "empty" });
-    expect(selection.targets(second)).toMatchObject({ revisionIds: ["B"] });
-    selection.end(second);
-    await controller.close();
-  });
 
   test("mark-only cleanup preserves review range and waits for queued navigation", async () => {
     const { runtime } = createTestRuntime(["A", "B", "C"]);
@@ -2509,7 +2413,7 @@ describe("operation source selection preparation", () => {
     await controller.loadMore();
     await controller.select(1, 1);
     controller.beginVisualSelection();
-    controller.seedSourceSelection("B");
+    controller.toggleMark(1);
     const moving = controller.move(1, 1, { extend: true });
     let settled = false;
     const settlement = controller.settleNavigation().then(() => {
@@ -2538,7 +2442,7 @@ describe("operation source selection preparation", () => {
     const { runtime } = createTestRuntime(["A", "B"]);
     const controller = new LogController(runtime);
     await controller.loadMore();
-    controller.seedSourceSelection("A");
+    controller.toggleMark(0);
     const reopen = runtime.reopenSource.bind(runtime);
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -2549,139 +2453,18 @@ describe("operation source selection preparation", () => {
       return reopen(signal);
     };
     const refreshing = controller.refresh();
-    expect(controller.seedSourceSelection("A")).toBeFalse();
+    expect(controller.toggleMark(0)).toBeFalse();
     expect(controller.clearRevisionMarks()).toBeTrue();
     release();
     expect(await refreshing).toBeTrue();
-    expect(controller.getOperationTargets({ allowHighlightedFallback: false })).toEqual({
-      kind: "empty",
-    });
     expect(controller.getSnapshot().marks).toEqual([]);
+    expect(controller.getOperationTargets()).toMatchObject({
+      kind: "ready",
+      source: "highlight",
+    });
     expect(controller.clearRevisionMarks()).toBeFalse();
     await controller.close();
   });
-
-  test("refuses to lock unresolved sources and keeps them available for recovery", async () => {
-    const { runtime, setHistory } = createTestRuntime(["A", "B"]);
-    const controller = new LogController(runtime);
-    await controller.loadMore();
-    const selection = new RevisionSourceSelection(controller, () => ({ eligible: true }));
-    const visit = Symbol("operation");
-    selection.begin(visit);
-    setHistory(["B"]);
-    await controller.refresh();
-    expect(selection.lock(visit)).toMatchObject({ kind: "blocked", reason: "unresolved" });
-    expect(selection.targets(visit)).not.toHaveProperty("revisionIds");
-    controller.removeUnresolvedMarks();
-    expect(selection.targets(visit)).toEqual({ kind: "empty" });
-    expect(selection.toggle(visit)).toEqual({ kind: "changed" });
-    expect(selection.targets(visit)).toMatchObject({ revisionIds: ["B"] });
-    selection.end(visit);
-    await controller.close();
-  });
-});
-
-test("source entry publishes its checkmark immediately and cannot seed an unchecked replacement highlight", async () => {
-  const { runtime } = createTestRuntime(["A", "B"]);
-  const controller = new LogController(runtime);
-  await controller.loadMore();
-  const selection = new RevisionSourceSelection(controller, () => ({ eligible: true }));
-  const indications: string[] = [];
-  const unsubscribe = controller.subscribe(() => {
-    indications.push(selection.indicator("A"));
-  });
-  const visit = Symbol("operation");
-  expect(selection.begin(visit)).toEqual({ kind: "changed" });
-  expect(indications[0]).toBe("✓");
-  selection.end(visit);
-  unsubscribe();
-  await controller.select(1, 8);
-  expect(controller.seedSourceSelection("A")).toBeFalse();
-  expect(controller.getSnapshot().marks).toEqual([]);
-  await controller.close();
-});
-
-test("a host callback cannot replace a visit during begin and have it overwritten", async () => {
-  const { runtime } = createTestRuntime(["A", "B"]);
-  const controller = new LogController(runtime);
-  await controller.loadMore();
-  const first = Symbol("first");
-  const second = Symbol("second");
-  let replace = true;
-  const selection = new RevisionSourceSelection(controller, () => {
-    if (replace) {
-      replace = false;
-      expect(selection.end(first)).toBeTrue();
-      void controller.select(1, 8);
-      expect(selection.begin(second)).toEqual({ kind: "changed" });
-    }
-    return { eligible: true };
-  });
-  expect(selection.begin(first)).toEqual({ kind: "inactive" });
-  expect(selection.targets(second)).toMatchObject({ revisionIds: ["B"] });
-  expect(selection.end(first)).toBeFalse();
-  selection.end(second);
-  await controller.close();
-});
-
-test("an obsolete toggle cannot remove a replacement visit's source after host eligibility", async () => {
-  const { runtime } = createTestRuntime(["A", "B"]);
-  const controller = new LogController(runtime);
-  await controller.loadMore();
-  const first = Symbol("first");
-  const second = Symbol("second");
-  let replace = false;
-  const selection = new RevisionSourceSelection(controller, () => {
-    if (replace) {
-      replace = false;
-      selection.end(first);
-      void controller.select(1, 8);
-      selection.begin(second);
-    }
-    return { eligible: true };
-  });
-  selection.begin(first);
-  replace = true;
-  expect(selection.toggle(first, 1)).toEqual({ kind: "inactive" });
-  expect(selection.targets(second)).toMatchObject({ revisionIds: ["B"] });
-  expect(selection.indicator("B")).toBe("✓");
-  selection.end(second);
-  await controller.close();
-});
-
-test("a closed controller cannot report a successful source toggle", async () => {
-  const { runtime } = createTestRuntime(["A", "B"]);
-  const controller = new LogController(runtime);
-  await controller.loadMore();
-  const selection = new RevisionSourceSelection(controller, () => ({ eligible: true }));
-  const visit = Symbol("operation");
-  selection.begin(visit);
-  await controller.close();
-  expect(selection.toggle(visit, 1)).toMatchObject({ kind: "refused" });
-  expect(selection.targets(visit)).toMatchObject({ revisionIds: ["A"] });
-  expect(controller.toggleMark(1)).toBeFalse();
-  selection.end(visit);
-});
-
-test("source entry cannot lock generic marks before seeding its checked highlight", async () => {
-  const { runtime } = createTestRuntime(["A", "B"]);
-  const controller = new LogController(runtime);
-  await controller.loadMore();
-  controller.toggleMark(1);
-  const visit = Symbol("operation");
-  const selection = new RevisionSourceSelection(controller, () => {
-    expect(selection.lock(visit)).toEqual({ kind: "empty" });
-    expect(selection.toggle(visit, 1)).toEqual({ kind: "inactive" });
-    expect(selection.indicator("B")).toBe(" ");
-    return { eligible: true };
-  });
-  expect(selection.begin(visit)).toEqual({ kind: "changed" });
-  expect(selection.targets(visit)).toMatchObject({ revisionIds: ["A"] });
-  expect(controller.getOperationTargets()).toMatchObject({ revisionIds: ["A"] });
-  expect(selection.indicator("A")).toBe("✓");
-  expect(selection.indicator("B")).toBe(" ");
-  selection.end(visit);
-  await controller.close();
 });
 
 test("operation endpoint highlighting retains range and current geometry without logical retargeting", async () => {
@@ -2705,6 +2488,59 @@ test("operation endpoint highlighting retains range and current geometry without
   } finally {
     await controller.close();
   }
+});
+
+describe("operation endpoint highlighting and reading anchors", () => {
+  const rebase = {
+    sourceRevisionIds: ["first"],
+    sourceLabels: ["first"],
+    placement: "onto" as const,
+  };
+  test("a jump to another row fills from the top instead of keeping the old row's screen line", async () => {
+    const { runtime } = createTestRuntime(["first", "second", "third", "fourth"]);
+    const controller = new LogController(runtime);
+    try {
+      while (!controller.getSnapshot().historyDone) await controller.loadMore();
+      controller.setViewport(120, 30);
+      await controller.select(0, 30);
+      // A presentation change records the highlighted row's screen line as a reading anchor.
+      controller.setViewport(120, 30, rebase);
+      expect(controller.highlightLoadedRevision("third")).toBe(true);
+      const plan = controller.planViewport();
+      expect(controller.getSnapshot().selected).toBe(2);
+      expect(controller.getSnapshot().top).toBe(0);
+      expect(plan.top).toBe(0);
+      expect(plan.entries.map((entry) => entry.row.commit.revisionId)).toEqual([
+        "first",
+        "second",
+        "third",
+        "fourth",
+      ]);
+      expect(plan.usedHeight).toBeLessThan(30);
+    } finally {
+      await controller.close();
+    }
+  });
+  test("highlighting the row already highlighted keeps its reading anchor", async () => {
+    const entries = Array.from({ length: 60 }, (_, index) => `revision-${index}`);
+    const { runtime } = createTestRuntime(entries);
+    const controller = new LogController(runtime);
+    try {
+      while (!controller.getSnapshot().historyDone) await controller.loadMore();
+      controller.setViewport(120, 13);
+      await controller.select(14, 13);
+      const offset = controller.planViewport().selectedRowOffset!;
+      controller.setViewport(120, 13, rebase);
+      expect(controller.highlightLoadedRevision("revision-14")).toBe(true);
+      // A shorter body pushes the row up; only a kept anchor brings it back to its line.
+      controller.clampViewport(6);
+      expect(controller.planViewport(6).selectedRowOffset).toBeLessThan(offset);
+      controller.clampViewport(13);
+      expect(controller.planViewport(13).selectedRowOffset).toBe(offset);
+    } finally {
+      await controller.close();
+    }
+  });
 });
 
 test("proved removal keeps clamped row position through two filtered mutations without an ambiguity warning", async () => {

@@ -533,7 +533,25 @@ After a verified clean Squash, the notice says **1 revision was squashed.** or *
 
 Warnings, failures, unread outcomes and refresh trouble show the actual outcome and available error text directly beside the graph. **PgUp/PgDn** or the mouse wheel scroll overflowing messages while **Esc Close** and necessary **r Retry refresh** stay visible. Retry refresh repeats reads/cleanup only and remains reachable through Ctrl+R / File > Refresh history after Close. Close clears result and preparation data even during unresolved recovery, preserving only the facts needed to finish that recovery. After shared refresh/reconciliation, only exact pre-run identities that actual readback proves removed lose selection; surviving and unresolved intent, including selected Into, remain. An editor exit code alone never clears selection or proves no repository effects.
 
-Rebase retains its separate source workflow: choose **Commit → Rebase revision…** (`R`), edit sources with Space/checkmarks, inspect with I/i, then Continue with one source. Choose Onto/After/Before, review the preview and explicitly Apply. Cancelling confirmation returns to the same destination/source visit. Its existing eligibility, confirmation and cleanup policies remain.
+## 🟠⋯ Rebase a revision
+
+Press **R**, or choose **Commit → Rebase revision…**. Hunk takes the one revision you selected with **m**, or the highlighted one. With several selected it says so and moves nothing.
+
+- **Choose where it goes** with the arrows. **o** puts it on top of the destination, **A** between the destination and its children, **B** between the destination and its parents
+- **Read what will happen** beside the graph: `<< move >>` marks the revision, and a line between the rows says where it goes. Conflicts, files JJ hasn't recorded yet and moved bookmarks show below. **PgUp/PgDn** scroll them
+- **Enter Rebase** runs it once, when the preview is ready. When your history or files changed since the preview, Hunk shows the new preview and waits for another Enter
+- **Esc Cancel** leaves everything as it was, and gives you back the view and the highlight you had
+- **e** appears only when the move would leave the revision empty. It chooses whether that revision stays in history
+
+**F Find** finds a destination by bookmark, tag or revision ID. Type, press **Enter Search**, choose a match with the arrows and press **Enter Choose**. It only chooses: nothing runs. A match outside the view says **not in view** and stays chosen until you move the highlight. **Esc Back** keeps the destination you had.
+
+**Click a row's `⧉`** to copy its revision ID. The destination stays where it is, and the Rebase line says what was copied.
+
+A clean Rebase ends with **Rebased.** and **Esc Dismiss**. Anything else stays on screen with what JJ said, **Esc Close**, and **r Retry refresh** when history couldn't be read again. Retry never runs the Rebase twice. **u** undoes a Rebase.
+
+Rows, IDs and graph lines stay in the view you chose while an operation runs.
+
+## 🟠⋯ Your selection after history refreshes
 
 Refresh preserves exact selection IDs first. A unique logical change can follow a rewrite only under complete, unlimited, unfiltered history with unchanged traversal scope. Missing or ambiguous intent remains unresolved. Selections are process-local. Automatic refresh waits during an operation. The shared provider runtime owns freshness, editor terminal handoff and actual readback. Unix supports interactive execution; Windows refuses it before execution. Providers without mutation capability report Squash/Rebase unavailable. No extension API or session protocol changes are introduced by these controls.
 
