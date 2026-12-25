@@ -127,7 +127,8 @@ describe("HK-94.4 initial graph ownership", () => {
 
   test("HK-94.4 opens capability-based native cursor before the first read and closes each owner once", async () => {
     const f = createAppearanceBootstrapTest({
-      config: 'history_view = "jj"\nhistory_show_author = false\nhistory_revset = "all()"\n',
+      config:
+        'history_view = "jj"\nhistory_show_author = false\nhistory_show_date = false\nhistory_show_decorations = false\nhistory_revset = "all()"\n',
     });
     try {
       const bootstrap = await f.load();
@@ -136,6 +137,8 @@ describe("HK-94.4 initial graph ownership", () => {
         initialHistoryView: "jj",
         initialGraphView: true,
         initialShowAuthor: false,
+        initialShowDate: false,
+        initialShowDecorations: false,
         source: { graphStyle: "native", expression: "all()" },
       });
       expect(f.openedInputs).toEqual([{ kind: "expression", expression: "all()" }]);

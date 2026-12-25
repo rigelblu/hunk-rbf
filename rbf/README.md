@@ -389,14 +389,18 @@ mode = "split"
 
 The View menu's **Graph view** item still switches the layout for the current session without changing either config file. This setting applies only to interactive history; `hunk log --static` is unchanged.
 
-# 🔵⋯ Choose the startup view and author visibility
+# 🔵⋯ Choose the startup view, and what each row shows
 
 Since Hunk RBF `0.16.1`, choose the history layout and hide authors without opening the View menu on every launch. Add these root keys above the first `[table]` header in `~/.config/hunk/config.toml` or your repository's `.hunk/config.toml`:
 
 ```toml
 history_view = "jj"
 history_show_author = false
+history_show_date = false
+history_show_decorations = true
 ```
+
+`history_show_date = false` leaves out each revision's age; the timeline keeps its day headings. `history_show_decorations = false` leaves out bookmarks, branches, tags and the `(@)` mark. Workspace names have their own key, `history_workspace_names`. Each key works on its own, and all three are `true` by default.
 
 Run `hunk log --vcs jj`. It opens **Graph view (jj style)** with authors hidden. `history_view` accepts exactly `"timeline"`, `"graph"` (Hunk's Graph view), or `"jj"`. The default is timeline unless `history_graph` chooses Graph view. Authors are shown by default; use the unquoted Boolean `true` or `false`.
 
@@ -404,7 +408,7 @@ Repository config wins over user config. Within one file, a valid `history_view`
 
 If the provider cannot supply JJ-style Graph, Hunk opens its Graph view with a notice. A provider that supplies only native Graph keeps that view with a notice when Hunk's Graph is requested. If acquiring a configured graph fails, startup reports the reason and the config setting to correct. The same applies when the first page of JJ-style Graph fails.
 
-The View menu still changes the active view and **Show author** for this session. Refresh, revset Apply/Reset and return from a review keep those session choices. They do not save these keys or trigger a save prompt. The settings affect only interactive history; static and piped output keep their existing layout and author fields.
+The View menu still changes the active view, **Show author**, **Show date** and **Show decorations** for this session. Refresh, revset Apply/Reset and return from a review keep those session choices. They do not save these keys or trigger a save prompt. The settings affect only interactive history; static and piped output keep their existing layout and fields.
 
 To choose the initial revisions too, add the optional `history_revset` described below. Hunk does not define `log_ours()`; that expression works when you define the alias in JJ.
 

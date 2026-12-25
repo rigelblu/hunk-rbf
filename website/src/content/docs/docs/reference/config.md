@@ -125,6 +125,28 @@ Show author metadata when interactive history opens. The View menu overrides it 
 
 ---
 
+**`history_show_date`**
+
+Show each revision's age when interactive history opens. The timeline's day headings stay either way. The View menu overrides it for this session without saving config. This does not change static and piped output.
+
+- **Type:** boolean
+- **Accepted:** `true` or `false`
+- **Built-in default:** `true`
+- **Scope:** top-level user or repository config only
+
+---
+
+**`history_show_decorations`**
+
+Show bookmarks, branches, tags and the `(@)` mark beside revisions when interactive history opens. The View menu overrides it for this session without saving config. This does not filter revisions or change static and piped output. `history_workspace_names` controls workspace names.
+
+- **Type:** boolean
+- **Accepted:** `true` or `false`
+- **Built-in default:** `true`
+- **Scope:** top-level user or repository config only
+
+---
+
 **`history_revset`**
 
 Open interactive history with these exact results when the provider supports expressions. Explicit CLI query selectors override it; -n remains a separate limit. Static and piped history ignore it. Reset restores this launch query. No expression is supplied by default.

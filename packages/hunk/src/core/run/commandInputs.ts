@@ -53,6 +53,10 @@ export interface CommonOptions {
   historyView?: HistoryView;
   /** Initial author metadata visibility, independent of the CLI author filter. */
   historyShowAuthor?: boolean;
+  /** Initial date and time visibility on history rows. */
+  historyShowDate?: boolean;
+  /** Initial visibility of bookmarks, tags and other refs on history rows. */
+  historyShowDecorations?: boolean;
   /** Exact initial query for an interactive history provider that accepts expressions. */
   historyRevset?: string;
   /** Enable launch-scoped experimental review features. */

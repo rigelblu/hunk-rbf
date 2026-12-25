@@ -22,6 +22,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-12-25 - feat (ux) | open history without dates, or without bookmarks and tags, every time: `history_show_date = false` and `history_show_decorations = false` in my config; View still changes them for the session (#hk-94.5)
+
 - 2026-12-25 - feat (ux) | watch an agent's or my own working copy change while I read it: open it from `hunk log` with auto-refresh on in my config or through F10, and its diff updates by itself, says when, waits while I write a note, and keeps my place (#hk-113.1)
 
 - 2026-12-25 - feat (ux) | split a mixed JJ revision into two from history with Commit → Split revision…: pick what stays in JJ's diff editor, and keep reviewing from the first part (#hk-49.1)

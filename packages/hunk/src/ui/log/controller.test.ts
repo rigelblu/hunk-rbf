@@ -137,6 +137,20 @@ describe("LogController", () => {
         expect(c.getSnapshot().presentation.author).toBe(!author);
         expect(c.getSnapshot().rows.map((row) => row.commit.revisionId)).toEqual(ids);
         expect(c.getSnapshot().presentation).toMatchObject({ date: true, decorations: true });
+        await c.close();
+
+        // HK-94.5: the two others start from the config in the same way.
+        const other = createTestRuntime().runtime;
+        other.initialShowDate = author;
+        other.initialShowDecorations = !author;
+        const second = new LogController(other);
+        await second.loadMore();
+        const shown = { author: true, date: author, decorations: !author };
+        expect(second.getSnapshot().presentation).toMatchObject(shown);
+        second.togglePresentation("date");
+        await second.refresh();
+        expect(second.getSnapshot().presentation).toMatchObject({ ...shown, date: !author });
+        await second.close();
       } finally {
         await c.close();
       }

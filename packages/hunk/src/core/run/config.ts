@@ -505,6 +505,26 @@ export const CONFIG_REFERENCE_OPTIONS: readonly ConfigReferenceOption[] = [
     topLevelOnly: true,
   },
   {
+    key: "history_show_date",
+    property: "historyShowDate",
+    type: "boolean",
+    accepted: "`true` or `false`",
+    runtimeDefault: true,
+    description:
+      "Show each revision's age when interactive history opens. The timeline's day headings stay either way. The View menu overrides it for this session without saving config. This does not change static and piped output.",
+    topLevelOnly: true,
+  },
+  {
+    key: "history_show_decorations",
+    property: "historyShowDecorations",
+    type: "boolean",
+    accepted: "`true` or `false`",
+    runtimeDefault: true,
+    description:
+      "Show bookmarks, branches, tags and the `(@)` mark beside revisions when interactive history opens. The View menu overrides it for this session without saving config. This does not filter revisions or change static and piped output. `history_workspace_names` controls workspace names.",
+    topLevelOnly: true,
+  },
+  {
     key: "history_revset",
     property: "historyRevset",
     type: "string",
@@ -1255,6 +1275,8 @@ function mergeOptions(
     historyGraph: overrides.historyGraph ?? base.historyGraph,
     historyView: overrides.historyView ?? base.historyView,
     historyShowAuthor: overrides.historyShowAuthor ?? base.historyShowAuthor,
+    historyShowDate: overrides.historyShowDate ?? base.historyShowDate,
+    historyShowDecorations: overrides.historyShowDecorations ?? base.historyShowDecorations,
     historyRevset: overrides.historyRevset ?? base.historyRevset,
     experimental: overrides.experimental ?? base.experimental,
     fast: overrides.fast ?? base.fast,
@@ -1662,11 +1684,19 @@ export function resolveConfiguredCliInput(
       Object.hasOwn(config, "history_view") &&
       normalizeConfigReferenceValue("historyView", config.history_view) === undefined,
   );
-  const invalidHistoryShowAuthor = [sources.userConfig, sources.repoConfig].some(
-    (config) =>
-      config &&
-      Object.hasOwn(config, "history_show_author") &&
-      normalizeConfigReferenceValue("historyShowAuthor", config.history_show_author) === undefined,
+  const invalidHistoryBooleans = (
+    [
+      ["history_show_author", "historyShowAuthor"],
+      ["history_show_date", "historyShowDate"],
+      ["history_show_decorations", "historyShowDecorations"],
+    ] as const
+  ).filter(([key, property]) =>
+    [sources.userConfig, sources.repoConfig].some(
+      (config) =>
+        config &&
+        Object.hasOwn(config, key) &&
+        normalizeConfigReferenceValue(property, config[key]) === undefined,
+    ),
   );
 
   return {
@@ -1693,14 +1723,10 @@ export function resolveConfiguredCliInput(
             },
           ]
         : []),
-      ...(invalidHistoryShowAuthor
-        ? [
-            {
-              key: "invalid:history-show-author",
-              message: "Ignored history_show_author: use a boolean.",
-            },
-          ]
-        : []),
+      ...invalidHistoryBooleans.map(([key]) => ({
+        key: `invalid:${key.replaceAll("_", "-")}`,
+        message: `Ignored ${key}: use a boolean.`,
+      })),
       ...(invalidHistoryRevset
         ? [
             {

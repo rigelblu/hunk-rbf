@@ -89,6 +89,8 @@ export interface HistoryRuntime {
   initialHistoryView?: HistoryView;
   /** Initial author metadata visibility, independent of filtering and saved review preferences. */
   initialShowAuthor?: boolean;
+  initialShowDate?: boolean;
+  initialShowDecorations?: boolean;
   /** Effective configured launch expression, also used by Reset and traversal guards. */
   initialHistoryInput?: HistoryExpressionInput;
   /** Command-owned extension authority borrowed by embedded reviews. */

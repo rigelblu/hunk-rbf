@@ -82,6 +82,8 @@ export interface HistoryBootstrap {
   initialHistoryView?: HistoryView;
   /** Initial author metadata visibility; later session toggles stay with the controller. */
   initialShowAuthor?: boolean;
+  initialShowDate?: boolean;
+  initialShowDecorations?: boolean;
   /** Effective configured launch expression, also used by Reset and traversal guards. */
   initialHistoryInput?: HistoryExpressionInput;
   planReview(
@@ -404,7 +406,12 @@ export async function loadHistoryBootstrap({
       ? initialHistoryView !== "timeline"
       : configuredOptions.historyGraph === true,
     ...(interactive
-      ? { initialHistoryView, initialShowAuthor: configuredOptions.historyShowAuthor }
+      ? {
+          initialHistoryView,
+          initialShowAuthor: configuredOptions.historyShowAuthor,
+          initialShowDate: configuredOptions.historyShowDate,
+          initialShowDecorations: configuredOptions.historyShowDecorations,
+        }
       : {}),
     ...(initialHistoryInput ? { initialHistoryInput } : {}),
     notices: [
