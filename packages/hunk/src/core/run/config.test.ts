@@ -134,6 +134,38 @@ describe("HK-94.4 startup appearance", () => {
     expect(result.startupNotices).toHaveLength(2);
   });
 
+  test("HK-110 layers history_compact_rows, repository over user, and defaults to comfortable", () => {
+    const fixture = createAppearanceConfigTest();
+    expect(fixture.resolve().input.options.historyCompactRows).toBe(false);
+    writeFileSync(fixture.userPath, "history_compact_rows = true\n");
+    expect(fixture.resolve().input.options.historyCompactRows).toBe(true);
+    expect(fixture.resolve().startupNotices).toBeUndefined();
+    writeFileSync(fixture.repoPath, "history_compact_rows = false\n");
+    expect(fixture.resolve().input.options.historyCompactRows).toBe(false);
+  });
+
+  test("HK-110 notices a non-boolean history_compact_rows and keeps the lower layer", () => {
+    const fixture = createAppearanceConfigTest();
+    writeFileSync(fixture.userPath, "history_compact_rows = true\n");
+    for (const invalid of ['"true"', "1", '["true"]']) {
+      writeFileSync(fixture.repoPath, `history_compact_rows = ${invalid}\n`);
+      const result = fixture.resolve();
+      expect(result.input.options.historyCompactRows).toBe(true);
+      expect(result.startupNotices?.map((notice) => notice.message)).toEqual([
+        "Ignored history_compact_rows: use a boolean.",
+      ]);
+    }
+    writeFileSync(fixture.userPath, 'history_compact_rows = "true"\n');
+    writeFileSync(fixture.repoPath, "");
+    expect(fixture.resolve().input.options.historyCompactRows).toBe(false);
+  });
+
+  test("HK-110 ignores history_compact_rows under a command table", () => {
+    const fixture = createAppearanceConfigTest();
+    writeFileSync(fixture.userPath, "[show]\nhistory_compact_rows = true\n");
+    expect(fixture.resolve().input.options.historyCompactRows).toBe(false);
+  });
+
   test("HK-94.4 command and pager tables cannot override root appearance or persist it", () => {
     const fixture = createAppearanceConfigTest();
     const original =

@@ -7,4 +7,6 @@ export interface LogPresentation {
   decorations: boolean;
   /** Optional in older caller snapshots; absence uses the enabled default. */
   workspaceNames?: boolean;
+  /** Graph view (jj style) drops a revision's blank third row; absence keeps the comfortable three. */
+  compactRows?: boolean;
 }

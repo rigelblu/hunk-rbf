@@ -82,6 +82,8 @@ export interface HistoryBootstrap {
   initialHistoryView?: HistoryView;
   /** Initial author metadata visibility; later session toggles stay with the controller. */
   initialShowAuthor?: boolean;
+  /** Initial Graph view (jj style) compact spacing; later session toggles stay with the controller. */
+  initialCompactRows?: boolean;
   /** Effective configured launch expression, also used by Reset and traversal guards. */
   initialHistoryInput?: HistoryExpressionInput;
   planReview(
@@ -424,7 +426,11 @@ export async function loadHistoryBootstrap({
       ? initialHistoryView !== "timeline"
       : configuredOptions.historyGraph === true,
     ...(interactive
-      ? { initialHistoryView, initialShowAuthor: configuredOptions.historyShowAuthor }
+      ? {
+          initialHistoryView,
+          initialShowAuthor: configuredOptions.historyShowAuthor,
+          initialCompactRows: configuredOptions.historyCompactRows,
+        }
       : {}),
     ...(initialHistoryInput ? { initialHistoryInput } : {}),
     notices: [

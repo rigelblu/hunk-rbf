@@ -16,6 +16,7 @@ import {
   jjSummaryText,
   minimumJjSummaryWidth,
 } from "./jjRefPresentation";
+import { drawsNativeThirdLine, PLAIN_LANE_LINE } from "./nativeRowSpacing";
 import { planRebaseCaption } from "./rebasePresentation";
 import type { LogRebasePresentation, RebaseLogRow } from "./rebasePresentation";
 import type { LogPresentation } from "./presentation";
@@ -345,9 +346,10 @@ export function projectResponsiveLogRow({
   const metadataGap = rowTwoRightWidth ? Math.min(2, Math.max(0, textWidth - rowTwoRightWidth)) : 0;
   const metadataWidth = Math.max(0, textWidth - rowTwoRightWidth - metadataGap);
   const metadata = fitText([author, relativeTime].filter(Boolean).join(" · "), metadataWidth);
-  // Native prefixes come from JJ’s fixed three-row template; default rows stay compact.
+  // Default rows are two rows, three with a ref line or a convergence. A jj-style row takes its
+  // count from `drawsNativeThirdLine` once its names are placed and any spill is known.
   const nativeGraph = presentation.graph && Boolean(row.commit.nativeGraph);
-  const textRowCount = nativeGraph || refLine || hasConvergence ? 3 : 2;
+  let textRowCount: 2 | 3 = refLine || hasConvergence ? 3 : 2;
   const cutoffCount = row.commit.nativeGraph ? 0 : (row.cutoffLanes?.length ?? 0);
   const compactionCount =
     presentation.graph &&
@@ -372,7 +374,9 @@ export function projectResponsiveLogRow({
         role: rebase.sourceRevisionIds.includes(row.commit.revisionId) ? "<< move >>" : "",
         annotationBefore: rebase.placement === "before" ? [] : annotation,
         annotationAfter: rebase.placement === "before" ? annotation : [],
-        annotationPrefix: /^[ │|]*$/u.test(prefix) ? fitText(prefix, graphContentWidth, "…") : "",
+        annotationPrefix: PLAIN_LANE_LINE.test(prefix)
+          ? fitText(prefix, graphContentWidth, "…")
+          : "",
       }
     : undefined;
   // One label rule for every view: the Rebase role (`<< move >>` on the source) wins, else the
@@ -462,6 +466,14 @@ export function projectResponsiveLogRow({
       spillSummaryHead: spill.summaryHead,
       spillRefs: spill.refs,
     };
+    // Compact spacing drops the third row when it holds neither spilled names nor a connector.
+    textRowCount = drawsNativeThirdLine({
+      compactRows: presentation.compactRows === true,
+      thirdBodyLine: row.commit.nativeGraph!.body[2],
+      hasSpill: Boolean(spill.summary || spill.refs),
+    })
+      ? 3
+      : 2;
   }
   return {
     graph,

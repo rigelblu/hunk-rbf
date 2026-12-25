@@ -125,6 +125,17 @@ Show author metadata when interactive history opens. The View menu overrides it 
 
 ---
 
+**`history_compact_rows`**
+
+Draw Graph view (jj style) with two rows for most revisions, like `jj log`, when interactive history opens. A revision keeps a third row for bookmarks or workspace names that do not fit its first line, a graph connector, or the `~` that marks an elided parent. The View menu overrides it for this session without saving config. Timeline and Graph view keep their own spacing, and static and piped output ignore it.
+
+- **Type:** boolean
+- **Accepted:** `true` or `false`
+- **Built-in default:** `false`
+- **Scope:** top-level user or repository config only
+
+---
+
 **`history_revset`**
 
 Open interactive history with these exact results when the provider supports expressions. Explicit CLI query selectors override it; -n remains a separate limit. Static and piped history ignore it. Reset restores this launch query. No expression is supplied by default.

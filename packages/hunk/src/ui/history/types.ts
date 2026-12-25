@@ -89,6 +89,8 @@ export interface HistoryRuntime {
   initialHistoryView?: HistoryView;
   /** Initial author metadata visibility, independent of filtering and saved review preferences. */
   initialShowAuthor?: boolean;
+  /** Initial Graph view (jj style) spacing: compact when true; a revision's third row stays for spilled names or a connector. */
+  initialCompactRows?: boolean;
   /** Effective configured launch expression, also used by Reset and traversal guards. */
   initialHistoryInput?: HistoryExpressionInput;
   /** Command-owned extension authority borrowed by embedded reviews. */
