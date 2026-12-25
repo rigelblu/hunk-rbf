@@ -931,7 +931,7 @@ describe("interactive hunk log", () => {
         expect(first).toMatch(/●\s+Feature current work/);
         expect(first).not.toContain("Commits on");
         // The waited-for text is the pinned notice; these are the `~` stubs drawn where history is cut.
-        expect(first.split("\n").filter((line) => /^\s*~(\s+│)?\s*$/.test(line))).toHaveLength(2);
+        expect(first.split("\n").filter((line) => /^\s*(│\s+)?~\s*$/.test(line))).toHaveLength(2);
 
         await session.press("f10");
         const checked = await harness.pressAndWaitForText(session, "right", /\[x\] Graph view/, {

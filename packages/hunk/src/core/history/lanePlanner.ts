@@ -54,10 +54,11 @@ export function planHistoryPage(
 
     let lane = lanes.indexOf(commit.revisionId);
     if (lane < 0) {
-      // Independent tips (for example `--all`) enter at the left edge. Missing shallow parents
-      // may also produce a new tip; neither case invents ancestry.
-      lane = 0;
-      lanes.unshift(commit.revisionId);
+      // Independent tips (for example `--all`) enter at the right edge, as in jj and git. At the
+      // left every open lane would jump one place, and a merge above would seem to lead to the
+      // tip. Missing shallow parents may also produce a new tip; neither case invents ancestry.
+      lane = lanes.length;
+      lanes.push(commit.revisionId);
     }
 
     const lanesBefore = [...lanes];
@@ -67,7 +68,10 @@ export function planHistoryPage(
       return index >= 0 && index !== lane;
     });
     const transient: Array<string | symbol> = [...lanesBefore];
-    transient.splice(lane, 1, ...outgoing);
+    // The first parent goes on in the merge's own lane. The others open at the right edge, like a
+    // new tip: beside the merge they would push every open lane one place over.
+    transient.splice(lane, 1, ...outgoing.slice(0, 1));
+    transient.push(...outgoing.slice(1));
 
     // A merge parent can already be active through another child. Keep its leftmost lane and
     // collapse duplicates so topology state stays bounded by the active frontier.

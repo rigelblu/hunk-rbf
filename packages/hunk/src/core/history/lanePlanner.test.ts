@@ -44,6 +44,21 @@ describe("history lane planning", () => {
     expect(planned.checkpoint.lanes).toEqual([]);
   });
 
+  test("an unrelated head opens a lane at the right and moves no open one", () => {
+    const planned = planHistoryPage([
+      commit("merge", ["left", "right"]),
+      commit("unrelated", ["base"]),
+      commit("right", ["base"]),
+    ]);
+    expect(planned.rows.map((row) => [row.commit.revisionId, row.lane])).toEqual([
+      ["merge", 0],
+      ["unrelated", 2],
+      ["right", 1],
+    ]);
+    expect(planned.rows[1]!.convergences).toEqual([]);
+    expect(planned.checkpoint.lanes[0]).toBe("left");
+  });
+
   test("uses explicit graph parents without changing review parents", () => {
     const filtered = { ...commit("match", ["omitted"]), graphParentRevisionIds: [] };
     const olderFiltered = {
