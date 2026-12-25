@@ -189,7 +189,7 @@ function spawnTtySmokeProcess(
   });
 }
 
-/** Read the transcript captured directly from the launch-owned PTY. */
+/** Read the transcript `spawnTtySmokeProcess` records from its command's PTY. */
 async function readTranscript(transcript: string) {
   const file = Bun.file(transcript);
   return (await file.exists()) ? await file.text() : "";
