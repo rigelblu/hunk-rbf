@@ -108,6 +108,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-25 - fix (ux) | remove the revision Abandon names after I move off its row and straight back — before, **Enter** could answer `This preview is no longer valid` (#hk-118)
 
+- 2026-12-25 - fix (ux) | bring back a view I scrolled away with ↑, k, PgUp, g or Home also when the first revision is highlighted, and with ↓, j, PgDn, G or End on the last one (#hk-105)
+
 - 2026-12-25 - fix (ux) | open Rebase's scope with a click right after I change where the revision goes, while Hunk still checks the new place (#hk-168, #hk-149)
 
 - 2026-12-25 - fix (ux) | keep the message that a Rebase's result couldn't be read until I close it, also after history refreshes (#hk-165)
@@ -170,9 +172,11 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
-- 2026-11-12 - fix (ux) | find on my clipboard what the copy notice names: `⧉` copies the change ID and says `Copied <change ID>`, while `y` and Copy commit ID copy the commit ID and say `Copied commit <id>` (#hk-123)
+- 2026-11-12 - fix (ux) | scroll history with the mouse wheel without moving my highlight, my Rebase destination or Squash's Into target; a choice I scroll out of view stays pinned under history and Enter still acts on it (#hk-105)
 
-- 2026-11-12 - fix (ux) | abandon the revision I highlight, even after moving to another row with the keys, a click or the wheel, instead of the one highlighted when I pressed `a` (#hk-118)
+- 2026-11-12 - fix (ux) | abandon the revision I highlight, even after moving to another row with the keys or a click, instead of the one highlighted when I pressed `a` (#hk-118)
+
+- 2026-11-12 - fix (ux) | find on my clipboard what the copy notice names: `⧉` copies the change ID and says `Copied <change ID>`, while `y` and Copy commit ID copy the commit ID and say `Copied commit <id>` (#hk-123)
 
 - 2026-11-12 - fix (ux) | press Enter on a ready Undo, Redo, Squash, Rebase, Abandon or summary Save and have it run, even while Hunk is checking history for changes, instead of being refused as "Another history change is still running" (#hk-117)
 

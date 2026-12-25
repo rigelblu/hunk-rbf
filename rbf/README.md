@@ -102,6 +102,14 @@ One known consequence: the upstream `install.sh` already-current check reduces t
 - The upstream package version lives in `packages/hunk/package.json`, which upstream owns for its packaging and synchronization
 - Local fork releases update `rbf/RBF_VERSION` and `rbf/CHANGELOG.md` together without rewriting upstream release metadata
 
+# 🔵⋯ Scroll and move through history
+
+In `hunk log`, the mouse wheel or trackpad scrolls history three rows per event and never moves
+the highlight, in ordinary history and during an operation alike. The highlight may scroll out of
+view; Enter, copy and the operation keys still act on it. **↑/↓** and **PgUp/PgDn** move the
+highlight from where it is, one row or one page, and scroll it back into view. A wheel turn never
+ends an operation, closes a result or asks to leave a summary draft.
+
 # 🔵⋯ Focus JJ working history
 
 Ordinary `hunk log --vcs jj` keeps the configured JJ `trunk()` revision and work on every
@@ -240,9 +248,9 @@ In interactive JJ history, press **a** or choose **Commit > Abandon revision…*
 without leaving history. One marked revision takes precedence over the highlight and a
 separate review range. Without marks, highlight one revision and clear any review range.
 The target is tagged **Abandon** and its content is struck through while the action is
-prepared or running. Without a mark, the target follows the highlight: moving it with the keys,
-a click or the wheel moves the tag, the strike-through and the heading to the highlighted row,
-and **Enter Abandon** returns once that row is prepared. A marked target stays put while you
+prepared or running. Without a mark, the target follows the highlight: moving it with the keys
+or a click moves the tag, the strike-through and the heading to the highlighted row (the wheel
+only scrolls), and **Enter Abandon** returns once that row is prepared. A marked target stays put while you
 browse. A highlighted row that can't be abandoned, such as an immutable one, shows why and
 offers no **Enter Abandon**. The graph, fixed target heading and controls stay unstruck. When
 ready, the footer names the revision and asks: `Abandon yxsxwuko "fix: try a shorter answer"?`
@@ -542,6 +550,7 @@ Warnings, failures, unread outcomes and refresh trouble show the actual outcome 
 Press **R**, or choose **Commit → Rebase revision…**. Hunk takes the one revision you selected with **m**, or the highlighted one. With several selected it says so and moves nothing.
 
 - **Choose where it goes** with the arrows. **o** puts it on top of the destination, **A** between the destination and its children, **B** between the destination and its parents
+- **Scroll with the mouse wheel** and the destination stays put. When it leaves the screen, **Destination (not in view)** shows it under history with its own `⧉`, and Enter still uses it. Squash does the same with **Into**
 - **Read what will happen** beside the graph: `<< move >>` marks the revision, and a line between the rows says where it goes. Conflicts, files JJ hasn't recorded yet and moved bookmarks show below. **PgUp/PgDn** scroll them
 - **Enter Rebase** runs it once, when the preview is ready. When your history or files changed since the preview, Hunk shows the new preview and waits for another Enter
 - **Esc Cancel** leaves everything as it was, and gives you back the view and the highlight you had

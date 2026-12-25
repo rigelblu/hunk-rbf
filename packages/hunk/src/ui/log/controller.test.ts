@@ -15,6 +15,7 @@ type TestHistoryEntry =
       logicalId?: string;
       authoredAt?: string;
       decorations?: HistoryCommit["decorations"];
+      isDivergent?: boolean;
     };
 
 function createTestRuntime(
@@ -48,6 +49,7 @@ function createTestRuntime(
               parentRevisionIds: [],
               subject: commit.subject ?? commit.revisionId,
               ...(commit.logicalId ? { logicalId: commit.logicalId } : {}),
+              ...(commit.isDivergent ? { isDivergent: true } : {}),
               authorName: "Ada",
               authoredAt: commit.authoredAt ?? "2026-01-01T00:00:00Z",
               decorations: commit.decorations ?? [],
@@ -219,12 +221,195 @@ describe("LogController", () => {
       expect(controller.getSnapshot().selected).toBe(3);
       await controller.page(-1, bodyHeight);
       expect(controller.getSnapshot().selected).toBe(2);
-      // The wheel moves the selection whenever the entry declines the scroll.
+      // The entry declines the scroll; the wheel then scrolls the view and never the selection.
       expect(controller.scrollEntry(3, bodyHeight)).toBe(false);
       expect(controller.scrollEntry(-3, bodyHeight)).toBe(false);
       expect(controller.getSnapshot().entryScroll).toBe(0);
+      controller.scrollView(3, bodyHeight);
+      controller.scrollView(3, bodyHeight);
+      expect(controller.getSnapshot().selected).toBe(2);
+      if (bodyHeight === 2) expect(controller.getSnapshot().detachedView).not.toBeNull();
+      controller.scrollView(-3, bodyHeight);
+      expect(controller.getSnapshot().selected).toBe(2);
       await controller.close();
     }
+  });
+
+  test("the wheel scrolls without moving the selection, loads more and stops at both ends", async () => {
+    const subjects = Array.from({ length: 12 }, (_, index) => `c${String(index).padStart(2, "0")}`);
+    const { runtime } = createTestRuntime(subjects);
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    await controller.loadMore();
+    controller.clampViewport(6);
+    const loaded = controller.getSnapshot().rows.length;
+    let moves = 0;
+    while (controller.scrollView(3, 6)) {
+      moves += 1;
+      await Bun.sleep(0);
+      expect(controller.getSnapshot().selected).toBe(0);
+      expect(moves).toBeLessThan(40);
+    }
+    // The view passed the first loaded page and stopped at the end of history.
+    expect(controller.getSnapshot().historyDone).toBe(true);
+    expect(controller.getSnapshot().rows.length).toBeGreaterThan(loaded);
+    const atEnd = controller.planViewport(6);
+    expect(atEnd.entries.at(-1)?.index).toBe(subjects.length - 1);
+    expect(atEnd.usedHeight).toBe(6);
+    const endSnapshot = controller.getSnapshot();
+    expect(controller.scrollView(3, 6)).toBe(false);
+    expect(controller.getSnapshot()).toBe(endSnapshot);
+    while (controller.scrollView(-3, 6)) expect(controller.getSnapshot().selected).toBe(0);
+    expect(controller.planViewport(6)).toMatchObject({ top: 0, topClip: 0 });
+    expect(controller.getSnapshot().selected).toBe(0);
+    // An arrow moves from where the selection is and brings it back into view.
+    for (let turn = 0; turn < 4; turn += 1) controller.scrollView(3, 6);
+    expect(controller.planViewport(6).selectedRowOffset).toBeNull();
+    await controller.move(1, 6);
+    expect(controller.getSnapshot()).toMatchObject({ selected: 1, detachedView: null });
+    expect(controller.planViewport(6).selectedRowOffset).not.toBeNull();
+    await controller.close();
+  });
+
+  test("a scrolled view keeps its top revision through refresh and resize, and follows the selection when that revision is gone", async () => {
+    const subjects = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const { runtime, setHistory } = createTestRuntime(subjects);
+    const controller = new LogController(runtime);
+    for (let page = 0; page < 4; page += 1) await controller.loadMore();
+    controller.clampViewport(6);
+    controller.scrollView(3, 6);
+    controller.scrollView(3, 6);
+    const scrolled = controller.getSnapshot().detachedView!;
+    expect(scrolled.revisionId).not.toBe("a");
+    expect(await controller.refresh()).toBe(true);
+    expect(controller.getSnapshot().detachedView).toEqual(scrolled);
+    expect(controller.getSnapshot().selected).toBe(0);
+    // A taller body keeps the view on its revision where it fits, and never leaves rows empty.
+    for (let turn = 0; turn < 40; turn += 1) {
+      if (!controller.scrollView(3, 6) && controller.getSnapshot().historyDone) break;
+      await Bun.sleep(0);
+    }
+    controller.clampViewport(12);
+    const resized = controller.planViewport(12);
+    expect(resized.usedHeight).toBe(12);
+    expect(controller.getSnapshot().detachedView?.revisionId).toBe(
+      controller.getSnapshot().rows[resized.top]!.commit.revisionId,
+    );
+    const top = controller.getSnapshot().detachedView!.revisionId;
+    setHistory(subjects.filter((subject) => subject !== top));
+    expect(await controller.refresh()).toBe(true);
+    expect(controller.getSnapshot().detachedView).toBeNull();
+    expect(controller.planViewport(12).selectedRowOffset).not.toBeNull();
+    await controller.close();
+  });
+
+  test.each(["last page", "failed page"] as const)(
+    "a scrolled view holds still when the %s ends loading",
+    async (ending) => {
+      const subjects = Array.from({ length: 24 }, (_, index) => `r${index}`);
+      const { runtime } = createTestRuntime(subjects, [], 12);
+      const source = runtime.source;
+      const read = source.read.bind(source);
+      let reads = 0;
+      source.read = async (options) => {
+        reads += 1;
+        if (ending === "failed page" && reads === 2) throw new Error("Disk read failure.");
+        return read(options);
+      };
+      const controller = new LogController(runtime);
+      await controller.loadMore();
+      controller.clampViewport(6);
+      controller.scrollView(3, 6);
+      controller.scrollView(3, 6);
+      const before = controller.getSnapshot();
+      const lines = controller.planViewport(6);
+      expect(before.detachedView).not.toBeNull();
+      expect(before.historyDone).toBe(false);
+      await controller.loadMore();
+      const after = controller.getSnapshot();
+      expect(after.historyDone).toBe(true);
+      expect(after.rows).toHaveLength(ending === "last page" ? 24 : 12);
+      expect(after).toMatchObject({
+        detachedView: before.detachedView,
+        top: before.top,
+        selected: 0,
+      });
+      expect(controller.planViewport(6)).toMatchObject({
+        top: lines.top,
+        topClip: lines.topClip,
+        usedHeight: 6,
+      });
+      await controller.close();
+    },
+  );
+
+  test("a wheel turn that moves the view reports user navigation once, and one at a bound reports nothing", async () => {
+    const { runtime } = createTestRuntime(["a", "b", "c", "d", "e", "f", "g", "h"]);
+    const controller = new LogController(runtime);
+    for (let page = 0; page < 4; page += 1) await controller.loadMore();
+    controller.clampViewport(6);
+    let reports = 0;
+    controller.userNavigationListener = () => {
+      reports += 1;
+    };
+    // At the top, a turn up scrolls nothing.
+    expect(controller.scrollView(-3, 6)).toBe(false);
+    expect(reports).toBe(0);
+    let moved = 0;
+    for (let turn = 0; turn < 40; turn += 1) {
+      if (!controller.scrollView(3, 6)) break;
+      moved += 1;
+      expect(reports).toBe(moved);
+    }
+    expect(moved).toBeGreaterThan(0);
+    expect(controller.getSnapshot().historyDone).toBe(true);
+    // At the bottom, more turns down scroll nothing and report nothing.
+    expect(controller.scrollView(3, 6)).toBe(false);
+    expect(controller.scrollView(3, 6)).toBe(false);
+    expect(reports).toBe(moved);
+    await controller.close();
+  });
+
+  test("a refresh keeps a scrolled view whose top revision was rewritten, without reading every page", async () => {
+    const entry = (name: string, revisionId = name) => ({
+      revisionId,
+      logicalId: `change-${name}`,
+    });
+    const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+    const { runtime, setHistory } = createTestRuntime(names.map((name) => entry(name)));
+    const reopen = runtime.reopenSource.bind(runtime);
+    let reads = 0;
+    runtime.reopenSource = async (signal) => {
+      const source = await reopen(signal);
+      const read = source.read.bind(source);
+      return { ...source, read: (options) => ((reads += 1), read(options)) };
+    };
+    const controller = new LogController(runtime);
+    for (let page = 0; page < 2; page += 1) await controller.loadMore();
+    controller.clampViewport(6);
+    controller.scrollView(3, 6);
+    controller.scrollView(3, 6);
+    const scrolled = controller.getSnapshot().detachedView!;
+    const top = names.find((name) => name === scrolled.revisionId)!;
+    expect(top).not.toBe("a");
+    expect(scrolled.logicalId).toBe(`change-${top}`);
+    // A describe rewrites the top revision: a new commit ID under the same change ID.
+    setHistory(
+      names.map((name) => (name === top ? entry(name, `${name}-rewritten`) : entry(name))),
+    );
+    expect(await controller.refresh()).toBe(true);
+    expect(controller.getSnapshot().detachedView).toEqual({
+      revisionId: `${top}-rewritten`,
+      logicalId: `change-${top}`,
+      offset: scrolled.offset,
+    });
+    expect(controller.getSnapshot().rows[controller.getSnapshot().top]!.commit.revisionId).toBe(
+      `${top}-rewritten`,
+    );
+    // Its change ID was on an early page, so the refresh stopped there.
+    expect(controller.getSnapshot().historyDone).toBe(false);
+    expect(reads).toBeLessThan(names.length / 2);
+    await controller.close();
   });
 
   test("preserves rapid navigation targets while bounded continuation is loading", async () => {
@@ -1478,9 +1663,202 @@ test("HK-93 page and wheel scrolling reach every oversized cutoff while preservi
   expect(controller.getSnapshot().entryScroll).toBe(1);
   await controller.page(-1, 20);
   expect(controller.getSnapshot().entryScroll).toBe(0);
+  // The wheel reaches the same cutoff through `scrollView`, stops at both ends, and keeps the
+  // selection; one in-entry scroll owns the oversized entry, so no detached view appears.
+  expect(controller.scrollView(3, 20)).toBe(true);
+  expect(controller.scrollView(3, 20)).toBe(true);
+  expect(controller.getSnapshot().entryScroll).toBe(4);
+  expect(controller.scrollView(3, 20)).toBe(false);
+  expect(controller.getSnapshot()).toMatchObject({ entryScroll: 4, selected: 0 });
+  expect(controller.getSnapshot().detachedView ?? null).toBeNull();
+  expect(controller.scrollView(-3, 20)).toBe(true);
+  expect(controller.scrollView(-3, 20)).toBe(true);
+  expect(controller.scrollView(-3, 20)).toBe(false);
+  expect(controller.getSnapshot()).toMatchObject({ entryScroll: 0, selected: 0 });
   controller.clampViewport(30);
   expect(controller.getSnapshot().entryScroll).toBe(0);
   await controller.close();
+});
+
+test("hk-105 a scrolled view that reaches the selected oversized entry hands its rows to the entry's scroll", async () => {
+  const { runtime } = createTestRuntime([]);
+  runtime.source = {
+    read: async () => ({
+      commits: [
+        {
+          revisionId: "top",
+          displayId: "top",
+          parentRevisionIds: [],
+          subject: "top",
+          authorName: "Test",
+          authoredAt: "2026-01-01",
+          decorations: [],
+        },
+        createTestCutoffCommit("cut"),
+      ],
+      done: true,
+    }),
+    async close() {},
+  };
+  const controller = new LogController(runtime);
+  await controller.loadMore();
+  controller.clampViewport(20);
+  await controller.select(1, 20);
+  // Scroll above the oversized selection into the row before it: the view detaches.
+  expect(controller.scrollView(-3, 20)).toBe(true);
+  expect(controller.getSnapshot().detachedView?.revisionId).toBe("top");
+  // Scrolling back reaches the selected entry: one in-entry scroll owns it from there.
+  expect(controller.scrollView(3, 20)).toBe(true);
+  expect(controller.scrollView(3, 20)).toBe(true);
+  expect(controller.getSnapshot()).toMatchObject({ detachedView: null, selected: 1 });
+  expect(controller.getSnapshot().entryScroll).toBeGreaterThan(0);
+  await controller.close();
+});
+
+test("a wheel turn over a tall row leaves a jump that is still loading alone", async () => {
+  const { runtime } = createTestRuntime([]);
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  runtime.source = {
+    read: async () => {
+      reads += 1;
+      if (reads === 1) return { commits: [createTestCutoffCommit("tall")], done: false };
+      await release.promise;
+      return { commits: [createTestCutoffCommit("target")], done: true };
+    },
+    async close() {},
+  };
+  const controller = new LogController(runtime);
+  await controller.loadMore();
+  controller.clampViewport(10);
+  const jump = controller.move(1, 10);
+  expect(controller.hasPendingNavigation()).toBe(true);
+  expect(controller.scrollView(3, 10)).toBe(true);
+  expect(controller.getSnapshot().entryScroll).toBe(3);
+  // The jump is still on its way, so an operation still waits for the row it lands on.
+  expect(controller.hasPendingNavigation()).toBe(true);
+  release.resolve();
+  await jump;
+  expect(controller.getSelectedRow()?.commit.revisionId).toBe("target");
+  // The row it lands on shows from its first line, not scrolled like the row before it.
+  expect(controller.getSnapshot()).toMatchObject({ entryScroll: 0, detachedView: null });
+
+  // An operation's result on this same tall row shows its first line again too.
+  controller.scrollView(3, 10);
+  expect(controller.getSnapshot().entryScroll).toBe(3);
+  expect(controller.highlightLoadedRevision("target")).toBe(true);
+  expect(controller.getSnapshot().entryScroll).toBe(0);
+  await controller.close();
+});
+
+describe("a scrolled view", () => {
+  const names = Array.from({ length: 12 }, (_, index) => `r${index}`);
+  const entry = (name: string, fields: Partial<Exclude<TestHistoryEntry, string>> = {}) => ({
+    revisionId: name,
+    logicalId: `change-${name}`,
+    ...fields,
+  });
+
+  /** Load `pages` pages and scroll until `top` is the view's top revision. */
+  async function scrolledTest(
+    entries: TestHistoryEntry[],
+    top: string,
+    { pages = 6, pageSize = 2 } = {},
+  ) {
+    const { runtime, setHistory } = createTestRuntime(entries, [], pageSize);
+    const controller = new LogController(runtime);
+    for (let page = 0; page < pages; page += 1) await controller.loadMore();
+    controller.clampViewport(6);
+    for (let turn = 0; turn < 60; turn += 1) {
+      if (controller.getSnapshot().detachedView?.revisionId === top) break;
+      controller.scrollView(1, 6);
+    }
+    expect(controller.getSnapshot().detachedView?.revisionId).toBe(top);
+    return { controller, setHistory };
+  }
+
+  test("survives a window too short to show a row", async () => {
+    const { controller } = await scrolledTest(names, "r4");
+    const scrolled = controller.getSnapshot().detachedView;
+    controller.clampViewport(1);
+    expect(controller.getSnapshot().detachedView).toEqual(scrolled);
+    controller.clampViewport(6);
+    expect(controller.getSnapshot().detachedView).toEqual(scrolled);
+    await controller.close();
+  });
+
+  test.each(["rewritten", "gone"] as const)(
+    "comes back on Esc when its top revision was %s while the operation was open",
+    async (change) => {
+      const { controller, setHistory } = await scrolledTest(
+        names.map((name) => entry(name)),
+        "r4",
+      );
+      controller.beginOperationView();
+      setHistory(
+        names.flatMap((name) =>
+          name !== "r4"
+            ? [entry(name)]
+            : change === "gone"
+              ? []
+              : [entry(name, { revisionId: "r4-rewritten" })],
+        ),
+      );
+      expect(await controller.refresh()).toBe(true);
+      expect(controller.restoreOperationView()).toBe(true);
+      const { detachedView, rows, selected } = controller.getSnapshot();
+      expect(selected).toBe(0);
+      expect(detachedView?.revisionId ?? null).toBe(change === "gone" ? null : "r4-rewritten");
+      // The view never names a revision that isn't listed.
+      if (detachedView)
+        expect(rows.some((row) => row.commit.revisionId === detachedView.revisionId)).toBe(true);
+      await controller.close();
+    },
+  );
+
+  test("stays put through a refresh when its last rows are on the next page", async () => {
+    const { controller } = await scrolledTest(names, "r3", { pageSize: 4, pages: 3 });
+    const scrolled = controller.getSnapshot().detachedView;
+    expect(await controller.refresh()).toBe(true);
+    expect(controller.getSnapshot().detachedView).toEqual(scrolled);
+    controller.clampViewport(6);
+    expect(controller.getSnapshot().detachedView).toEqual(scrolled);
+    await controller.close();
+  });
+
+  test("never jumps to another version of its divergent top revision", async () => {
+    const entries = names.map((name) =>
+      name === "r1" || name === "r7"
+        ? entry(name, { logicalId: "change-divergent", isDivergent: true })
+        : entry(name),
+    );
+    const { controller } = await scrolledTest(entries, "r7");
+    expect(await controller.refresh()).toBe(true);
+    expect(controller.getSnapshot().detachedView?.revisionId).toBe("r7");
+    await controller.close();
+  });
+
+  test("follows a jump that finishes loading after the wheel turned", async () => {
+    const { runtime } = createTestRuntime(names, [], 6);
+    const controller = new LogController(runtime);
+    await controller.loadMore();
+    controller.clampViewport(6);
+    const jump = controller.select(8, 6);
+    expect(controller.hasPendingNavigation()).toBe(true);
+    expect(controller.scrollView(3, 6)).toBe(true);
+    await jump;
+    expect(controller.getSnapshot()).toMatchObject({ selected: 8, detachedView: null });
+    expect(controller.planViewport(6).selectedRowOffset).not.toBeNull();
+    await controller.close();
+  });
+
+  test("goes back to the highlight when an operation's result lands on the same row", async () => {
+    const { controller } = await scrolledTest(names, "r4");
+    expect(controller.highlightLoadedRevision("r0")).toBe(true);
+    expect(controller.getSnapshot().detachedView).toBeNull();
+    expect(controller.planViewport(6).selectedRowOffset).not.toBeNull();
+    await controller.close();
+  });
 });
 
 /** Create an oversized row for cutoff scrolling and navigation ownership checks. */

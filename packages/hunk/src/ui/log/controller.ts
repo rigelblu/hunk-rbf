@@ -19,7 +19,9 @@ import type { ExtensionVcsHistoryGraphStyle } from "../../extension-api/types";
 import type { HistoryRuntime } from "../history/types";
 import {
   commitEntryHeight,
+  LOG_DAY_HEADER_HEIGHT,
   LOG_ENTRY_HEIGHT,
+  measureLogEntries,
   planLogViewportGeometry,
   type LogViewportGeometry,
 } from "./geometry";
@@ -81,6 +83,48 @@ export type LogQueryResult =
 /** One Apply or Reset: the typed draft, or a return to the launch input. */
 export type LogQueryRequest = { kind: "apply"; expression: string } | { kind: "reset" };
 
+/**
+ * A view the wheel scrolled independently of the selection: the revision of its top visible entry
+ * and the rows of that entry scrolled off above the view. Kept by identity across reloads: the
+ * exact revision, then its one logical (change) ID when that revision was rewritten.
+ */
+export interface LogDetachedView {
+  revisionId: string;
+  logicalId?: string;
+  offset: number;
+}
+
+/** Describe a scrolled view whose top visible entry is `row`, `offset` rows into it. */
+function detachedViewAt(row: HistoryGraphRow, offset: number): LogDetachedView {
+  return {
+    revisionId: row.commit.revisionId,
+    ...(row.commit.logicalId ? { logicalId: row.commit.logicalId } : {}),
+    offset,
+  };
+}
+
+/**
+ * Settle a scrolled view's top identity once its exact revision or a revision with its logical ID
+ * is loaded, so a rewritten top never makes a refresh read every page. A divergent revision shares
+ * its logical ID with others, so only its exact revision settles it early.
+ */
+function isDetachedViewSettled(
+  rows: readonly HistoryGraphRow[],
+  view: LogDetachedView,
+  historyDone: boolean,
+) {
+  return (
+    historyDone ||
+    rows.some(
+      (row) =>
+        row.commit.revisionId === view.revisionId ||
+        (view.logicalId !== undefined &&
+          row.commit.logicalId === view.logicalId &&
+          !row.commit.isDivergent),
+    )
+  );
+}
+
 export interface LogSnapshot {
   marks: readonly RevisionMarkResolution[];
   /** Ordinary selection inputs waiting for their accepted navigation/identity boundary. */
@@ -93,6 +137,8 @@ export interface LogSnapshot {
   top: number;
   /** Physical row offset inside a selected entry taller than the history body. */
   entryScroll: number;
+  /** The wheel scrolled the view away from the selection; null while the view follows it. */
+  detachedView?: LogDetachedView | null;
   /** The last submitted search query, repeated by next/previous match. */
   search: string;
   historyDone: boolean;
@@ -174,6 +220,8 @@ interface OperationView {
   entryScroll: number;
   selectedRowOffset: number | null;
   anchor: number | null;
+  /** The scrolled view the operation opened with, if the wheel had detached it. */
+  detachedView: LogDetachedView | null;
   bodyHeight: number;
   /** The user moved the highlight since: closing the operation leaves it where they put it. */
   userMoved?: boolean;
@@ -433,6 +481,7 @@ export class LogController {
   /** Plan the mounted viewport with its current responsive heights and optional reading anchor. */
   planViewport(bodyHeight = this.viewportBodyHeight, width = this.viewportWidth) {
     return planLogViewportGeometry({
+      detachedView: this.detachedPosition(),
       rows: this.snapshot.rows,
       selected: this.snapshot.selected,
       requestedTop: this.snapshot.top,
@@ -492,6 +541,7 @@ export class LogController {
       0,
       Math.min(Math.max(0, this.snapshot.rows.length - 1), this.snapshot.selected),
     );
+    const detached = this.detachedPosition();
     const geometry = planLogViewportGeometry({
       ...this.entryDimensions(),
       requestedSelectedRowOffset: this.viewportAnchorOffset,
@@ -501,8 +551,17 @@ export class LogController {
       requestedTop: this.snapshot.top,
       bodyHeight: safeHeight,
       groupByDay: !this.snapshot.presentation.graph,
+      detachedView: detached,
     });
     this.viewportAnchorOffset = lineToKeep(geometry, this.viewportAnchorOffset);
+    // A resize or dock change keeps a scrolled view on its revision, re-clamped inside history.
+    // A body too short to show any entry plans nothing, so it can't say where the view belongs.
+    const detachedView = !detached
+      ? null
+      : geometry.entries.length &&
+          (geometry.top !== detached.index || geometry.topClip !== detached.offset)
+        ? detachedViewAt(this.snapshot.rows[geometry.top]!, geometry.topClip)
+        : (this.snapshot.detachedView ?? null);
     const selectionAnchor =
       this.snapshot.selectionAnchor === null
         ? null
@@ -523,9 +582,148 @@ export class LogController {
       entryScroll !== this.snapshot.entryScroll ||
       selected !== this.snapshot.selected ||
       selectionAnchor !== this.snapshot.selectionAnchor ||
-      geometry.top !== this.snapshot.top
+      geometry.top !== this.snapshot.top ||
+      detachedView !== (this.snapshot.detachedView ?? null)
     )
-      this.publish({ selected, selectionAnchor, top: geometry.top, entryScroll });
+      this.publish({ selected, selectionAnchor, top: geometry.top, entryScroll, detachedView });
+  }
+
+  /** Resolve the scrolled view to a row index, or null when it is unset or its revision is gone. */
+  private detachedPosition(snapshot: LogSnapshot = this.snapshot) {
+    const view = snapshot.detachedView;
+    if (!view) return null;
+    const index = snapshot.rows.findIndex((row) => row.commit.revisionId === view.revisionId);
+    return index < 0 ? null : { index, offset: view.offset };
+  }
+
+  /**
+   * Keep a scrolled view across replaced rows while its top revision is still among them, by
+   * commit ID and then by one unambiguous logical ID, as the following view keeps its top.
+   */
+  private keptDetachedView(
+    rows: readonly HistoryGraphRow[],
+    view: LogDetachedView | null | undefined,
+  ) {
+    const index = view ? findHistoryRowIndex(rows, view) : -1;
+    if (!view || index < 0) return null;
+    return rows[index]!.commit.revisionId === view.revisionId
+      ? view
+      : detachedViewAt(rows[index]!, view.offset);
+  }
+
+  /** Read more history once the given row and the rows after it reach the end of what is loaded. */
+  private prefetchNear(index: number, visibleCount: number) {
+    if (index + visibleCount >= this.snapshot.rows.length && !this.snapshot.historyDone)
+      void this.loadMore();
+  }
+
+  /**
+   * Scroll the view by wheel rows without moving the selection: inside the selected entry while it
+   * is taller than the body and the view follows it, otherwise by moving the detached view. A turn
+   * that moved the view reports user navigation once; a turn at a bound reports nothing.
+   */
+  scrollView(delta: number, viewportBodyHeight: number) {
+    if (!this.admissionOpen || !delta) return false;
+    const moved =
+      (!this.snapshot.detachedView && this.shiftEntryScroll(delta, viewportBodyHeight)) ||
+      this.shiftDetachedView(delta, viewportBodyHeight);
+    if (moved) this.userNavigationListener?.();
+    return moved;
+  }
+
+  /**
+   * Move the detached view by `delta` rows, starting it from the current view when unset. Reaching
+   * the selected entry taller than the body hands the rest to its `entryScroll`, so the entry has
+   * one in-entry scroll. Like any navigation it clears the reading anchor.
+   */
+  private shiftDetachedView(delta: number, viewportBodyHeight: number) {
+    const bodyHeight = Math.max(1, viewportBodyHeight);
+    this.viewportBodyHeight = bodyHeight;
+    const rows = this.snapshot.rows;
+    if (!rows.length) return false;
+    const groupByDay = !this.snapshot.presentation.graph;
+    const { commitHeight, entryHeight } = measureLogEntries({
+      ...this.entryDimensions(),
+      rows,
+      groupByDay,
+      bodyHeight,
+    });
+    const height = (index: number) => entryHeight(index, 0);
+    const current = this.planViewport(bodyHeight);
+    // A body too short to show any entry has nothing to scroll.
+    if (!current.entries.length) return false;
+    // Leaving the selected tall entry carries its in-entry scroll into the detached view.
+    const fromEntry =
+      !this.snapshot.detachedView && current.top === this.snapshot.selected
+        ? this.snapshot.entryScroll
+        : 0;
+    // A view that follows the selection repeats the day heading on its top entry; the detached
+    // view lists headings only where days start, so that heading stands for the rows just above.
+    const repeatedHeading =
+      !this.snapshot.detachedView &&
+      Boolean(current.entries[0]?.showDayHeader) &&
+      height(current.top) === commitHeight(current.top)
+        ? LOG_DAY_HEADER_HEIGHT
+        : 0;
+    /** Express a row position as its entry and the rows of it above the view. */
+    const normalize = (startIndex: number, startOffset: number) => {
+      let index = startIndex;
+      let offset = startOffset;
+      while (offset < 0 && index > 0) {
+        index -= 1;
+        offset += height(index);
+      }
+      offset = Math.max(0, offset);
+      while (index < rows.length - 1 && offset >= height(index)) {
+        offset -= height(index);
+        index += 1;
+      }
+      return { index, offset };
+    };
+    const start = normalize(current.top, current.topClip + fromEntry - repeatedHeading);
+    const { index, offset } = normalize(start.index, start.offset + delta);
+    const planned = planLogViewportGeometry({
+      ...this.entryDimensions(),
+      rows,
+      selected: this.snapshot.selected,
+      requestedTop: index,
+      bodyHeight,
+      groupByDay,
+      detachedView: { index, offset },
+    });
+    const moved = planned.top !== start.index || planned.topClip !== start.offset;
+    this.prefetchNear(planned.entries.at(-1)?.index ?? planned.top, planned.entries.length);
+    if (!moved) return false;
+    this.viewportAnchorOffset = null;
+    this.clearNotice();
+    const selected = this.snapshot.selected;
+    const entryScrollLimit = commitHeight(selected) - bodyHeight;
+    if (planned.top === selected && entryScrollLimit > 0 && planned.topClip <= entryScrollLimit) {
+      // The view reached the selected tall entry: the entry's own scroll takes over from here.
+      this.publish({ detachedView: null, top: selected, entryScroll: planned.topClip });
+      return true;
+    }
+    this.publish({
+      detachedView: detachedViewAt(rows[planned.top]!, planned.topClip),
+      top: planned.top,
+      entryScroll: 0,
+    });
+    return true;
+  }
+
+  /**
+   * Hands a scrolled view back to the selection, revealing the highlighted row, when the current
+   * layout can't keep it (a Rebase destination step with no room for its pin). This isn't the
+   * user's navigation: no listener fires and the selection stays, so an operation's opening view
+   * still restores on Esc. A row taller than the body scrolls back to its first line. Returns
+   * whether a scrolled view was rejoined.
+   */
+  rejoinSelection(viewportBodyHeight: number) {
+    if (!this.snapshot.detachedView && !this.snapshot.entryScroll) return false;
+    this.viewportAnchorOffset = null;
+    this.publish({ detachedView: null, entryScroll: 0 });
+    this.clampViewport(viewportBodyHeight);
+    return true;
   }
 
   /** Select a target, optionally extending a contiguous range from the current focus. */
@@ -546,6 +744,7 @@ export class LogController {
     const requestGeneration = ++this.selectionGeneration;
     this.publish({
       entryScroll: 0,
+      detachedView: null,
       selectionAnchor: anchor,
       ...(!extend ? { visualSelectionActive: false } : {}),
     });
@@ -563,8 +762,11 @@ export class LogController {
       if (this.closed || !this.admissionOpen || requestGeneration !== this.selectionGeneration)
         return;
       const selected = Math.max(0, Math.min(this.snapshot.rows.length - 1, target));
+      // The wheel may have scrolled the old row while this one was loading.
       this.publish({
         selected,
+        entryScroll: 0,
+        detachedView: null,
         selectionAnchor:
           anchor === selected && !this.snapshot.visualSelectionActive ? null : anchor,
       });
@@ -578,8 +780,7 @@ export class LogController {
         bodyHeight: this.viewportBodyHeight,
         groupByDay: !this.snapshot.presentation.graph,
       }).entries.length;
-      if (target + visibleCount >= this.snapshot.rows.length && !this.snapshot.historyDone)
-        void this.loadMore();
+      this.prefetchNear(target, visibleCount);
     })();
     return this.trackNavigation(navigation);
   }
@@ -599,6 +800,7 @@ export class LogController {
           entryScroll: this.snapshot.entryScroll,
           selectedRowOffset: this.planViewport().selectedRowOffset,
           anchor: this.viewportAnchorOffset,
+          detachedView: this.snapshot.detachedView ?? null,
           bodyHeight: this.viewportBodyHeight,
         }
       : null;
@@ -644,15 +846,22 @@ export class LogController {
     // The operation closes, so its row annotations (a Rebase caption) go with its dock; the
     // saved offsets were measured without them.
     this.rebasePresentation = null;
+    // A refresh while the operation was open may have rewritten or dropped the scrolled view's top.
+    const detachedView = this.keptDetachedView(this.snapshot.rows, view.detachedView);
     if (index >= 0) {
       this.selectionGeneration += 1;
       this.navigationTarget = null;
       this.setNavigationPromise(null);
-      this.publish({ selected: index, entryScroll: view.entryScroll, top: view.top });
+      this.publish({
+        selected: index,
+        entryScroll: view.entryScroll,
+        top: view.top,
+        detachedView,
+      });
     } else {
       // The row left the list while the operation ran: keep the selection the refresh chose, and
       // still hand back the dock's scroll.
-      this.publish({ top: view.top });
+      this.publish({ top: view.top, detachedView });
     }
     this.viewportAnchorOffset = index >= 0 ? view.selectedRowOffset : null;
     this.clampViewport(view.bodyHeight);
@@ -666,13 +875,17 @@ export class LogController {
     if (this.closed) return false;
     const index = this.snapshot.rows.findIndex((row) => row.commit.revisionId === revisionId);
     if (index < 0) return false;
-    if (index === this.snapshot.selected) return true;
+    if (index === this.snapshot.selected) {
+      // The row is highlighted already, but the wheel may have scrolled it out of view.
+      this.rejoinSelection(this.viewportBodyHeight);
+      return true;
+    }
     this.selectionGeneration += 1;
     this.navigationTarget = null;
     this.setNavigationPromise(null);
     // A jump to another row is navigation: it fills normally, never inheriting the old row's line.
     this.viewportAnchorOffset = null;
-    this.publish({ selected: index, entryScroll: 0 });
+    this.publish({ selected: index, entryScroll: 0, detachedView: null });
     this.clampViewport(this.viewportBodyHeight);
     return true;
   }
@@ -936,10 +1149,24 @@ export class LogController {
     );
   }
 
-  /** Scroll an oversized entry through existing wheel/page controls without selecting its stubs. */
+  /** Scroll an oversized entry through the page keys without selecting its stubs. */
   scrollEntry(delta: number, viewportBodyHeight: number) {
     if (!this.admissionOpen) return false;
     this.userNavigationListener?.();
+    if (!this.shiftEntryScroll(delta, viewportBodyHeight)) return false;
+    // A page key is navigation, so it replaces a jump that is still loading.
+    this.selectionGeneration += 1;
+    this.navigationTarget = null;
+    this.setNavigationPromise(null);
+    return true;
+  }
+
+  /**
+   * Move the selected oversized entry's in-entry scroll; returns whether it moved. It leaves a jump
+   * that is still loading alone: a wheel turn only scrolls, so it may never decide which row an
+   * operation takes.
+   */
+  private shiftEntryScroll(delta: number, viewportBodyHeight: number) {
     const row = this.snapshot.rows[this.snapshot.selected];
     // Native connectors remain scrollable when the viewport clips the three detail rows.
     if (!row || (viewportBodyHeight < LOG_ENTRY_HEIGHT && !row.commit.nativeGraph)) return false;
@@ -951,16 +1178,16 @@ export class LogController {
     const entryScroll = Math.max(0, Math.min(maximum, this.snapshot.entryScroll + delta));
     if (entryScroll === this.snapshot.entryScroll) return false;
     this.clearNotice();
-    this.selectionGeneration += 1;
-    this.navigationTarget = null;
-    this.setNavigationPromise(null);
     this.viewportBodyHeight = Math.max(1, viewportBodyHeight);
     this.publish({ entryScroll });
     return true;
   }
 
   page(delta: number, viewportBodyHeight: number, fraction = 1) {
+    // After a scroll away, a page key moves the selection a page from where it is and reveals it;
+    // it never scrolls a tall selected entry that is out of view.
     if (
+      !this.snapshot.detachedView &&
       this.scrollEntry(
         delta * Math.max(1, Math.floor(viewportBodyHeight * fraction)),
         viewportBodyHeight,
@@ -1063,6 +1290,7 @@ export class LogController {
             this.publish({
               selected: index,
               entryScroll: 0,
+              detachedView: null,
               selectionAnchor: null,
               visualSelectionActive: false,
               notice: "",
@@ -1244,7 +1472,10 @@ export class LogController {
         const missingMarks = current.marks.some(
           (mark) => mark.kind === "resolved" && indexOf(mark.revisionId) < 0,
         );
-        needsPage = !done && (missingSelection || missingMarks);
+        const missingDetachedView = Boolean(
+          current.detachedView && !isDetachedViewSettled(rows, current.detachedView, done),
+        );
+        needsPage = !done && (missingSelection || missingMarks || missingDetachedView);
         if (needsPage) continue;
         if (missingSelection)
           throw new HistoryGraphSwitchRefusal(
@@ -1303,7 +1534,10 @@ export class LogController {
         this.viewportAnchorOffset = keptLine;
         this.graphPreference = request.preference;
         this.graphCandidate = null;
+        // A scrolled view stays on its top revision; it follows the selection again if that is gone.
+        const detachedView = this.keptDetachedView(rows, current.detachedView);
         this.publish({
+          detachedView,
           rows,
           marks: current.marks,
           markStatus: current.markStatus,
@@ -1311,7 +1545,9 @@ export class LogController {
           selectionAnchor:
             anchor >= 0 ? anchor : current.visualSelectionActive ? nextSelected : null,
           visualSelectionActive: current.visualSelectionActive && rows.length > 0,
-          top: geometry.top,
+          top: detachedView
+            ? rows.findIndex((row) => row.commit.revisionId === detachedView.revisionId)
+            : geometry.top,
           entryScroll,
           historyDone: done,
           scope: candidate.source.scope,
@@ -1518,9 +1754,14 @@ export class LogController {
         const identities = [selectedIdentity, anchorIdentity, ...markIntents].filter(
           (identity): identity is NonNullable<typeof identity> => Boolean(identity),
         );
+        // A scrolled view's top revision is read too, so the view can stay on it.
         needsPage =
           !historyDone &&
-          identities.some((identity) => !isHistoryIdentitySettled(rows, identity, historyDone));
+          (identities.some((identity) => !isHistoryIdentitySettled(rows, identity, historyDone)) ||
+            Boolean(
+              current.detachedView &&
+              !isDetachedViewSettled(rows, current.detachedView, historyDone),
+            ));
         if (needsPage) continue;
         // A completed mutation may attest one exact successor even among divergent peers.
         // Apply it in the accepted publication, never through logical fallback or new intent.
@@ -1607,7 +1848,11 @@ export class LogController {
         );
         this.acceptedTraversalKey = traversalKey;
         this.viewportAnchorOffset = keptLine;
+        // A watch refresh or reload keeps a scrolled view on its top revision; when that revision
+        // is gone, the view follows the selection again.
+        const detachedView = this.keptDetachedView(rows, current.detachedView);
         this.publish({
+          detachedView,
           rows,
           marks,
           markStatus: "ready",
@@ -1615,7 +1860,9 @@ export class LogController {
           selectionAnchor:
             selectionAnchor !== selected || visualSelectionActive ? selectionAnchor : null,
           visualSelectionActive,
-          top: geometry.top,
+          top: detachedView
+            ? rows.findIndex((row) => row.commit.revisionId === detachedView.revisionId)
+            : geometry.top,
           entryScroll,
           historyDone,
           scope: replacement.scope,
@@ -1730,8 +1977,27 @@ export class LogController {
           )
         : 0,
     );
+    // A scrolled view needs its own rows below it, or a page boundary would push it upward.
+    const detachedView = this.keptDetachedView(rows, current.detachedView);
+    let missingBelowView = 0;
+    if (detachedView) {
+      const { entryHeight } = measureLogEntries({
+        width,
+        presentation: { ...current.presentation, graph },
+        rebase: this.rebasePresentation,
+        rows,
+        groupByDay: !graph,
+        bodyHeight,
+      });
+      const top = findHistoryRowIndex(rows, detachedView);
+      // The top entry may be shorter now, and the plan clips its offset the same way.
+      missingBelowView = bodyHeight + Math.min(detachedView.offset, entryHeight(top, 0) - 1);
+      for (let index = top; index < rows.length && missingBelowView > 0; index += 1)
+        missingBelowView -= entryHeight(index, 0);
+    }
     const needsMoreBelow =
-      geometry.entries.at(-1)?.index === rows.length - 1 && geometry.usedHeight < bodyHeight;
+      missingBelowView > 0 ||
+      (geometry.entries.at(-1)?.index === rows.length - 1 && geometry.usedHeight < bodyHeight);
     return {
       geometry,
       entryScroll,
@@ -1879,6 +2145,7 @@ export class LogController {
         visualSelectionActive: false,
         top: geometry.top,
         entryScroll,
+        detachedView: null,
         historyDone: page.done,
         scope: opened.scope,
         graphPreference: this.graphPreference,

@@ -118,6 +118,7 @@ async function waitForTestHighlight(session: Session, id: string) {
 async function launchAbandonTest(
   f: ReturnType<typeof createAbandonAfterSquashTestRepo>,
   env: Record<string, string | undefined> = {},
+  rows = 40,
 ) {
   const configHome = harness.createIsolatedConfigHome();
   mkdirSync(join(configHome, "hunk"), { recursive: true });
@@ -140,9 +141,9 @@ async function launchAbandonTest(
     cwd: f.cwd,
     env: { ...f.env, XDG_CONFIG_HOME: configHome, ...env },
     cols: 120,
-    rows: 40,
+    rows,
   });
-  await session.waitForText(/C base/, { timeout: 15_000 });
+  await session.waitForText(/C base|⧉/, { timeout: 15_000 });
   await waitForTestHighlight(session, f.ids.w);
   return session;
 }
@@ -262,7 +263,7 @@ async function wheelDownOverTest(session: Session, id: string) {
 }
 
 describe("Abandon's target follows the highlight", () => {
-  jjTest("the wheel moves the target, and Enter waits for the new row's preview", async () => {
+  jjTest("↓ moves the target, and Enter waits for the new row's preview", async () => {
     const f = createAbandonAfterSquashTestRepo();
     // Hold V's Abandon preview until the test releases it, so the pending state stays visible.
     const realJj = Bun.which("jj")!;
@@ -288,9 +289,11 @@ process.exit(await child.exited);
     try {
       await beginAbandonOnTest(session, f, f.ids.z);
       expect(await abandonLabelledTestId(session)).toBe(f.ids.z);
-      // One notch moves the highlight three rows: Z → K → X → V.
-      await wheelDownOverTest(session, f.ids.k);
-      await waitForTestHighlight(session, f.ids.v);
+      // ↓ three times moves the highlight Z → K → X → V.
+      for (const id of [f.ids.k, f.ids.x, f.ids.v]) {
+        await session.press("down");
+        await waitForTestHighlight(session, id);
+      }
       await harness.waitForSnapshot(
         session,
         (text) => text.includes(`Abandon ${f.ids.v} ⧉`) && text.includes(`Abandon · ${f.ids.v}`),
@@ -317,6 +320,43 @@ process.exit(await child.exited);
       session.close();
     }
   });
+
+  jjTest(
+    "the wheel scrolls during Abandon and moves neither the highlight nor the target",
+    async () => {
+      const f = createAbandonAfterSquashTestRepo();
+      // A short terminal, so the JJ view's eight entries overflow and the wheel has rows to scroll.
+      const session = await launchAbandonTest(f, {}, 18);
+      try {
+        await beginAbandonOnTest(session, f, f.ids.z);
+        expect(await abandonLabelledTestId(session)).toBe(f.ids.z);
+        const before = (await session.text()).replace(/^\n/u, "").split("\n");
+        const zLine = before.findIndex((line) => line.includes(`${f.ids.z} ⧉`));
+        await wheelDownOverTest(session, f.ids.z);
+        const after = await harness.waitForSnapshot(
+          session,
+          (text) =>
+            text
+              .replace(/^\n/u, "")
+              .split("\n")
+              .findIndex((line) => line.includes(`${f.ids.z} ⧉`)) !== zLine,
+          10_000,
+        );
+        expect(after).toContain(`Abandon · ${f.ids.z}`);
+        expect(after).toContain("Enter Abandon");
+        expect(await abandonLabelledTestId(session)).toBe(
+          after.includes(`${f.ids.z} ⧉`) ? f.ids.z : undefined,
+        );
+        const highlighted = await highlightedTestIds(session);
+        expect(highlighted.length ? highlighted[0] : f.ids.z).toBe(f.ids.z);
+        await session.press("escape");
+        await harness.waitForSnapshot(session, (text) => !/Esc Cancel/u.test(text), 15_000);
+        for (const id of Object.values(f.ids)) expect(f.visible(id)).toBe(true);
+      } finally {
+        session.close();
+      }
+    },
+  );
 
   jjTest("one marked revision stays the target while the highlight moves", async () => {
     const f = createAbandonAfterSquashTestRepo();
@@ -370,6 +410,51 @@ process.exit(await child.exited);
       await waitForTestHighlight(session, f.ids.v);
       await session.waitForText(/Enter Abandon/, { timeout: 30_000 });
       expect(await abandonLabelledTestId(session)).toBe(f.ids.v);
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !/Esc Cancel/u.test(text), 15_000);
+      for (const id of Object.values(f.ids)) expect(f.visible(id)).toBe(true);
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("the root highlighted row refuses in place, and leaving it retargets", async () => {
+    const f = createAbandonAfterSquashTestRepo();
+    const session = await launchAbandonTest(f);
+    try {
+      // The launch revset leaves root out; all() shows it as the last row.
+      session.writeRaw("L");
+      await session.waitForText(/Edit revset/, { timeout: 5_000 });
+      session.sendKey(["ctrl", "u"]);
+      await session.type("all()");
+      session.sendKey("f2");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Custom revset") && !text.includes("Edit revset"),
+        15_000,
+      );
+      await waitForTestHighlight(session, f.ids.w);
+      const root = "zzzzzzzz";
+      expect(await session.text()).toContain(`${root} ⧉`);
+      await beginAbandonOnTest(session, f, f.ids.y);
+      expect(await abandonLabelledTestId(session)).toBe(f.ids.y);
+      await session.press("end");
+      await waitForTestHighlight(session, root);
+      const refused = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Cannot abandon"),
+        15_000,
+      );
+      expect(refused).not.toContain("Enter Abandon");
+      expect(refused).not.toMatch(/Abandon [k-z]{8} ⧉/u);
+      const before = f.lastOperation();
+      await session.press("enter");
+      await session.waitIdle({ timeout: 1000 });
+      expect(f.lastOperation()).toBe(before);
+      await session.press("up");
+      await waitForTestHighlight(session, f.ids.base);
+      await session.waitForText(/Enter Abandon/, { timeout: 30_000 });
+      expect(await abandonLabelledTestId(session)).toBe(f.ids.base);
       await session.press("escape");
       await harness.waitForSnapshot(session, (text) => !/Esc Cancel/u.test(text), 15_000);
       for (const id of Object.values(f.ids)) expect(f.visible(id)).toBe(true);

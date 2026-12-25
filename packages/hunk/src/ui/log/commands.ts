@@ -82,6 +82,7 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
   if (id === "hunk.history.editRevset") return snapshot.query?.editable === true;
   if (id === "hunk.history.clearSelection")
     return snapshot.selectionAnchor !== null || snapshot.visualSelectionActive;
+  // At the first or last row a key still brings a view the wheel scrolled away back to it.
   if (
     id === "hunk.history.previousCommit" ||
     id === "hunk.history.extendPrevious" ||
@@ -89,7 +90,7 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
     id === "hunk.history.halfPageUp" ||
     id === "hunk.history.jumpToFirst"
   )
-    return snapshot.selected > 0;
+    return snapshot.selected > 0 || Boolean(snapshot.detachedView);
   if (
     id === "hunk.history.nextCommit" ||
     id === "hunk.history.extendNext" ||
@@ -97,7 +98,10 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
     id === "hunk.history.halfPageDown" ||
     id === "hunk.history.jumpToLast"
   )
-    return !(snapshot.historyDone && snapshot.selected >= snapshot.rows.length - 1);
+    return (
+      !(snapshot.historyDone && snapshot.selected >= snapshot.rows.length - 1) ||
+      Boolean(snapshot.detachedView)
+    );
   if (id === "hunk.history.nextMatch" || id === "hunk.history.previousMatch")
     return Boolean(snapshot.search);
   if (id === "hunk.history.openFirstParent")

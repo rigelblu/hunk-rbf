@@ -2,6 +2,7 @@ import { JjMetadataRow } from "./JjMetadataRow";
 import { useSessionActivity } from "../session/useSessionActivity";
 import type { LogRebasePresentation, RebaseCaptionLine } from "./rebasePresentation";
 import { HistoryResultNotice, historyResultNoticeLayout } from "./HistoryOperationView";
+import { rebaseViewMustRejoin, rebaseWheelIgnored } from "./RebaseInlineView";
 import {
   MouseButton,
   TextAttributes,
@@ -89,7 +90,7 @@ import { splitHistoryTitle, planHistoryTitlePrefix } from "../history/title";
 import { resolveHistoryTitlePalette } from "../history/titlePalette";
 import { formatHistoryDay } from "./formatting";
 import { changeIdCaptionRoles, questionRuns } from "./questionStyle";
-import { LOG_DAY_HEADER_HEIGHT } from "./geometry";
+import { LOG_DAY_HEADER_HEIGHT, viewportShowsFirstLine } from "./geometry";
 import { projectResponsiveLogRow, resolveLogViewportBodyHeight } from "./responsiveLayout";
 import { historyQueryViewRows, planHistoryQueryView } from "./historyQueryView";
 import { RevsetEditorDialog, type FieldHandle } from "./RevsetEditorDialog";
@@ -453,6 +454,40 @@ export function LogApp({
         );
       },
       highlighted: controller.getSelectedRow()?.commit ?? null,
+      // A highlighted entry taller than history scrolls inside itself, which can hide its ID too.
+      historyDetached:
+        Boolean(controller.getSnapshot().detachedView) || controller.getSnapshot().entryScroll > 0,
+      revisionInView: (revisionId, dockRows) => {
+        const index = controller
+          .getSnapshot()
+          .rows.findIndex((row) => row.commit.revisionId === revisionId);
+        if (index < 0) return false;
+        // The same body height history gets beside a dock of `dockRows` (see viewportBodyHeight).
+        const bodyHeight = resolveLogViewportBodyHeight(
+          terminal.height -
+            scopeLines.length -
+            queryRows -
+            dockRows -
+            resultNoticeRows -
+            (selectionFooter?.actionRows.length ?? 0) -
+            historyContextLines.length +
+            (replacesStatus || selectionFooter ? 1 : 0),
+        );
+        // A Rebase caption above the row is not its first line; the commit's own line is.
+        const leadRows =
+          projectResponsiveLogRow({
+            row: controller.getSnapshot().rows[index]!,
+            presentation: controller.getSnapshot().presentation,
+            width: terminal.width,
+            rebase: controller.getRebasePresentation(),
+          }).rebase?.annotationBefore.length ?? 0;
+        return viewportShowsFirstLine(
+          controller.planViewport(bodyHeight, terminal.width),
+          index,
+          leadRows,
+          index === controller.getSnapshot().selected ? controller.getSnapshot().entryScroll : 0,
+        );
+      },
       copyRevision: (text, shownId) => copyRevision(text, shownId ?? text.slice(0, 8)),
       reviewMarks: () => {
         if (operations.getSnapshot().visit === visit) setMarksDialogIndex(0);
@@ -1501,8 +1536,14 @@ export function LogApp({
     return () => clearInterval(timer);
   }, []);
   useLayoutEffect(() => () => controller.clearRebasePresentation(), [controller]);
+  // During a Rebase destination step a chosen destination is never scrolled away where its pin
+  // can't fit. Read on every render, so whatever takes the room away (a resize, a placement, a
+  // refresh, an arrow, a preview's messages) re-runs the layout pass below, which rejoins the view.
+  const mustRejoin = rebaseViewMustRejoin(operations, operationFrame());
   useLayoutEffect(() => {
     controller.setViewport(rowProjectionWidth, viewportBodyHeight, desiredRebasePresentation);
+    if (rebaseViewMustRejoin(operations, operationFrame()))
+      controller.rejoinSelection(viewportBodyHeight);
     const geometry = controller.planViewport(viewportBodyHeight, rowProjectionWidth);
     if (
       geometry.entries.at(-1)?.index !== undefined &&
@@ -1520,6 +1561,10 @@ export function LogApp({
     snapshot.rows,
     snapshot.selected,
     snapshot.top,
+    snapshot.detachedView,
+    snapshot.entryScroll,
+    operation,
+    mustRejoin,
     viewportBodyHeight,
   ]);
 
@@ -1830,30 +1875,30 @@ export function LogApp({
       priority: -1,
     });
   }
-  /** Scroll history from its rows or breathing space in very short terminals. */
+  /**
+   * Scroll the history view with the wheel in every history state. It never moves the highlight
+   * or a chosen destination, so it ends no operation and never asks to leave a summary draft.
+   * During a Rebase destination step with no room for the destination's pin (the terminal size
+   * and the focused entry's height decide), it does nothing at all; the layout pass rejoins a view
+   * scrolled away earlier, so no destination is ever scrolled away without its pin.
+   */
   const scrollHistory = (event: TuiMouseEvent) => {
-    if (operations.isAdmitting()) return;
-    if (!activity.active || operations.getSnapshot().find) {
+    if (!activity.active) {
+      event.stopPropagation();
+      return;
+    }
+    const current = operations.getSnapshot();
+    if (
+      (current.operation === "describe" && current.modal?.presentation === "overlay") ||
+      rebaseWheelIgnored(operations, operationFrame())
+    ) {
       event.stopPropagation();
       return;
     }
     menu.closeMenu();
     const direction = event.scroll?.direction;
     const delta = direction === "up" ? -3 : direction === "down" ? 3 : 0;
-    const navigate = (openBodyHeight?: number) => {
-      const height = openBodyHeight ?? viewportBodyHeight;
-      if (delta && !controller.scrollEntry(delta, height)) void controller.move(delta, height);
-    };
-    const current = operations.getSnapshot();
-    if (current.operation === "describe" && current.modal?.presentation === "overlay") {
-      event.stopPropagation();
-      return;
-    }
-    if (delta && operations.requestSummaryClose(navigate, true)) {
-      event.stopPropagation();
-      return;
-    }
-    navigate();
+    if (delta) controller.scrollView(delta, viewportBodyHeight);
   };
   return (
     <box
@@ -2284,9 +2329,9 @@ export function LogApp({
                   if (!activity.active || operations.isAdmitting() || operations.getSnapshot().find)
                     return;
                   clearTransientNotice();
-                  // While the highlight names the Rebase destination, copy only.
+                  // While an operation is open, the highlight names its target: copy only.
                   if (
-                    operations.highlightNamesDestination() ||
+                    operations.copyLeavesHighlight() ||
                     controller.getSelectedRow()?.commit.revisionId === row.commit.revisionId
                   )
                     copyRowIdentity(row);
@@ -2308,7 +2353,10 @@ export function LogApp({
                 <box
                   style={{
                     position: "absolute",
-                    top: index === snapshot.selected ? -snapshot.entryScroll : 0,
+                    // The selected tall entry scrolls inside itself; a scrolled view clips its top entry.
+                    top:
+                      (index === snapshot.selected ? -snapshot.entryScroll : 0) -
+                      (index === viewportGeometry.top ? viewportGeometry.topClip : 0),
                     width: "100%",
                     height: projected.commitHeight + (showDayHeader ? LOG_DAY_HEADER_HEIGHT : 0),
                     flexDirection: "column",
