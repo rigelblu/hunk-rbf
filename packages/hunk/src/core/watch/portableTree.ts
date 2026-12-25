@@ -5,15 +5,19 @@
  * readdir/stat work: that remaining flat-directory burst is the accepted batching floor.
  */
 import { lstat, readdir } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { watch, type FSWatcher } from "chokidar";
 import { closeWatcher } from "./closeWatcher";
 
 export const PORTABLE_TREE_BATCH_SIZE = 32;
+/** How long to wait for Chokidar to watch the folder a missing root belongs in. */
+const PARENT_WATCH_TIMEOUT_MS = 2_000;
 
 export interface PortableTreeRuntime {
   watch: typeof watch;
   readDirectories(directory: string): Promise<string[]>;
+  /** Whether a ready watcher really watches this directory. A missing one it reports ready too. */
+  isWatching(watcher: FSWatcher, directory: string): boolean;
   /** Schedule one macrotask and return its cancellation function. */
   schedule(callback: () => void): () => void;
 }
@@ -29,6 +33,7 @@ const defaultRuntime: PortableTreeRuntime = {
       .filter((entry) => entry.isDirectory())
       .map((entry) => join(directory, entry.name));
   },
+  isWatching: (watcher, directory) => directory in watcher.getWatched(),
   schedule(callback) {
     const timer = setTimeout(callback, 0);
     return () => clearTimeout(timer);
@@ -119,6 +124,27 @@ export function createChunkedTreeWatcher(
     }
   }
 
+  /**
+   * Look once more for a root that was missing.
+   *
+   * Chokidar reports a missing path as ready before it watches the folder that path will appear in,
+   * and doesn't look at what's there when it does. A root made in between would never be noticed.
+   */
+  async function recheckMissingRoot(watcher: FSWatcher) {
+    const parent = dirname(root);
+    const deadline = Date.now() + PARENT_WATCH_TIMEOUT_MS;
+    while (!closed && !runtime.isWatching(watcher, parent)) {
+      // It never watches a parent that is missing as well, but both may be there by now.
+      if (Date.now() > deadline) break;
+      await new Promise((resolvePause) => setTimeout(resolvePause, 5));
+    }
+    const isDirectory = await lstat(root).then(
+      (stats) => stats.isDirectory(),
+      () => false,
+    );
+    if (isDirectory) enqueue(root);
+  }
+
   /** Yield between batches instead of chaining directory traversal through microtasks. */
   function schedule() {
     if (closed || draining || cancelTimer) return;
@@ -202,6 +228,8 @@ export function createChunkedTreeWatcher(
       watcher.off("ready", markReady);
       if (closed) return;
       if (!ready) progressCallback?.();
+      const missedRoot =
+        watcher === anchor && roots.has(root) && !runtime.isWatching(watcher, root);
       await Promise.race([
         Promise.all(
           paths.map(async (path) => {
@@ -221,6 +249,11 @@ export function createChunkedTreeWatcher(
         ),
         cancelled,
       ]);
+      if (missedRoot && !closed) {
+        // It can be there by now, and still nobody watches it.
+        if (roots.has(root)) invalidate(root);
+        void recheckMissingRoot(watcher);
+      }
     }
     if (closed || queued.size) return;
     if (!ready) {

@@ -138,6 +138,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
 
+- 2026-12-25 - fix | see changes at once in a watched folder that appears just as Hunk starts watching for it — before, only the check every 10 seconds noticed them, on Linux (#hk-164)
+
 - 2026-12-25 - fix (ux) | switch to Graph view (jj style) while history refreshes, and see it switch: the key was lost (#hk-85.5)
 
 - 2026-12-25 - fix (ux) | keep automatic history refresh on when a check fails, and read about a lasting failure once, not every 10 seconds (#hk-85.5)
