@@ -10,6 +10,12 @@ import {
 } from "../history/staticProjection";
 import { formatHistoryTitle, planHistoryTitlePrefix } from "../history/title";
 import { fitText, measureTextWidth } from "../lib/text";
+import {
+  fitJjSummary,
+  formatJjRefRun,
+  jjSummaryText,
+  minimumJjSummaryWidth,
+} from "./jjRefPresentation";
 import { planRebaseCaption } from "./rebasePresentation";
 import type { LogRebasePresentation, RebaseLogRow } from "./rebasePresentation";
 import type { LogPresentation } from "./presentation";
@@ -31,12 +37,16 @@ export interface JjMetadataHeader {
   /** Width-fitted author and relative time; either may be cut to empty. */
   author: string;
   relativeTime: string;
-  /** Head, bookmarks and tags as `(@, main)` on line 1; one click opens the review. */
+  /** Head, bookmarks and tags as `(@) main` on line 1; one click opens the review. */
   summary: string;
+  /** The head part `summary` starts with (`(@)`, a lone `…`, or empty); the rest is the bookmark run. */
+  summaryHead: string;
   /** Workspace and other generic refs as the bare group `@default, @peer` on line 1. */
   refs: string;
   /** The summary when it did not fit on line 1; drawn on line 3. */
   spillSummary: string;
+  /** The head part `spillSummary` starts with. */
+  spillSummaryHead: string;
   /** The ref group when it did not fit on line 1; drawn on line 3 after any spilled summary. */
   spillRefs: string;
 }
@@ -86,10 +96,9 @@ export interface LogResponsiveRow {
 }
 
 /**
- * Fit the summary and the bare ref group on one line. A non-empty group keeps at least `…` from
- * 24 columns up (below that a row has no room to promise it): the summary gives up cells (its
- * `…)` clip form) before the refs vanish, and the refs are cut before the summary is otherwise
- * shortened.
+ * Fit the jj-style summary and the bare ref group on one line. A non-empty group keeps at least `…`
+ * from 24 columns up (below that a row has no room to promise it): the summary gives up cells
+ * before the refs vanish, and the refs are cut before the summary is otherwise shortened.
  */
 function fitDecorationGroups(
   summaryRow: HistoryGraphRow,
@@ -99,11 +108,16 @@ function fitDecorationGroups(
   gap: number,
 ) {
   const separator = summaryWanted && refs ? gap : 0;
-  const summary = summaryWanted
-    ? fitResponsiveDecorations(summaryRow, Math.max(0, room - separator - (refs ? 1 : 0)))
-    : "";
+  const fitted = summaryWanted
+    ? fitJjSummary(summaryRow, Math.max(0, room - separator - (refs ? 1 : 0)))
+    : { head: "", run: "" };
+  const summary = jjSummaryText(fitted);
   const used = measureTextWidth(summary) + (summary && refs ? gap : 0);
-  return { summary, refs: refs ? fitText(refs, Math.max(0, room - used), "…") : "" };
+  return {
+    summary,
+    summaryHead: fitted.head,
+    refs: refs ? fitText(refs, Math.max(0, room - used), "…") : "",
+  };
 }
 
 /** Drop a `…` cut's dangling separator, so `hk46 ·…` reads `hk46…`. */
@@ -375,9 +389,10 @@ export function projectResponsiveLogRow({
       : leftWidth;
   let metadataHeader: JjMetadataHeader | undefined;
   if (nativeGraph) {
-    const summaryFull = presentation.decorations
-      ? fitResponsiveDecorations(summaryRow, Number.MAX_SAFE_INTEGER)
-      : "";
+    const summaryParts = presentation.decorations
+      ? formatJjRefRun(summaryRow)
+      : { head: "", run: "" };
+    const summaryFull = jjSummaryText(summaryParts);
     const authorTime = [author, relativeTime].filter(Boolean).join(" · ");
     // Place the decorations from the width without the label and from hk-92's clock-independent
     // metadata reserve: starting an operation or a clock tick never moves a field to another line.
@@ -392,10 +407,10 @@ export function projectResponsiveLogRow({
       (!summaryFull || summaryOnLine1) &&
       measureTextWidth(refs) + (summaryOnLine1 ? summaryWidth + 1 : 0) <= budget;
     // The label gives up its own tail before the summary's leading marker disappears: `(@)`, or
-    // `(@…)` once the summary is shortened. It keeps its first letter, `…` and the trailing space.
+    // `(@) …` once the run is shortened. It keeps its first letter, `…` and the trailing space.
     const available = Math.max(0, textWidth - idActionWidth);
     const groupsMinimum =
-      (summaryOnLine1 ? Math.min(summaryWidth, 4) : 0) +
+      (summaryOnLine1 ? Math.min(summaryWidth, minimumJjSummaryWidth(summaryParts)) : 0) +
       (refsOnLine1 ? 1 + (summaryOnLine1 ? 1 : 0) : 0);
     const markerRoom = groupsMinimum ? groupsMinimum + 1 : 0;
     const labelWidth = label ? measureTextWidth(label) + 1 : 0;
@@ -441,8 +456,10 @@ export function projectResponsiveLogRow({
       identityWidth,
       ...splitFittedMetadata(headerMetadata, author, relativeTime),
       summary: inline.summary,
+      summaryHead: inline.summaryHead,
       refs: inline.refs,
       spillSummary: spill.summary,
+      spillSummaryHead: spill.summaryHead,
       spillRefs: spill.refs,
     };
   }

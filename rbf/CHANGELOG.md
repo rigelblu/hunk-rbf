@@ -22,6 +22,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-11-23 - feat (ux) | spot bookmarks on the jj-style graph the way jjui shows them: bare names after the time, in their own color (#hk-101)
+
 - 2026-11-23 - feat (ux) | see which bookmarks have changes their remote doesn't, marked `name*` as in `jj log` and jjui (#hk-111)
 
 - 2026-11-11 - feat (ux) | copy a revision ID during a rebase and see `Copied <change ID>` on the Rebase line, while the destination I chose stays put (#hk-46.5)

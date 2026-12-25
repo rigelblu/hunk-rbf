@@ -17,11 +17,31 @@ export interface InteractiveLogPalette {
   separator: string;
   relativeTime: string;
   decoration: string;
+  /** Bookmark and tag names in the jj-style graph: the terminal's magenta, raised to a contrast floor. */
+  bookmark: string;
   commitId: string;
   /** The letters of a change id after its unique part. */
   commitIdRest: string;
   copyAction: string;
   graphLanes: readonly string[];
+}
+
+/**
+ * Resolve the bookmark color: the terminal's own magenta (ANSI 5), from the detected palette when
+ * startup probed one, else the fallback for the theme's appearance. It is raised to 4.5:1 on the
+ * history background, then to 3:1 on the highlighted row, so it stays legible in every theme. The
+ * monochrome theme uses its text color.
+ */
+function resolveBookmarkColor(theme: AppTheme): string {
+  if (theme.id === "terminal-monochrome") return theme.text;
+  const magenta =
+    getDetectedTerminalColors()?.palette[ANSI_COLOR_INDEX.magenta] ??
+    FALLBACK_TERMINAL_COLORS[theme.appearance].palette[ANSI_COLOR_INDEX.magenta];
+  return ensureMinimumContrast(
+    ensureMinimumContrast(magenta, theme.background, 4.5),
+    theme.selectedHunk,
+    3,
+  );
 }
 
 /** Map history roles onto the active Hunk theme's semantic palette. */
@@ -33,6 +53,7 @@ export function resolveInteractiveLogPalette(theme: AppTheme): InteractiveLogPal
     separator: theme.lineNumberFg,
     relativeTime: theme.muted,
     decoration: theme.addedSignColor,
+    bookmark: resolveBookmarkColor(theme),
     commitId: theme.fileRenamed,
     commitIdRest: theme.muted,
     copyAction: theme.copyAction,

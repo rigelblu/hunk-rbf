@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { resolveTheme } from "../themes";
 import { BUNDLED_SHIKI_THEME_IDS } from "../../core/theme/catalog";
-import { setDetectedTerminalColors } from "../../core/theme/terminalColors";
-import { contrastRatio } from "../lib/color";
+import {
+  ANSI_COLOR_INDEX,
+  FALLBACK_TERMINAL_COLORS,
+  setDetectedTerminalColors,
+} from "../../core/theme/terminalColors";
+import { contrastRatio, ensureMinimumContrast } from "../lib/color";
 import {
   interactiveLogUsesColor,
   monochromeLogTheme,
@@ -29,6 +33,15 @@ describe("interactive log color policy", () => {
       separator: selected.lineNumberFg,
       relativeTime: selected.muted,
       decoration: selected.addedSignColor,
+      bookmark: ensureMinimumContrast(
+        ensureMinimumContrast(
+          FALLBACK_TERMINAL_COLORS[selected.appearance].palette[ANSI_COLOR_INDEX.magenta]!,
+          selected.background,
+          4.5,
+        ),
+        selected.selectedHunk,
+        3,
+      ),
       commitId: selected.fileRenamed,
       commitIdRest: selected.muted,
       copyAction: selected.copyAction,
@@ -143,4 +156,75 @@ test("terminal Squash badges follow newly reported role colors", () => {
   } finally {
     setDetectedTerminalColors(undefined);
   }
+});
+
+describe("bookmark color", () => {
+  /** A detected terminal palette whose only reported slot is magenta (ANSI 5), or none at all. */
+  const detectMagenta = (magenta?: string) => {
+    const palette = Array<string | undefined>(16);
+    palette[ANSI_COLOR_INDEX.magenta] = magenta;
+    setDetectedTerminalColors({ background: "#2e3440", foreground: "#d8dee9", palette });
+  };
+  /** Tom's two custom themes, reduced to the colors the floor reads. */
+  const moon = {
+    ...resolveTheme("nord", "dark"),
+    id: "rose-pine-moon-zed",
+    appearance: "dark" as const,
+    background: "#232136",
+    selectedHunk: "#4f4b66",
+  };
+  const dawn = {
+    ...resolveTheme("github-light-default", "light"),
+    id: "rose-pine-dawn-zed",
+    appearance: "light" as const,
+    background: "#faf4ed",
+    selectedHunk: "#dad4d3",
+  };
+
+  test("meets 4.5:1 on the background and 3:1 on the highlighted row in every built-in theme", () => {
+    setDetectedTerminalColors(undefined);
+    for (const id of BUNDLED_SHIKI_THEME_IDS) {
+      const theme = resolveTheme(id, null);
+      const { bookmark } = resolveInteractiveLogPalette(theme);
+      expect(contrastRatio(bookmark, theme.background), id).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(bookmark, theme.selectedHunk), id).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  test("reproduces Tom's measured colors in Rose Pine Moon and Dawn", () => {
+    try {
+      detectMagenta("#ea9a97");
+      expect(resolveInteractiveLogPalette(moon).bookmark.toLowerCase()).toBe("#ea9a97");
+      detectMagenta("#d7827e");
+      expect(resolveInteractiveLogPalette(dawn).bookmark.toLowerCase()).toBe("#9d5f5c");
+      setDetectedTerminalColors(undefined);
+      expect(resolveInteractiveLogPalette(moon).bookmark.toLowerCase()).toBe("#d27ed2");
+      expect(resolveInteractiveLogPalette(dawn).bookmark.toLowerCase()).toBe("#bc05bc");
+    } finally {
+      setDetectedTerminalColors(undefined);
+    }
+  });
+
+  test("a detected magenta applies to any theme, and a missing slot falls back", () => {
+    try {
+      const nord = resolveTheme("nord", null);
+      detectMagenta("#ff00ff");
+      const detected = resolveInteractiveLogPalette(nord).bookmark;
+      setDetectedTerminalColors(undefined);
+      const fallback = resolveInteractiveLogPalette(nord).bookmark;
+      expect(detected).not.toBe(fallback);
+      expect(contrastRatio(detected, nord.background)).toBeGreaterThanOrEqual(4.5);
+      detectMagenta(undefined);
+      expect(resolveInteractiveLogPalette(nord).bookmark).toBe(fallback);
+    } finally {
+      setDetectedTerminalColors(undefined);
+    }
+  });
+
+  test("the monochrome theme uses its text color, and the role differs from the decoration", () => {
+    const neutral = monochromeLogTheme(resolveTheme("nord", null), "dark");
+    expect(resolveInteractiveLogPalette(neutral).bookmark).toBe(neutral.text);
+    const nord = resolveInteractiveLogPalette(resolveTheme("nord", null));
+    expect(nord.bookmark.toLowerCase()).not.toBe(nord.decoration.toLowerCase());
+  });
 });

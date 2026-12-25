@@ -32,6 +32,7 @@ function planTestRow(theme: (typeof THEMES)[number], band: HistoryRowBand, color
     ["author", palette.author, row.palette.author, 4.5],
     ["relativeTime", palette.relativeTime, row.palette.relativeTime, 4.5],
     ["decoration", palette.decoration, row.palette.decoration, 4.5],
+    ["bookmark", palette.bookmark, row.palette.bookmark, 4.5],
     ["graphText", palette.timeline, row.graphText, 4.5],
     ["text", theme.text, row.text, 4.5],
     ...palette.graphLanes.map((lane, at): [string, string, string, number] => [

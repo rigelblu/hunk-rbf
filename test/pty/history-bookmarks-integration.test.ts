@@ -55,18 +55,18 @@ describe("HK-116 each bookmark once in history", () => {
       session.sendKey(["ctrl", "g"]);
       const screen = await harness.waitForSnapshot(
         session,
-        (text) => text.includes("(feat-synced, tag: v0.9)") && !text.includes("Commits on"),
+        (text) => text.includes("feat-synced v0.9") && !text.includes("Commits on"),
         15_000,
       );
       const lines = screen.split("\n");
-      const synced = lines.find((line) => line.includes("(feat-synced, tag: v0.9)"));
-      expect(synced?.trimEnd(), "feat-synced's first line").toEndWith("(feat-synced, tag: v0.9)");
-      expect(screen).toContain("(feat-conflict??, feat-conflict@origin)");
-      expect(screen).toContain("(feat-conflict??, feat-conflict@git)");
+      const synced = lines.find((line) => line.includes("feat-synced v0.9"));
+      expect(synced?.trimEnd(), "feat-synced's first line").toEndWith("feat-synced v0.9");
+      expect(screen).toContain("feat-conflict?? feat-conflict@origin");
+      expect(screen).toContain("feat-conflict?? feat-conflict@git");
       expect(screen.match(/@git/g)?.length, "no other @git on screen").toBe(1);
       expect(screen).not.toContain("main@");
       expect(screen).not.toContain("feat-synced@");
-      expect(screen).toContain("(feat-ahead@origin)");
+      expect(screen).toContain("feat-ahead@origin");
     } finally {
       session.close();
     }
@@ -90,25 +90,26 @@ describe("HK-111 unpushed marks in history", () => {
       session.sendKey(["ctrl", "g"]);
       const before = await homeUntilTest(
         session,
-        (text) => text.includes("(feat-ahead*)") && !text.includes("Commits on"),
+        (text) => text.includes("feat-ahead*") && !text.includes("Commits on"),
       );
       const lines = before.split("\n");
-      const marked = lines.findIndex((line) => line.trimEnd().endsWith("(feat-ahead*)"));
-      const remoteCopy = lines.findIndex((line) => line.trimEnd().endsWith("(feat-ahead@origin)"));
+      const marked = lines.findIndex((line) => line.trimEnd().endsWith("feat-ahead*"));
+      const remoteCopy = lines.findIndex((line) => line.trimEnd().endsWith("feat-ahead@origin"));
       expect(marked, "feat-ahead's row ends with the mark").toBeGreaterThanOrEqual(0);
       expect(remoteCopy, "the remote copy sits on a revision below it").toBeGreaterThan(marked);
-      expect(before).toContain("(local-only)");
+      expect(before).toContain("local-only");
 
       // A push from another shell clears the mark and the remote copy with no refresh key pressed.
       fixture.jj("git", "push", "-b", "feat-ahead");
       // A refresh keeps the focused row near its screen row, so press Home until the top shows.
       const after = await homeUntilTest(
         session,
-        (text) => text.includes("(feat-ahead)") && !text.includes("feat-ahead@origin"),
+        (text) =>
+          /(?:ago|just now) feat-ahead\s*$/m.test(text) && !text.includes("feat-ahead@origin"),
       );
       expect(after).not.toContain("feat-ahead*");
       expect(after).not.toContain("feat-ahead@origin");
-      expect(after).toContain("(feat-ahead)");
+      expect(after).toMatch(/(?:ago|just now) feat-ahead\s*$/m);
     } finally {
       session.close();
     }
@@ -142,6 +143,51 @@ describe("HK-111 unpushed marks in history", () => {
       const after = await homeUntilTest(session, (text) => text.includes("on-wc*"));
       expect(after).toContain("on-wc*");
       expect(after).not.toContain("on-wc@origin");
+    } finally {
+      session.close();
+    }
+  });
+});
+
+describe("HK-101 bookmarks in their own color on the jj-style graph", () => {
+  jjTest("the run is bare, has its own color, and a click on it opens the review", async () => {
+    const { fixture, env } = createBookmarksTestFixture();
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--color", "always", "--no-extensions"],
+      cwd: fixture.repo,
+      env,
+      cols: 80,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/feat: feature B, pushed and in sync/, { timeout: 15_000 });
+      session.sendKey(["ctrl", "g"]);
+      const screen = await homeUntilTest(
+        session,
+        (text) =>
+          /(?:ago|just now) feat-ahead\*\s*$/m.test(text) &&
+          text.includes("@default") &&
+          !text.includes("Commits on"),
+      );
+      expect(screen).not.toMatch(/\(feat-ahead|tag: /u);
+      expect(screen).toMatch(/(?:ago|just now) feat-synced v0\.9\s*$/m);
+      /** The foreground of the first span on screen whose text contains `needle`. */
+      const foregroundOf = (needle: string) => {
+        const span = session
+          .getTerminalData()
+          .lines.flatMap((line) => line.spans)
+          .find((entry) => entry.text.includes(needle));
+        expect(span, `${needle} is drawn`).toBeDefined();
+        return span!.fg;
+      };
+      const run = foregroundOf("feat-ahead*");
+      expect(run, "the run has a color").toBeTruthy();
+      expect(run).not.toEqual(foregroundOf("designer"));
+      expect(run).not.toEqual(foregroundOf("@default"));
+      expect(foregroundOf("feat-synced v0.9")).toEqual(run);
+      // One click on the run selects the row and opens its review.
+      await session.click("feat-ahead*");
+      await session.waitForText(/a2\.txt/, { timeout: 15_000 });
     } finally {
       session.close();
     }

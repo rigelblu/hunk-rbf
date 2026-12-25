@@ -10,21 +10,28 @@ import type { InteractiveLogPalette } from "./colorPolicy";
  * Draw the two decoration groups hk-92 keeps apart: the head/bookmark/tag summary, which opens the
  * review on one click, and the bare workspace-ref group, whose separators and cut marker included
  * take no handler, so a click selects the row, a second opens it and Shift extends the range.
+ * The summary's head part (`(@)`) takes `fg` and the bookmark run after it takes `bookmarkFg`,
+ * inside one click target.
  */
 function DecorationGroups({
   summary,
+  summaryHead,
   refs,
   gap,
   fg,
+  bookmarkFg,
   refsFg = fg,
   attributes,
   onSummaryMouseUp,
 }: {
   summary: string;
+  /** The part of `summary` painted in `fg`; the rest is the bookmark run. */
+  summaryHead: string;
   refs: string;
   gap: number;
   fg: string;
-  /** The ref group's color, when it differs from the summary's. */
+  bookmarkFg: string;
+  /** The ref group's color. Defaults to `fg`, the head's color. */
   refsFg?: string;
   attributes: number;
   onSummaryMouseUp: (event: TuiMouseEvent) => void;
@@ -38,10 +45,20 @@ function DecorationGroups({
       }}
     >
       {summary ? (
-        <box style={{ width: measureTextWidth(summary), height: 1 }} onMouseUp={onSummaryMouseUp}>
-          <text fg={fg} attributes={attributes}>
-            {summary}
-          </text>
+        <box
+          style={{ width: measureTextWidth(summary), height: 1, flexDirection: "row" }}
+          onMouseUp={onSummaryMouseUp}
+        >
+          {summaryHead ? (
+            <text fg={fg} attributes={attributes}>
+              {summaryHead}
+            </text>
+          ) : null}
+          {summary.length > summaryHead.length ? (
+            <text fg={bookmarkFg} attributes={attributes}>
+              {summary.slice(summaryHead.length)}
+            </text>
+          ) : null}
         </box>
       ) : null}
       {summary && refs ? <box style={{ width: gap, height: 1 }} /> : null}
@@ -71,7 +88,10 @@ export function JjMetadataRow({
   onBookmarkMouseUp,
 }: {
   projected: LogResponsiveRow;
-  palette: Pick<InteractiveLogPalette, "author" | "separator" | "relativeTime" | "decoration">;
+  palette: Pick<
+    InteractiveLogPalette,
+    "author" | "separator" | "relativeTime" | "decoration" | "bookmark"
+  >;
   /** Color of the operation label: Squash's From/Into palette, Rebase's accent, else plain text. */
   roleColor: string;
   /** Weight and strike of the author, time and bookmarks. */
@@ -130,9 +150,11 @@ export function JjMetadataRow({
           {header.summary || header.refs ? (
             <DecorationGroups
               summary={header.summary}
+              summaryHead={header.summaryHead}
               refs={header.refs}
               gap={1}
               fg={palette.decoration}
+              bookmarkFg={palette.bookmark}
               attributes={attributes}
               onSummaryMouseUp={onBookmarkMouseUp}
             />
@@ -145,9 +167,11 @@ export function JjMetadataRow({
           {header.spillSummary || header.spillRefs ? (
             <DecorationGroups
               summary={header.spillSummary}
+              summaryHead={header.spillSummaryHead}
               refs={header.spillRefs}
               gap={2}
               fg={palette.decoration}
+              bookmarkFg={palette.bookmark}
               refsFg={mutedRefs}
               attributes={attributes}
               onSummaryMouseUp={onBookmarkMouseUp}
