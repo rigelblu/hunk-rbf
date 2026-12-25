@@ -127,7 +127,8 @@ Sapling history are unchanged. HK-93 is recorded in the local Hunk RBF 0.11.0 re
 # 🔵⋯ Edit a JJ summary in history
 
 Highlight a mutable revision and press **e**, or choose **Commit > Edit summary…**. Type directly
-in its first-line field; marks and review ranges do not choose the target. The existing separator
+in its first-line field. The highlighted revision is always the one you edit; selected revisions stay
+selected. Leave an active review range first. The existing separator
 and every remaining character of the description are retained. A failed description read never
 opens a blank writable field. Editing requires macOS and JJ 0.47.1, and a revision with one
 visible version: divergent revisions can't be edited yet.
@@ -152,6 +153,42 @@ refreshes history and shows a compact notice; actual refusals or exceptional out
 with their available recovery and Close actions. Refresh never replays a started Save.
 **Esc Hide** during Save leaves settlement running; **Ctrl+C Interrupt** requests interruption.
 **Undo** and **Redo** in the Commit menu take back or repeat a completed save.
+
+## 🟠⋯ Edit the full description in your configured editor
+
+Press **E** (Shift+E), or choose **Commit > Edit full description…**. It uses the same single
+revision selection rule as **e**. JJ opens its configured editor with the complete stored message.
+Save and quit using that editor's normal commands. Hunk returns directly to history and reads what
+JJ recorded. There is no extra Apply or return-key acknowledgement. Both commands can be remapped
+independently; **E** typed in the inline summary stays literal text.
+
+Configure the editor through JJ, for example:
+
+```toml
+[ui]
+editor = ["nvim"]
+```
+
+JJ's native configuration and environment, including `JJ_EDITOR`, choose the command. Hunk adds no
+editor setting. A GUI editor command must wait until its editing buffer closes; for Zed, use
+`editor = ["zed", "--wait"]`. A nonwaiting launcher may return before you finish editing. If the
+command is unavailable, correct the JJ configuration and verify `jj describe --editor` in a
+disposable repository before retrying.
+
+To switch from an unsaved inline summary, use the Commit menu. **Keep editing** returns to that
+draft. **Discard** opens the full editor with stored text, without saving or transferring the draft.
+
+A verified clean save or no-op returns quietly, without a success notice or dismissal. An actual
+editor failure, interruption, pending-file snapshots and uncertain results stay inline. Close
+dismisses them; Refresh rereads history and never launches the editor again. Commit-menu Undo/Redo
+uses JJ's native operation history. Unconfirmed terminal cleanup blocks further input until the
+original owner settles.
+
+This also requires macOS and JJ 0.47.1. It refuses configurations whose content, identity or
+signing effects cannot be verified before opening the editor. SSH signing requires standard
+`ssh-keygen`, an absolute configured key or public key, and an absolute allowed-signers file with
+exact principal/public-key rows. Signing profiles with unsupported verifier options, patterns,
+revocation lists or other backends remain unavailable.
 
 # 🔵⋯ Create a JJ revision from history
 

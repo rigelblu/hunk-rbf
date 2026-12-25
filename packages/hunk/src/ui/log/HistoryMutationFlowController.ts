@@ -67,6 +67,7 @@ import {
 } from "./mutationPresentation";
 
 import { HistorySummaryView, historySummaryLayout, type SummaryAction } from "./HistorySummaryView";
+import { HistoryEditorView, historyEditorLayout } from "./HistoryEditorView";
 import { summaryRetryAllowed } from "./summaryResult";
 import {
   createSummaryDraft,
@@ -156,37 +157,42 @@ export class HistoryMutationFlowController
     this.ownedModal = {
       presentation: "docked",
       render: (frame) =>
-        this.snapshot.operation === "describe"
-          ? createElement(HistorySummaryView, { flow: this, frame })
-          : this.isInlineCreation()
-            ? createElement(HistoryCreationPicker, {
-                state: this.snapshot,
-                frame,
-                actions: this.creationActions(frame),
-              })
-            : createElement(HistoryOperationView, { flow: this, frame }),
+        this.snapshot.operation === "describe-editor"
+          ? createElement(HistoryEditorView, { flow: this, frame })
+          : this.snapshot.operation === "describe"
+            ? createElement(HistorySummaryView, { flow: this, frame })
+            : this.isInlineCreation()
+              ? createElement(HistoryCreationPicker, {
+                  state: this.snapshot,
+                  frame,
+                  actions: this.creationActions(frame),
+                })
+              : createElement(HistoryOperationView, { flow: this, frame }),
       rows: (frame) =>
         isHistoryRecoveryOperation(this.snapshot.operation)
           ? recoveryDockLayout(this, frame).rows
-          : this.snapshot.operation === "describe"
-            ? historySummaryLayout(this, frame).rows
-            : this.isInlineCreation()
-              ? creationPickerLayout(this.snapshot, frame, this.creationActions(frame)).rows
-              : this.snapshot.operation === "abandon"
-                ? abandonDockLayout(this, frame).rows
-                : this.snapshot.operation === "squash" &&
-                    ["destination", "preparing", "result"].includes(this.snapshot.phase)
-                  ? squashDockLayout(this, frame).rows
-                  : this.snapshot.phase === "sources"
-                    ? revisionSourcePanelLayout({
-                        operationLabel: this.snapshot.operation === "squash" ? "squash" : "rebase",
-                        width: frame.terminalWidth,
-                        state: this.sourceState(),
-                        actions: this.sourceActions(frame),
-                      }).rows
-                    : this.snapshot.phase === "destination"
-                      ? destinationLayout(this, frame).rows
-                      : 1,
+          : this.snapshot.operation === "describe-editor"
+            ? historyEditorLayout(this, frame).rows
+            : this.snapshot.operation === "describe"
+              ? historySummaryLayout(this, frame).rows
+              : this.isInlineCreation()
+                ? creationPickerLayout(this.snapshot, frame, this.creationActions(frame)).rows
+                : this.snapshot.operation === "abandon"
+                  ? abandonDockLayout(this, frame).rows
+                  : this.snapshot.operation === "squash" &&
+                      ["destination", "preparing", "result"].includes(this.snapshot.phase)
+                    ? squashDockLayout(this, frame).rows
+                    : this.snapshot.phase === "sources"
+                      ? revisionSourcePanelLayout({
+                          operationLabel:
+                            this.snapshot.operation === "squash" ? "squash" : "rebase",
+                          width: frame.terminalWidth,
+                          state: this.sourceState(),
+                          actions: this.sourceActions(frame),
+                        }).rows
+                      : this.snapshot.phase === "destination"
+                        ? destinationLayout(this, frame).rows
+                        : 1,
       statusLine: (frame) =>
         this.snapshot.phase === "destination"
           ? (this.destinationRefusal(frame.highlighted) ?? "Choose the destination, then preview.")
@@ -342,7 +348,7 @@ export class HistoryMutationFlowController
     const summaryPending =
       !this.closed &&
       !this.ending &&
-      next.operation === "describe" &&
+      (next.operation === "describe" || next.operation === "describe-editor") &&
       next.visit !== null &&
       (next.summary?.reading || next.phase === "preparing");
     const sameSummaryCheck =
@@ -387,15 +393,17 @@ export class HistoryMutationFlowController
     const phase = update.phase ?? this.snapshot.phase;
     const operation = update.operation ?? this.snapshot.operation;
     const overlay =
-      operation === "describe"
-        ? Boolean((update.summary ?? this.snapshot.summary)?.discard)
-        : !isHistoryRecoveryOperation(operation) &&
-          !this.isInlineCreation(operation) &&
-          ((update.details ?? this.snapshot.details) ||
-            (phase === "confirmation" && operation !== "abandon") ||
-            (phase === "result" && operation !== "squash" && operation !== "abandon") ||
-            ((phase === "destination" || phase === "result") &&
-              (update.details ?? this.snapshot.details)));
+      operation === "describe-editor"
+        ? false
+        : operation === "describe"
+          ? Boolean((update.summary ?? this.snapshot.summary)?.discard)
+          : !isHistoryRecoveryOperation(operation) &&
+            !this.isInlineCreation(operation) &&
+            ((update.details ?? this.snapshot.details) ||
+              (phase === "confirmation" && operation !== "abandon") ||
+              (phase === "result" && operation !== "squash" && operation !== "abandon") ||
+              ((phase === "destination" || phase === "result") &&
+                (update.details ?? this.snapshot.details)));
     if (operation === "describe" && (update.summary ?? this.snapshot.summary)?.hidden) {
       const result = update.result ?? this.snapshot.result;
       this.publish({
@@ -485,7 +493,7 @@ export class HistoryMutationFlowController
   }
   /** Retry only retained cleanup handles, never a command or Apply. */
   private async retryCleanup() {
-    if (this.snapshot.operation === "describe") {
+    if (this.snapshot.operation === "describe" || this.snapshot.operation === "describe-editor") {
       try {
         await this.runtime?.settlePending?.();
         if (this.runtime?.hasUnsettledReads?.()) throw new Error("Native cleanup pending");
@@ -591,6 +599,15 @@ export class HistoryMutationFlowController
       );
       return false;
     }
+    const isDescriptionOperation = operation === "describe" || operation === "describe-editor";
+    // Keep the row highlighted at the key press, even if a refresh changes rows before it settles.
+    const stateAtGesture = this.controller.getSnapshot();
+    const rangeAtGesture =
+      stateAtGesture.selectionAnchor !== null || stateAtGesture.visualSelectionActive;
+    const hadNoRows = stateAtGesture.rows.length === 0;
+    const resolveDescriptionTarget = isDescriptionOperation
+      ? this.controller.captureRevisionTarget(hadNoRows ? { revisionId: null } : undefined)
+      : null;
     const visit = Symbol(operation);
     this.visitRan = false;
     this.unreadOutcome = "";
@@ -633,6 +650,7 @@ export class HistoryMutationFlowController
       placement: "onto",
     });
     let entered = false;
+    let launchEditor = false;
     await this.track(async () => {
       try {
         await this.controller.settleNavigation();
@@ -669,6 +687,35 @@ export class HistoryMutationFlowController
         }
         if (!this.isCurrent(visit, attempt)) return;
         let captured: readonly ExtensionVcsHistoryCommit[] = [];
+        if (isDescriptionOperation) {
+          const state = this.controller.getSnapshot();
+          const selected = resolveDescriptionTarget!();
+          const refusal =
+            rangeAtGesture || state.selectionAnchor !== null || state.visualSelectionActive
+              ? "Leave the review range to edit a description."
+              : hadNoRows
+                ? "No revision is highlighted."
+                : null;
+          if (refusal || !selected || selected.isImmutable) {
+            this.finish(visit);
+            this.show({
+              phase: "result",
+              reason:
+                refusal ||
+                (selected?.isImmutable
+                  ? "This revision is immutable."
+                  : "The highlighted revision is unavailable."),
+              result: null,
+              ...(operation === "describe"
+                ? { summary: { ...this.snapshot.summary!, reading: false } }
+                : {}),
+            });
+            return;
+          }
+          this.invocation = Object.freeze({ ...selected });
+          captured = [this.invocation];
+          this.publish({ sources: captured });
+        }
         if (operation === "squash" || operation === "abandon" || operation === "create") {
           const targets = this.controller.getOperationTargets();
           const range = this.controller.getSnapshot();
@@ -741,11 +788,74 @@ export class HistoryMutationFlowController
               ? { summary: { ...this.snapshot.summary!, reading: false } }
               : {}),
             reason:
-              available?.kind === "unsupported"
-                ? available.reason
-                : "This provider does not offer this action.",
+              operation === "describe-editor"
+                ? "Full-description editing is unavailable for this JJ setup."
+                : available?.kind === "unsupported"
+                  ? available.reason
+                  : "This provider does not offer this action.",
             result: null,
           });
+          return;
+        }
+        if (operation === "describe-editor") {
+          const source = captured[0]!;
+          if (
+            !source.logicalId ||
+            !this.runtime?.descriptions ||
+            !available.kinds.includes("undo")
+          ) {
+            this.reopen("This provider does not offer full description editing with native Undo.");
+            return;
+          }
+          const read = await this.runtime.descriptions.read(
+            toHistoryMutationRevisionRef(source),
+            abort.signal,
+          );
+          if (read.kind === "read") this.summaryObservations.add(read.observation.observationId);
+          if (!this.isCurrent(visit, attempt)) {
+            if (read.kind === "read")
+              await this.disposeSummaryObservation(read.observation.observationId);
+            return;
+          }
+          if (
+            read.kind !== "read" ||
+            read.observation.revision.revisionId !== source.revisionId ||
+            read.observation.revision.logicalId !== source.logicalId
+          ) {
+            this.reopen(
+              read.kind === "read"
+                ? "Revision changed. Try again."
+                : read.kind === "cancelled"
+                  ? "Edit cancelled."
+                  : read.kind === "unsupported"
+                    ? "Full-description editing is unavailable for this JJ setup."
+                    : read.reason,
+            );
+            return;
+          }
+          const request: ExtensionVcsMutationRequest = {
+            kind: "describe-editor",
+            source: toHistoryMutationRevisionRef(source),
+            originalObservationId: read.observation.observationId,
+          };
+          const preparation = await this.runtime.prepare(request, abort.signal);
+          if (!this.isCurrent(visit, attempt)) {
+            if (preparation.kind === "ready")
+              await this.disposeHandle(preparation.prepared.handleId);
+            return;
+          }
+          if (preparation.kind !== "ready") {
+            this.reopen(
+              preparation.kind === "refused"
+                ? preparation.code === "description-profile-unsupported"
+                  ? "Full-description editing is unavailable for this JJ setup."
+                  : preparation.reason
+                : "Edit cancelled.",
+            );
+            return;
+          }
+          this.publish({ request, prepared: preparation.prepared });
+          entered = launchEditor = true;
           return;
         }
         if (operation === "describe") {
@@ -865,6 +975,7 @@ export class HistoryMutationFlowController
       }
     });
     if (entered && operation === "create") this.scheduleCreationPreview();
+    if (launchEditor && this.isCurrent(visit, attempt)) this.apply(visit, attempt);
     return entered;
   }
   /** Join in-flight mark validation without replacing the user's intent or leaving an unbounded wait. */
@@ -1352,6 +1463,21 @@ export class HistoryMutationFlowController
   }
   /** Reopen within the visit; replacing the slot does not clear selected sources. */
   private reopen(reason = "", providerText = "") {
+    if (this.snapshot.operation === "describe-editor") {
+      const visit = this.snapshot.visit;
+      if (visit) this.finish(visit);
+      this.show({
+        phase: "result",
+        prepared: null,
+        result: null,
+        reason,
+        providerText: "",
+        details: false,
+        focus: 0,
+        scroll: 0,
+      });
+      return;
+    }
     if (this.snapshot.operation === "describe") {
       this.show({
         phase: "destination",
@@ -1526,7 +1652,11 @@ export class HistoryMutationFlowController
   apply(visit: symbol, attempt: number) {
     if (
       !this.isCurrent(visit, attempt) ||
-      !(this.snapshot.phase === "confirmation" || this.squashDestinationReady()) ||
+      !(
+        this.snapshot.phase === "confirmation" ||
+        this.squashDestinationReady() ||
+        (this.snapshot.operation === "describe-editor" && this.snapshot.phase === "preparing")
+      ) ||
       !this.snapshot.prepared ||
       this.work
     )
@@ -1571,6 +1701,12 @@ export class HistoryMutationFlowController
         this.visitRan = result.kind === "ran" && result.process.started;
         if (this.snapshot.visit !== visit) return;
         if (result.kind === "not-run" && result.reason === "changed") {
+          if (prepared.request.kind === "describe-editor") {
+            if (result.refreshed.kind === "ready")
+              await this.disposeHandle(result.refreshed.prepared.handleId);
+            if (!this.ending) this.reopen(result.detail);
+            return;
+          }
           if (
             prepared.request.kind === "abandon" ||
             isHistoryRecoveryOperation(this.snapshot.operation) ||
@@ -1683,7 +1819,10 @@ export class HistoryMutationFlowController
                 () => !this.closed,
                 this.pendingRemovedIds,
                 undefined,
-                isHistoryRecoveryOperation(this.snapshot.operation) ? "problems-only" : "all",
+                isHistoryRecoveryOperation(this.snapshot.operation) ||
+                  prepared.request.kind === "describe-editor"
+                  ? "problems-only"
+                  : "all",
               )
             : true;
         if (refreshed) this.acceptResultFocus();
@@ -1692,25 +1831,40 @@ export class HistoryMutationFlowController
           : this.controller.getSnapshot().notice || "History couldn’t be refreshed.";
         // Cleanup is part of settlement: never offer ordinary browsing while it can still fail.
         let cleaned = await this.disposeHandle(prepared.handleId);
+        if (prepared.request.kind === "describe-editor")
+          cleaned = (await this.disposeSummaryObservations()) && cleaned;
         if (prepared.request.kind === "describe" && this.cleanSummaryNotice(result))
           cleaned = (await this.disposeSummaryObservations()) && cleaned;
+        const editorNeedsReconciliation =
+          prepared.request.kind === "describe-editor" &&
+          result.kind === "ran" &&
+          (result.verdict.outcome === "unexpected" ||
+            result.change.kind === "unread" ||
+            result.description?.kind !== "read");
         disposed = true;
         this.publish({
-          refreshFailed: !refreshed || !cleaned,
+          refreshFailed: !refreshed || !cleaned || editorNeedsReconciliation,
           reason: cleaned ? "" : this.cleanupReason,
           providerText: this.refreshDiagnostic,
         });
         this.finish(visit);
         if (!this.closed && !this.ending) {
+          const quietEditorReturn =
+            refreshed &&
+            cleaned &&
+            prepared.request.kind === "describe-editor" &&
+            this.hasCleanEditorResult(result);
           const notice =
             refreshed && cleaned
-              ? prepared.request.kind === "describe"
-                ? this.cleanSummaryNotice(result)
-                : inlineCreate
-                  ? null
-                  : prepared.request.kind === "abandon"
-                    ? cleanAbandonResultNotice(result, prepared)
-                    : cleanSquashResultNotice(result, prepared)
+              ? prepared.request.kind === "describe-editor"
+                ? null
+                : prepared.request.kind === "describe"
+                  ? this.cleanSummaryNotice(result)
+                  : inlineCreate
+                    ? null
+                    : prepared.request.kind === "abandon"
+                      ? cleanAbandonResultNotice(result, prepared)
+                      : cleanSquashResultNotice(result, prepared)
               : null;
           const quietCreation =
             inlineCreate && refreshed && cleaned && isCleanCreationResult(result);
@@ -1722,7 +1876,7 @@ export class HistoryMutationFlowController
               : {}),
             providerText: this.refreshDiagnostic,
             reason: cleaned ? "" : this.cleanupReason,
-            refreshFailed: !refreshed || !cleaned,
+            refreshFailed: !refreshed || !cleaned || editorNeedsReconciliation,
             focus: 0,
             scroll: 0,
             details: false,
@@ -1733,7 +1887,7 @@ export class HistoryMutationFlowController
             cleaned &&
             isHistoryRecoveryOperation(this.snapshot.operation) &&
             isCleanRecoveryResult(result);
-          if (notice || quietRecovery || quietCreation)
+          if (notice || quietEditorReturn || quietRecovery || quietCreation)
             this.publish({
               ...update,
               phase: "idle",
@@ -2043,6 +2197,27 @@ export class HistoryMutationFlowController
     )
       return null;
     return result.verdict.outcome === "no-op" ? "Summary unchanged." : "Summary saved.";
+  }
+  /** Admit quiet editor return only from complete native proof; snapshot-only effects stay attention. */
+  private hasCleanEditorResult(
+    result: import("../../extension-api/types").ExtensionVcsMutationResult,
+  ) {
+    if (
+      result.kind !== "ran" ||
+      !["completed", "no-op"].includes(result.verdict.outcome) ||
+      result.description?.kind !== "read" ||
+      result.description.comparison !== "editor-authored" ||
+      result.change.kind !== "read" ||
+      result.isWorkingCopyStale ||
+      result.verdict.warnings.length ||
+      result.verdict.notes.length ||
+      result.process.exitCode !== 0 ||
+      result.process.signal ||
+      result.process.wasInterrupted ||
+      !result.process.terminalRestored
+    )
+      return false;
+    return ["Description saved.", "Description unchanged."].includes(result.verdict.headline);
   }
   /** Execute a visible generation's local action; all repository Apply/refresh work uses the existing path. */
   summaryAction(
@@ -2454,7 +2629,8 @@ export class HistoryMutationFlowController
           }
         }
         await this.retryCleanup();
-        if (this.snapshot.operation === "describe") await this.disposeSummaryObservations();
+        if (this.snapshot.operation === "describe" || this.snapshot.operation === "describe-editor")
+          await this.disposeSummaryObservations();
         this.finish(visit);
         if (!this.closed) {
           if (!this.visitRan && this.invocation) this.highlight(this.invocation);
@@ -2525,7 +2701,10 @@ export class HistoryMutationFlowController
   closeResult(attempt = this.snapshot.attempt) {
     if (this.snapshot.phase !== "result" || this.snapshot.attempt !== attempt) return;
     this.unreadOutcome = "";
-    if (this.snapshot.operation === "describe" && this.summaryObservations.size) {
+    if (
+      (this.snapshot.operation === "describe" || this.snapshot.operation === "describe-editor") &&
+      this.summaryObservations.size
+    ) {
       if (this.closingRefusal) return;
       this.closingRefusal = true;
       const work = this.work;
@@ -2764,6 +2943,44 @@ export class HistoryMutationFlowController
     if (this.ending) return true;
     if (s.suspended) return true;
     if (s.operation === "describe") return this.handleSummaryKey(key, frame);
+    if (s.operation === "describe-editor") {
+      if (key.eventType === "release" || key.eventType === "repeat" || key.repeated) return true;
+      if (s.phase === "preparing" && ((key.ctrl && key.name === "c") || key.name === "escape")) {
+        if (s.visit) void this.cancelVisit(s.visit);
+        return true;
+      }
+      const layout = historyEditorLayout(this, frame);
+      if (
+        layout.maxScroll &&
+        ["up", "down", "pageup", "pagedown", "home", "end"].includes(key.name)
+      ) {
+        const amount =
+          key.name === "up"
+            ? -1
+            : key.name === "down"
+              ? 1
+              : (key.name === "pageup" ? -1 : 1) * layout.bodyRows;
+        this.updateView(
+          {
+            scroll:
+              key.name === "home"
+                ? 0
+                : key.name === "end"
+                  ? layout.maxScroll
+                  : Math.max(0, Math.min(layout.maxScroll, layout.top + amount)),
+          },
+          s,
+        );
+        return true;
+      }
+      const action = layout.actions.find(
+        (item) =>
+          item.keyLabel ===
+          (key.ctrl && key.name === "c" ? "Esc" : key.name === "escape" ? "Esc" : key.name),
+      );
+      if (action) action.run();
+      return true;
+    }
     if (key.ctrl && key.name === "c") {
       if (s.visit) void this.cancelVisit(s.visit);
       else this.closeResult();

@@ -9,6 +9,7 @@ import type { ExtensionVcsMutationKind } from "hunkdiff/extension";
 import { abandonKind } from "./mutationAbandon";
 import { createKind } from "./mutationCreate";
 import { describeKind } from "./mutationDescribe";
+import { describeEditorKind } from "./mutationDescribeEditor";
 import type { JjMutationKind } from "./mutationKind";
 import { undoKind, redoKind } from "./mutationRecovery";
 import { rebaseKind } from "./mutationRebase";
@@ -20,6 +21,7 @@ export const JJ_MUTATION_KINDS: {
   abandon: abandonKind,
   create: createKind,
   describe: describeKind,
+  "describe-editor": describeEditorKind,
   rebase: rebaseKind,
   redo: redoKind,
   squash: squashKind,

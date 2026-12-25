@@ -830,6 +830,20 @@ matching text alone cannot prove completion. Actual dispatch preserves the user'
 JJ configuration; read/preview signing remains disabled. Only the measured macOS
 JJ 0.47.1 profile has local native proof; other Unix configurations remain unproved.
 
+### Editor-written descriptions (API 36)
+
+API 36 adds `describe-editor` to the mutation request union: the user writes the whole description in
+your tool's own editor. The request names the revision and the original observation ID, and carries no
+text. Hunk never treats that as clearing the description.
+
+- Offer `describe-editor` in your supported kinds only when you can prove what the edit did
+- Prepare it like any mutation, with a handed-over invocation. Hunk gives the editor the terminal and
+  asks for no confirmation first
+- Read the result back with `comparison: "editor-authored"`: the text is whatever the editor recorded,
+  so there's nothing to compare it with. The other effects still decide the verdict
+
+The bundled JJ provider offers it on the same profile as Describe: macOS and JJ 0.47.1.
+
 ### Provider-native history graph
 
 Extensions may optionally supply provider-native graph layouts and commit ordering alongside Hunk's revision entries. The generic contract defines:

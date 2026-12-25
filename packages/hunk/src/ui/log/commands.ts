@@ -55,7 +55,7 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
       !snapshot.pendingMarkEdits &&
       !snapshot.marks.some((mark) => mark.kind === "unresolved")
     );
-  if (id === "hunk.history.editSummary")
+  if (id === "hunk.history.editSummary" || id === "hunk.history.editDescription")
     return Boolean(selected && !selected.commit.isImmutable) && !snapshot.sourceTransitionPending;
   if (id === "hunk.history.toggleGraph")
     return !snapshot.stagingGraph && !snapshot.sourceTransitionPending;
@@ -124,6 +124,7 @@ export function historyOperationCommandAllowed(
       "hunk.history.clearRevisionSelection",
       "hunk.history.editRevset",
       "hunk.history.editSummary",
+      "hunk.history.editDescription",
       "hunk.history.toggleGraph",
       "hunk.history.toggleNativeGraph",
       "hunk.history.openSelection",
@@ -203,7 +204,16 @@ export function buildHistoryHelpSections(
   operation?: {
     phase: HistoryOperationPhase;
     creationEntry?: HistoryOperationSnapshot["creationEntry"];
-    operation: "squash" | "rebase" | "abandon" | "create" | "undo" | "redo" | "describe" | null;
+    operation:
+      | "squash"
+      | "rebase"
+      | "abandon"
+      | "create"
+      | "undo"
+      | "redo"
+      | "describe"
+      | "describe-editor"
+      | null;
   },
 ): readonly HelpSection[] {
   const order: readonly HistoryCommandHelpSection[] = ["Navigation", "Commit", "Application"];

@@ -139,3 +139,9 @@ test("Describe calls a command that stopped before it wrote anything failed, so 
   input.describeEvidence.description.operationId = "other";
   expect(describeKind.judge(input).outcome).toBe("unexpected");
 });
+
+test("captured Describe rejects editor-authored readback despite matching native effects", () => {
+  const input = createTestJudgment();
+  input.describeEvidence.description.comparison = "editor-authored" as never;
+  expect(describeKind.judge(input).outcome).toBe("unexpected");
+});

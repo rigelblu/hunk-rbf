@@ -265,6 +265,17 @@ async function createTestOperationHistory(
     });
     return flushTestFrame(setup);
   };
+  /** Reach clipped menu entries with the same wheel input available to a pointer user. */
+  const clickMenuItem = async (text: string) => {
+    for (let i = 0; i < 20 && !(await flushTestFrame(setup)).includes(text); i++) {
+      await act(async () => {
+        await setup.mockMouse.scroll(4, 3, "down");
+        // Let the native mouse-hover frame following the wheel event reach React before the next gesture.
+        await Bun.sleep(25);
+      });
+    }
+    return click(text);
+  };
   await flushTestFrame(setup);
   return {
     setup,
@@ -278,6 +289,7 @@ async function createTestOperationHistory(
     historyReadCount: () => historyReadCount,
     key,
     click,
+    clickMenuItem,
     frame: () => flushTestFrame(setup),
     removeHistory: () => {
       commits = [];
@@ -1692,6 +1704,21 @@ test("a held n asks for one new revision, not one for every repeat", async () =>
     await f.close();
   }
 });
+
+for (const key of ["e", "E"])
+  test(`${key} on an immutable revision answers in one line and opens nothing`, async () => {
+    const f = await createTestOperationHistory(80, 24, 12, true);
+    try {
+      await f.key("m");
+      await f.key("down");
+      await f.key(key);
+      expect(await f.frame()).toContain("This revision is immutable.");
+      expect(f.flow.getSnapshot()).toMatchObject({ visit: null, phase: "idle" });
+      expect(f.controller.getSnapshot().marks).toHaveLength(1);
+    } finally {
+      await f.close();
+    }
+  });
 
 test("an unavailable highlighted destination keeps its direction badge and visible refusal", async () => {
   const f = await createTestOperationHistory(80, 24, 12, true);

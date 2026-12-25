@@ -745,12 +745,10 @@ test("unsupported summary provider explains refusal without claiming an active r
   expect(f.applied).toHaveLength(0);
 });
 
-test("summary capture reads only the highlighted revision while marks and a review range remain separate", async () => {
+test("summary capture edits highlighted A while preserving a different marked B", async () => {
   const f = await createSummaryTestFlow("before\nbody", false, true);
   await f.controller.queueRevisionSelection({ revisionId: "exact-B" });
-  await f.controller.select(1, 12);
-  await f.controller.select(0, 12, { extend: true });
-  expect(f.controller.getSelection()?.count).toBe(2);
+  const marks = f.controller.getSnapshot().marks;
   const read = f.runtime.descriptions!.read,
     observed: string[] = [];
   f.runtime.descriptions!.read = async (source, ...rest) => {
@@ -761,11 +759,8 @@ test("summary capture reads only the highlighted revision while marks and a revi
   await waitTestState(() => f.flow.summaryReady());
   expect(observed).toEqual(["exact-A"]);
   expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["exact-A"]);
-  expect(
-    f.controller
-      .getSnapshot()
-      .marks.map((mark) => (mark.kind === "resolved" ? mark.revisionId : null)),
-  ).toEqual(["exact-B"]);
+  expect(f.controller.getSnapshot().marks).toEqual(marks);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("exact-A");
   expect(f.applied).toHaveLength(0);
 });
 

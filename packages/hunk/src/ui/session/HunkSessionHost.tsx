@@ -313,14 +313,25 @@ export function HunkSessionHost({
           initialRoute.runtime.mutations && {
             ...initialRoute.runtime.mutations,
             apply: (handleId, signal) =>
-              initialRoute.runtime.mutations!.apply(handleId, signal, (invocation, abort) =>
-                runHistoryMutationInTerminal(invocation, abort, {
-                  renderer,
-                  probeGate,
-                  run: runHandedOverMutationProcess,
-                  claimInterrupt,
-                  onRestoreFailure: () => requestQuit(1),
-                }),
+              initialRoute.runtime.mutations!.apply(
+                handleId,
+                signal,
+                (invocation, abort, context) =>
+                  runHistoryMutationInTerminal(invocation, abort, {
+                    renderer,
+                    probeGate,
+                    run: (command, signal, interrupt) =>
+                      runHandedOverMutationProcess(command, signal, interrupt, {
+                        env: context.nativeEnv,
+                        onUnsettled: context.onUnsettled,
+                      }),
+                    ...(context.requestKind === "describe-editor"
+                      ? { acknowledge: async () => {} }
+                      : {}),
+                    onUnsettled: context.onUnsettled,
+                    claimInterrupt,
+                    onRestoreFailure: () => requestQuit(1),
+                  }),
               ),
           },
           () => activity.active,

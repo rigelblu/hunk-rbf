@@ -1,7 +1,8 @@
-/** Binds a captured Describe preparation to the literal text the host confirmed. */
+/** Binds each description preparation to its captured request and native input mode. */
 import { isValidUtf16, utf8Receipt } from "@hunk/vcs/utf8";
 import type {
   ExtensionVcsDescribeRequest,
+  ExtensionVcsDescribeEditorRequest,
   ExtensionVcsMutationInvocation,
   ExtensionVcsMutationPreparation,
   ExtensionVcsMutationPrepared,
@@ -9,11 +10,25 @@ import type {
 } from "../extension-api/types";
 
 export type DescribeInputFailure = "invalid-encoding" | "payload-mismatch" | "wrong-terminal";
+type DescribeIntent = ExtensionVcsDescribeRequest | ExtensionVcsDescribeEditorRequest;
 
 /** Copies intent before an extension can retain or mutate the caller's request. */
-export function captureDescribeIntent(
-  request: ExtensionVcsDescribeRequest,
-): ExtensionVcsDescribeRequest | null {
+export function captureDescribeIntent(request: DescribeIntent): DescribeIntent | null {
+  if (
+    typeof request.originalObservationId !== "string" ||
+    !request.originalObservationId.trim() ||
+    typeof request.source?.revisionId !== "string" ||
+    !request.source.revisionId.trim()
+  )
+    return null;
+  if (request.kind === "describe-editor") {
+    if ("description" in request || "stdin" in request) return null;
+    return Object.freeze({
+      kind: "describe-editor",
+      source: Object.freeze({ ...request.source }),
+      originalObservationId: request.originalObservationId,
+    });
+  }
   if (typeof request.description !== "string" || !isValidUtf16(request.description)) return null;
   return Object.freeze({
     kind: "describe",
@@ -41,31 +56,41 @@ function freezeSnapshot<T>(value: T): T {
 /** Registers initial and refreshed handles through the same immutable intent check. */
 export function bindDescribePreparation(
   preparation: ExtensionVcsMutationPreparation,
-  intent: ExtensionVcsDescribeRequest,
+  intent: DescribeIntent,
 ): { preparation: ExtensionVcsMutationPreparation; prepared?: ExtensionVcsMutationPrepared } {
   if (preparation.kind !== "ready") return { preparation };
   const received = preparation.prepared;
   const request = received.request;
-  const expected = utf8Receipt(intent.description);
+  const expected = intent.kind === "describe" ? utf8Receipt(intent.description) : undefined;
+  const inputMatches =
+    intent.kind === "describe"
+      ? request.kind === "describe" &&
+        request.description === intent.description &&
+        received.description === intent.description &&
+        !received.isInteractive &&
+        received.stdin?.encoding === expected!.encoding &&
+        received.stdin.byteLength === expected!.byteLength &&
+        received.stdin.sha256 === expected!.sha256
+      : request.kind === "describe-editor" &&
+        !("description" in request) &&
+        !("stdin" in request) &&
+        received.isInteractive &&
+        received.description === undefined &&
+        received.stdin === undefined;
   const matches =
     typeof received.handleId === "string" &&
     received.handleId.trim().length > 0 &&
-    request.kind === "describe" &&
-    request.description === intent.description &&
+    (request.kind === "describe" || request.kind === "describe-editor") &&
+    inputMatches &&
     request.originalObservationId === intent.originalObservationId &&
     request.source.revisionId === intent.source.revisionId &&
-    request.source.logicalId === intent.source.logicalId &&
-    received.description === intent.description &&
-    !received.isInteractive &&
-    received.stdin?.encoding === expected.encoding &&
-    received.stdin.byteLength === expected.byteLength &&
-    received.stdin.sha256 === expected.sha256;
+    request.source.logicalId === intent.source.logicalId;
   if (!matches)
     return {
       preparation: {
         kind: "refused",
         code: "description-input-invalid",
-        reason: "The description preparation did not match the submitted text.",
+        reason: "The description preparation did not match the requested edit.",
       },
     };
   const prepared = freezeSnapshot(received);
@@ -78,6 +103,10 @@ export function validateDescribeInvocation(
   prepared: ExtensionVcsMutationPrepared | undefined,
   cwd: string,
 ): DescribeInputFailure | null {
+  if (prepared?.request.kind === "describe-editor") {
+    if (invocation.terminal !== "handed-over") return "wrong-terminal";
+    return invocation.stdin === undefined && invocation.cwd === cwd ? null : "payload-mismatch";
+  }
   if (prepared?.request.kind !== "describe") {
     return invocation.stdin === undefined ? null : "payload-mismatch";
   }

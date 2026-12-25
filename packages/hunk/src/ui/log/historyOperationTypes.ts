@@ -20,7 +20,8 @@ export type HistoryOperationKind =
   | "create"
   | "undo"
   | "redo"
-  | "describe";
+  | "describe"
+  | "describe-editor";
 
 /** Identify repository recovery without requiring any revision selection. */
 export function isHistoryRecoveryOperation(

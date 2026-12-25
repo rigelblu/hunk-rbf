@@ -145,7 +145,8 @@ export const describeKind: JjMutationKind<"describe"> = {
       );
     if (
       evidence.content !== "matches" ||
-      evidence.description.comparison === "different" ||
+      (evidence.description.comparison !== "exact" &&
+        evidence.description.comparison !== "native-normalized") ||
       change.operations.some((operation) => !operation.isOwn) ||
       consequenceShape(change) !== consequenceShape(preview)
     )

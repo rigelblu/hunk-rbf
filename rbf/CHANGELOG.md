@@ -14,6 +14,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-10-31 - feat (ux) | insert a revision between two others with Alt+N or New between: the revisions I start from stay fixed, and Space picks the ones to put it before, in the graph (#hk-40)
 
+- 2026-10-29 - feat (ux) | edit a JJ revision's full description in your configured editor with E, and come straight back to history; needs macOS and jj 0.47.1 (#hk-44)
+
 - 2026-10-29 - feat (ux) | create a JJ revision on the highlighted or selected ones and start editing it, with n, Ctrl+N or New revision; history stays quiet, and JJ's conflict warnings show inline (#hk-40)
 
 - 2026-12-24 - feat (ux) | read history in your theme's colors on every row: the graph line, workspace and bookmark names, times, `(elided revisions)` and `⧉` no longer fade into the background or the highlight (#hk-112)
@@ -37,6 +39,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-23 - feat (technical) | tell history how many leading letters of `displayId` are unique with the optional `displayIdUniqueLength` on `ExtensionVcsHistoryCommit`, still extension API 34 (#hk-106)
 
 - 2026-12-23 - feat (technical) | read where each change id sits in an Undo/Redo question's headline, and how many of its letters are unique, from the optional `changeIds` on `ExtensionVcsMutationProjection`, still extension API 34 (#hk-35)
+
+- 2026-10-29 - feat (technical) | ask for editor-written descriptions with a `describe-editor` request, separate from captured text, and read back what the editor recorded, in extension API 36 (#hk-44)
 
 - 2026-10-28 - feat (technical) | edit an exact JJ description through a one-use captured-input contract with verified native readback (#hk-43)
 
