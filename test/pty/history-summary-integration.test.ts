@@ -64,6 +64,15 @@ async function saveSummaryTestFrame(session: Session, name: string) {
   writeFileSync(join(dir, name + ".png"), await renderTerminalToImage(data));
 }
 
+/** Wait until a discarded summary is gone: history takes no key while it still closes. */
+async function waitForClosedSummaryTest(session: Session) {
+  await harness.waitForSnapshot(
+    session,
+    (text) => !text.includes("Edit summary") && !text.includes("Keep editing"),
+    20_000,
+  );
+}
+
 /** Launch an isolated real history with body text and surrounding revisions. */
 async function openSummaryTest(cols: number, rawDescription = "third\r\n\r\nbody to retain\r\n") {
   const repo = createJjRecoveryTestRepo();
@@ -331,11 +340,15 @@ nativeTest(
     await session.waitForText("XZlpha beta");
     // The wheel only scrolls history: no prompt, and the draft stays open and unchanged.
     await session.scrollDown(1, x, y);
+    // The typed edit is still being checked (`Preparing…`); `Enter Save` comes back after that.
+    const wheeled = await harness.waitForSnapshot(
+      session,
+      (text) => text.includes("XZlpha beta") && text.includes("Enter Save"),
+      20_000,
+    );
     await session.waitIdle({ timeout: 1000 });
-    const wheeled = await session.text();
     expect(wheeled).not.toContain("Keep editing");
-    expect(wheeled).toContain("XZlpha beta");
-    expect(wheeled).toContain("Enter Save");
+    expect(await session.text()).not.toContain("Keep editing");
     expect(rawTestDescription(repo)).toBe(original);
     expect(repo.operation()).toBe(head);
     // Leaving the draft by a row click still asks first, and Discard leaves it.
@@ -394,12 +407,14 @@ nativeTest(
       // Dirty draft: still no prompt, and the draft is kept as typed.
       await session.type(" draft");
       await session.scrollUp(1, 20, y - 3);
-      await harness.waitForSnapshot(session, (text) => fillerLine(text) === y, 10_000);
-      await session.waitIdle({ timeout: 1000 });
-      const dirty = await session.text();
+      // Each edit is checked first (`Preparing…`), and `Enter Save` comes back only after that.
+      const dirty = await harness.waitForSnapshot(
+        session,
+        (text) => fillerLine(text) === y && text.includes("Enter Save"),
+        20_000,
+      );
       expect(dirty).not.toContain("Keep editing");
       expect(dirty).toContain("wheel summary draft");
-      expect(dirty).toContain("Enter Save");
       expect(rawTestDescription(repo)).toBe(original);
       expect(repo.operation()).toBe(head);
     } finally {
@@ -591,6 +606,7 @@ nativeTest(
     await session.press("escape");
     await session.waitForText("Keep editing");
     await session.click(/d Discard/);
+    await waitForClosedSummaryTest(session);
     await session.press(["ctrl", "e"]);
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.press(["ctrl", "u"]);
@@ -607,6 +623,7 @@ nativeTest(
     await session.press("escape");
     await session.waitForText("Keep editing");
     await session.click(/d Discard/);
+    await waitForClosedSummaryTest(session);
     await session.press("enter");
     await session.waitForText("note.txt", { timeout: 20_000 });
     await session.press("d");
