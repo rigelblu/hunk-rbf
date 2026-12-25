@@ -446,7 +446,7 @@ describe("filesystem watch observer", () => {
           : { kind, directory, entries: ["input.patch"], sources: ["content"] };
       const script = `
         import { FSWatcher } from "chokidar";
-        import { createWatchObserver } from ${JSON.stringify(join(import.meta.dir, "observer.ts"))};
+        import { createWatchObserver } from "./observer.ts";
         const scanning = Promise.withResolvers();
         const throttle = FSWatcher.prototype._throttle;
         FSWatcher.prototype._throttle = function (type, ...rest) {
@@ -470,8 +470,15 @@ describe("filesystem watch observer", () => {
         stdout: "pipe",
         stderr: "inherit",
       });
-      expect(await child.exited).toBe(0);
-      expect(Number(await new Response(child.stdout).text())).toBeLessThan(500);
+      cleanups.push(async () => {
+        child.kill("SIGKILL");
+        await child.exited;
+      });
+      expect(await bounded(child.exited, 20_000)).toBe(0);
+      // Without a number the child never reached its end, and an empty output must not pass as 0 ms.
+      const waited = Number.parseFloat(await new Response(child.stdout).text());
+      expect(waited).toBeGreaterThanOrEqual(0);
+      expect(waited).toBeLessThan(500);
     });
 
   test("close releases handles and suppresses later events", async () => {
