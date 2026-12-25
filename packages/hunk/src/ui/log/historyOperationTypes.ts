@@ -1,4 +1,5 @@
 /** Declare retained operation presentation state without importing its implementation. */
+import type { HistorySummaryState } from "./summaryEditor";
 import type {
   ExtensionVcsHistoryCommit,
   ExtensionVcsMutationPrepared,
@@ -11,7 +12,7 @@ import type {
   HistoryMutationToggle,
 } from "./mutationFlow";
 import type { RevisionSourcePanelActions, RevisionSourcePanelState } from "./RevisionSourcePanel";
-export type HistoryOperationKind = "squash" | "rebase" | "abandon" | "undo" | "redo";
+export type HistoryOperationKind = "squash" | "rebase" | "abandon" | "undo" | "redo" | "describe";
 
 /** Identify repository recovery without requiring any revision selection. */
 export function isHistoryRecoveryOperation(
@@ -32,6 +33,9 @@ export type HistoryOperationPhase =
   | "applying"
   | "result";
 export interface HistoryOperationSnapshot {
+  readonly summary?: HistorySummaryState | null;
+  /** Reveal only a retained slow summary read or preparation. */
+  readonly summaryCheckingVisible?: boolean;
   readonly phase: HistoryOperationPhase;
   readonly visit: symbol | null;
   readonly attempt: number;

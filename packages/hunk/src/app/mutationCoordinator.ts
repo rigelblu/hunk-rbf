@@ -11,15 +11,28 @@
  * view owns its presentation. The session supplies terminal handoff for interactive commands;
  * headless callers without that executor receive a truthful not-started result.
  */
+import { HistoryMutationCleanupPendingError } from "./mutationCleanupPending";
+import { isValidUtf16 } from "@hunk/vcs/utf8";
 import type {
   ExtensionVcsMutationCapability,
   ExtensionVcsMutationInvocation,
   ExtensionVcsMutationPreparation,
+  ExtensionVcsMutationPrepared,
   ExtensionVcsMutationProcessOutcome,
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
 } from "../extension-api/types";
 import { settleMutationProcessGroup } from "./mutationProcessGroup";
+import {
+  createHistoryDescriptionReads,
+  type HistoryDescriptionReader,
+} from "./mutationDescriptionReads";
+import {
+  captureDescribeIntent,
+  bindDescribePreparation,
+  validateDescribeInvocation,
+  describeInputFailure,
+} from "./mutationInputBinding";
 
 /** How long a preparation may read the repository before it is refused. */
 export const HISTORY_MUTATION_PREPARE_TIMEOUT_MS = 30_000;
@@ -37,6 +50,8 @@ export interface HistoryMutationCoordinatorOptions {
   cwd: string;
   prepareTimeoutMs?: number;
   applyTimeoutMs?: number;
+  /** Ordinary history reads already admitted by this session. */
+  nativeReadPending?: () => boolean;
   /** Runs a captured command. Tests replace it; the default starts a real process. */
   runCaptured?: (
     invocation: ExtensionVcsMutationInvocation,
@@ -49,6 +64,9 @@ export interface HistoryMutationCoordinatorOptions {
  * `HistoryMutationRuntime`, because this tier may not import the UI's types.
  */
 export interface HistoryMutationCoordinator {
+  descriptions?: HistoryDescriptionReader;
+  /** Blocks history refresh/native reads while the original read still owns work. */
+  hasUnsettledReads(): boolean;
   availability(signal?: AbortSignal): ReturnType<ExtensionVcsMutationCapability["availability"]>;
   prepare(
     request: ExtensionVcsMutationRequest,
@@ -63,6 +81,10 @@ export interface HistoryMutationCoordinator {
     ) => Promise<ExtensionVcsMutationProcessOutcome>,
   ): Promise<ExtensionVcsMutationResult>;
   dispose(handleId: string): Promise<void>;
+  /** Retains cleanup ownership when shutdown cannot yet be confirmed. */
+  close(): Promise<void>;
+  /** Retries only retained cleanup, without reading history or dispatching a command. */
+  settlePending(): Promise<void>;
 }
 
 /**
@@ -74,6 +96,10 @@ export interface HistoryMutationCoordinator {
 export async function runCapturedMutationCommand(
   invocation: ExtensionVcsMutationInvocation,
   signal: AbortSignal,
+  options: {
+    env?: Record<string, string | undefined>;
+    onUnsettled?: (cleanup: () => Promise<boolean>) => void;
+  } = {},
 ): Promise<ExtensionVcsMutationProcessOutcome> {
   const outcome = (
     overrides: Partial<ExtensionVcsMutationProcessOutcome>,
@@ -88,22 +114,87 @@ export async function runCapturedMutationCommand(
     ...overrides,
   });
 
+  const input = invocation.stdin;
+  if (input !== undefined && invocation.terminal !== "captured")
+    return describeInputFailure("wrong-terminal", "handed-over");
+  if (input !== undefined && (input.encoding !== "utf-8" || !isValidUtf16(input.text)))
+    return describeInputFailure("invalid-encoding", invocation.terminal);
+  const bytes = input === undefined ? undefined : new TextEncoder().encode(input.text);
+  const inputOutcome =
+    bytes === undefined
+      ? undefined
+      : {
+          encoding: "utf-8" as const,
+          expectedBytes: bytes.length,
+          writtenBytes: 0,
+          write: "not-attempted" as "not-attempted" | "complete" | "partial" | "error",
+          close: "not-opened" as "not-opened" | "closed" | "error" | "unknown",
+          wasInterrupted: false,
+          errorCode: undefined as "write-failed" | "close-failed" | "cancelled" | undefined,
+        };
+  if (signal.aborted)
+    return outcome({
+      started: false,
+      wasInterrupted: true,
+      ...(inputOutcome ? { stdin: inputOutcome } : {}),
+      text: "The command was cancelled before starting.",
+    });
+
   const ownsProcessGroup = process.platform !== "win32";
-  let proc: ReturnType<typeof Bun.spawn<"ignore", "pipe", "pipe">>;
+  let proc: ReturnType<typeof Bun.spawn<"ignore" | "pipe", "pipe", "pipe">>;
   try {
     proc = Bun.spawn([invocation.executable, ...invocation.args], {
       cwd: invocation.cwd,
+      env: options.env,
       detached: ownsProcessGroup,
-      stdin: "ignore",
+      stdin: bytes === undefined ? "ignore" : "pipe",
       stdout: "pipe",
       stderr: "pipe",
     });
   } catch (error) {
     return outcome({
       started: false,
-      text: error instanceof Error ? error.message : String(error),
+      text: inputOutcome
+        ? "The description command could not start."
+        : error instanceof Error
+          ? error.message
+          : String(error),
+      ...(inputOutcome ? { stdin: inputOutcome } : {}),
     });
   }
+
+  // Pipe acceptance is recorded separately from what the child eventually stores.
+  const writing = (async () => {
+    if (!inputOutcome || !bytes || !proc.stdin) return;
+    inputOutcome.close = "unknown";
+    try {
+      for (let offset = 0; offset < bytes.length; ) {
+        if (signal.aborted) {
+          inputOutcome.wasInterrupted = true;
+          inputOutcome.errorCode = "cancelled";
+          break;
+        }
+        const written = await proc.stdin.write(bytes.subarray(offset, offset + 65_536));
+        if (!(written > 0 && written <= bytes.length - offset))
+          throw new Error("Input write failed.");
+        inputOutcome.writtenBytes += written;
+        offset += written;
+        await proc.stdin.flush();
+      }
+      inputOutcome.write = inputOutcome.writtenBytes === bytes.length ? "complete" : "partial";
+    } catch {
+      inputOutcome.write = inputOutcome.writtenBytes > 0 ? "partial" : "error";
+      inputOutcome.errorCode = "write-failed";
+    } finally {
+      try {
+        await proc.stdin.end();
+        inputOutcome.close = "closed";
+      } catch {
+        inputOutcome.close = "error";
+        inputOutcome.errorCode ??= "close-failed";
+      }
+    }
+  })();
 
   const kill = (killSignal: "SIGTERM" | "SIGKILL") => {
     try {
@@ -143,10 +234,10 @@ export async function runCapturedMutationCommand(
           for (;;) {
             const chunk = await reader.read();
             if (chunk.done) break;
-            text += decoder.decode(chunk.value, { stream: true });
+            if (!inputOutcome) text += decoder.decode(chunk.value, { stream: true });
           }
         } finally {
-          text += decoder.decode();
+          if (!inputOutcome) text += decoder.decode();
           finished = true;
           reader.releaseLock();
         }
@@ -162,7 +253,11 @@ export async function runCapturedMutationCommand(
     };
     const stdout = capture(proc.stdout);
     const stderr = capture(proc.stderr);
-    const exitCode = await proc.exited;
+    let streamFailure = false;
+    const exitCode = await proc.exited.catch(() => {
+      streamFailure = true;
+      return null;
+    });
     let cleanupFailure: unknown;
     if (ownsProcessGroup) {
       try {
@@ -174,32 +269,58 @@ export async function runCapturedMutationCommand(
         cleanupFailure = error;
       }
     }
+    await writing;
     // Once the command has exited, its text is whatever arrives within a short grace. A process it
     // left behind in another session can hold the pipes open, and must not keep Hunk busy.
     let outputTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        Promise.all([stdout.done, stderr.done]),
+        Promise.allSettled([stdout.done, stderr.done]),
         new Promise<void>((resolve) => {
           outputTimer = setTimeout(resolve, TERMINATION_GRACE_MS);
         }),
       ]);
     } finally {
       clearTimeout(outputTimer);
-      await Promise.all([stdout.stop(), stderr.stop()]);
+      const joined = await Promise.allSettled([stdout.stop(), stderr.stop()]);
+      streamFailure ||= joined.some((result) => result.status === "rejected");
     }
+    const originalPid = proc.pid;
+    if (cleanupFailure)
+      options.onUnsettled?.(async () => {
+        if (!ownsProcessGroup) return false;
+        try {
+          await settleMutationProcessGroup(
+            originalPid,
+            "The command process group is still closing.",
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      });
     return outcome({
       exitCode: proc.signalCode ? null : exitCode,
       signal: proc.signalCode ?? null,
       wasInterrupted,
       terminalRestored: !cleanupFailure,
-      text: [
-        stderr.text().trim(),
-        stdout.text().trim(),
-        cleanupFailure ? String(cleanupFailure) : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
+      ...(inputOutcome
+        ? {
+            stdin: {
+              ...inputOutcome,
+              wasInterrupted: inputOutcome.wasInterrupted || wasInterrupted,
+            },
+          }
+        : {}),
+      text: inputOutcome
+        ? cleanupFailure || streamFailure
+          ? "The description command cleanup is unconfirmed."
+          : exitCode === 0
+            ? ""
+            : "The description command reported an error."
+        : [stderr.text().trim(), stdout.text().trim(), cleanupFailure ? String(cleanupFailure) : ""]
+            .filter(Boolean)
+            .join("\n"),
     });
   } finally {
     signal.removeEventListener("abort", interrupt);
@@ -213,13 +334,78 @@ export function createHistoryMutationCoordinator({
   cwd,
   prepareTimeoutMs = HISTORY_MUTATION_PREPARE_TIMEOUT_MS,
   applyTimeoutMs = HISTORY_MUTATION_APPLY_TIMEOUT_MS,
-  runCaptured = runCapturedMutationCommand,
+  runCaptured,
+  nativeReadPending = () => false,
 }: HistoryMutationCoordinatorOptions): HistoryMutationCoordinator {
   /** True from the start of an Apply until its result is in. */
   let isApplying = false;
+  let closed = false;
+  const active = new Set<{ abort: AbortController; done: Promise<void> }>();
+  /** Registers the underlying provider task, beyond any attention timeout. */
+  const startWork = (abort: AbortController) => {
+    let finish!: () => void;
+    const work = {
+      abort,
+      done: new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    };
+    active.add(work);
+    return () => {
+      active.delete(work);
+      finish();
+    };
+  };
+  let describePreparations = 0;
+  let executionUnsettled = false;
+  const capturedCleanup = new Set<() => Promise<boolean>>();
+  const executeCaptured =
+    runCaptured ??
+    ((invocation: ExtensionVcsMutationInvocation, signal: AbortSignal) =>
+      runCapturedMutationCommand(invocation, signal, {
+        onUnsettled: (cleanup) => {
+          capturedCleanup.add(cleanup);
+        },
+      }));
+  const settlePending = async () => {
+    await reads?.settlePending();
+    for (const cleanup of capturedCleanup) if (await cleanup()) capturedCleanup.delete(cleanup);
+  };
+  const bindings = new Map<string, ExtensionVcsMutationPrepared>();
+  const seenDescribeHandles = new Set<string>();
+  const reads = capability.descriptions
+    ? createHistoryDescriptionReads(
+        capability.descriptions,
+        cwd,
+        prepareTimeoutMs,
+        () =>
+          closed ||
+          nativeReadPending() ||
+          isApplying ||
+          describePreparations > 0 ||
+          executionUnsettled ||
+          capturedCleanup.size > 0,
+      )
+    : undefined;
+  const hasUnsettledReads = () =>
+    closed ||
+    isApplying ||
+    describePreparations > 0 ||
+    executionUnsettled ||
+    capturedCleanup.size > 0 ||
+    reads?.hasPending() === true;
+  const isBusy = () => nativeReadPending() || hasUnsettledReads();
 
   return {
+    ...(reads ? { descriptions: reads.reader } : {}),
+    hasUnsettledReads,
+    settlePending,
     availability(signal) {
+      if (isBusy())
+        return Promise.resolve({
+          kind: "unsupported" as const,
+          reason: HISTORY_MUTATION_BUSY_REASON,
+        });
       return capability.availability({ cwd, signal });
     },
 
@@ -227,17 +413,68 @@ export function createHistoryMutationCoordinator({
       request: ExtensionVcsMutationRequest,
       signal?: AbortSignal,
     ): Promise<ExtensionVcsMutationPreparation> {
-      if (isApplying) return { kind: "refused", reason: HISTORY_MUTATION_BUSY_REASON };
+      if (isBusy()) return { kind: "refused", reason: HISTORY_MUTATION_BUSY_REASON };
+      const intent = request.kind === "describe" ? captureDescribeIntent(request) : undefined;
+      if (request.kind === "describe" && (!intent || !reads))
+        return {
+          kind: "refused",
+          code: "description-input-invalid",
+          reason: "Exact description editing is unavailable for this request.",
+        };
 
       // One signal for both ways a preparation ends early: the user cancels, or the read runs too long.
       const abort = new AbortController();
       const cancel = () => abort.abort();
       signal?.addEventListener("abort", cancel, { once: true });
       if (signal?.aborted) cancel();
-      const preparing = capability.prepare(request, { cwd, signal: abort.signal });
+      if (intent) describePreparations++;
+      let attentionEnded = false;
+      const finish = startWork(abort);
+      const preparing = (async () => {
+        try {
+          const result = await capability.prepare(intent ?? request, { cwd, signal: abort.signal });
+          let duplicateDescribeHandle = false;
+          if (intent && result.kind === "ready" && typeof result.prepared.handleId === "string") {
+            duplicateDescribeHandle = seenDescribeHandles.has(result.prepared.handleId);
+            seenDescribeHandles.add(result.prepared.handleId);
+            if (duplicateDescribeHandle) bindings.delete(result.prepared.handleId);
+          }
+          if (attentionEnded || closed) {
+            if (result.kind === "ready") await capability.dispose(result.prepared.handleId);
+            return { kind: "cancelled" as const };
+          }
+          if (!intent) return result;
+          if (duplicateDescribeHandle && result.kind === "ready") {
+            await capability.dispose(result.prepared.handleId);
+            return {
+              kind: "refused" as const,
+              code: "description-input-invalid" as const,
+              reason: "The description preparation reused an earlier handle.",
+            };
+          }
+          const registered = bindDescribePreparation(result, intent);
+          if (registered.prepared) bindings.set(registered.prepared.handleId, registered.prepared);
+          else if (result.kind === "ready") await capability.dispose(result.prepared.handleId);
+          return registered.preparation;
+        } catch (error) {
+          if (intent)
+            return {
+              kind: "refused" as const,
+              code: "description-input-invalid" as const,
+              reason: "The description preparation could not be verified.",
+            };
+          throw error;
+        } finally {
+          if (intent) describePreparations--;
+          finish();
+        }
+      })();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timedOut = new Promise<"timed-out">((resolve) => {
-        timer = setTimeout(() => resolve("timed-out"), prepareTimeoutMs);
+        timer = setTimeout(() => {
+          attentionEnded = true;
+          resolve("timed-out");
+        }, prepareTimeoutMs);
       });
       try {
         const preparation = await Promise.race([preparing, timedOut]);
@@ -259,12 +496,6 @@ export function createHistoryMutationCoordinator({
         // The bound holds even when the provider ignores the signal. `cancelled` is only for a cancel
         // the user asked for, so a read that ran too long is a refusal.
         abort.abort();
-        void preparing.then(
-          (late) => {
-            if (late.kind === "ready") void capability.dispose(late.prepared.handleId);
-          },
-          () => undefined,
-        );
         return { kind: "refused", reason: HISTORY_MUTATION_TIMEOUT_REASON };
       } catch (error) {
         if (signal?.aborted) return { kind: "cancelled" };
@@ -276,26 +507,42 @@ export function createHistoryMutationCoordinator({
     },
 
     async apply(handleId, signal, runHandedOver): Promise<ExtensionVcsMutationResult> {
-      if (isApplying) throw new Error(HISTORY_MUTATION_BUSY_REASON);
+      if (typeof handleId !== "string" || handleId.trim().length === 0)
+        return { kind: "not-run", reason: "stale-handle" };
+      if (seenDescribeHandles.has(handleId) && !bindings.has(handleId))
+        return { kind: "not-run", reason: "stale-handle" };
+      if (isBusy()) throw new Error(HISTORY_MUTATION_BUSY_REASON);
       isApplying = true;
       let hasRun = false;
+      let active = true;
+      const binding = bindings.get(handleId);
+      bindings.delete(handleId);
+      const executions: Promise<ExtensionVcsMutationProcessOutcome>[] = [];
       // The provider's reads stop at this bound, and so does the command. The user's cancel is `signal`.
       const deadline = new AbortController();
+      const lifecycle = new AbortController();
+      const finish = startWork(lifecycle);
+      const executionSignal = AbortSignal.any([signal, lifecycle.signal]);
       const timer = setTimeout(() => deadline.abort(), applyTimeoutMs);
       try {
-        return await capability.apply(
+        const result = await capability.apply(
           handleId,
           {
-            signal,
+            signal: executionSignal,
             async run(invocation) {
+              if (!active) throw new Error("This history execution is no longer active.");
               // One confirmation authorizes one command.
               if (hasRun) throw new Error("A history change may run its command only once.");
               hasRun = true;
+              const invalid = validateDescribeInvocation(invocation, binding, cwd);
+              if (invalid) return describeInputFailure(invalid, invocation.terminal);
               if (invocation.terminal === "handed-over") {
-                if (runHandedOver && !deadline.signal.aborted && !signal.aborted) {
+                if (runHandedOver && !deadline.signal.aborted && !executionSignal.aborted) {
                   // A human editor has no idle deadline; final checks and readback remain bounded.
                   clearTimeout(timer);
-                  return runHandedOver(invocation, signal);
+                  const task = runHandedOver(invocation, executionSignal);
+                  executions.push(task);
+                  return task;
                 }
                 return {
                   started: false,
@@ -307,18 +554,91 @@ export function createHistoryMutationCoordinator({
                   text: "Hunk cannot hand the terminal to this command yet.",
                 };
               }
-              return runCaptured(invocation, AbortSignal.any([signal, deadline.signal]));
+              const task = executeCaptured(
+                invocation,
+                AbortSignal.any([executionSignal, deadline.signal]),
+              );
+              executions.push(task);
+              const process = await task;
+              if (
+                binding &&
+                process.started &&
+                !process.terminalRestored &&
+                capturedCleanup.size === 0
+              )
+                executionUnsettled = true;
+              return process;
             },
           },
-          { cwd, signal: deadline.signal },
+          { cwd, signal: AbortSignal.any([deadline.signal, lifecycle.signal]) },
         );
+        if (
+          binding?.request.kind === "describe" &&
+          result.kind === "not-run" &&
+          result.reason === "changed"
+        ) {
+          if (
+            result.refreshed.kind === "ready" &&
+            typeof result.refreshed.prepared.handleId === "string"
+          ) {
+            const id = result.refreshed.prepared.handleId;
+            const duplicate = seenDescribeHandles.has(id);
+            seenDescribeHandles.add(id);
+            if (duplicate) {
+              bindings.delete(id);
+              await capability.dispose(id);
+              return {
+                ...result,
+                refreshed: {
+                  kind: "refused",
+                  code: "description-input-invalid",
+                  reason: "The description preparation reused an earlier handle.",
+                },
+              };
+            }
+          }
+          const registered = bindDescribePreparation(result.refreshed, binding.request);
+          if (registered.prepared) bindings.set(registered.prepared.handleId, registered.prepared);
+          else if (result.refreshed.kind === "ready")
+            await capability.dispose(result.refreshed.prepared.handleId);
+          return { ...result, refreshed: registered.preparation };
+        }
+        return result;
       } finally {
+        active = false;
+        await Promise.allSettled(executions);
         clearTimeout(timer);
         isApplying = false;
+        finish();
+      }
+    },
+
+    async close() {
+      closed = true;
+      for (const work of active) work.abort.abort();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled([...active].map((work) => work.done)),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, prepareTimeoutMs);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      await reads?.close();
+      await settlePending();
+      if (active.size || executionUnsettled || capturedCleanup.size > 0)
+        throw new HistoryMutationCleanupPendingError();
+      for (const id of bindings.keys()) {
+        await capability.dispose(id);
+        bindings.delete(id);
       }
     },
 
     async dispose(handleId) {
+      bindings.delete(handleId);
       await capability.dispose(handleId);
     },
   };

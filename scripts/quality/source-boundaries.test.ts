@@ -18,7 +18,9 @@ const PROVIDER_IMPORTS = new Set([
   "@hunk/vcs/large-file",
   "@hunk/vcs/review-info",
   "@hunk/vcs/path",
+  "@hunk/vcs/process-group",
   "@hunk/vcs/source",
+  "@hunk/vcs/utf8",
 ]);
 const PROVIDER_ROOTS = [GIT_PACKAGE_ROOT, JJ_PACKAGE_ROOT, SAPLING_PACKAGE_ROOT] as const;
 const PROVIDER_HOST_IMPORTS = new Map([
