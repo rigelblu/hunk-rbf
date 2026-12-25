@@ -270,3 +270,120 @@ jjTest(
   },
   20_000,
 );
+
+for (const [name, selection, config] of [
+  ["a row limit", { all: true, maxCount: 3 }, ""],
+  ["one named revision", { revision: "@--" }, ""],
+  ["a revset from the config", {}, 'history_revset = "@ | @-- | @-"\n'],
+] as const)
+  jjTest(
+    `a mark follows its rewritten revision in a view with ${name}`,
+    async () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-mark-follows-")));
+      const cwd = join(root, "repo");
+      let controller: LogController | undefined;
+      let shutdown: (() => Promise<void>) | undefined;
+      try {
+        await Bun.write(join(root, "config", "hunk", "config.toml"), config);
+        runTestCommand(root, ["jj", "git", "init", cwd]);
+        for (const subject of ["C", "B"]) runTestCommand(cwd, ["jj", "commit", "-m", subject]);
+        const runtime = await loadHistoryBootstrap({
+          input: {
+            kind: "history",
+            color: "never",
+            format: "compact",
+            ascii: false,
+            static: false,
+            vcs: "jj",
+            extensionsEnabled: false,
+            extensionPaths: [],
+            ...selection,
+          },
+          cwd,
+          interactive: true,
+          env: { ...process.env, XDG_CONFIG_HOME: join(root, "config") },
+          baseVcsCatalog: getBundledVcsCatalog(),
+        });
+        shutdown = () => runtime.extensionSession.shutdown();
+        controller = new LogController(runtime);
+        await controller.loadMore();
+        const marked = controller.getSnapshot().rows.findIndex((row) => row.commit.subject === "C");
+        controller.toggleMark(marked);
+
+        runTestCommand(cwd, ["jj", "describe", "-r", "@--", "-m", "C, reworded"]);
+        expect(await controller.refresh()).toBeTrue();
+        const rewritten = controller
+          .getSnapshot()
+          .rows.find((row) => row.commit.subject === "C, reworded")!;
+        expect(controller.getOperationTargets()).toMatchObject({
+          kind: "ready",
+          source: "marks",
+          revisionIds: [rewritten.commit.revisionId],
+        });
+
+        // Gone for good: the mark stays where it is, and blocks what would act on it.
+        runTestCommand(cwd, ["jj", "abandon", rewritten.commit.revisionId]);
+        await controller.refresh();
+        expect(controller.getOperationTargets()).toMatchObject({ kind: "blocked" });
+      } finally {
+        await controller?.close();
+        await shutdown?.();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+for (const selection of [{}, { all: true }, { all: true, maxCount: 5 }])
+  jjTest(
+    `a mark on one of two versions never moves to the other (${JSON.stringify(selection)})`,
+    async () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-mark-versions-")));
+      const cwd = join(root, "repo");
+      let controller: LogController | undefined;
+      let shutdown: (() => Promise<void>) | undefined;
+      try {
+        runTestCommand(root, ["jj", "git", "init", cwd]);
+        runTestCommand(cwd, ["jj", "commit", "-m", "Base"]);
+        runTestCommand(cwd, ["jj", "commit", "-m", "Shared"]);
+        const read = (...args: string[]) =>
+          runTestCommand(cwd, ["jj", "--ignore-working-copy", ...args]).trim();
+        const operation = read("op", "log", "--no-graph", "-n1", "-T", "id");
+        runTestCommand(cwd, ["jj", "describe", "-r", "@-", "-m", "Mine"]);
+        runTestCommand(cwd, ["jj", "--at-op", operation, "describe", "-r", "@-", "-m", "Theirs"]);
+        const runtime = await loadHistoryBootstrap({
+          input: {
+            kind: "history",
+            color: "never",
+            format: "compact",
+            ascii: false,
+            static: false,
+            vcs: "jj",
+            extensionsEnabled: false,
+            extensionPaths: [],
+            ...selection,
+          },
+          cwd,
+          env: { ...process.env, XDG_CONFIG_HOME: join(root, "config") },
+          baseVcsCatalog: getBundledVcsCatalog(),
+        });
+        shutdown = () => runtime.extensionSession.shutdown();
+        controller = new LogController(runtime);
+        await controller.loadMore();
+        const rows = () => controller!.getSnapshot().rows.map(({ commit }) => commit);
+        const mine = rows().findIndex((commit) => commit.subject === "Mine");
+        expect(rows()[mine]!.isDivergent).toBeTrue();
+        controller.toggleMark(mine);
+
+        runTestCommand(cwd, ["jj", "abandon", rows()[mine]!.revisionId]);
+        await controller.refresh();
+        expect(rows().map((commit) => commit.subject)).toContain("Theirs");
+        expect(controller.getOperationTargets()).toMatchObject({ kind: "blocked" });
+      } finally {
+        await controller?.close();
+        await shutdown?.();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );

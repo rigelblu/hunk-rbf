@@ -261,3 +261,90 @@ describe("revision marks under an applied expression", () => {
     ).toMatchObject([{ kind: "resolved", revisionId: "first" }]);
   });
 });
+
+describe("revision marks on a rewritten change", () => {
+  const version = (revisionId: string, isDivergent?: boolean): HistoryCommit => ({
+    ...createTestMarkCommit(revisionId, "change"),
+    ...(isDivergent === undefined ? {} : { isDivergent }),
+  });
+  const elsewhere = { seenUnder: "rows-here", complete: false };
+  const reconcile = (marked: HistoryCommit, ...rows: HistoryCommit[]) =>
+    reconcileRevisionMarks(
+      [revisionMark(marked, "rows-elsewhere")],
+      createTestMarkRows(...rows),
+      elsewhere,
+    )[0]!;
+
+  test("follow a change's only version to the one that replaced it, in rows that prove nothing else", () => {
+    const followed = reconcile(version("old", false), version("new", false));
+    expect(followed).toMatchObject({ kind: "resolved", revisionId: "new" });
+    // The next rewrite is followed from there.
+    expect(
+      reconcileRevisionMarks([followed.mark], createTestMarkRows(version("newer", false)), {
+        seenUnder: "rows-third",
+        complete: false,
+      }),
+    ).toMatchObject([{ kind: "resolved", revisionId: "newer" }]);
+  });
+
+  test("stay put when the row could be another version, or an older one", () => {
+    for (const [marked, row] of [
+      // The marked version was abandoned, and its sibling is the only one left.
+      [version("old", true), version("sibling", false)],
+      [version("old", false), version("new", true)],
+      // A revset can name a hidden version by its commit id. The provider then says nothing.
+      [version("old", false), version("hidden")],
+      [version("hidden"), version("new", false)],
+    ] as const)
+      expect(reconcile(marked, row), `${marked.revisionId} → ${row.revisionId}`).toMatchObject({
+        kind: "unresolved",
+        reason: "incomplete",
+        mark: { revisionId: marked.revisionId },
+      });
+    expect(reconcile(version("old", false))).toMatchObject({ reason: "incomplete" });
+  });
+
+  test("never move to a version nobody marked, in complete rows either", () => {
+    const evidence = { seenUnder: "rows-here", complete: true };
+    const mine = revisionMark(version("mine", true), "rows-here");
+    // The marked version was abandoned. The other one is alone now, and still wasn't chosen.
+    const left = createTestMarkRows(version("theirs", false));
+    const [blocked] = reconcileRevisionMarks([mine], left, evidence);
+    expect(blocked).toMatchObject({ kind: "unresolved", reason: "ambiguous", mark: mine });
+    expect(reconcileRevisionMarks([blocked!.mark], left, evidence)).toEqual([blocked!]);
+
+    // The same when the second version showed up while the marked one was out of view.
+    const before = revisionMark(version("mine", false), "rows-here");
+    const [seen] = reconcileRevisionMarks(
+      [before],
+      createTestMarkRows(version("theirs", true)),
+      elsewhere,
+    );
+    for (const rows of [evidence, elsewhere])
+      expect(reconcileRevisionMarks([seen!.mark], left, rows)).toMatchObject([
+        { kind: "unresolved", mark: { revisionId: "mine" } },
+      ]);
+
+    // Its own row settles it again: with the other version gone, it is the only one.
+    const [again] = reconcileRevisionMarks(
+      [seen!.mark],
+      createTestMarkRows(version("mine", false)),
+      evidence,
+    );
+    expect(
+      reconcileRevisionMarks([again!.mark], createTestMarkRows(version("new", false)), evidence),
+    ).toMatchObject([{ kind: "resolved", revisionId: "new" }]);
+  });
+
+  test("never land two marks on one revision", () => {
+    const marks = [version("old", false), version("new", false)].map((commit) =>
+      revisionMark(commit, "rows-elsewhere"),
+    );
+    expect(
+      reconcileRevisionMarks(marks, createTestMarkRows(version("new", false)), elsewhere),
+    ).toMatchObject([
+      { kind: "unresolved", reason: "ambiguous" },
+      { kind: "resolved", revisionId: "new" },
+    ]);
+  });
+});
