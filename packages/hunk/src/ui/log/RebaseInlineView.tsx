@@ -1,6 +1,6 @@
 /** Keep the built-in Rebase preview and actual attention beside ordinary history. */
-import type { HistoryOperationViewFlow } from "./historyOperationTypes";
-import type { HistoryMutationModalFrame } from "./mutationFlow";
+import { chosenDestination, type HistoryOperationViewFlow } from "./historyOperationTypes";
+import { historyShowsDestination, type HistoryMutationModalFrame } from "./mutationFlow";
 import { DialogActionRow, type ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
 import { RevisionIdControl } from "../components/RevisionIdControl";
 import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
@@ -18,6 +18,129 @@ import {
   HISTORY_REFRESH_FAILURE,
 } from "./mutationPresentation";
 
+/** Lists the Onto/After/Before choices a choosing Rebase dock offers, the current one bracketed. */
+function rebasePlacementActions(flow: HistoryOperationViewFlow): ConfirmDialogAction[] {
+  const s = flow.getSnapshot();
+  return (
+    [
+      ["onto", "o", "Onto"],
+      ["after", "A", "After"],
+      ["before", "B", "Before"],
+    ] as const
+  ).map(([placement, keyLabel, label]) => ({
+    id: placement,
+    keyLabel,
+    label: s.placement === placement ? `[${label}]` : label,
+    run: () => flow.choosePlacement(s.visit!, placement, s.attempt),
+  }));
+}
+
+/** Counts the rows a choosing dock keeps for its ready action extent, so readiness can't move history. */
+function rebaseActionReserveRows(flow: HistoryOperationViewFlow, width: number) {
+  return layoutDialogActionRows(
+    [
+      { id: "rebase", keyLabel: "Enter", label: "Rebase", run: () => {} },
+      ...(flow.canFindDestination()
+        ? [{ id: "find", keyLabel: "F", label: "Find", run: () => {} }]
+        : []),
+      { id: "cancel", keyLabel: "Esc", label: "Cancel", run: () => {} },
+    ],
+    width,
+    0,
+  ).length;
+}
+
+/** Returns the rows history can give the dock while keeping its focused entry whole. */
+function rebaseDockBudget(frame: HistoryMutationModalFrame) {
+  const historyRows =
+    frame.historyBodyRows ??
+    resolveLogViewportBodyHeight(frame.terminalHeight - (frame.historyHeaderRows ?? 0));
+  return Math.max(0, historyRows - (frame.historyEntryRows ?? 5));
+}
+
+/** Measures the off-view pin for `commit` as its line paints it: one row for the ID, split in two when narrow. */
+function rebasePinShape(width: number, commit: { displayId: string } | null | undefined) {
+  const id = commit ? formatHistoryRevisionId(commit.displayId) : "";
+  const split = measureTextWidth(id) + 29 > width;
+  return { id, split, rows: split ? 3 : 2 };
+}
+
+/** Returns the rows a Rebase dock needs: its chrome and up to two message rows, at least 5 while choosing. */
+function rebaseDockNeeds(choosing: boolean, chromeRows: number, messageRows: number) {
+  return Math.max(choosing ? 5 : 1, chromeRows + Math.min(2, messageRows));
+}
+
+/**
+ * Reports whether a Rebase destination step leaves room for the wheel's destination pin. It reads
+ * the terminal size, the focused entry's height (its caption included, so a placement or an arrow
+ * onto a taller row can change it), the pin's shape for the chosen destination's ID (the source's
+ * while none is chosen), the dock's fixed rows and a fixed two-line message budget. It never reads
+ * the scroll, whether the destination is in view, or the live preview. Where it says no, the
+ * wheel does nothing and LogApp rejoins any scrolled view to the highlight, so no destination is
+ * ever scrolled away without its pin.
+ */
+export function rebaseWheelPinFits(
+  flow: HistoryOperationViewFlow,
+  frame: HistoryMutationModalFrame,
+) {
+  const s = flow.getSnapshot();
+  const width = Math.max(1, frame.terminalWidth - 2);
+  const pin = rebasePinShape(
+    width,
+    chosenDestination(flow, flow.destinationCandidate(frame.highlighted)) ??
+      s.sources[0] ??
+      frame.highlighted,
+  );
+  return (
+    width >= 31 &&
+    measureTextWidth(pin.id) + 2 <= width &&
+    rebaseDockBudget(frame) >=
+      rebaseDockNeeds(
+        true,
+        layoutDialogActionRows(rebasePlacementActions(flow), width, 0).length +
+          rebaseActionReserveRows(flow, width) +
+          pin.rows,
+        2,
+      )
+  );
+}
+
+/**
+ * Reports whether the view may not be scrolled away: a built-in Rebase destination step is open
+ * (Find included) and there is no room for the pin a scrolled-away destination would need. The
+ * wheel then does nothing, and LogApp rejoins a view that was already scrolled away.
+ */
+export function rebaseWheelIgnored(
+  flow: HistoryOperationViewFlow,
+  frame: HistoryMutationModalFrame,
+) {
+  const s = flow.getSnapshot();
+  return (
+    Boolean(flow.hasBuiltInRebasePresentation?.()) &&
+    s.visit !== null &&
+    ["destination", "preparing"].includes(s.phase) &&
+    !rebaseWheelPinFits(flow, frame)
+  );
+}
+
+/**
+ * Reports whether a scrolled view must rejoin the highlight: during a built-in Rebase destination
+ * step a chosen destination (not a Find choice, which keeps its own pin rule) is scrolled away
+ * where its pin can't fit. With no chosen destination yet (admission, or the source or a refused
+ * row highlighted) the view keeps where it is.
+ */
+export function rebaseViewMustRejoin(
+  flow: HistoryOperationViewFlow,
+  frame: HistoryMutationModalFrame,
+) {
+  return (
+    Boolean(frame.historyDetached) &&
+    !flow.getSnapshot().foundDestination &&
+    chosenDestination(flow, flow.destinationCandidate(frame.highlighted)) !== null &&
+    rebaseWheelIgnored(flow, frame)
+  );
+}
+
 /** Budget consequences independently of navigation while keeping exact actions and target context visible. */
 export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryMutationModalFrame) {
   const s = flow.getSnapshot();
@@ -25,27 +148,21 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
   const result = s.phase === "result";
   const applying = s.phase === "applying";
   const destination = flow.destinationCandidate(frame.highlighted);
-  const pinned = !result && !applying && Boolean(s.foundDestination) ? destination : null;
-  // Measure the pinned ID as its line paints it.
-  const pinnedId = pinned ? formatHistoryRevisionId(pinned.displayId) : "";
-  const splitPinned = Boolean(pinned && measureTextWidth(pinnedId) + 29 > width);
-  const pinnedRows = pinned ? (splitPinned ? 3 : 2) : 0;
+  const found = Boolean(s.foundDestination);
+  // Only a chosen destination is pinned: never the source or a refused row. A Find choice keeps
+  // its rows reserved; the wheel reserves them from its first turn, so history's height never
+  // changes as the destination leaves or re-enters the view. Where that pin can't fit, the wheel
+  // does nothing during the step (rebaseWheelIgnored), so a wheel pin never decides `tooSmall`.
+  const pinCandidate =
+    !result && !applying && (found || (frame.historyDetached && rebaseWheelPinFits(flow, frame)))
+      ? chosenDestination(flow, destination)
+      : null;
+  const pinShape = rebasePinShape(width, pinCandidate);
+  const pinnedId = pinCandidate ? pinShape.id : "";
+  const splitPinned = Boolean(pinCandidate && pinShape.split);
+  const pinnedRows = pinCandidate ? pinShape.rows : 0;
   const expected = { visit: s.visit, attempt: s.attempt, phase: s.phase };
-  const placements: ConfirmDialogAction[] =
-    !result && !applying
-      ? (
-          [
-            ["onto", "o", "Onto"],
-            ["after", "A", "After"],
-            ["before", "B", "Before"],
-          ] as const
-        ).map(([placement, keyLabel, label]) => ({
-          id: placement,
-          keyLabel,
-          label: s.placement === placement ? `[${label}]` : label,
-          run: () => flow.choosePlacement(s.visit!, placement, s.attempt),
-        }))
-      : [];
+  const placements = !result && !applying ? rebasePlacementActions(flow) : [];
   const placementRows = layoutDialogActionRows(placements, width, 0);
   const ready = !result && !applying && Boolean(flow.rebaseDestinationReady?.());
   const retryable = !result && !applying && Boolean(flow.rebasePreviewRetryable?.());
@@ -111,32 +228,15 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
   const material = mutationSafeLines(messages)
     .filter(Boolean)
     .flatMap((line) => wrapText(line, width));
-  const historyRows =
-    frame.historyBodyRows ??
-    resolveLogViewportBodyHeight(frame.terminalHeight - (frame.historyHeaderRows ?? 0));
-  const focusedRows = frame.historyEntryRows ?? 5;
-  const dockBudget = Math.max(0, historyRows - focusedRows);
+  const dockBudget = rebaseDockBudget(frame);
   // Reserve the ready action extent while checking or finding so asynchronous readiness cannot move history.
   const actionRowReserve =
-    !result && !applying
-      ? layoutDialogActionRows(
-          [
-            { id: "rebase", keyLabel: "Enter", label: "Rebase", run: () => {} },
-            ...(flow.canFindDestination()
-              ? [{ id: "find", keyLabel: "F", label: "Find", run: () => {} }]
-              : []),
-            { id: "cancel", keyLabel: "Esc", label: "Cancel", run: () => {} },
-          ],
-          width,
-          0,
-        ).length
-      : actionRows.length;
+    !result && !applying ? rebaseActionReserveRows(flow, width) : actionRows.length;
   const normalChrome = placementRows.length + actionRowReserve + pinnedRows + (applying ? 1 : 0);
   const tooSmall =
     width < 31 ||
-    Boolean(pinned && measureTextWidth(pinnedId) + 2 > width) ||
-    dockBudget <
-      Math.max(!result && !applying ? 5 : 1, normalChrome + Math.min(2, material.length));
+    Boolean(pinCandidate && measureTextWidth(pinnedId) + 2 > width) ||
+    dockBudget < rebaseDockNeeds(!result && !applying, normalChrome, material.length);
   const compact = tooSmall && !applying;
   const visiblePlacements = compact ? [] : placementRows;
   if (compact)
@@ -150,8 +250,8 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
     (compact ? actionRows.length : actionRowReserve) +
     (applying ? 1 : 0) +
     (!compact ? pinnedRows : 0);
-  const paintedChromeRows =
-    visiblePlacements.length + actionRows.length + (applying ? 1 : 0) + (!compact ? pinnedRows : 0);
+  // A reserved pin that is not painted leaves its rows to the spacer.
+  const paintedChromeRows = visiblePlacements.length + actionRows.length + (applying ? 1 : 0);
   const budget = Math.max(1, dockBudget - chromeRows);
   const all = compact ? ["Resize to continue."] : material;
   const overflow = all.length > budget;
@@ -168,13 +268,23 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
       ),
     );
   const rows = Math.max(tooSmall || result || applying ? 1 : 5, lines.length + chromeRows);
+  /** The chosen destination, while it is out of view; read at paint time, after rows settle. */
+  const pinned = () =>
+    !tooSmall &&
+    pinCandidate &&
+    !historyShowsDestination(frame, pinCandidate.revisionId, rows, Boolean(s.foundDestination))
+      ? pinCandidate
+      : null;
   return {
     rows,
+    pinnedRows: !compact ? pinnedRows : 0,
     spacerRows: rows - lines.length - paintedChromeRows,
     lines,
     actionRows,
     placementRows: visiblePlacements,
-    pinned: tooSmall ? null : pinned,
+    get pinned() {
+      return pinned();
+    },
     splitPinned,
     tooSmall,
     bodyRows,
@@ -197,6 +307,9 @@ export function RebaseInlineView({
 }) {
   const s = flow.getSnapshot();
   const layout = rebaseDockLayout(flow, frame);
+  const pinned = layout.pinned;
+  // The reserved pin rows hold either the pin or blank space.
+  const spacerRows = layout.spacerRows - (pinned ? layout.pinnedRows : 0);
   if (s.find && !layout.tooSmall)
     return <HistoryDestinationSearchPanel flow={flow} frame={frame} rows={layout.rows} />;
   const theme = frame.theme;
@@ -211,7 +324,7 @@ export function RebaseInlineView({
         backgroundColor: theme.background,
       }}
     >
-      {layout.pinned ? (
+      {pinned ? (
         <>
           <box
             style={{
@@ -224,13 +337,12 @@ export function RebaseInlineView({
               Destination (not in view):{" "}
             </text>
             <RevisionIdControl
-              displayRevision={formatHistoryRevisionId(layout.pinned.displayId)}
+              displayRevision={formatHistoryRevisionId(pinned.displayId)}
               revisionColor={theme.text}
               copyColor={theme.muted}
               primaryMouseOnly
               onCopy={() => {
                 const current = flow.getSnapshot();
-                const pinned = layout.pinned!;
                 // Copy only the identity this visit still pins, whatever pinned it.
                 if (
                   current.visit === s.visit &&
@@ -245,7 +357,7 @@ export function RebaseInlineView({
           </box>
           <text fg={theme.text} style={{ height: 1 }}>
             {fitText(
-              sanitizeTerminalLine(layout.pinned.subject),
+              sanitizeTerminalLine(pinned.subject),
               Math.max(1, frame.terminalWidth - 2),
               "…",
             )}
@@ -264,7 +376,7 @@ export function RebaseInlineView({
           )}
         </text>
       ))}
-      {layout.spacerRows > 0 ? <box style={{ height: layout.spacerRows, flexShrink: 0 }} /> : null}
+      {spacerRows > 0 ? <box style={{ height: spacerRows, flexShrink: 0 }} /> : null}
       {layout.placementRows.map((actions, i) => (
         <DialogActionRow
           key={`placement-${i}`}

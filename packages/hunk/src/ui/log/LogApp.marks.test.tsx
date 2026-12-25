@@ -7050,6 +7050,366 @@ function createTestOffViewLookup(): InteractiveHistoryRuntime["destinationLookup
   };
 }
 
+for (const [edge, keys, away] of [
+  ["first", ["up", "k", "pageup", "g", "home"], "down"],
+  ["last", ["down", "j", "pagedown", "G", "end"], "up"],
+] as const)
+  test(`with the ${edge} revision highlighted, each key brings back a view the wheel scrolled away`, async () => {
+    const f = await createTestOperationHistory(100, 20, 30, false, 0);
+    try {
+      if (edge === "last") await f.key("G");
+      const home = await f.frame();
+      const highlighted = f.controller.getSelectedRow()!.commit.revisionId;
+      for (const key of keys) {
+        for (let turn = 0; turn < 8; turn++)
+          await act(async () => f.setup.mockMouse.scroll(4, 6, away));
+        expect(await f.frame(), key).not.toBe(home);
+        await f.key(key);
+        expect(f.controller.getSelectedRow()!.commit.revisionId, key).toBe(highlighted);
+        expect(f.controller.getSnapshot().detachedView, key).toBeNull();
+        expect(
+          f.controller.planViewport(f.controller.getSnapshot().rows.length).selectedRowOffset,
+          key,
+        ).not.toBeNull();
+      }
+    } finally {
+      await f.close();
+    }
+  });
+
+test("where Rebase's destination pin can't fit, the wheel does nothing during the destination step", async () => {
+  // At 80x11 Rebase is ready, but its destination pin would not fit beside it.
+  const f = await createTestOperationHistory(80, 11, 12, false, 0, {
+    destinationLookup: createTestOffViewLookup(),
+  });
+  try {
+    const ready = await startTestRebaseDestination(f);
+    const destination = f.controller.getSelectedRow()!.commit.revisionId;
+    let navigated = 0;
+    const listener = f.controller.userNavigationListener;
+    f.controller.userNavigationListener = () => {
+      navigated++;
+      listener?.();
+    };
+    for (const direction of ["down", "down", "up"] as const)
+      await act(async () => f.setup.mockMouse.scroll(4, 3, direction));
+    const after = await f.frame();
+    expect(after).toBe(ready);
+    expect(f.controller.getSnapshot().detachedView ?? null).toBeNull();
+    expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(destination);
+    expect(after).toContain("Enter Rebase");
+    expect(after).not.toContain("not in view");
+    expect(navigated).toBe(0);
+    // With Find open the wheel does nothing too: Find stays, typing reaches it, and Esc leaves
+    // Find, not the Rebase.
+    await f.key("F");
+    const finding = await f.frame();
+    expect(f.flow.getSnapshot().find).not.toBeNull();
+    await act(async () => f.setup.mockMouse.scroll(4, 3, "down"));
+    expect(await f.frame()).toBe(finding);
+    expect(f.controller.getSnapshot().detachedView ?? null).toBeNull();
+    await f.key("x");
+    expect(f.flow.getSnapshot().find?.draft).toBe("x");
+    await f.key("escape");
+    expect(f.flow.getSnapshot().find).toBeNull();
+    expect(f.flow.getSnapshot().visit).not.toBeNull();
+    expect(await f.frame()).toContain("Enter Rebase");
+  } finally {
+    await f.close();
+  }
+});
+
+test("where Rebase's destination pin fits, the wheel scrolls and the pin names the destination", async () => {
+  const f = await createTestOperationHistory(80, 12, 12, false, 0, {
+    destinationLookup: createTestOffViewLookup(),
+  });
+  try {
+    await startTestRebaseDestination(f);
+    const destination = f.controller.getSelectedRow()!.commit;
+    let frame = "";
+    for (let turn = 0; turn < 6 && !frame.includes("not in view"); turn++) {
+      await act(async () => f.setup.mockMouse.scroll(4, 3, "down"));
+      frame = await f.frame();
+    }
+    expect(f.controller.getSnapshot().detachedView).not.toBeNull();
+    expect(frame).toContain(`Destination (not in view): ${destination.displayId} ⧉`);
+    expect(frame).toContain("Enter Rebase");
+    expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(destination.revisionId);
+  } finally {
+    await f.close();
+  }
+});
+
+test.each([
+  [80, "Into (not in view): 22222222 ⧉ · History subject 1"],
+  [32, "Into (not in view): 22222222 ⧉"],
+  [28, "Into: 22222222 ⧉ · Histor…"],
+] as const)(
+  "at %i columns Squash names an Into revision taller than history once its ID scrolls away",
+  async (width, pin) => {
+    const tall = Array.from({ length: 22 }, (_, index) => `hidden-${index}`);
+    const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+      commits: [
+        nativeTestCommit(0, { nativeGraph: undefined }),
+        nativeTestCommit(1, {
+          nativeGraph: undefined,
+          parentRevisionIds: tall,
+          graphCutoffParentRevisionIds: tall,
+        }),
+        nativeTestCommit(2, { nativeGraph: undefined }),
+      ],
+    });
+    try {
+      await f.key("S");
+      await f.key("down");
+      let frame = await f.frame();
+      const into = f.controller.getSelectedRow()!.commit;
+      expect(into.subject).toBe("History subject 1");
+      expect(frame).not.toContain(pin);
+      await act(async () => f.setup.mockMouse.scroll(4, 3, "down"));
+      frame = await f.frame();
+      expect(f.controller.getSnapshot()).toMatchObject({ detachedView: null, selected: 1 });
+      expect(f.controller.getSnapshot().entryScroll).toBeGreaterThan(0);
+      // The whole ID shows, even in a narrow window.
+      expect(frame.split("\n").map((line) => line.trim())).toContain(pin);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test("Squash's dock keeps its height while the wheel scrolls over a tall Into revision", async () => {
+  const tall = Array.from({ length: 22 }, (_, index) => `hidden-${index}`);
+  const f = await createTestOperationHistory(32, 24, 3, false, 0, {
+    commits: [
+      nativeTestCommit(0, { nativeGraph: undefined }),
+      nativeTestCommit(1, {
+        nativeGraph: undefined,
+        parentRevisionIds: tall,
+        graphCutoffParentRevisionIds: tall,
+      }),
+      nativeTestCommit(2, { nativeGraph: undefined }),
+    ],
+  });
+  try {
+    await f.key("S");
+    await f.key("down");
+    await f.frame();
+    const heights = new Set<number>();
+    const setViewport = f.controller.setViewport.bind(f.controller);
+    f.controller.setViewport = (width, height, rebase) => {
+      heights.add(height);
+      setViewport(width, height, rebase);
+    };
+    let scrolled = false;
+    let atTop = false;
+    for (const direction of ["down", "up", "up", "down", "down", "up"] as const) {
+      await act(async () => f.setup.mockMouse.scroll(4, 3, direction));
+      await f.frame();
+      const { entryScroll, detachedView } = f.controller.getSnapshot();
+      scrolled ||= entryScroll > 0;
+      atTop ||= entryScroll === 0 && !detachedView;
+    }
+    expect({ scrolled, atTop, heights: heights.size }).toEqual({
+      scrolled: true,
+      atTop: true,
+      heights: 1,
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+test("Rebase scrolls a destination taller than history back to its ID, where no pin fits", async () => {
+  const tall = Array.from({ length: 22 }, (_, index) => `hidden-${index}`);
+  const f = await createTestOperationHistory(80, 24, 3, false, 0, {
+    commits: [
+      nativeTestCommit(0, { nativeGraph: undefined }),
+      nativeTestCommit(1, {
+        nativeGraph: undefined,
+        parentRevisionIds: tall,
+        graphCutoffParentRevisionIds: tall,
+      }),
+      nativeTestCommit(2, { nativeGraph: undefined }),
+    ],
+  });
+  try {
+    await f.key("R");
+    await f.key("down");
+    await f.frame();
+    expect(f.controller.getSnapshot().selected).toBe(1);
+    await act(async () => {
+      expect(f.controller.scrollEntry(3, 10)).toBe(true);
+    });
+    const frame = await f.frame();
+    expect(f.controller.getSnapshot()).toMatchObject({ selected: 1, entryScroll: 0 });
+    expect(frame).toContain("22222222 ⧉");
+  } finally {
+    await f.close();
+  }
+});
+
+/** Count the controller's user-navigation reports, keeping the flow's own listener. */
+function countTestNavigation(f: Awaited<ReturnType<typeof createTestOperationHistory>>) {
+  const counts = { reports: 0 };
+  const listener = f.controller.userNavigationListener;
+  f.controller.userNavigationListener = () => {
+    counts.reports++;
+    listener?.();
+  };
+  return counts;
+}
+
+/** Turn the wheel down until the chosen destination's off-view pin shows. */
+async function scrollTestDestinationAway(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+) {
+  let frame = await f.frame();
+  for (let turn = 0; turn < 8 && !frame.includes("not in view"); turn++) {
+    await act(async () => f.setup.mockMouse.scroll(4, 3, "down"));
+    frame = await f.frame();
+  }
+  expect(f.controller.getSnapshot().detachedView).not.toBeNull();
+  expect(frame).toContain("Destination (not in view):");
+  return frame;
+}
+
+/** Whether the destination's own row (not its pin) is painted. */
+function testDestinationRowShown(frame: string, displayId: string) {
+  return frame
+    .split("\n")
+    .some((line) => line.includes(`${displayId} ⧉`) && !line.includes("not in view"));
+}
+
+/** Give every Rebase preview `count` material message lines. */
+function addTestRebaseMessages(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+  count: number,
+) {
+  const prepare = f.runtime.mutations!.prepare;
+  f.runtime.mutations!.prepare = async (request, signal) => {
+    const result = await prepare(request, signal);
+    if (result.kind === "ready" && request.kind === "rebase")
+      result.prepared.projection.notes = Array.from(
+        { length: count },
+        (_, index) => `Material note ${index + 1}`,
+      );
+    return result;
+  };
+}
+
+for (const messages of [2, 0])
+  test(`a resize that takes the pin's room away rejoins a scrolled Rebase view, and one that makes room brings the wheel back (${messages} message lines)`, async () => {
+    const f = await createTestOperationHistory(80, 12, 12, false, 0, {
+      destinationLookup: createTestOffViewLookup(),
+    });
+    addTestRebaseMessages(f, messages);
+    try {
+      await startTestRebaseDestination(f);
+      const destination = f.controller.getSelectedRow()!.commit;
+      const navigation = countTestNavigation(f);
+      await scrollTestDestinationAway(f);
+      const reported = navigation.reports;
+      await act(async () => f.setup.resize(80, 11));
+      let frame = await f.frame();
+      // History rejoins the highlight: the destination's row is on screen, nothing is pinned, and
+      // Enter Rebase still names the same destination. The rejoin isn't the user's navigation.
+      expect(f.controller.getSnapshot().detachedView ?? null).toBeNull();
+      expect(testDestinationRowShown(frame, destination.displayId)).toBe(true);
+      expect(frame).not.toContain("not in view");
+      expect(frame).toContain("Enter Rebase");
+      expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(destination.revisionId);
+      expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+        destination: { revisionId: destination.revisionId },
+      });
+      expect(navigation.reports).toBe(reported);
+      // Room again: the wheel scrolls and pins the destination, and Enter acts on it.
+      await act(async () => f.setup.resize(80, 12));
+      frame = await scrollTestDestinationAway(f);
+      expect(frame).toContain(`Destination (not in view): ${destination.displayId} ⧉`);
+      await f.key("enter");
+      expect(f.applied).toHaveLength(1);
+      expect(f.flow.getSnapshot().request).toMatchObject({
+        destination: { revisionId: destination.revisionId },
+      });
+    } finally {
+      await f.close();
+    }
+  });
+
+test("R on an off-view highlight keeps the view where the pin can't fit, through admission, until a destination is chosen", async () => {
+  const f = await createTestOperationHistory(80, 11, 12, false, 0, {
+    destinationLookup: createTestOffViewLookup(),
+  });
+  let admit = () => {};
+  try {
+    // Scroll the highlight (the future source) off view in ordinary history.
+    for (let turn = 0; turn < 3; turn++)
+      await act(async () => f.setup.mockMouse.scroll(4, 3, "down"));
+    const scrolled = f.controller.getSnapshot().detachedView;
+    expect(scrolled).not.toBeNull();
+    const source = f.controller.getSelectedRow()!.commit;
+    // R while admission is held: the view keeps where it is.
+    const availability = f.runtime.mutations!.availability;
+    f.runtime.mutations!.availability = async (signal) => {
+      await new Promise<void>((resolve) => (admit = resolve));
+      return availability(signal);
+    };
+    await f.key("R");
+    await f.frame();
+    expect(f.flow.getSnapshot().phase).toBe("preparing");
+    expect(f.flow.getSnapshot().sources).toEqual([]);
+    expect(f.controller.getSnapshot().detachedView).toEqual(scrolled);
+    // Admitted, with the source highlighted: still no destination chosen, so still no rejoin.
+    await act(async () => admit());
+    const opened = await f.frame();
+    expect(opened).toContain("This is the source");
+    expect(f.flow.getSnapshot().sources[0]?.revisionId).toBe(source.revisionId);
+    expect(f.controller.getSnapshot().detachedView).toEqual(scrolled);
+    // ↓ chooses a destination one step from the source and reveals it, as before.
+    const frame = await f.key("down");
+    const destination = f.controller.getSelectedRow()!.commit;
+    expect(destination.revisionId).not.toBe(source.revisionId);
+    expect(f.controller.getSnapshot().detachedView ?? null).toBeNull();
+    expect(testDestinationRowShown(frame, destination.displayId)).toBe(true);
+  } finally {
+    // A held admission would keep close waiting.
+    admit();
+    await f.close();
+  }
+});
+
+test("a placement that takes the pin's room away rejoins a scrolled Rebase view, and Esc still restores the opening view", async () => {
+  // At 59x12 the Before caption wraps one row taller than Onto's, leaving no room for the pin.
+  const f = await createTestOperationHistory(59, 12);
+  try {
+    const opening = await f.frame();
+    const source = f.controller.getSelectedRow()!.commit.revisionId;
+    await startTestRebaseDestination(f);
+    const destination = f.controller.getSelectedRow()!.commit;
+    const navigation = countTestNavigation(f);
+    await scrollTestDestinationAway(f);
+    const reported = navigation.reports;
+    await f.key("B");
+    const frame = await f.frame();
+    expect(f.flow.getSnapshot().placement).toBe("before");
+    expect(f.controller.getSnapshot().detachedView ?? null).toBeNull();
+    expect(testDestinationRowShown(frame, destination.displayId)).toBe(true);
+    expect(frame).not.toContain("not in view");
+    expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(destination.revisionId);
+    expect(navigation.reports).toBe(reported);
+    // The wheel now does nothing in this step.
+    await act(async () => f.setup.mockMouse.scroll(4, 3, "down"));
+    expect(f.controller.getSnapshot().detachedView ?? null).toBeNull();
+    await f.key("escape");
+    expect(f.flow.getSnapshot().visit).toBeNull();
+    expect(f.controller.getSelectedRow()!.commit.revisionId).toBe(source);
+    expect(await f.frame()).toBe(opening);
+  } finally {
+    await f.close();
+  }
+});
+
 test("Rebase pinned copy and a row ⧉ keep the found destination and its preview", async () => {
   const f = await createTestOperationHistory(80, 30, 4, false, 0, {
     destinationLookup: createTestOffViewLookup(),

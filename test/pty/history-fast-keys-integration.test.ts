@@ -14,6 +14,8 @@ const harness = createPtyHarness();
 const roots: string[] = [];
 const jjTest = Bun.which("jj") ? test : test.skip;
 const DOWN = "\x1b[B";
+/** One wheel notch down over the rows. It only scrolls, so it must never change an outcome. */
+const WHEEL = "\x1b[<65;20;12M";
 const NAMES = ["one", "two", "three", "four", "five"] as const;
 setDefaultTimeout(60_000);
 afterEach(async () => {
@@ -183,6 +185,19 @@ const CASES: {
     expected: { one: "root", two: "one", three: "two", four: "three", "@": "four" },
   },
   {
+    name: "Rebase with wheel turns between the keys",
+    keys: `${DOWN}${WHEEL}R${WHEEL}${DOWN}${WHEEL}${DOWN}${WHEEL}\r`,
+    ready: "Enter Rebase",
+    expected: { ...BASE, five: "three", "@": "four" },
+  },
+  {
+    name: "Abandon with wheel turns between the keys",
+    keys: `${DOWN}${WHEEL}a${WHEEL}${DOWN}${WHEEL}\r`,
+    ready: "Enter Abandon",
+    expected: { one: "root", two: "one", three: "two", five: "three", "@": "five" },
+    other: "three",
+  },
+  {
     name: "New",
     keys: `${DOWN}${DOWN}n${DOWN}`,
     expected: { ...BASE, "@": "four" },
@@ -205,7 +220,8 @@ describe.each(["fresh", "cloned", "operations abandoned", "pushed", "divergent"]
           cwd: repo.cwd,
           env: repo.env,
           cols: 120,
-          rows: 40,
+          // Short enough that the wheel really scrolls these rows away.
+          rows: name.includes("wheel") ? 18 : 40,
         });
         try {
           await session.waitForText(/one\b/, { timeout: 15_000 });

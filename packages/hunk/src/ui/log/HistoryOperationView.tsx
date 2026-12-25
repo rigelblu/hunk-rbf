@@ -1,12 +1,15 @@
 /** Draw the retained source/destination docks and shared mutation confirmation/result slot. */
 import { TextAttributes } from "@opentui/core";
-import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
 import { RebaseInlineView } from "./RebaseInlineView";
+import { RevisionIdControl } from "../components/RevisionIdControl";
+import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
+import { formatHistoryRevisionId } from "./formatting";
+import { revisionIdentityCopy } from "./historyCopyNotice";
 import { resolveHistoryErrorColor } from "./colorPolicy";
 import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
-import { isHistoryRecoveryOperation } from "./historyOperationTypes";
+import { chosenDestination, isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
-import type { HistoryMutationModalFrame } from "./mutationFlow";
+import { historyShowsDestination, type HistoryMutationModalFrame } from "./mutationFlow";
 import {
   ConfirmDialog,
   DialogActionRow,
@@ -437,8 +440,7 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
       Math.max(0, actions.length - 1) * 3 <=
       width,
   );
-  const chromeRows =
-    (result ? 2 : 0) + actionRows.length + (destinationHint && !inlineHint ? 1 : 0);
+  const baseRows = (result ? 2 : 0) + actionRows.length + (destinationHint && !inlineHint ? 1 : 0);
   const refusal = flow.destinationRefusal(frame.highlighted);
   const outcome = result
     ? squashOutcomePresentation(
@@ -477,23 +479,117 @@ export function squashDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
         ...(!result && s.refreshFailed ? [HISTORY_REFRESH_FAILURE] : []),
       ];
   const all = mutationSafeLines(messages).flatMap((line) => wrapText(line, width));
-  const body = dockBody(
-    all,
-    s.scroll,
-    frame,
-    chromeRows,
-    width >= 38 ? "PgUp/PgDn Messages" : "PgUp/PgDn",
-  );
+  const fitBody = (rows: number) =>
+    dockBody(all, s.scroll, frame, rows, width >= 38 ? "PgUp/PgDn Messages" : "PgUp/PgDn");
+  // While the wheel has scrolled history, one row above the dock lines is reserved for the Into
+  // pin of a chosen target, so the dock keeps its height as it leaves or re-enters the view. A
+  // target taller than history keeps it reserved from the start: scrolling inside it passes
+  // through "not scrolled" on the way.
+  // The row only narrows the message budget: readiness here depends on the terminal size alone.
+  const chosenInto = !result && !tooSmall ? chosenDestination(flow, frame.highlighted) : null;
+  const tallInto =
+    chosenInto !== null &&
+    frame.historyEntryRows !== undefined &&
+    frame.historyBodyRows !== undefined &&
+    frame.historyEntryRows >
+      frame.historyBodyRows - fitBody(baseRows + 1).lines.length - baseRows - 1;
+  const intoCandidate = frame.historyDetached || tallInto ? chosenInto : null;
+  const chromeRows = baseRows + (intoCandidate ? 1 : 0);
+  const body = fitBody(chromeRows);
   return {
     errorPrefix: !tooSmall && Boolean(outcome?.errorPrefix),
     ...body,
     actions,
     actionRows,
     rows: body.lines.length + chromeRows,
+    intoReserved: Boolean(intoCandidate),
+    /** The chosen Into target while it is out of view; read at paint time, after rows settle. */
+    get intoPin() {
+      return intoCandidate &&
+        !historyShowsDestination(
+          frame,
+          intoCandidate.revisionId,
+          body.lines.length + chromeRows,
+          false,
+        )
+        ? intoCandidate
+        : null;
+    },
     destinationHint,
     inlineHint,
     tooSmall,
   };
+}
+
+/**
+ * Fit Squash's Into pin in one row: the whole ID always shows, so a narrow window first drops the
+ * subject and then shortens the label.
+ */
+export function squashIntoPinText(
+  width: number,
+  pin: Pick<ExtensionVcsHistoryCommit, "displayId" | "subject">,
+) {
+  const id = formatHistoryRevisionId(pin.displayId);
+  const idWidth = measureTextWidth(`${id} ⧉`);
+  const full = "Into (not in view): ";
+  const label = measureTextWidth(full) + idWidth <= width ? full : "Into: ";
+  const subjectWidth = width - measureTextWidth(label) - idWidth - measureTextWidth(" · ");
+  const text = sanitizeTerminalLine(pin.subject);
+  // Fewer cells than this can't tell one subject from another.
+  const subject = text && subjectWidth >= 4 ? ` · ${fitText(text, subjectWidth, "…")}` : "";
+  return { label, id, subject };
+}
+
+/**
+ * Paint Squash's Into target pin, `Into (not in view): <id> ⧉ · <subject>`, or keep its reserved
+ * row blank while the target is in view. Its copy acts only on the target the dock still pins.
+ */
+function SquashIntoPin({
+  flow,
+  frame,
+  pin,
+  width,
+}: {
+  flow: HistoryOperationViewFlow;
+  frame: HistoryMutationModalFrame;
+  pin: ExtensionVcsHistoryCommit | null;
+  width: number;
+}) {
+  if (!pin) return <box style={{ height: 1, flexShrink: 0 }} />;
+  const theme = frame.theme;
+  const s = flow.getSnapshot();
+  const { label, id, subject } = squashIntoPinText(width, pin);
+  return (
+    <box style={{ height: 1, flexShrink: 0, flexDirection: "row" }}>
+      <text fg={theme.muted} style={{ height: 1, flexShrink: 0 }}>
+        {label}
+      </text>
+      <box style={{ height: 1, flexShrink: 0 }}>
+        <RevisionIdControl
+          displayRevision={id}
+          revisionColor={theme.text}
+          copyColor={theme.muted}
+          primaryMouseOnly
+          onCopy={() => {
+            const current = flow.getSnapshot();
+            if (
+              current.visit === s.visit &&
+              current.attempt === s.attempt &&
+              squashDockLayout(flow, frame).intoPin?.revisionId === pin.revisionId
+            ) {
+              const copy = revisionIdentityCopy(pin);
+              frame.copyRevision?.(copy.text, copy.shownId);
+            }
+          }}
+        />
+      </box>
+      {subject ? (
+        <text fg={theme.text} style={{ height: 1, flexShrink: 1 }}>
+          {subject}
+        </text>
+      ) : null}
+    </box>
+  );
 }
 
 /** Keep destination header/actions in one row where they fit and reflow them at narrow widths. */
@@ -575,21 +671,7 @@ export function destinationLayout(
   }));
   let placementRows = tooSmall ? [] : layoutDialogActionRows(placements, width);
   const candidate = flow.destinationCandidate(frame.highlighted);
-  const pinnedLines =
-    matchingRebase && s.foundDestination && candidate
-      ? [
-          fitText(
-            `Destination (not in view): ${sanitizeTerminalLine(candidate.displayId)} · ${sanitizeTerminalLine(candidate.subject)}`,
-            width,
-            "…",
-          ),
-          ...wrapText(
-            `<< ${s.placement} >> rebase revisions ${s.sources.map((source) => source.displayId).join(" ")} ${s.placement} ${candidate.displayId}`,
-            width,
-          ),
-        ]
-      : [];
-  const requiredContextLines = [...pinnedLines, ...wrapText(refusal ?? "", width).filter(Boolean)];
+  const chosen = chosenDestination(flow, candidate);
   const availableContextRows = () =>
     Math.max(
       1,
@@ -599,6 +681,24 @@ export function destinationLayout(
         placementRows.length -
         actionRows.length,
     );
+  // The pin's lines are reserved once the wheel scrolls (or Find chooses), and painted only while
+  // the destination is out of view, so this dock keeps one height while the view is scrolled.
+  // Only a chosen destination is pinned.
+  const pinnedLines =
+    matchingRebase && (frame.historyDetached || s.foundDestination) && chosen
+      ? [
+          fitText(
+            `Destination (not in view): ${sanitizeTerminalLine(chosen.displayId)} · ${sanitizeTerminalLine(chosen.subject)}`,
+            width,
+            "…",
+          ),
+          ...wrapText(
+            `<< ${s.placement} >> rebase revisions ${s.sources.map((source) => source.displayId).join(" ")} ${s.placement} ${chosen.displayId}`,
+            width,
+          ),
+        ]
+      : [];
+  const requiredContextLines = [...pinnedLines, ...wrapText(refusal ?? "", width).filter(Boolean)];
   // Keep exact target and scope complete; a diagnostic excerpt must never replace them.
   if (matchingRebase && !tooSmall && requiredContextLines.length > availableContextRows()) {
     tooSmall = true;
@@ -614,7 +714,7 @@ export function destinationLayout(
   // Retain the complete native reason in Details while keeping pointer actions on screen.
   const contextBudget = availableContextRows();
   const contextOverflow = !tooSmall && allContextLines.length > contextBudget;
-  const contextLines = contextOverflow
+  let contextLines = contextOverflow
     ? requiredContextLines.length === contextBudget
       ? requiredContextLines
       : [
@@ -626,6 +726,12 @@ export function destinationLayout(
     tooSmall ? 2 : 4,
     contextLines.length + placementRows.length + actionRows.length,
   );
+  if (
+    pinnedLines.length &&
+    contextLines[0] === pinnedLines[0] &&
+    historyShowsDestination(frame, chosen!.revisionId, compactRows, Boolean(s.foundDestination))
+  )
+    contextLines = [...pinnedLines.map(() => ""), ...contextLines.slice(pinnedLines.length)];
   return {
     title,
     matchingRebase,
@@ -870,6 +976,9 @@ export function HistoryOperationView({
             );
         }}
       >
+        {"intoReserved" in layout && layout.intoReserved ? (
+          <SquashIntoPin flow={flow} frame={frame} pin={layout.intoPin} width={width} />
+        ) : null}
         {s.phase === "result" && s.operation !== "abandon" && !recovery ? (
           <>
             <text fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
@@ -1011,10 +1120,8 @@ export function HistoryOperationView({
         </box>
       );
     const source = s.sources[0]!;
-    const candidate = frame.highlighted;
-    const same = candidate?.revisionId === source.revisionId;
+    const candidate = chosenDestination(flow, frame.highlighted);
     const line = (text: string) => fitText(sanitizeTerminalLine(text), width, "…");
-
     return (
       <box
         style={{
@@ -1047,7 +1154,7 @@ export function HistoryOperationView({
         </text>
         <text style={{ height: 1 }} fg={theme.muted}>
           {line(
-            `Destination: ${!candidate || same ? "not chosen" : `${s.foundDestination ? "(not in view) " : ""}${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
+            `Destination: ${!candidate ? "not chosen" : `${!historyShowsDestination(frame, candidate.revisionId, layout.rows, Boolean(s.foundDestination)) ? "(not in view) " : ""}${candidate.displayId} ${candidate.subject} · ${candidate.revisionId.slice(0, 8)}`}`,
           )}
         </text>
         {s.operation === "rebase" ? (
