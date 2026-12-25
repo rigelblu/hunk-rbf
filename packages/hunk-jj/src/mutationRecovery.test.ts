@@ -986,6 +986,48 @@ nativeTest(
   60_000,
 );
 
+nativeTest(
+  "question: a version of a divergent change carries the number of its row in history",
+  async () => {
+    const repo = createTestRepo();
+    const cap = createJjMutationCapability({ env: repo.env });
+    const change = currentChangeId(repo);
+    repo.run(["new"]);
+    const base = repo.operation();
+    repo.run(["describe", "-r", change, "-m", "one side"]);
+    repo.run(["--at-op", base, "describe", "-r", change, "-m", "other side"]);
+    /** Each row's id as history draws it, with its commit and title. */
+    const rows = () =>
+      repo
+        .run([
+          "log",
+          "--no-graph",
+          "-r",
+          `change_id(${change})`,
+          "-T",
+          'change_id.short(8) ++ if(divergent, "/" ++ change_offset) ++ " " ++ commit_id ++ " " ++ description.first_line() ++ "\n"',
+        ])
+        .split("\n")
+        .map((line) => line.split(" ") as [string, string, ...string[]]);
+    for (const title of ["one side", "other side"]) {
+      const commit = rows().find(([, , ...words]) => words.join(" ") === title)![1];
+      repo.run(["describe", "-r", commit, "-m", `${title}, reworded`]);
+      const shown = rows().find(([, , ...words]) => words.join(" ") === `${title}, reworded`)![0];
+      expect(shown).toMatch(/^[k-z]{8}\/\d$/);
+      const { projection } = await prepareTestRecovery(repo, cap, "undo");
+      expect(projection.headline).toBe(`Undo describe commit ${shown} "${title}"?`);
+      expect(projection.changeIds).toMatchObject([{ start: 21, length: shown.length }]);
+    }
+    // An abandoned version has no row, so nothing to be told apart from.
+    const [gone] = rows();
+    repo.run(["abandon", gone![1]]);
+    expect((await prepareTestRecovery(repo, cap, "undo")).projection.headline).toStartWith(
+      `Undo abandon commit ${gone![0].split("/")[0]} "`,
+    );
+  },
+  60_000,
+);
+
 wrappedNativeTest(
   "question: one commit id Hunk cannot read leaves the other one named",
   async () => {

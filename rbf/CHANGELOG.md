@@ -134,6 +134,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
 
+- 2026-12-25 - fix (ux) | know which version Undo or Redo is about when a change is divergent: the question says `wpzmkppz/2`, as its row does (#hk-167)
+
 - 2026-12-25 - fix (ux) | never have Squash, Rebase or Abandon act on a revision I didn't mark: a mark on one of two divergent versions moved to the other one when mine was abandoned (#hk-96)
 
 - 2026-12-25 - fix (ux) | keep my `m` marks on a revision after it is rewritten, also in a view I chose with a revset or a limit — before, the mark was lost there and Squash refused to start (#hk-96)
