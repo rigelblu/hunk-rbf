@@ -143,8 +143,7 @@ export async function readEditorMetadataPolicy(
   const fingerprint = lines[0]?.split(/\s+/)[1];
   if (lines.length !== 1 || !fingerprint || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint))
     throw new JjDescribeContentError();
-  // Native `good` readback needs an admitted verifier, not merely a signing key. Keep the first
-  // profile narrow: exact principal lists and public keys, with no options, patterns or revocation.
+  // Native `good` readback needs an admitted verifier, not merely a signing key.
   const allowed = await setting("signing.backends.ssh.allowed-signers");
   const revoked = await setting("signing.backends.ssh.revocation-list");
   if (!allowed || revoked) throw new JjDescribeContentError();

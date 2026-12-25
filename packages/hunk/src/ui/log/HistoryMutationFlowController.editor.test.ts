@@ -468,3 +468,29 @@ test("unsettled terminal attention exposes no interactive Close or Refresh", asy
   expect(historyEditorLayout(f.flow, f.frame).lines).toEqual(["Editor cleanup is incomplete."]);
   expect(historyEditorLayout(f.flow, f.frame).actions).toEqual([]);
 });
+
+test("a changed editor attempt whose refreshed handle can't be released says so and offers Refresh", async () => {
+  const f = await createTestEditorFlow();
+  const dispose = f.runtime.dispose;
+  f.runtime.dispose = async (id) => {
+    if (id === "refreshed") throw new Error("handle is still held");
+    return dispose(id);
+  };
+  f.runtime.apply = async (id) => {
+    f.applied.push(id);
+    const refreshed = await f.runtime.prepare(f.requests.at(-1)!);
+    if (refreshed.kind !== "ready") throw new Error("fixture");
+    return {
+      kind: "not-run",
+      reason: "changed",
+      detail: "History or your files changed after this preview was shown.",
+      revisions: [],
+      refreshed: { ...refreshed, prepared: { ...refreshed.prepared, handleId: "refreshed" } },
+    };
+  };
+  await f.flow.beginSources("describe-editor");
+  await waitTestEditor(() => f.flow.getSnapshot().phase === "result");
+  expect(f.flow.getSnapshot().refreshFailed).toBe(true);
+  expect(f.flow.getSnapshot().reason).toContain("changed after this preview was shown");
+  expect(f.flow.getSnapshot().reason).toContain("handle is still held");
+});

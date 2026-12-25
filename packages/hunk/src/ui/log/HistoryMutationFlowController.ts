@@ -1702,9 +1702,15 @@ export class HistoryMutationFlowController
         if (this.snapshot.visit !== visit) return;
         if (result.kind === "not-run" && result.reason === "changed") {
           if (prepared.request.kind === "describe-editor") {
-            if (result.refreshed.kind === "ready")
-              await this.disposeHandle(result.refreshed.prepared.handleId);
-            if (!this.ending) this.reopen(result.detail);
+            const cleaned =
+              result.refreshed.kind !== "ready" ||
+              (await this.disposeHandle(result.refreshed.prepared.handleId));
+            if (!this.ending) {
+              this.reopen(
+                [result.detail, cleaned ? "" : this.cleanupReason].filter(Boolean).join("\n"),
+              );
+              if (!cleaned) this.publish({ refreshFailed: true });
+            }
             return;
           }
           if (

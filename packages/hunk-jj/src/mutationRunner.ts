@@ -203,7 +203,6 @@ interface PreparedMutation {
   editorAdmission?: { metadata: EditorMetadata[]; policy: EditorMetadataPolicy; bookmarks: string };
 }
 
-/** Recognizes both description inputs while preserving their distinct authoring contracts. */
 function isDescriptionRequest(
   request: ExtensionVcsMutationRequest,
 ): request is Extract<ExtensionVcsMutationRequest, { kind: "describe" | "describe-editor" }> {
@@ -2467,7 +2466,11 @@ export function createJjMutationCapability({
                 after.files.kind !== "clean"
               )
                 content = "different";
+              // Files that couldn't be read are no proof that something else changed. A stale
+              // checkout can't be read either, but its reason is known.
+              const isUnread = !after || (after.files.kind === "unknown" && !after.isStale);
               if (
+                isUnread ||
                 change.kind !== "read" ||
                 !(await editorOperationChainMatches(
                   readingBack,
@@ -2512,6 +2515,15 @@ export function createJjMutationCapability({
             description,
             content,
             consistent,
+            isWorkingCopyUnchanged:
+              after !== null &&
+              !after.isImportWaiting &&
+              samePending(after, {
+                files: running.prepared.facts.files,
+                isStale: false,
+                fingerprint: running.fingerprint,
+                isImportWaiting: false,
+              }),
             ...(targetVersions === undefined ? {} : { targetVersions }),
           };
         }

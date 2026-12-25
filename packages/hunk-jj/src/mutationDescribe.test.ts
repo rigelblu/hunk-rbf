@@ -67,6 +67,7 @@ function createTestJudgment() {
       },
       content: "matches" as const,
       consistent: true,
+      isWorkingCopyUnchanged: true,
     },
   };
 }
@@ -123,6 +124,7 @@ test("Describe calls a command that stopped before it wrote anything failed, so 
     description: { kind: "read", operationId: "B", revision: original!, comparison: "different" },
     content: "different",
     consistent: true,
+    isWorkingCopyUnchanged: true,
   } as never;
   input.process.exitCode = 1;
   expect(describeKind.judge(input)).toMatchObject({

@@ -653,7 +653,7 @@ export function createHistoryMutationCoordinator({
                     (outcome) => {
                       if (!outcome.terminalRestored) {
                         terminalQuarantined = true;
-                        if (!retainedCleanup) executionUnsettled = true;
+                        if (!retainedCleanup && outcome.started) executionUnsettled = true;
                       }
                       return outcome;
                     },

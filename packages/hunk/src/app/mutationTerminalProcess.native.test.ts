@@ -65,11 +65,8 @@ for (const mode of ["delayed", "missing", "read-error"] as const)
         );
         expect(result).toMatchObject({ started: true, exitCode: 0, terminalRestored: false });
         expect(originalReceipt).toBeDefined();
-        if (mode === "missing") {
-          expect(await originalReceipt!()).toBe(false);
-          expect(await originalReceipt!()).toBe(false);
-        }
-        if (mode !== "read-error") forwardExit!();
+        // The command's group is gone, so Hunk closes its side without waiting for the other one.
+        if (mode === "delayed") forwardExit!();
         expect(await originalReceipt!()).toBe(true);
         expect(terminalStarts).toBe(1);
       } finally {
@@ -80,6 +77,80 @@ for (const mode of ["delayed", "missing", "read-error"] as const)
     },
     10_000,
   );
+
+// macOS revokes a terminal when its session's leader exits, so there nobody can hold it open.
+const linuxTest = process.platform === "linux" ? test : test.skip;
+linuxTest(
+  "a program that left the command's group can't keep the terminal, and its old id is never signalled again",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "hunk-terminal-detached-"));
+    roots.push(root);
+    const pidFile = join(root, "detached");
+    // A shell, not Bun: the suite's --no-orphans reaches a Bun command, which would end the program.
+    // The program has a session of its own once it left the command's group; before that it would be
+    // stopped with it.
+    const script = `setsid sleep 30 &
+printf %s "$!" > "$1"
+until [ "$(cut -d " " -f 6 "/proc/$!/stat")" = "$!" ]; do sleep 0.01; done`;
+    let receipt: (() => Promise<boolean>) | undefined;
+    const kill = spyOn(process, "kill");
+    try {
+      const result = await runHandedOverMutationProcess(
+        {
+          executable: "sh",
+          args: ["-c", script, "sh", pidFile],
+          cwd: root,
+          terminal: "handed-over",
+        },
+        new AbortController().signal,
+        undefined,
+        { onUnsettled: (settle) => (receipt = settle) },
+      );
+      expect(result).toMatchObject({ started: true, exitCode: 0, terminalRestored: false });
+      expect(processExists(Number(readFileSync(pidFile, "utf8")))).toBe(true);
+      kill.mockClear();
+      expect(await receipt!()).toBe(true);
+      expect(await receipt!()).toBe(true);
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+      if (existsSync(pidFile))
+        try {
+          process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+        } catch {
+          // It ended with its terminal.
+        }
+    }
+  },
+  10_000,
+);
+
+unixTest("a key or a resize after the editor closed its terminal can't end Hunk", async () => {
+  const refuse = () => {
+    throw new Error("Terminal is closed");
+  };
+  const write = spyOn(Bun.Terminal.prototype, "write").mockImplementation(refuse);
+  const resize = spyOn(Bun.Terminal.prototype, "resize").mockImplementation(refuse);
+  try {
+    const running = runHandedOverMutationProcess(
+      {
+        executable: process.execPath,
+        args: ["-e", "await Bun.sleep(200)"],
+        cwd: process.cwd(),
+        terminal: "handed-over",
+      },
+      new AbortController().signal,
+    );
+    expect(() => process.stdin.emit("data", Buffer.from("x"))).not.toThrow();
+    expect(() => process.stdout.emit("resize")).not.toThrow();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(resize).toHaveBeenCalledTimes(1);
+    expect(await running).toMatchObject({ exitCode: 0, terminalRestored: true });
+  } finally {
+    write.mockRestore();
+    resize.mockRestore();
+  }
+});
 
 /** Check process existence without signalling unrelated processes. */
 function processExists(pid: number) {

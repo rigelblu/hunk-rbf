@@ -60,6 +60,12 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
 
+- 2026-12-25 - fix (ux) | get my terminal back at once when a program my editor started keeps it after JJ is done: Hunk quits, instead of hanging on a blank screen (#hk-44)
+
+- 2026-12-25 - fix (ux) | type normally after my editor crashed or was killed during `E` or a Squash: Hunk turns off the keyboard and mouse modes the editor left on (#hk-44)
+
+- 2026-12-25 - fix (ux) | read that my description is unchanged when the edit stopped before JJ recorded my unsaved files, instead of "Edit changed more than the description." (#hk-44)
+
 - 2026-12-25 - fix (ux) | open the repository I picked when I press Enter twice, instead of cancelling the switch with the second press (#hk-84)
 
 - 2026-12-25 - fix (ux) | quit with Ctrl-C while a repository is opening at launch, instead of having it open anyway (#hk-84)
