@@ -8,17 +8,17 @@ export function CommitMetadataText({
   relativeTime,
   relativeTimeColor,
   separatorColor,
-  strikethrough = false,
+  attributes = TextAttributes.NONE,
 }: {
   author?: string;
   authorColor: string;
   relativeTime?: string;
   relativeTimeColor: string;
   separatorColor: string;
-  strikethrough?: boolean;
+  attributes?: number;
 }): ReactNode {
   return (
-    <text attributes={strikethrough ? TextAttributes.STRIKETHROUGH : TextAttributes.NONE}>
+    <text attributes={attributes}>
       {author ? <span fg={authorColor}>{author}</span> : null}
       {author && relativeTime ? <span fg={separatorColor}> · </span> : null}
       {relativeTime ? <span fg={relativeTimeColor}>{relativeTime}</span> : null}

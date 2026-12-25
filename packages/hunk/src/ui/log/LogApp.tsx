@@ -112,21 +112,44 @@ const LOG_REVISION_MARK_WIDTH = 4;
 /** Cells every revision row spends before its graph; lines drawn under the graph skip them too. */
 const LOG_MARK_COLUMN_WIDTH = LOG_FOCUS_CELLS_WIDTH + LOG_REVISION_MARK_WIDTH;
 
+const JJ_WORKING_COPY_NODE = "@";
+
 /** Tell whether any modifier key is held. */
 function hasModifier(key: KeyEvent) {
   return key.ctrl || key.shift || key.option || key.meta || key.super || key.hyper;
 }
 
-/** Render graph cells in their lane colors, and the words JJ writes on a graph line as text. */
+/**
+ * Render graph cells in their lane colors, and the words JJ writes on a graph line as text.
+ * With `workingCopyBlock`, JJ's `@` stands on a filled block that takes the blank cell on each side.
+ * When `@` comes first in the graph, its caller fills the cell before it.
+ */
 function HistoryGraphLine({
   text,
   colors,
   textColor,
+  workingCopyBlock,
 }: {
   text: string;
   colors: readonly string[];
   textColor: string;
+  workingCopyBlock?: { letter: string; fill: string };
 }) {
+  const at = workingCopyBlock ? text.indexOf(JJ_WORKING_COPY_NODE) : -1;
+  if (workingCopyBlock && at >= 0) {
+    // `projectResponsiveLogRow` ends the graph column in blank cells, so padding past the text fits.
+    const start = text[at - 1] === " " ? at - 1 : at;
+    const end = (text[at + 1] ?? " ") === " " ? at + 2 : at + 1;
+    return (
+      <text style={{ height: 1, flexShrink: 0 }} fg={colors[0]}>
+        {text.slice(0, start)}
+        <span fg={workingCopyBlock.letter} bg={workingCopyBlock.fill}>
+          {text.slice(start, end).padEnd(end - start)}
+        </span>
+        {text.slice(end)}
+      </text>
+    );
+  }
   if (colors.length === 1) {
     // Words start at the first `(`. A narrow screen can cut `(elided revisions)` before its end.
     const wordsAt = text.indexOf("(");
@@ -461,10 +484,8 @@ export function LogApp({
     );
     scopeLines = scopeLines.slice(0, scopeBudget);
   }
-  const markColumnWidth =
-    operation.visit && operation.operation === "rebase"
-      ? LOG_MARK_COLUMN_WIDTH
-      : LOG_FOCUS_CELLS_WIDTH;
+  const rebaseOpen = operation.visit !== null && operation.operation === "rebase";
+  const markColumnWidth = rebaseOpen ? LOG_MARK_COLUMN_WIDTH : LOG_FOCUS_CELLS_WIDTH;
   // Render and measure the same effective width when Rebase adds its source rail.
   const rowProjectionWidth = terminal.width - markColumnWidth + LOG_FOCUS_CELLS_WIDTH;
   const viewportBodyHeight = resolveLogViewportBodyHeight(
@@ -1651,9 +1672,17 @@ export function LogApp({
             const abandonPreview =
               capturedAbandonSource?.revisionId === row.commit.revisionId &&
               ["preparing", "confirmation", "applying"].includes(operation.phase);
-            const contentAttributes = abandonPreview
+            const strikeAttributes = abandonPreview
               ? TextAttributes.STRIKETHROUGH
               : TextAttributes.NONE;
+            // The current JJ workspace's working copy, or the commit Git's HEAD is on.
+            const isWorkingCopy = row.commit.decorations.some((entry) => entry.kind === "head");
+            const contentAttributes = isWorkingCopy
+              ? strikeAttributes | TextAttributes.BOLD
+              : strikeAttributes;
+            // Without color, only weight tells a change id's unique letters from the rest.
+            const idAttributes =
+              useColor || !projected.displayIdUniqueLength ? contentAttributes : strikeAttributes;
             /** Apply revision-cell actions without treating source selection as review navigation. */
             const handleRevisionMouseUp = (event: TuiMouseEvent) => {
               event.stopPropagation();
@@ -1702,6 +1731,14 @@ export function LogApp({
               color: useColor,
             });
             const rowBackground = rowColors.background;
+            const workingCopyBlock = isWorkingCopy
+              ? { letter: rowBackground, fill: rowColors.palette.decoration }
+              : undefined;
+            const blockBeforeGraph = projected.graph.startsWith(JJ_WORKING_COPY_NODE)
+              ? workingCopyBlock?.fill
+              : undefined;
+            const rangeRail =
+              selected && (snapshot.selectionAnchor !== null || snapshot.visualSelectionActive);
             const squashRole =
               operation.operation === "squash"
                 ? operationMark?.tags.find((tag) => tag === "from" || tag === "into")
@@ -1828,11 +1865,14 @@ export function LogApp({
                         flexShrink: 0,
                       }}
                     >
-                      <text
-                        fg={rowColors.accent}
-                      >{`${operation.operation === "rebase" && operation.visit && index === snapshot.selected ? ">" : " "}${selected && (snapshot.selectionAnchor !== null || snapshot.visualSelectionActive) ? "|" : " "}`}</text>
+                      <text fg={rowColors.accent}>
+                        {rebaseOpen && index === snapshot.selected ? ">" : " "}
+                        <span bg={rebaseOpen || rangeRail ? undefined : blockBeforeGraph}>
+                          {rangeRail ? "|" : " "}
+                        </span>
+                      </text>
                     </box>
-                    {operation.visit && operation.operation === "rebase" ? (
+                    {rebaseOpen ? (
                       <RevisionSourceMark
                         selected={operations.indicator(row.commit.revisionId) === "✓"}
                         editable={
@@ -1844,6 +1884,7 @@ export function LogApp({
                         }
                         height={projected.textRowCount}
                         color={rowColors.accent}
+                        lastCellBackground={blockBeforeGraph}
                         onMouseGesture={() => {
                           lastClick.current = { index: -1, at: 0 };
                         }}
@@ -1865,6 +1906,7 @@ export function LogApp({
                           text={projected.graph}
                           colors={rowColors.graphColors}
                           textColor={rowColors.graphText}
+                          workingCopyBlock={workingCopyBlock}
                         />
                         <HistoryGraphLine
                           text={projected.continuation}
@@ -1920,7 +1962,7 @@ export function LogApp({
                         >
                           <RevisionIdControl
                             displayRevision={projected.displayId}
-                            strikethrough={abandonPreview}
+                            attributes={idAttributes}
                             revisionColor={idColors.unique}
                             restColor={idColors.rest}
                             uniqueLength={projected.displayIdUniqueLength}
@@ -1962,7 +2004,7 @@ export function LogApp({
                         <box style={{ width: projected.metadataWidth, height: 1 }}>
                           <CommitMetadataText
                             author={projected.author}
-                            strikethrough={abandonPreview}
+                            attributes={contentAttributes}
                             relativeTime={projected.relativeTime}
                             authorColor={rowColors.palette.author}
                             separatorColor={rowColors.palette.separator}

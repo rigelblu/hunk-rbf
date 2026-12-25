@@ -216,6 +216,7 @@ export function RevisionSourceMark({
   onToggle,
   onMouseGesture,
   color,
+  lastCellBackground,
 }: {
   selected: boolean;
   editable: boolean;
@@ -223,6 +224,7 @@ export function RevisionSourceMark({
   onToggle: () => void;
   onMouseGesture?: () => void;
   color: string;
+  lastCellBackground?: string;
 }) {
   return (
     <box
@@ -234,7 +236,8 @@ export function RevisionSourceMark({
       }}
     >
       <text style={{ height: 1 }} fg={color}>
-        {selected ? "✓   " : "    "}
+        {selected ? "✓  " : "   "}
+        <span bg={lastCellBackground}> </span>
       </text>
     </box>
   );

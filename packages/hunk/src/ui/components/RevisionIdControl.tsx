@@ -11,7 +11,7 @@ export function RevisionIdControl({
   onMarkClick,
   onCopy,
   primaryMouseOnly = false,
-  strikethrough = false,
+  attributes = TextAttributes.NONE,
   uniqueLength,
   restColor = revisionColor,
 }: {
@@ -24,7 +24,8 @@ export function RevisionIdControl({
   onMarkClick?: () => void;
   onCopy: () => void;
   primaryMouseOnly?: boolean;
-  strikethrough?: boolean;
+  /** Style the whole id. The copy mark keeps its own look. */
+  attributes?: number;
   /** Draw this many leading characters bold in `revisionColor`, and the others in `restColor`. */
   uniqueLength?: number;
   restColor?: string;
@@ -43,7 +44,7 @@ export function RevisionIdControl({
     >
       <text
         fg={revisionColor}
-        attributes={strikethrough ? TextAttributes.STRIKETHROUGH : TextAttributes.NONE}
+        attributes={attributes}
         onMouseUp={(event: TuiMouseEvent) => {
           activate(event, onRevisionClick ?? onCopy);
         }}
