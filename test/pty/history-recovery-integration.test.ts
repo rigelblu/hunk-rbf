@@ -1,6 +1,6 @@
 import { afterEach, expect, test, setDefaultTimeout } from "bun:test";
-import { writeFileSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { createJjRecoveryTestRepo } from "../helpers/jjRecoveryTestRepo";
 import { createPtyHarness } from "./harness";
 const harness = createPtyHarness();
@@ -379,6 +379,72 @@ nativeTest("ordinary undo asks first, runs on Enter, and redo brings it back", a
   await waitForRecoveryTestDescription(repo, "described");
   await session.press("q");
 });
+
+nativeTest(
+  "Enter on Undo's question during an auto-refresh check waits for the check, then runs once",
+  async () => {
+    const repo = createJjRecoveryTestRepo();
+    repos.push(repo);
+    // Park every `jj` Hunk starts while the hold file exists, so a check is in flight at Enter.
+    const bin = join(repo.root, "held-jj-bin");
+    const hold = join(repo.root, "hold-jj");
+    const seen = join(repo.root, "held-calls");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "jj"),
+      `#!/bin/sh\nif [ -f ${JSON.stringify(hold)} ]; then\n  printf '%s\\n' "$*" >> ${JSON.stringify(seen)}\n  while [ -f ${JSON.stringify(hold)} ]; do sleep 0.02; done\nfi\nexec ${JSON.stringify(Bun.which("jj")!)} "$@"\n`,
+    );
+    chmodSync(join(bin, "jj"), 0o755);
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--no-extensions", "--color", "never"],
+      cwd: repo.dir,
+      env: {
+        ...repo.env,
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+        XDG_CONFIG_HOME: harness.createConfigHome("history_auto_refresh = true\n"),
+      },
+      cols: 80,
+      rows: 30,
+    });
+    try {
+      await session.waitForText(/third/, { timeout: 15_000 });
+      await session.press("u");
+      await session.waitForText(recoveryKeys("Undo"), { timeout: 15_000 });
+      const head = repo.operation();
+      writeFileSync(hold, "");
+      // Any event in the operation-heads folder wakes the watch; this file is not a head.
+      const poke = join(repo.dir, ".jj", "repo", "op_heads", "hunk-test-poke");
+      writeFileSync(poke, "");
+      rmSync(poke);
+      for (let i = 0; i < 300 && !existsSync(seen); i++) await Bun.sleep(50);
+      expect(readFileSync(seen, "utf8")).toContain("log --no-graph");
+      await session.press("enter");
+      await Bun.sleep(400);
+      const waiting = await session.text();
+      expect(waiting).not.toContain("Error:");
+      expect(waiting).not.toContain("still running");
+      expect(repo.operation()).toBe(head);
+      rmSync(hold);
+      await waitForRecoveryTestDescription(repo, "second");
+      await session.waitForText(/second/, { timeout: 15_000 });
+      expect(await session.text()).not.toContain("Error:");
+      const latest = repo.run([
+        "--ignore-working-copy",
+        "op",
+        "log",
+        "--no-graph",
+        "-n",
+        "2",
+        "-T",
+        'id ++ "\\n"',
+      ]);
+      expect(latest.split("\n")[1]).toBe(head);
+    } finally {
+      if (existsSync(hold)) rmSync(hold);
+      session.close();
+    }
+  },
+);
 
 nativeTest("unrecorded edits still refuse Undo and stay on disk", async () => {
   const { repo, session, head } = await launchSnapshotTest((r) => {

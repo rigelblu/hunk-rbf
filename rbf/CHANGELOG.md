@@ -78,6 +78,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-16 - fix (ux) | keep automatic history refresh on in a new Git repository, so my first commit appears without a manual refresh (#hk-85.4)
 
+- 2026-11-12 - fix (ux) | press Enter on a ready Undo, Redo, Squash, Rebase, Abandon or summary Save and have it run, even while Hunk is checking history for changes, instead of being refused as "Another history change is still running" (#hk-117)
+
 - 2026-10-31 - fix (ux) | use jjUI’s compact pending-file Undo/Redo messages; add u Undo, r Redo and Ctrl+R Refresh history (#hk-35)
 
 - 2026-10-29 - fix (ux) | keep menu commands under the pointer and scroll clipped menus with the mouse wheel (#hk-35)

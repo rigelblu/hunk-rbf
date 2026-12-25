@@ -1,7 +1,7 @@
 import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
 import { isValidElement } from "react";
 import type { ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import type { KeyEvent } from "@opentui/core";
 import type {
   ExtensionVcsMutationPrepared,
@@ -1873,4 +1873,47 @@ test("Abandon cleanup failure remains explicit and exposes its native diagnostic
   expect(layout.actions.map((a) => a.id)).not.toContain("output");
   expect(layout.lines.join("\n")).toContain("owned helper did not settle");
   expect(layout.lines.join("\n")).not.toContain("Cleanup complete:");
+});
+
+describe("a refusal before the command starts reads as nothing ran", () => {
+  const BUSY_TEXT = "Another history change is still running in this Hunk.";
+  /** Assert the view says nothing ran and never claims a result or a stale history. */
+  function expectNothingRanTest(f: Awaited<ReturnType<typeof createTestFlow>>) {
+    const snapshot = f.flow.getSnapshot();
+    expect(snapshot.reason).toBe(`${BUSY_TEXT} Nothing ran.`);
+    expect(snapshot.refreshFailed).toBe(false);
+    expect(snapshot.result).toBeNull();
+  }
+
+  test("a busy Rebase says it did not run and can be tried again", async () => {
+    const f = await createTestFlow();
+    await f.confirm("rebase");
+    const applied: string[] = [];
+    f.runtime.apply = async (handleId) => {
+      applied.push(handleId);
+      return { kind: "not-run", reason: "busy", text: BUSY_TEXT };
+    };
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    for (let i = 0; i < 10; i++) await tickTestFlow();
+    expect(applied).toHaveLength(1);
+    expectNothingRanTest(f);
+    expect(f.flow.getSnapshot().phase).toBe("destination");
+    f.flow.previewDestination(f.flow.getSnapshot().visit!);
+    await tickTestFlow();
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  });
+
+  test("a busy Abandon shows that it did not run", async () => {
+    const f = await createTestFlow();
+    await confirmAbandonTest(f);
+    f.runtime.apply = async () => ({ kind: "not-run", reason: "busy", text: BUSY_TEXT });
+    f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+    for (let i = 0; i < 10; i++) await tickTestFlow();
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expectNothingRanTest(f);
+    const dock = abandonDockLayout(f.flow, f.frame()).lines.join("\n");
+    expect(dock).toContain("Nothing ran.");
+    for (const claim of ["could not be read", "may be out of date", "Retry refresh"])
+      expect(dock).not.toContain(claim);
+  });
 });

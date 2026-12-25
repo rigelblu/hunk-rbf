@@ -226,6 +226,7 @@ export async function loadHistoryBootstrap({
         capability: adapter.mutations,
         cwd: repoRoot,
         nativeReadPending: () => admission?.hasPending() === true,
+        nativeReadsSettled: async () => admission?.join(),
       })
     : undefined;
   const nativeRead = <T>(start: () => Promise<T>) => (admission ? admission.run(start) : start());
