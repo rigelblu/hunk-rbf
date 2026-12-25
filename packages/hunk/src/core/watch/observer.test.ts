@@ -278,6 +278,7 @@ function createTestPortableTree() {
       batches.push(batch);
       return watcher;
     },
+    isWatching: () => true,
     async readDirectories(path) {
       reads.push(path);
       return directories.get(path) ?? [];

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -435,6 +435,89 @@ describe("filesystem watch observer", () => {
       await rm(directory, { recursive: true });
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+  });
+
+  // Before Hunk lists the root's folders, it still finds them, but nobody watches the root itself.
+  // Later, the folder it belongs in must be watched first, and that comes after "ready".
+  for (const moment of ["before it is listed", "before its parent is watched"] as const)
+    test(`watches a missing root that appears ${moment}`, async () => {
+      const directory = join(await temporaryDirectory(), "missing");
+      const make = () => mkdirSync(join(directory, "nested"), { recursive: true });
+      let events = 0;
+      const source = createChunkedTreeWatcher(
+        directory,
+        () => false,
+        () => {
+          events += 1;
+        },
+        {
+          watch(paths, options) {
+            const watcher = chokidarWatch(paths, options);
+            if (existsSync(directory)) return watcher;
+            if (moment === "before it is listed") watcher.prependOnceListener("ready", make);
+            else {
+              const add = watcher.add.bind(watcher);
+              // Chokidar adds the parent itself. Hold it back until the root is there.
+              watcher.add = (...parent) => {
+                setTimeout(() => add(...parent), 50);
+                return watcher;
+              };
+            }
+            return watcher;
+          },
+        },
+      );
+      // The listing failed: the root was missing until now.
+      source.onError(make);
+      cleanups.push(() => bounded(source.close()));
+      await bounded(new Promise<void>((resolveReady) => source.whenReady(resolveReady)));
+      /** Wait until no event came for a while, so that the next one is the next write's. */
+      const quiet = async () => {
+        for (let last = -1; last !== events; ) {
+          last = events;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+      };
+      for (const file of [join(directory, "file.ts"), join(directory, "nested", "file.ts")]) {
+        await quiet();
+        const before = events;
+        await writeFile(file, "content");
+        await bounded(
+          (async () => {
+            while (events === before) await new Promise((resolve) => setTimeout(resolve, 5));
+          })(),
+        );
+      }
+    });
+
+  test("watches a missing root whose parent is missing too, when both appear soon after", async () => {
+    const parent = join(await temporaryDirectory(), "missing");
+    let events = 0;
+    const source = createChunkedTreeWatcher(
+      join(parent, "root"),
+      () => false,
+      () => {
+        events += 1;
+      },
+    );
+    source.onError(() => undefined);
+    cleanups.push(() => bounded(source.close()));
+    await bounded(new Promise<void>((resolveReady) => source.whenReady(resolveReady)));
+    mkdirSync(join(parent, "root"), { recursive: true });
+    // Nothing can tell Hunk about them, so it looks once more, after two seconds.
+    await bounded(
+      (async () => {
+        while (!events) await new Promise((resolve) => setTimeout(resolve, 20));
+      })(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, ABSENCE_MS));
+    const before = events;
+    await writeFile(join(parent, "root", "file.ts"), "content");
+    await bounded(
+      (async () => {
+        while (events === before) await new Promise((resolve) => setTimeout(resolve, 5));
+      })(),
+    );
   });
 
   for (const kind of ["directory-tree", "directory-entries"] as const)
