@@ -7,6 +7,7 @@ import { watch as nativeFsWatch } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { watch as chokidarWatch, type ChokidarOptions, type FSWatcher } from "chokidar";
 
+import { closeWatcher } from "./closeWatcher";
 import type { WatchEventSource, WatchEventSourceCallbacks } from "./controller";
 import type { DirectoryTreeWatchTarget, WatchPlan, WatchTarget } from "./plan";
 import { createChunkedTreeWatcher } from "./portableTree";
@@ -94,7 +95,7 @@ function createIgnoredRootMatcher(ignoredRoots: string[]) {
 /** Adapt one Chokidar handle to the observer's backend-neutral lifecycle. */
 function chokidarRegistration(watcher: FSWatcher): WatchRegistration {
   return {
-    close: () => watcher.close(),
+    close: () => closeWatcher(watcher),
     onError: (callback) => watcher.on("error", callback),
     whenReady: (callback) => watcher.once("ready", callback),
   };

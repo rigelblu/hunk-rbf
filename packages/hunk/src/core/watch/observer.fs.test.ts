@@ -7,7 +7,7 @@ import { watch as chokidarWatch } from "chokidar";
 
 import { createWatchController } from "./controller";
 import { createWatchEventSource, createWatchObserver, type WatchObserver } from "./observer";
-import type { WatchPlan } from "./plan";
+import type { WatchPlan, WatchTarget } from "./plan";
 import { createChunkedTreeWatcher } from "./portableTree";
 
 const WAIT_MS = 3_000;
@@ -436,6 +436,43 @@ describe("filesystem watch observer", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   });
+
+  for (const kind of ["directory-tree", "directory-entries"] as const)
+    test(`a process can end at once after closing a ${kind} watch that is still scanning`, async () => {
+      const directory = await temporaryDirectory();
+      const target: WatchTarget =
+        kind === "directory-tree"
+          ? { kind, directory, ignoredRoots: [], sources: ["worktree"] }
+          : { kind, directory, entries: ["input.patch"], sources: ["content"] };
+      const script = `
+        import { FSWatcher } from "chokidar";
+        import { createWatchObserver } from ${JSON.stringify(join(import.meta.dir, "observer.ts"))};
+        const scanning = Promise.withResolvers();
+        const throttle = FSWatcher.prototype._throttle;
+        FSWatcher.prototype._throttle = function (type, ...rest) {
+          const limit = throttle.call(this, type, ...rest);
+          if (type === "readdir") scanning.resolve();
+          return limit;
+        };
+        const observer = createWatchObserver(
+          { coverage: "hybrid", targets: [${JSON.stringify(target)}] },
+          { onEvent() {}, onError(error) { throw error; } },
+          { platform: "linux" },
+        );
+        await scanning.promise;
+        observer.close();
+        await observer.closed;
+        const closed = performance.now();
+        process.on("exit", () => console.log(performance.now() - closed));
+      `;
+      const child = Bun.spawn([process.execPath, "-e", script], {
+        cwd: import.meta.dir,
+        stdout: "pipe",
+        stderr: "inherit",
+      });
+      expect(await child.exited).toBe(0);
+      expect(Number(await new Response(child.stdout).text())).toBeLessThan(500);
+    });
 
   test("close releases handles and suppresses later events", async () => {
     const directory = await temporaryDirectory();
