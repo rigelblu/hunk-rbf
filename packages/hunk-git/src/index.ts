@@ -15,6 +15,7 @@ import {
   resolveGitComparisonEndpointsAsync,
   resolveGitDiffEndpoints,
   resolveGitDiffEndpointsAsync,
+  resolveGitHistoryDirectories,
   resolveGitMetadata,
   resolveGitRepoRootAsync,
   runGitTextAsync,
@@ -36,6 +37,7 @@ import {
   type ExtensionVcsAdapter,
   type ExtensionVcsDiffInput,
   type ExtensionVcsDirectoryTreeWatchTarget,
+  type ExtensionVcsWatchTarget,
   type ExtensionVcsExtraFile,
   type ExtensionVcsFileSourceReader,
   type ExtensionVcsShowInput,
@@ -290,6 +292,40 @@ function buildGitMetadataTargets(
 }
 
 /**
+ * Watch only what decides Git history: where HEAD points, and the refs.
+ *
+ * Naming the files keeps the index out on every platform. An editor or a prompt rewrites it all the
+ * time, and native watchers don't honor an ignore entry for it.
+ */
+function buildGitHistoryTargets(gitDir: string, commonDir: string): ExtensionVcsWatchTarget[] {
+  const entries = (directory: string, ...names: string[]): ExtensionVcsWatchTarget => ({
+    kind: "directory-entries",
+    directory,
+    entries: names.map((name) => join(directory, name)),
+    sources: ["vcs-metadata"],
+  });
+  const tree = (directory: string): ExtensionVcsWatchTarget => ({
+    kind: "directory-tree",
+    directory,
+    ignoredRoots: [],
+    sources: ["vcs-metadata"],
+  });
+  const shared = ["packed-refs", "shallow"];
+  // A linked worktree keeps its own HEAD in a second one.
+  const reftables = [...new Set([commonDir, gitDir])].map((directory) =>
+    join(directory, "reftable"),
+  );
+  return [
+    ...(gitDir === commonDir
+      ? [entries(commonDir, "HEAD", ...shared)]
+      : [entries(gitDir, "HEAD"), entries(commonDir, ...shared)]),
+    tree(join(commonDir, "refs")),
+    // Git's newer ref storage leaves `refs` empty and keeps everything here.
+    ...reftables.filter((directory) => fs.existsSync(directory)).map(tree),
+  ];
+}
+
+/**
  * Build a Git watch plan whose worktree recursion matches the reviewed operation.
  *
  * Only a review that still has the live working tree on one side needs the
@@ -363,15 +399,9 @@ export function createGitVcsAdapter({
       watchSignature(input, { cwd, signal }) {
         return getGitHistoryWatchSignature(input, { cwd, gitExecutable, signal });
       },
-      watchPlan(_input, cwdContext) {
-        const metadata = resolveGitMetadata(
-          { kind: "show", options: {} },
-          { cwd: cwdContext.cwd, gitExecutable },
-        );
-        return {
-          coverage: "hybrid",
-          targets: buildGitMetadataTargets(metadata.gitDir, metadata.commonDir),
-        };
+      watchPlan(_input, { cwd }) {
+        const { gitDir, commonDir } = resolveGitHistoryDirectories({ cwd, gitExecutable });
+        return { coverage: "hybrid", targets: buildGitHistoryTargets(gitDir, commonDir) };
       },
       planReview(commit, _context?: unknown, options?: { parentRevisionId?: string }) {
         const parent = options?.parentRevisionId ?? commit.parentRevisionIds[0];

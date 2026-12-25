@@ -418,28 +418,6 @@ export async function prepareJjHistory(
   return plan;
 }
 
-/** Fingerprint selected fields and scope, including boundary moves hidden by display filters. */
-export async function getJjHistoryWatchSignature(
-  input: ExtensionVcsHistoryInput,
-  options: JjHistoryOptions,
-) {
-  const prepared = await prepareJjHistory(input, options);
-  const { cwd, jjExecutable = "jj", signal } = options;
-  const result = await runAbortableCommand([jjExecutable, ...buildJjHistoryArgs(input, prepared)], {
-    cwd,
-    signal,
-    env: { ...process.env },
-  });
-  if (result.exitCode !== 0) {
-    throw new Error(
-      (input.kind === "expression"
-        ? filterJjExpressionError(result.stderr)
-        : result.stderr.trim()) || "Jujutsu could not read history.",
-    );
-  }
-  return prepared.scope ? `${JSON.stringify(prepared.scope)}\n${result.stdout}` : result.stdout;
-}
-
 /** Split a Jujutsu description into the medium-format subject and body fields. */
 function splitDescription(description: string) {
   const normalized = description.endsWith("\n") ? description.slice(0, -1) : description;

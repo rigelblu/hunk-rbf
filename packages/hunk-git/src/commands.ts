@@ -855,6 +855,27 @@ export function resolveGitMetadata(
   return { repoRoot, gitDir, commonDir };
 }
 
+/**
+ * Resolve the directories that hold what history reads, in any kind of repository.
+ *
+ * A bare one has no top level to ask for, so this asks for none.
+ */
+export function resolveGitHistoryDirectories({
+  cwd = process.cwd(),
+  ...options
+}: Omit<RunGitTextOptions, "input" | "args"> = {}): Omit<GitMetadata, "repoRoot"> {
+  const input: GitBackedInput = { kind: "show", options: {} };
+  const read = (...args: string[]) =>
+    runGitText({ input, args: ["rev-parse", ...args], cwd, ...options })
+      .trim()
+      .split(/\r?\n/);
+  let directories = read("--path-format=absolute", "--git-dir", "--git-common-dir");
+  // Git before 2.31 prints an option it doesn't know, and keeps the common directory relative.
+  if (directories.length !== 2) directories = read("--absolute-git-dir", "--git-common-dir");
+  const [gitDir, commonDir] = directories.map((path) => normalizePathForOS(resolve(cwd, path)));
+  return { gitDir: gitDir!, commonDir: commonDir! };
+}
+
 export function resolveGitRepoRoot(
   input: GitBackedInput,
   options: Omit<RunGitTextOptions, "input" | "args"> = {},

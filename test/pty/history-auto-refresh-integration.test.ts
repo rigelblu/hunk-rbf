@@ -184,4 +184,89 @@ describe("PTY history auto-refresh", () => {
       }
     },
   );
+
+  /** Make a Git repository with one commit. No safety check can run in a session with `EVENTS_ONLY`. */
+  const EVENTS_ONLY = { HUNK_TEST_HISTORY_WATCH_POLL_MS: "60000" };
+  function createCommittedRepo() {
+    const cwd = createUnbornAutoRefreshRepo();
+    git(cwd, ["commit", "--allow-empty", "-qm", "First history commit"]);
+    return cwd;
+  }
+
+  test("shows a commit made before auto-refresh was turned on", async () => {
+    const cwd = createCommittedRepo();
+    rmSync(join(cwd, ".hunk"), { recursive: true });
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "git", "--color", "never", "--no-extensions"],
+      cwd,
+      cols: 90,
+      rows: 18,
+      env: EVENTS_ONLY,
+    });
+    try {
+      await session.waitForText(/First history commit/, { timeout: 15_000 });
+      git(cwd, ["commit", "--allow-empty", "-qm", "Second history commit"]);
+      await harness.clickAndWaitForText(session, /File/, /Auto-refresh history: off/);
+      await session.click(/Auto-refresh history: off/);
+      const shown = await session.waitForText(/Second history commit/, { timeout: 5_000 });
+      expect(shown).toContain("2 commits");
+      expect(shown).not.toContain("History refreshed.");
+    } finally {
+      session.close();
+    }
+  });
+
+  test("keeps refreshing after Enter on an empty history", async () => {
+    const cwd = createUnbornAutoRefreshRepo();
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "git", "--color", "never", "--no-extensions"],
+      cwd,
+      cols: 90,
+      rows: 18,
+      env: EVENTS_ONLY,
+    });
+    try {
+      await session.waitForText(/No commits found\./, { timeout: 15_000 });
+      await session.press("enter");
+      await session.waitIdle({ timeout: 500 });
+      for (const subject of ["First commit after Enter", "Second commit after Enter"]) {
+        git(cwd, ["commit", "--allow-empty", "-qm", subject]);
+        await session.waitForText(new RegExp(subject), { timeout: 5_000 });
+      }
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("says once that its query broke, stays on, and recovers", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "hunk-auto-refresh-broken-"));
+    tempDirs.push(cwd);
+    jj(cwd, ["git", "init", "--no-colocate"]);
+    jj(cwd, ["commit", "-m", "On a feature"]);
+    jj(cwd, ["bookmark", "create", "feature", "-r", "@-"]);
+    mkdirSync(join(cwd, ".hunk"));
+    writeFileSync(join(cwd, ".hunk", "config.toml"), "history_auto_refresh = true\n");
+    const session = await harness.launchHunk({
+      args: ["log", "feature", "--vcs", "jj", "--color", "never", "--no-extensions"],
+      cwd,
+      cols: 100,
+      rows: 18,
+      env: { JJ_CONFIG: emptyJjConfig, HUNK_TEST_HISTORY_WATCH_POLL_MS: "500" },
+    });
+    try {
+      await session.waitForText(/On a feature/, { timeout: 15_000 });
+      await session.waitIdle({ timeout: 1_000 });
+      jj(cwd, ["bookmark", "delete", "feature"]);
+      const broken = await session.waitForText(/`feature` doesn't exist/, { timeout: 10_000 });
+      expect(broken).toContain("On a feature");
+      // It goes away like any notice, and no later check brings it back.
+      await harness.waitForSnapshot(session, (text) => !text.includes("doesn't exist"), 10_000);
+      await expect(session.waitForText(/doesn't exist/, { timeout: 3_000 })).rejects.toThrow();
+      jj(cwd, ["bookmark", "create", "feature", "-r", "@"]);
+      jj(cwd, ["describe", "-m", "Feature is back"]);
+      await session.waitForText(/Feature is back/, { timeout: 5_000 });
+    } finally {
+      session.close();
+    }
+  });
 });

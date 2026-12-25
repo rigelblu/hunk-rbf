@@ -8,7 +8,6 @@ import {
   buildJjHistoryArgs,
   buildJjHistoryExpression,
   filterJjExpressionError,
-  getJjHistoryWatchSignature,
   buildJjHistoryRevset,
   jjHistoryUsesBoundaryTopology,
   loadJjReviewCommits,
@@ -18,6 +17,7 @@ import {
   getJjConfigFingerprint,
   planJjHistoryRangeReview,
 } from "./history";
+import { readJjHistoryWatchSignature } from "./historyWatchSignature";
 import { createJjBookmarkFixtureTest } from "../../../test/helpers/jjBookmarkFixtureTest";
 
 const tempDirs: string[] = [];
@@ -135,9 +135,6 @@ describe("Jujutsu history production", () => {
     } finally {
       await source.close();
     }
-    await expect(
-      getJjHistoryWatchSignature({ revision: "no-such-HK92-bookmark" }, { cwd: repo }),
-    ).rejects.toThrow();
   });
 
   test("HK-92 rejects malformed encoded membership without accepting old arity", () => {
@@ -224,9 +221,9 @@ describe("Jujutsu history production", () => {
     expect(before.find((commit) => commit.revisionId === ancestorId)!.decorations).toEqual([
       { kind: "local-branch", label: "ancestor" },
     ]);
-    const beforeSignature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
+    const beforeSignature = await readJjHistoryWatchSignature({ cwd: repo });
     jj(join(peerRoot, "zeta"), "edit", ancestorId);
-    const afterSignature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
+    const afterSignature = await readJjHistoryWatchSignature({ cwd: repo });
     const after = await load();
     expect(afterSignature).not.toBe(beforeSignature);
     expect(
@@ -864,8 +861,8 @@ printf 'se\\0\\0true\\0false\\0b\\0'
     }
     const review = await loadJjReviewCommits(shared, { cwd: repo });
     expect(review[0]?.revisionId).toBe(shared);
-    const signature = await getJjHistoryWatchSignature({ all: true }, { cwd: repo });
-    expect(await getJjHistoryWatchSignature({ all: true }, { cwd: repo })).toBe(signature);
+    const signature = await readJjHistoryWatchSignature({ cwd: repo });
+    expect(await readJjHistoryWatchSignature({ cwd: repo })).toBe(signature);
     for (const graphStyle of ["default", "native"] as const) {
       expect(buildJjHistoryArgs({ all: true }, undefined, graphStyle)).toEqual(
         expect.arrayContaining(["--config", "ui.log-word-wrap=false"]),
@@ -989,9 +986,9 @@ describe("HK-93 focused JJ history", () => {
     "HK-93 scope refresh fingerprints a moved boundary even when filters emit no rows",
     async () => {
       const f = createHk93TestRepo();
-      const before = await getJjHistoryWatchSignature({ grep: "nothing-matches" }, { cwd: f.repo });
+      const before = await readJjHistoryWatchSignature({ cwd: f.repo });
       jj(f.repo, "config", "set", "--repo", 'revset-aliases."trunk()"', "feature");
-      const after = await getJjHistoryWatchSignature({ grep: "nothing-matches" }, { cwd: f.repo });
+      const after = await readJjHistoryWatchSignature({ cwd: f.repo });
       expect(before).not.toBe(after);
       const abort = new AbortController();
       abort.abort(new Error("preparation cancelled"));
@@ -1383,12 +1380,6 @@ describe("HK-19.1 JJ expression history", () => {
     const failure = await source.read({ limit: 5 }).catch((error: unknown) => error);
     expect((failure as Error).message).toBe(expected);
     await source.close();
-    await expect(
-      getJjHistoryWatchSignature(
-        { kind: "expression", expression: "missing_function()" },
-        { cwd: f.repo },
-      ),
-    ).rejects.toThrow(expected);
   });
 
   unixTest("keeps a legacy launch's error text and filters only expression input's", async () => {
@@ -1435,19 +1426,17 @@ exit 1
     const filtered =
       "Function `missing_function` doesn't exist\nCaused by:  --> 1:1\n  = Function `missing_function` doesn't exist";
 
-    // Legacy launch: the first stderr line at the cursor, the whole trimmed stderr at the signature.
+    // Legacy launch: the first stderr line at the cursor, and at the signature, which reads no query.
     const legacy = await openJjHistory({ revision: "x" }, options);
     expect(((await legacy.read({ limit: 5 }).catch((e: unknown) => e)) as Error).message).toBe(
       legacyFirstLine,
     );
     await legacy.close();
-    const legacySignature = await getJjHistoryWatchSignature({ revision: "x" }, options).catch(
-      (e: unknown) => e,
+    await expect(readJjHistoryWatchSignature(options)).rejects.toThrow(
+      new RegExp(`^${legacyFirstLine.replace("(", "\\(").replace(")", "\\)")}$`),
     );
-    expect((legacySignature as Error).message).toStartWith(`${legacyFirstLine}\nCaused by:`);
-    expect((legacySignature as Error).message).toContain("1 | missing_function()");
 
-    // Expression input: the filtered text at the cursor, the zero-limit check and the signature.
+    // Expression input: the filtered text at the cursor and at the zero-limit check.
     const custom = await openJjHistory({ kind: "expression", expression: "x" }, options);
     expect(((await custom.read({ limit: 5 }).catch((e: unknown) => e)) as Error).message).toBe(
       filtered,
@@ -1456,28 +1445,10 @@ exit 1
     await expect(
       openJjHistory({ kind: "expression", expression: "x", maxCount: 0 }, options),
     ).rejects.toThrow(filtered);
-    await expect(
-      getJjHistoryWatchSignature({ kind: "expression", expression: "x" }, options),
-    ).rejects.toThrow(filtered);
 
     // The legacy zero-limit shortcut still skips the query entirely.
     const shortcut = await openJjHistory({ revision: "x", maxCount: 0 }, options);
     expect(await shortcut.read({ limit: 5 })).toEqual({ commits: [], done: true });
-  });
-
-  jjTest("fingerprints expression input without a scope prefix", async () => {
-    const f = createHk93TestRepo();
-    const custom = await getJjHistoryWatchSignature(
-      { kind: "expression", expression: "@-" },
-      { cwd: f.repo },
-    );
-    const launch = await getJjHistoryWatchSignature({}, { cwd: f.repo });
-    expect(custom).not.toBe(launch);
-    expect(launch.startsWith("{")).toBe(true);
-    expect(custom.startsWith("{")).toBe(false);
-    expect(custom).toContain("sibling");
-    expect(custom).toContain("feature");
-    expect(custom).not.toContain("merge");
   });
 
   unixTest("drops a leading Error: from every failure of expression input only", async () => {
@@ -1520,15 +1491,12 @@ exit 0
     );
 
     const corrupt = makeExecutable("corrupt-jj", "op");
-    for (const open of [
-      (input: Parameters<typeof openJjHistory>[0]) => openJjHistory(input, corrupt),
-      (input: Parameters<typeof openJjHistory>[0]) => getJjHistoryWatchSignature(input, corrupt),
-    ]) {
-      await expect(open({ kind: "expression", expression: "@" })).rejects.toThrow(
-        new RegExp("^The repo is corrupt$"),
-      );
-      await expect(open({ revision: "@" })).rejects.toThrow("Error: The repo is corrupt");
-    }
+    await expect(openJjHistory({ kind: "expression", expression: "@" }, corrupt)).rejects.toThrow(
+      new RegExp("^The repo is corrupt$"),
+    );
+    await expect(openJjHistory({ revision: "@" }, corrupt)).rejects.toThrow(
+      "Error: The repo is corrupt",
+    );
   });
 
   test("registers the expression capability", () => {

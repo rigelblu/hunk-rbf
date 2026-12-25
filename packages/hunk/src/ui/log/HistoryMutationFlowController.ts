@@ -20,6 +20,7 @@ import type {
   ExtensionVcsMutationPreparation,
   ExtensionVcsMutationRequest,
 } from "../../extension-api/types";
+import { sanitizeTerminalLine } from "../../lib/terminalText";
 import type { HistoryMutationRuntime } from "../history/types";
 import type { LogController } from "./controller";
 import {
@@ -608,7 +609,7 @@ export class HistoryMutationFlowController
     return task;
   }
   /** Retain failed handle cleanup and report it without an unhandled rejection or false teardown claim. */
-  private async disposeHandle(handleId: string): Promise<boolean> {
+  private async disposeHandle(handleId: string, saysFailure = true): Promise<boolean> {
     try {
       await this.runtime?.dispose(handleId);
       this.undisposed.delete(handleId);
@@ -617,12 +618,12 @@ export class HistoryMutationFlowController
     } catch (error) {
       this.undisposed.add(handleId);
       this.cleanupReason = `Could not discard ${this.isDirectCreation() ? "the prepared creation" : "the preview"}: ${error instanceof Error ? error.message : String(error)}`;
-      this.controller.setNotice(this.cleanupReason);
+      if (saysFailure) this.controller.setNotice(this.cleanupReason);
       return false;
     }
   }
   /** Retry only retained cleanup handles, never a command or Apply. */
-  private async retryCleanup() {
+  private async retryCleanup(saysFailure = true) {
     if (this.snapshot.operation === "describe" || this.snapshot.operation === "describe-editor") {
       try {
         await this.runtime?.settlePending?.();
@@ -635,7 +636,7 @@ export class HistoryMutationFlowController
       if (!(await this.disposeSummaryObservations())) return false;
     }
     const handles = Array.from(this.undisposed);
-    for (const handleId of handles) await this.disposeHandle(handleId);
+    for (const handleId of handles) await this.disposeHandle(handleId, saysFailure);
     return this.undisposed.size === 0;
   }
   /** Read the history's current notice for a dock that replaces the status line. */
@@ -3564,9 +3565,14 @@ export class HistoryMutationFlowController
   }
   /**
    * Retry a failed post-run refresh without replaying the mutation. A caller's `shouldApply` that
-   * turns the new rows away leaves the attempt failed and unchanged, for that caller to retry.
+   * turns the new rows away leaves the attempt failed and unchanged, for that caller to retry. Its
+   * `onFailure` gets the error in place of the status line.
    */
-  async retryRefresh(attempt = this.snapshot.attempt, shouldApply: () => boolean = () => true) {
+  async retryRefresh(
+    attempt = this.snapshot.attempt,
+    shouldApply: () => boolean = () => true,
+    onFailure?: (error: unknown) => void,
+  ) {
     if (
       this.closed ||
       this.work ||
@@ -3576,11 +3582,13 @@ export class HistoryMutationFlowController
       return;
     let refreshed = false;
     await this.track(async () => {
-      if (!(await this.retryCleanup())) {
+      if (!(await this.retryCleanup(!onFailure))) {
         this.publish({ reason: this.unresolvedReason(), refreshFailed: true });
+        onFailure?.(new Error(this.cleanupReason));
         return;
       }
       let deferred = false;
+      let failure = "";
       refreshed = await this.controller.refreshAfterMutation(
         () => {
           if (this.closed || this.snapshot.attempt !== attempt) return false;
@@ -3591,12 +3599,17 @@ export class HistoryMutationFlowController
         undefined,
         isHistoryRecoveryOperation(this.snapshot.operation) ? "problems-only" : "all",
         this.pendingSuccessor,
+        onFailure &&
+          ((error) => {
+            failure = sanitizeTerminalLine(error instanceof Error ? error.message : String(error));
+            onFailure(error);
+          }),
       );
       if (deferred) return;
       if (refreshed) this.acceptResultFocus();
       this.refreshDiagnostic = refreshed
         ? ""
-        : this.controller.getSnapshot().notice || "History couldn’t be refreshed.";
+        : failure || this.controller.getSnapshot().notice || "History couldn’t be refreshed.";
       this.publish({
         reason: this.snapshot.phase === "result" ? this.unreadOutcome : "",
         providerText: this.refreshDiagnostic,

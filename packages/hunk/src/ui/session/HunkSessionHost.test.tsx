@@ -839,7 +839,7 @@ test("keeps a review live only for a followed change, and only when the user wan
       revisionId: commit.revisionId,
       ...(follows ? { followsLogicalChange: true as const } : {}),
     });
-    history.runtime.historyWatchPlan = { coverage: "poll-only", targets: [] };
+    history.runtime.planHistoryWatch = () => ({ coverage: "poll-only", targets: [] });
     history.runtime.historyWatchSignature = () => "unchanged";
     const requests: Array<{ watch: boolean }> = [];
     const bootstraps: Array<ReturnType<typeof createTestVcsAppBootstrap>> = [];
@@ -2027,7 +2027,7 @@ test("history that changed while a repository switch was open refreshes when the
       done: true,
     }),
   });
-  runtime.historyWatchPlan = { coverage: "poll-only", targets: [] };
+  runtime.planHistoryWatch = () => ({ coverage: "poll-only", targets: [] });
   runtime.historyWatchSignature = () => subject;
   runtime.initialization = { ...runtime.initialization, historyAutoRefreshEnabled: true };
   const activity = new SessionActivity();

@@ -685,11 +685,17 @@ that require these hooks should declare `{ "hunk": { "apiVersion": 29 } }`; an e
 supports older Hunk versions can branch on `hunk.apiVersion`. The signature is required for automatic
 refresh; the event plan is optional and omitting it uses signature polling. Hunk calls `watchPlan`
 without a `context.signal`; `watchSignature` receives one, which Hunk aborts when the log session
-stops observing. Providers without a signature remain compatible and keep manual refresh.
+stops observing. A provider without a plan is checked every 2 seconds. Providers without a signature remain compatible and keep manual refresh.
 Interactive `hunk log` starts with automatic refresh off unless the effective config sets
 `history_auto_refresh = true` at the top level, where repository config overrides user config; the F10
 item changes it for the current session only. Reviews that follow a logical change need the user's own
 config or that item: repository config alone never starts their background checks.
+
+Hunk checks what both hooks return. `watchSignature` must give a string, or a promise of one.
+`watchPlan` must give `coverage` (`hybrid` or `poll-only`) and at most 64 `targets`. Every
+`directory` and path in them is absolute, `entries` sit directly inside their `directory`, and
+`sources` are the published names. For a wrong plan Hunk says which target broke which rule, and
+polls instead. A wrong signature counts as a failed check.
 
 API version 40 adds the optional `history.recordWorkingCopy(context)`. Implement it when your backend
 shows files edited in the working copy only after a command records them, as jj does. Hunk calls it

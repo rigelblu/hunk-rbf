@@ -630,7 +630,7 @@ describe("history bootstrap query replacement", () => {
     try {
       const replacement = bootstrap.queryReplacement!;
       const target = { kind: "expression", expression: "@-", maxCount: 7 } as const;
-      expect(bootstrap.historyWatchPlan).toEqual({ coverage: "poll-only", targets: [] });
+      expect(bootstrap.planHistoryWatch!()).toEqual({ coverage: "poll-only", targets: [] });
 
       // Opening a candidate changes nothing the session reads.
       const candidate = await replacement.open(target);
@@ -645,7 +645,7 @@ describe("history bootstrap query replacement", () => {
       expect(calls.open.at(-1)).toEqual({ kind: "expression", expression: "@-", maxCount: 7 });
       await bootstrap.historyWatchSignature!();
       expect(calls.signature.at(-1)).toEqual({ kind: "expression", expression: "@-", maxCount: 7 });
-      expect(bootstrap.historyWatchPlan).toMatchObject({ pollIntervalMs: 1234 });
+      expect(bootstrap.planHistoryWatch!()).toMatchObject({ pollIntervalMs: 1234 });
       // The launch source closed when the candidate was accepted.
       expect(calls.closed).toEqual(["source-1"]);
     } finally {
@@ -666,7 +666,7 @@ describe("history bootstrap query replacement", () => {
       expect(calls.open.at(-1)).toEqual({});
       await bootstrap.historyWatchSignature!();
       expect(calls.signature.at(-1)).toEqual({});
-      expect(bootstrap.historyWatchPlan).toEqual({ coverage: "poll-only", targets: [] });
+      expect(bootstrap.planHistoryWatch!()).toEqual({ coverage: "poll-only", targets: [] });
     } finally {
       await cleanup();
     }

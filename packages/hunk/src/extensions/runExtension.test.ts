@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { join, resolve } from "node:path";
 import { resolveExtensionPanes } from "./apply";
 import { HunkExtensionUserError } from "../extension-api";
 import { runExtensionFactory, toInternalVcsAdapter } from "./runExtension";
@@ -1146,6 +1147,77 @@ describe("toInternalVcsAdapter history boundary", () => {
     });
     expect(legacy.history!.watchPlan).toBeUndefined();
     expect(legacy.history!.watchSignature).toBeUndefined();
+  });
+
+  test("checks what the history watch hooks are, and what they return", async () => {
+    const define = (hooks: Record<string, unknown>) =>
+      toInternalVcsAdapter({
+        id: "watched",
+        name: "Watched",
+        detect: () => null,
+        history: {
+          open: () => ({ read: async () => ({ commits: [], done: true }), close() {} }),
+          planReview: (commit) => ({ kind: "revision-show", revisionId: commit.revisionId }),
+          ...hooks,
+        },
+      }).history!;
+    for (const name of ["watchSignature", "watchPlan"])
+      expect(() => define({ [name]: "poll" })).toThrow(
+        `registerVcsAdapter history ${name} must be a function.`,
+      );
+
+    const context = { cwd: "/repo" };
+    for (const result of [undefined, 7, Promise.resolve(null), { signature: "s" }])
+      await expect(
+        define({ watchSignature: () => result }).watchSignature!({}, context),
+      ).rejects.toThrow("VCS history watchSignature must return a string.");
+    expect(await define({ watchSignature: () => "now" }).watchSignature!({}, context)).toBe("now");
+
+    const directory = resolve("/repo/.vcs");
+    const entries = {
+      kind: "directory-entries",
+      directory,
+      entries: [join(directory, "HEAD")],
+      sources: ["vcs-metadata"],
+    };
+    const tree = { kind: "directory-tree", directory, ignoredRoots: [], sources: ["worktree"] };
+    const plan = (value: unknown) => define({ watchPlan: () => value }).watchPlan!({}, context);
+    const good = { coverage: "hybrid", targets: [entries, tree] };
+    expect(plan(good)).toEqual(good as never);
+    expect(plan({ coverage: "poll-only", targets: [], extra: 1 })).toEqual({
+      coverage: "poll-only",
+      targets: [],
+    });
+    for (const [value, reason] of [
+      [undefined, "it must be an object"],
+      [Promise.resolve(good), "coverage must be hybrid or poll-only"],
+      [{ ...good, coverage: "all" }, "coverage must be hybrid or poll-only"],
+      [{ ...good, targets: Array(65).fill(tree) }, "targets must be an array of at most 64"],
+      [{ ...good, targets: [entries, null] }, "target 2 must be an object"],
+      [
+        { ...good, targets: [{ ...tree, kind: "file" }] },
+        "target 1 kind must be directory-entries or directory-tree",
+      ],
+      [
+        { ...good, targets: [{ ...tree, directory: ".vcs" }] },
+        "target 1 directory must be an absolute path",
+      ],
+      [
+        { ...good, targets: [{ ...entries, entries: [join(directory, "refs", "heads")] }] },
+        "target 1 entries must be absolute paths directly inside its directory",
+      ],
+      [
+        { ...good, targets: [{ ...tree, ignoredRoots: ["objects"] }] },
+        "target 1 ignoredRoots must be absolute paths",
+      ],
+      [
+        { ...good, targets: [{ ...tree, sources: ["moon"] }] },
+        "target 1 sources must be known watch sources",
+      ],
+    ] as const)
+      expect(() => plan(value), reason).toThrow(
+        `VCS history watchPlan returned an invalid plan: ${reason}.`,
+      );
   });
 
   test("hands a provider's working-copy record step through, and refuses one that isn't callable", async () => {

@@ -100,6 +100,9 @@ describe("configured startup revsets", () => {
     });
     const launch = { kind: "expression", expression: "@", maxCount: 7 } as const;
     expect(opened).toEqual([launch]);
+    // Planned only when a watch starts, so that a launch without auto-refresh doesn't pay for it.
+    expect(watched).toEqual([]);
+    bootstrap.planHistoryWatch!();
     expect(watched).toEqual([launch]);
     expect(bootstrap.initialHistoryInput).toEqual(launch);
     expect(await bootstrap.source.read({ limit: 256 })).toEqual({ commits: [], done: true });
@@ -108,9 +111,12 @@ describe("configured startup revsets", () => {
     await replacement.accept(target, await replacement.open(target));
     await bootstrap.reopenSource();
     expect(opened.at(-1)).toEqual(target);
+    bootstrap.planHistoryWatch!();
+    expect(watched.at(-1)).toEqual(target);
     await replacement.accept({ kind: "launch" }, await replacement.open({ kind: "launch" }));
     await bootstrap.reopenSource();
     expect(opened.at(-1)).toEqual(launch);
+    bootstrap.planHistoryWatch!();
     expect(watched.at(-1)).toEqual(launch);
   });
 

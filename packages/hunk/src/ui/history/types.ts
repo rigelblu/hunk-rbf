@@ -107,14 +107,19 @@ export interface HistoryRuntime {
   ): Promise<ExtensionVcsHistoryRangeReviewAction>;
   /** Absent when the provider offers no history changes. */
   mutations?: HistoryMutationRuntime;
-  historyWatchPlan?: ExtensionVcsWatchPlan;
+  /**
+   * Name what the provider wants watched for the query shown now. Present with
+   * `historyWatchSignature`, and called only while automatic refresh is on. It throws when the
+   * provider can't plan; polling still works then.
+   */
+  planHistoryWatch?(): ExtensionVcsWatchPlan;
   historyWatchSignature?: (signal?: AbortSignal) => string | Promise<string>;
   /** Present only when the provider accepts expression input. */
   queryReplacement?: HistoryQueryReplacement;
   destinationLookup?: HistoryDestinationLookup;
   /** Record the working copy's latest edits, for a refresh the user asked for. Rejects with why not. */
   recordWorkingCopy?(signal?: AbortSignal): Promise<void>;
-  /** Replace the current provider cursor for an explicit interactive refresh. */
+  /** Read the current query again for a refresh, by hand or automatic; the old cursor stays. */
   reopenSource(signal?: AbortSignal): Promise<VcsHistorySource>;
   /** Commit a successfully primed replacement cursor and close the prior cursor. */
   acceptSource?(source: VcsHistorySource): Promise<void>;

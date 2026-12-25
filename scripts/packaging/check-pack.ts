@@ -393,6 +393,21 @@ export default function (hunk: HunkExtensionAPI) {
         };
       },
       planReview: (commit) => ({ kind: "revision-show", revisionId: commit.revisionId }),
+      watchSignature: async (_input, { signal }) => {
+        signal?.throwIfAborted();
+        return "tip";
+      },
+      watchPlan: (_input, { cwd }) => ({
+        coverage: "hybrid",
+        targets: [
+          {
+            kind: "directory-tree",
+            directory: \`\${cwd}/.hg\`,
+            ignoredRoots: [],
+            sources: ["vcs-metadata"],
+          },
+        ],
+      }),
     },
   });
   void historyInputs;

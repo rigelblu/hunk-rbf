@@ -92,6 +92,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Improved for End Users
 
+- 2026-12-25 - improve (perf) | check a jj repository for changes several times faster, and see pushes, fetches and working-copy moves too; in Git, index writes by an editor or prompt no longer wake the check (#hk-85.5)
+
 - 2026-12-25 - improve (ux) | see my latest edits in history when I press `Ctrl+R` in a jj repository, without running a jj command first; opening history and auto-refresh still only read (#hk-153)
 
 - 2026-12-25 - change (ux) | keep the line I'm reading at the top when a review reloads, with `r` or `--watch`, also when files or lines above it come or go (#hk-113.3)
@@ -133,6 +135,20 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-26 - fix (ux) | edit a divergent revision's summary with GPG set up but signing turned off (#hk-43.3)
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
+
+- 2026-12-25 - fix (ux) | switch to Graph view (jj style) while history refreshes, and see it switch: the key was lost (#hk-85.5)
+
+- 2026-12-25 - fix (ux) | keep automatic history refresh on when a check fails, and read about a lasting failure once, not every 10 seconds (#hk-85.5)
+
+- 2026-12-25 - fix (ux) | see a commit made while automatic history refresh was off as soon as I turn it on (#hk-85.5)
+
+- 2026-12-25 - fix (ux) | keep refreshing after a menu, prompt or review closes, with one refresh for several changes made while it was open (#hk-85.5)
+
+- 2026-12-25 - fix (ux) | read why my selected range shrank when a refresh lost one end of it (#hk-85.5)
+
+- 2026-12-25 - fix (ux) | keep reading `No commits found.` in an empty history after a refresh or another notice (#hk-85.5)
+
+- 2026-12-25 - fix (perf) | refresh quickly after I amend the selected commit in a long Git history: Hunk stops reading where that commit would have been (#hk-85.5)
 
 - 2026-12-25 - fix (ux) | know which version Undo or Redo is about when a change is divergent: the question says `wpzmkppz/2`, as its row does (#hk-167)
 
@@ -267,6 +283,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-10 - refactor (ux) | stop seeing "JJ recorded your pending file changes first." after a Squash, a Rebase or abandoning a revision other than my working copy: those edits stay on disk, so there was nothing for me to do about it (#hk-50.5)
 
 ## 🟠⋯ Fixed for Technical Users
+
+- 2026-12-25 - fix (technical) | get a clear error when my extension's `history.watchSignature` or `history.watchPlan` returns the wrong shape, and have a provider without a plan checked every 2 seconds (#hk-85.5)
 
 - 2026-12-25 - fix (technical) | install a new build with `bun run install:bin` while Hunk windows are open: they keep the program they started with. On macOS the install used to overwrite it under them, and on Linux it failed (#hk-131)
 
