@@ -85,12 +85,19 @@ jjTest(
       cols: 80,
       rows: 24,
     });
-    const both = (text: string) =>
-      commits.every((commit) =>
-        text
-          .split("\n")
-          .some((line) => line.includes(commit.displayId) && line.includes("(divergent)")),
+    // Other views share one line with the ID; the JJ view puts "(divergent)" on the description line under it.
+    const both = (text: string, jj = false) => {
+      const lines = text.split("\n");
+      return commits.every((commit) =>
+        lines.some(
+          (line, index) =>
+            line.includes(commit.displayId) &&
+            (jj
+              ? Boolean(lines[index + 1]?.includes("(divergent)"))
+              : line.includes("(divergent)")),
+        ),
       );
+    };
     /** Require the app's new layout, rather than the terminal's immediately resized old frame. */
     const bothAtWidth = (text: string, cols: number) =>
       both(text) &&
@@ -136,17 +143,25 @@ jjTest(
       expect(view).toContain("[x] Graph view (jj style)");
       await session.press("escape");
       await session.press("home");
-      await harness.waitForSnapshot(session, both, 15_000);
+      await harness.waitForSnapshot(session, (text) => both(text, true), 15_000);
       session.resize({ cols: 60, rows: 16 });
+      // JJ view: the label opens the metadata line and the markers sit on the description line.
+      // The resized old 120-column frame also holds those strings, so require the app's own
+      // 60-column layout: its footer wraps onto a second line, which the old frame never does.
       await harness.waitForSnapshot(
         session,
-        (text) => bothAtWidth(text, 60) && text.includes("Selected (empty) (divergent)"),
+        (text) =>
+          both(text, true) &&
+          text.split("\n").some((line) => line.trimStart().startsWith("Enter Open")) &&
+          text
+            .split("\n")
+            .some((line) => line.includes("Selected") && line.includes(chosen.displayId)),
         5_000,
       );
       session.writeRaw("M");
       await harness.waitForSnapshot(
         session,
-        (text) => both(text) && !text.includes("Selected (empty)"),
+        (text) => both(text, true) && !text.includes("Selected"),
         5_000,
       );
       session.writeRaw(`L\x15commit_id(${chosen.id})\x1bOQ`);

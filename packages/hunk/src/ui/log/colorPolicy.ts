@@ -57,14 +57,21 @@ export function resolveChangeIdColors(
   };
 }
 
-/** Keep full Squash role words readable against their actual row without badge fills. */
-export function resolveSquashRolePalette(
+/**
+ * Keep full operation role words — Squash `From`/`Into`, Rebase `<< move >>` — readable against
+ * their actual row without badge fills. `<< move >>` uses the theme accent raised to 4.5:1 against
+ * its own row, and the Rebase caption IDs raise it the same way against the background between
+ * rows, so on a light theme whose accent falls short (github-light, ayu-light, everforest-light)
+ * both read darker.
+ */
+export function resolveOperationRolePalette(
   theme: AppTheme,
-  role: "from" | "into",
+  role: "from" | "into" | "move",
   rowBackground: string,
   color = true,
 ): { fg: string; bg?: string } {
   if (!color) return { fg: theme.text };
+  if (role === "move") return { fg: ensureMinimumContrast(theme.accent, rowBackground, 4.5) };
   const detected = theme.id === TERMINAL_THEME_ID ? getDetectedTerminalColors() : undefined;
   const fallback = FALLBACK_TERMINAL_COLORS[theme.appearance];
   const accent =

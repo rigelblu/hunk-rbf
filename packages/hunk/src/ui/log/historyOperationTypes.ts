@@ -1,4 +1,5 @@
 /** Declare retained operation presentation state without importing its implementation. */
+import type { HistoryDestinationSearchState } from "./HistoryDestinationSearch";
 import type { HistorySummaryState } from "./summaryEditor";
 import type {
   ExtensionVcsHistoryCommit,
@@ -6,13 +7,8 @@ import type {
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
 } from "../../extension-api/types";
-import type {
-  HistoryMutationModal,
-  HistoryMutationModalFrame,
-  HistoryMutationToggle,
-} from "./mutationFlow";
+import type { HistoryMutationModal, HistoryMutationToggle } from "./mutationFlow";
 import type { CreationDraft } from "./creationDraft";
-import type { RevisionSourcePanelActions, RevisionSourcePanelState } from "./RevisionSourcePanel";
 export type HistoryOperationKind =
   | "squash"
   | "rebase"
@@ -29,14 +25,9 @@ export function isHistoryRecoveryOperation(
 ): operation is "undo" | "redo" {
   return operation === "undo" || operation === "redo";
 }
-export interface HistoryInspectionToken {
-  readonly visit: symbol;
-  readonly inspection: number;
-}
 export type HistoryOperationPhase =
   | "idle"
   | "creation"
-  | "sources"
   | "destination"
   | "preparing"
   | "confirmation"
@@ -50,9 +41,8 @@ export interface HistoryOperationSnapshot {
   readonly visit: symbol | null;
   readonly attempt: number;
   readonly operation: HistoryOperationKind | null;
-  readonly suspended: boolean;
   /** Reveal the current retained preparation after its short feedback delay. */
-  readonly squashCheckingVisible: boolean;
+  readonly checkingVisible: boolean;
   /** Offer the existing marks recovery after ending a refused Abandon attempt. */
   readonly reviewUnresolved?: boolean;
   readonly creation: CreationDraft | null;
@@ -72,6 +62,12 @@ export interface HistoryOperationSnapshot {
   readonly scroll: number;
   readonly refreshFailed: boolean;
   readonly modal: HistoryMutationModal | null;
+  readonly rebaseScopeOpen?: boolean;
+  readonly rebaseSkipEmptied?: boolean;
+  /** Retain only owned built-in Rebase outcomes in the shared inline result slot. */
+  readonly rebaseResultInline?: boolean;
+  readonly find?: HistoryDestinationSearchState | null;
+  readonly foundDestination?: ExtensionVcsHistoryCommit | null;
 }
 
 /** Let the views issue only the operation transitions they actually expose. */
@@ -79,11 +75,24 @@ export interface HistoryOperationViewFlow {
   /** Read the notice the status line would show, for a dock that replaces that line. */
   getNotice(): string;
   getSnapshot(): HistoryOperationSnapshot;
-  sourceState(): RevisionSourcePanelState;
-  sourceActions(frame: HistoryMutationModalFrame): RevisionSourcePanelActions;
+  hasBuiltInRebasePresentation?(): boolean;
+  openRebaseScope?(): void;
+  closeRebaseScope?(visit: symbol): void;
   destinationRefusal(commit: ExtensionVcsHistoryCommit | null): string | null;
+  destinationCandidate(
+    highlighted: ExtensionVcsHistoryCommit | null,
+  ): ExtensionVcsHistoryCommit | null;
+  canFindDestination(): boolean;
+  openDestinationSearch(visit: symbol, attempt?: number): void;
+  editDestinationSearch(visit: symbol, attempt: number, draft: string): void;
+  submitDestinationSearch(visit: symbol, attempt: number): void;
+  chooseDestinationSearch(visit: symbol, attempt: number, index?: number): void;
+  closeDestinationSearch(visit: symbol, attempt: number): void;
   previewDestination(visit: symbol, attempt?: number): void;
   squashDestinationReady(): boolean;
+  rebaseDestinationReady?(): boolean;
+  rebasePreviewRetryable?(): boolean;
+  toggleRebaseEmpty?(visit: symbol, attempt: number): void;
   choosePlacement(visit: symbol, placement: "onto" | "after" | "before", attempt?: number): void;
   cancelVisit(visit: symbol, attempt?: number): Promise<void>;
   cancelConfirmation(visit: symbol, attempt: number): Promise<void>;

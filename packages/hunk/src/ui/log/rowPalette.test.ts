@@ -26,6 +26,7 @@ function planTestRow(theme: (typeof THEMES)[number], band: HistoryRowBand, color
     ["separator", palette.separator, row.palette.separator, 3],
     ["copyAction", palette.copyAction, row.palette.copyAction, 3],
     ["accent", theme.accent, row.accent, 3],
+    ["accentText", theme.accent, row.accentText, 4.5],
     ["muted", theme.muted, row.muted, 3],
     ["dayHeading", palette.dayHeading, row.palette.dayHeading, 4.5],
     ["author", palette.author, row.palette.author, 4.5],

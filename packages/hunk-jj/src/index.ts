@@ -19,6 +19,7 @@ import {
   getJjHistoryWatchSignature,
   planJjHistoryRangeReview,
 } from "./history";
+export { buildJjFindDestinationExpressions } from "./findDestinationExpression";
 import { resolveJjRepoStoreDirectory } from "./repoStore";
 import { createJjMutationCapability } from "./mutationRunner";
 import { readJjFileSource } from "./source";

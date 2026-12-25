@@ -113,7 +113,7 @@ export interface JjHistoryOptions {
 }
 
 /** Return one safely quoted Jujutsu string literal for a generated revset. */
-function quoteRevsetString(value: string) {
+export function quoteRevsetString(value: string) {
   return JSON.stringify(value);
 }
 

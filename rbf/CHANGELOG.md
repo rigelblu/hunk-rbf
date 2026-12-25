@@ -12,6 +12,14 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-11-11 - feat (ux) | copy a revision ID during a rebase and see `Copied <change ID>` on the Rebase line, while the destination I chose stays put (#hk-46.5)
+
+- 2026-11-11 - feat (ux) | read a rebase the way jjui shows it: `<< move >>` starts the source's line in every history view, and only the two revision IDs in the `<< onto >>` line are colored (#hk-46.3)
+
+- 2026-11-10 - feat (ux) | start a rebase straight from the revision I selected or highlighted, with no source step, and choose keep or drop only when the move would leave it empty (#hk-46.4)
+
+- 2026-11-02 - feat (ux) | run a ready rebase with Enter from history itself, with its destination and what will happen shown beside the graph, and no confirmation or result dialog (#hk-46, #hk-28.2)
+
 - 2026-10-31 - feat (ux) | edit one version of a divergent JJ revision with e or E and keep its other versions as they are; needs macOS and jj 0.47.1 (#hk-43.3)
 
 - 2026-10-31 - feat (ux) | see which JJ revisions are divergent, with a readable red `(divergent)` before the summary, and tell their versions apart by ids like `kkkkkkkk/0` (#hk-43.2)
@@ -35,6 +43,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-29 - feat (ux) | edit one highlighted JJ summary in history with e, keeping its description body; an unsaved draft stays when the revision changes under it, and problems show inline; needs macOS and jj 0.47.1 (#hk-43)
 
 - 2026-10-28 - feat (ux) | switch to another JJ or Git checkout without quitting Hunk, with Ctrl+O or File > Switch repository…; pick the folder to search with F2 (#hk-84)
+
+- 2026-10-27 - feat (ux) | find a rebase destination by bookmark, tag or revision ID with F, without changing the history I'm looking at (#hk-46.2)
 
 - 2026-10-27 - feat (ux) | squash several selected JJ revisions into one in a single step; Hunk verifies every one of them first, and never runs only a part (#hk-47)
 
@@ -75,6 +85,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-12-26 - fix (ux) | edit a divergent revision's summary with GPG set up but signing turned off (#hk-43.3)
 
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
+
+- 2026-12-25 - fix (ux) | open Rebase's scope with a click right after I change where the revision goes, while Hunk still checks the new place (#hk-168, #hk-149)
+
+- 2026-12-25 - fix (ux) | keep the message that a Rebase's result couldn't be read until I close it, also after history refreshes (#hk-165)
 
 - 2026-12-25 - fix (ux) | see why a Squash can't run when a revision changed before I pressed Enter, instead of "Review the updated squash" with none to review, and no "The actual changes differ from the preview." after a Squash that changed nothing (#hk-47)
 
@@ -136,6 +150,12 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-11-12 - fix (ux) | press Enter on a ready Undo, Redo, Squash, Rebase, Abandon or summary Save and have it run, even while Hunk is checking history for changes, instead of being refused as "Another history change is still running" (#hk-117)
 
+- 2026-11-11 - fix (ux) | see every row after a rebase moves a revision before another, instead of rows above it scrolled off with blank space below (#hk-46)
+
+- 2026-11-10 - fix (ux) | read every JJ-view row jj style, with change ID, author and time first and the description below, and keep that layout while I rebase, squash or abandon (#hk-108)
+
+- 2026-11-10 - fix (ux) | get back the exact history view I started from when I cancel an operation or it changes nothing, while my own scrolling, clicks and Find always stand (#hk-108)
+
 - 2026-10-31 - fix (ux) | use jjUI’s compact pending-file Undo/Redo messages; add u Undo, r Redo and Ctrl+R Refresh history (#hk-35)
 
 - 2026-10-29 - fix (ux) | keep menu commands under the pointer and scroll clipped menus with the mouse wheel (#hk-35)
@@ -143,6 +163,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 - 2026-10-25 - fix (ux) | submit the complete extension-dialog value when typing and Enter arrive together (#hk-84)
 
 - 2026-10-25 - fix (ux) | keep the note button on the newly hovered line after hunk navigation (#hk-84)
+
+- 2026-10-23 - fix (ux) | see how many revisions a rebase rewrites, counted in full, when I move a revision after its descendant (#hk-46)
 
 ## 🟠⋯ Removed for End Users
 

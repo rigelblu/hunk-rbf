@@ -40,10 +40,7 @@ import { interactiveLogUsesColor } from "../log/colorPolicy";
 import { LogApp, type LogAppOutcome } from "../log/LogApp";
 import { runHandedOverMutationProcess } from "../../app/mutationTerminalProcess";
 import { runHistoryMutationInTerminal } from "../lib/runHistoryMutationInTerminal";
-import {
-  HistoryMutationFlowController,
-  type HistoryInspectionToken,
-} from "../log/HistoryMutationFlowController";
+import { HistoryMutationFlowController } from "../log/HistoryMutationFlowController";
 import { LogController } from "../log/controller";
 import { resolveHistoryAuthorLabel } from "../log/formatting";
 import { catalogOffers, displayedThemeId, ThemeController } from "../theme/controller";
@@ -171,7 +168,6 @@ interface ActiveReviewSurfaceRoute extends StandaloneReviewSurfaceRoute {
   quitBehavior: "return-to-history" | "quit-session";
   mountMode: "initial" | "dynamic";
   returnRoute?: HistorySurfaceRoute;
-  inspectionToken?: HistoryInspectionToken;
 }
 
 type ActiveSurfaceRoute = HistorySurfaceRoute | ActiveReviewSurfaceRoute;
@@ -335,6 +331,7 @@ export function HunkSessionHost({
               ),
           },
           () => activity.active,
+          initialRoute.runtime.destinationLookup,
         )
       : null,
   );
@@ -574,7 +571,6 @@ export function HunkSessionHost({
       completeQuit();
       return;
     }
-    if (current.inspectionToken) mutationFlow?.finishInspection(current.inspectionToken);
     routeRef.current = returnRoute;
     setHistoryReturnGeneration((generation) => generation + 1);
     setRoute(returnRoute);
@@ -695,7 +691,6 @@ export function HunkSessionHost({
         quitBehavior: "return-to-history",
         mountMode: "dynamic",
         returnRoute: historyRoute,
-        ...(outcome.inspectionToken ? { inspectionToken: outcome.inspectionToken } : {}),
       };
       routeRef.current = reviewRoute;
       setRoute(reviewRoute);
@@ -716,8 +711,6 @@ export function HunkSessionHost({
         preparationControllerRef.current = null;
       }
       preparingRef.current = false;
-      if (outcome.inspectionToken && routeRef.current.kind === "history")
-        mutationFlow?.finishInspection(outcome.inspectionToken);
       if (preparationSettlementRef.current === preparationSettlement) {
         preparationSettlementRef.current = null;
       }
@@ -744,12 +737,7 @@ export function HunkSessionHost({
       claimInterrupt?.(() => {
         if (routeRef.current.kind !== "review") return false;
         const current = mutationFlow?.getSnapshot();
-        if (
-          current?.phase !== "result" ||
-          current.suspended ||
-          current.modal?.presentation !== "overlay"
-        )
-          return false;
+        if (current?.phase !== "result" || current.modal?.presentation !== "overlay") return false;
         mutationFlow!.closeResult(current.attempt);
         return true;
       }),

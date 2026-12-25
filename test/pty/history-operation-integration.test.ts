@@ -13,7 +13,6 @@ import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Session } from "tuistory";
 import { StyleFlags } from "ghostty-opentui";
-import { expectGroupedTimelineTestColumn } from "../helpers/historyTimeline";
 import {
   createHistoryReadFailureRepoTest,
   writeHistoryReadFailureJjTest,
@@ -22,19 +21,39 @@ import {
   createTestTerminalResponder,
   TEST_TERMINAL_PALETTE_A,
 } from "../helpers/terminalResponderTest";
+import { ensureMinimumContrast } from "../../packages/hunk/src/ui/lib/color";
+import { resolveOperationRolePalette } from "../../packages/hunk/src/ui/log/colorPolicy";
+import { resolveTheme } from "../../packages/hunk/src/ui/themes";
+import { supportsDescribeProfile } from "../../packages/hunk-jj/src/mutationDescribeProfile";
 import { createPtyHarness } from "./harness";
 
 const harness = createPtyHarness();
 const roots: string[] = [];
 const jjTest = Bun.which("jj") ? test : test.skip;
+/** Hunk offers Describe (`e`, `E`) only on the jj version and platform its profile admits, and refuses it elsewhere. */
+const describeOffered =
+  Bun.which("jj") !== null &&
+  supportsDescribeProfile(
+    /\b(\d+\.\d+\.\d+)/u.exec(Bun.spawnSync(["jj", "--version"]).stdout.toString())?.[1] ?? "",
+    process.platform,
+  );
+/** Runs a case about Describe only where Hunk offers Describe. */
+const describeTest = describeOffered ? test : test.skip;
 setDefaultTimeout(60_000);
 afterEach(async () => {
   await harness.cleanup();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+/** A bookmark whose summary leaves no room for `@default, @peer` beside it on a 120-column line. */
+const WORKSPACE_ROW_BOOKMARK = "current-bookmark-with-ws-names";
+
 /** Create real sibling revisions and a separate working copy with deterministic test configuration. */
-function createOperationPtyTestRepo(recoveryCount = 0, withEditor: boolean | "nvim" = false) {
+function createOperationPtyTestRepo(
+  recoveryCount = 0,
+  withEditor: boolean | "nvim" = false,
+  workspaceRefs = false,
+) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-operation-pty-")));
   roots.push(root);
   const config = join(root, "jj.toml");
@@ -57,6 +76,7 @@ function createOperationPtyTestRepo(recoveryCount = 0, withEditor: boolean | "nv
       const key=Buffer.alloc(1); fs.read(0,key,0,1,null, () => {
       process.stdin.setRawMode(false); process.stdout.write('\\x1b[?1049l');
       if(key[0]===120 || key[0]===3) { process.stderr.write('HK27_EDITOR_ABORTED\\n'); process.exit(1); }
+      if(key[0]===117) process.exit(0);
       fs.writeFileSync(process.argv.at(-1),'PTY chosen description\\n'); process.exit(0); });`,
     );
     writeFileSync(
@@ -111,6 +131,14 @@ function createOperationPtyTestRepo(recoveryCount = 0, withEditor: boolean | "nv
   jj("status");
   const destination = identity("@");
   jj("new", "-r", base, "-m", "W current");
+  if (workspaceRefs) {
+    // The current revision carries a long bookmark and two workspace names (`@default`, `@peer`),
+    // so its third line holds the names the second line cannot.
+    const current = identity("@")[0];
+    jj("bookmark", "create", WORKSPACE_ROW_BOOKMARK, "-r", "@");
+    jj("workspace", "add", "--name", "peer", join(root, "peer"), "-r", base);
+    run(join(root, "peer"), ["edit", current]);
+  }
   const recovery: string[] = [];
   for (let i = 0; i < recoveryCount; i++) {
     jj("new", "-m", `Recovery ${i}`);
@@ -159,9 +187,26 @@ function abandonQuestion(changeId: string, title: string) {
 async function beginOperationPtyTest(session: Session, kind: "squash" | "rebase") {
   await session.click("A source");
   session.writeRaw(kind === "squash" ? "S" : "R");
-  await session.waitForText(kind === "squash" ? / From / : /Choose rebase sources/, {
+  await session.waitForText(kind === "squash" ? / From / : /o \[?Onto\]? · A/, {
     timeout: 10_000,
   });
+}
+
+/**
+ * Press Enter in the inline summary editor until it closes. Enter right after typing can land
+ * before the draft is ready, and a save takes a moment, so it presses again only after a few
+ * seconds with the editor still open (a second Enter after the save would open the review).
+ */
+async function saveSummaryUntilClosed(session: Session) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (!(await session.text()).includes("Edit summary")) return;
+    session.writeRaw("\r");
+    for (let wait = 0; wait < 15; wait++) {
+      await Bun.sleep(200);
+      if (!(await session.text()).includes("Edit summary")) return;
+    }
+  }
+  throw new Error("The summary editor never closed.");
 }
 
 /** Wait for native creation and its actual row instead of a routine success notice. */
@@ -515,55 +560,158 @@ process.exit(await child.exited);
   },
 );
 
+/**
+ * Wait until Rebase is ready for the chosen placement on a settled screen, so Enter runs it.
+ * A placement key re-prepares the preview; a frame caught mid-repaint can show the new caption
+ * beside the old `Enter Rebase`, and an Enter sent then lands while preparing and is dropped.
+ */
+async function waitForReadyRebaseTest(
+  session: Session,
+  placement: "onto" | "before" | "after",
+  timeoutMs = 20_000,
+) {
+  const ready = (text: string) =>
+    text.includes(`<< ${placement} >>`) &&
+    text.includes("Enter Rebase") &&
+    !text.includes("Preparing");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await harness.waitForSnapshot(session, ready, Math.max(1, deadline - Date.now()));
+    await session.waitIdle();
+    await Bun.sleep(150);
+    const settled = await session.text();
+    if (ready(settled)) return settled;
+  }
+  throw new Error(`Rebase ${placement} never settled ready:\n${await session.text()}`);
+}
+
 describe("real operation selection PTY", () => {
-  for (const cols of [80, 120])
+  for (const placement of ["onto", "before"] as const)
     jjTest(
-      `Space/checkmark input and I inspection retain exact selection at ${cols} columns`,
+      `real Rebase ${placement} applies once and reports its exact native placement`,
       async () => {
         const f = createOperationPtyTestRepo();
-        const session = await launchOperationPtyTest(f, cols);
+        const session = await launchOperationPtyTest(f, 80, 18);
         try {
           await beginOperationPtyTest(session, "rebase");
-          expectGroupedTimelineTestColumn(await session.text(), ["A source", "C base"], 7);
-          await session.press("space");
-          let text = await session.waitForText(/0 selected/);
-          expect(text).not.toContain("Enter Continue");
-          await session.press("enter");
-          expect(await session.text()).toContain("Choose rebase sources");
-          await session.press("space");
-          await session.waitForText(/1 selected/);
-          await session.click("C base");
-          await session.press("space");
-          await session.waitForText(/2 selected/);
-          await clickOperationTestCell(session, "B destination", 3, 2);
-          expect(await session.text()).toContain("2 selected");
-          await clickOperationTestCell(session, "B destination", 3);
-          await session.waitForText(/3 selected/);
-          await clickOperationTestCell(session, "B destination", 3);
-          await session.waitForText(/2 selected/);
-          text = await session.text();
-          expect(text.split("\n").find((line) => line.includes("C base"))).toMatch(/>.*✓/);
           await session.click("B destination");
-          session.writeRaw("I");
-          await session.waitForText(/export const destination = true/, { timeout: 15_000 });
-          expect(await session.text()).not.toContain("Choose rebase sources");
-          await session.press("q");
-          text = await session.waitForText(/Choose rebase sources/, { timeout: 15_000 });
-          expect(text).toContain("2 selected");
-          expect(text.split("\n").find((line) => line.includes("B destination"))).toMatch(/>/);
+          if (placement === "before") session.writeRaw("B");
+          let text = await waitForReadyRebaseTest(session, placement);
+          expect(text).not.toContain("Confirm rebase");
+          expect(text).not.toContain("Details");
+          await session.press("enter");
+          text = await session.waitForText(/Rebased\./, { timeout: 25_000 });
+          expect(text).not.toContain("Confirm rebase");
+          expect(text).not.toContain("Details");
+          const child = placement === "onto" ? f.source[1] : f.destination[1];
+          const parent = placement === "onto" ? f.destination[1] : f.source[1];
+          expect(
+            f
+              .jj(
+                "--ignore-working-copy",
+                "log",
+                "--no-graph",
+                "-r",
+                `parents(change_id(${child}))`,
+                "-T",
+                "change_id",
+              )
+              .trim(),
+          ).toBe(parent);
+          expect(
+            f
+              .jj(
+                "--ignore-working-copy",
+                "op",
+                "log",
+                "--no-graph",
+                "-n",
+                "4",
+                "-T",
+                'description ++ "\\n"',
+              )
+              .split("\n")
+              .filter((line) => line.startsWith("rebase ")),
+          ).toHaveLength(1);
           await session.press("escape");
-          text = await harness.waitForSnapshot(
+          await harness.waitForSnapshot(
             session,
-            (text) => !text.includes("Choose rebase sources") && text.includes("Jujutsu history"),
-            10_000,
+            (frame) => frame.includes("A source") && !frame.includes("Rebased."),
           );
-          expect(text).not.toContain("✓");
-          expectGroupedTimelineTestColumn(text, ["A source", "C base"], 3);
+          expect(session.isDead).toBe(false);
         } finally {
           session.close();
         }
       },
     );
+  for (const cols of [80, 120])
+    jjTest(
+      `real Find keeps a narrowed query and prepares an off-view exact destination at ${cols} columns`,
+      async () => {
+        const f = createOperationPtyTestRepo();
+        f.jj("bookmark", "create", "FeatureTarget", "-r", f.destination[0]);
+        const session = await harness.launchHunk({
+          args: [
+            "log",
+            `change_id(${f.source[1]})`,
+            "--vcs",
+            "jj",
+            "--color",
+            "never",
+            "--no-extensions",
+          ],
+          cwd: f.cwd,
+          env: f.env,
+          cols,
+          rows: 18,
+        });
+        try {
+          await session.waitForText(/A source/);
+          await beginOperationPtyTest(session, "rebase");
+          session.writeRaw("A");
+          await session.waitForText(/\[After\]/);
+          const before = f.jj(
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            "1",
+            "-T",
+            "id",
+          );
+          session.writeRaw("F");
+          await session.waitForText(/Find rebase destination/);
+          session.writeRaw('qR" /雪');
+          await session.press("enter");
+          await session.waitForText(/No bookmark, tag or revision matches/, { timeout: 20_000 });
+          expect(session.isDead).toBe(false);
+          await session.press("escape");
+          await session.waitForText(/o \[?Onto\]? · A/);
+          session.writeRaw("F");
+          await session.waitForText(/Find rebase destination/);
+          session.writeRaw("featuretarget");
+          await session.press("enter");
+          await session.waitForText(/FeatureTarget/, { timeout: 20_000 });
+          await session.press("enter");
+          const text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+          expect(text).toContain("not in view");
+          expect(text).toContain("[After]");
+          expect(text).toContain(`change_id(${f.source[1]})`);
+          expect(text).toContain("Launch policy");
+          expect(text).not.toContain("Confirm rebase");
+          expect(text).not.toContain("Details");
+          await session.press("escape");
+          expect(session.isDead).toBe(false);
+          expect(
+            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"),
+          ).toBe(before);
+        } finally {
+          session.close();
+        }
+      },
+    );
+
   jjTest(
     "real Squash keeps From/Into in graph, opens configured editor once and retains the edited result",
     async () => {
@@ -853,45 +1001,29 @@ describe("real operation selection PTY", () => {
     },
   );
   jjTest(
-    "real Rebase After, Details and empty toggle share one preparation/Apply/readback flow",
+    "real Rebase After shares inline preparation/dispatch/readback and s is inert",
     async () => {
       const f = createOperationPtyTestRepo();
       const session = await launchOperationPtyTest(f, 80);
       try {
         await beginOperationPtyTest(session, "rebase");
-        await session.press("enter");
-        await session.waitForText(/Choose rebase destination/);
         await session.click("B destination");
         session.writeRaw("A");
-        await session.waitForText(/\[After\]/);
-        await session.press("enter");
-        await session.waitForText(/Confirm rebase/, { timeout: 15_000 });
-        await session.waitForText(/abandon if empty: off/);
-        expect(await session.text()).toContain("Scroll");
-        await session.press("end");
-        expect(await session.text()).toContain("Other tools can still");
-        await session.press("home");
+        await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        expect(await session.text()).not.toContain("abandon if empty");
+        expect(await session.text()).not.toContain("Let it leave history");
+        const beforePress = await session.text();
         session.writeRaw("s");
-        await session.waitForText(/abandon if empty: on/, { timeout: 15_000 });
-        await session.click("Details");
-        await session.waitForText(/Action details/);
-        await session.press("end");
         await session.waitIdle();
-        expect(await session.text()).toContain("Provider preview");
+        await Bun.sleep(50);
+        expect(await session.text()).toBe(beforePress);
+        const ready = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        expect(ready).not.toContain("Confirm rebase");
+        expect(ready).not.toContain("Details");
         await session.press("enter");
-        await session.waitForText(/Confirm rebase/);
-        await session.click("Apply");
-        const result = await harness.waitForSnapshot(
-          session,
-          (text) =>
-            text.includes("Action result") &&
-            text.includes("Moved ") &&
-            text.includes("Details") &&
-            !text.includes("Running action"),
-          20_000,
-        );
-        expect(result).toContain("Action result");
+        const result = await session.waitForText(/Rebased\./, { timeout: 25_000 });
         expect(result).not.toContain("✓");
+        expect(result).not.toContain("Confirm rebase");
         expect(
           f.jj(
             "--ignore-working-copy",
@@ -909,20 +1041,18 @@ describe("real operation selection PTY", () => {
     },
   );
   jjTest(
-    "narrow/short resize keeps destination Cancel and blocks hidden confirmation Apply",
+    "narrow/short resize keeps destination Cancel and blocks hidden inline Rebase",
     async () => {
       const f = createOperationPtyTestRepo();
       const session = await launchOperationPtyTest(f);
       try {
         await beginOperationPtyTest(session, "rebase");
-        await session.press("enter");
         session.resize({ cols: 28, rows: 12 });
-        let text = await session.waitForText(/Esc Cancel/);
-        expect(text).toContain("Source:");
+        let text = await session.waitForText(/Resize to continue\./);
+        expect(text).toContain("Esc Cancel");
         session.resize({ cols: 80, rows: 24 });
         await session.click("B destination");
-        await session.press("enter");
-        await session.waitForText(/Confirm rebase/, { timeout: 15_000 });
+        await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
         const operation = f.jj(
           "--ignore-working-copy",
           "op",
@@ -934,7 +1064,7 @@ describe("real operation selection PTY", () => {
           "id",
         );
         session.resize({ cols: 28, rows: 10 });
-        await session.waitForText(/Terminal is too/);
+        await session.waitForText(/Resize to continue/);
         expect(await session.text()).toContain("Resize");
         await session.press("tab");
         await session.press("enter");
@@ -948,24 +1078,23 @@ describe("real operation selection PTY", () => {
     },
   );
   jjTest(
-    "explicit source-phase refresh retains missing intent and recovery copies original IDs",
+    "explicit marks refresh retains missing intent and recovery copies original IDs",
     async () => {
       const f = createOperationPtyTestRepo(12);
       const session = await launchOperationPtyTest(f, 80, 18);
       try {
         await session.click("Recovery 11");
-        session.writeRaw("R");
-        await session.waitForText(/1 selected/);
+        session.writeRaw("m");
         for (let i = 0; i < 11; i++) {
           await session.press("down");
-          await session.press("space");
+          session.writeRaw("m");
         }
-        await session.waitForText(/12 selected/);
+        await session.waitIdle();
         f.jj("abandon", "-r", 'description(glob:"Recovery *")');
         await session.press(["ctrl", "r"]);
-        let text = await session.waitForText(/Resolve your marks/, { timeout: 15_000 });
+        let text = await session.waitForText(/12 selected · 12 unresolved/, { timeout: 15_000 });
         expect(text).toContain("12 selected");
-        expect(text).not.toContain("Enter Continue");
+        expect(text).toContain("r Review unresolved");
         await session.press("r");
         await session.waitForText(/Review marks/);
         await harness.pressAndWaitForSnapshot(session, "pagedown", (snapshot) =>
@@ -975,13 +1104,10 @@ describe("real operation selection PTY", () => {
           snapshot.includes(`Copied ${f.recovery[8]!.slice(0, 8)}`),
         );
         expect(session.getRawOutput()).toContain(Buffer.from(f.recovery[8]!).toString("base64"));
-        await session.press("end");
-        await session.waitIdle();
-        text = await session.text();
-        expect(text).toContain("Recovery");
         await session.press("r");
-        text = await session.waitForText(/0 selected/);
-        expect(text).toContain("Choose rebase sources");
+        text = await session.waitForText(/No explicit selection/);
+        expect(text).not.toContain("unresolved");
+        expect(text).not.toContain("Review marks");
       } finally {
         session.close();
       }
@@ -2247,3 +2373,1744 @@ jjTest(
   },
   120_000,
 );
+
+for (const { cols, rows, native } of [
+  { cols: 42, rows: 28, native: true },
+  { cols: 80, rows: 18, native: false },
+  { cols: 120, rows: 28, native: true },
+])
+  jjTest(
+    `jjui Rebase presentation retains exact roles, Scope and Find at ${cols}x${rows}`,
+    async () => {
+      const f = createOperationPtyTestRepo();
+      const session = await launchOperationPtyTest(f, cols, rows);
+      const operation = () =>
+        f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+      const before = operation();
+      try {
+        if (native) {
+          await session.press("f10");
+          await session.click("View");
+          await session.click("Graph view (jj style)");
+          await harness.waitForSnapshot(
+            session,
+            (text) => !text.includes("Commits on") && text.includes("A source"),
+          );
+        }
+        await beginOperationPtyTest(session, "rebase");
+        let text = await session.waitForText(/✓/);
+        expect(text).toContain("Scope: Revisions");
+        await session.click("Scope: Revisions");
+        text = await session.waitForText(/Rebase scope/);
+        expect(text).toContain("Branch — unavailable");
+        expect(text).toContain("Descendants — unavailable");
+        await session.press("space");
+        expect(await session.text()).toContain("Rebase scope");
+        await session.press("enter");
+        text = await harness.waitForSnapshot(
+          session,
+          (text) => text.includes("o [Onto]") && !text.includes("Rebase scope"),
+        );
+        expect(text).toContain("✓");
+        await session.click("B destination");
+        text = await session.waitForText(/Enter Rebase/);
+        const sourceRows = text.split("\n");
+        const sourceTitle = sourceRows.findIndex((line) => line.includes("A source"));
+        expect(sourceTitle, text).toBeGreaterThanOrEqual(native ? 1 : 0);
+        const sourceLine = sourceRows[sourceTitle - (native ? 1 : 0)]!;
+        expect(sourceLine).toContain(f.source[1].slice(0, 8));
+        // Every view opens the source's first line with `<< move >>`.
+        expect(sourceLine, text).toMatch(
+          native
+            ? /^[\s✓│○●◆@├─╮╯╰|~]*<< move >> [a-z]{8} ⧉/u
+            : /^[\s✓│○●◆@├─╮╯╰|~]*<< move >> A source/u,
+        );
+        expect(
+          sourceRows.filter((line) => line.includes(f.source[1].slice(0, 8)) && line.includes("✓")),
+        ).toHaveLength(1);
+        let lines = text.split("\n");
+        expect(lines.findIndex((line) => line.includes("<< onto >>"))).toBeLessThan(
+          lines.findIndex((line) => line.includes("B destination")),
+        );
+        const historyBeforeFind = lines
+          .slice(
+            0,
+            lines.findIndex((line) => line.includes("o [Onto]")),
+          )
+          .join("\n")
+          .trimEnd();
+        session.writeRaw("F");
+        text = await session.waitForText(/Find rebase destination/);
+        expect(text).toContain("Bookmark, tag or revision ID:");
+        expect(text.split("\n").slice(0, historyBeforeFind.split("\n").length).join("\n")).toBe(
+          historyBeforeFind,
+        );
+        await session.press("escape");
+        await session.waitForText(/o \[Onto\]/);
+        session.writeRaw("B");
+        text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        expect(text).toContain("<< before >>");
+        lines = text.split("\n");
+        expect(lines.findIndex((line) => line.includes("<< before >>"))).toBeGreaterThan(
+          lines.findIndex((line) => line.includes("B destination")),
+        );
+        await session.click("Scope: Revisions");
+        await session.waitForText(/Rebase scope/);
+        await session.press("escape");
+        text = await harness.waitForSnapshot(
+          session,
+          (text) =>
+            text.includes("<< before >>") &&
+            text.includes("B [Before]") &&
+            !text.includes("Rebase scope"),
+        );
+        expect(text).toContain("B [Before]");
+        text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
+        expect(text).not.toContain("Confirm rebase");
+        expect(text).not.toContain("Details");
+        expect(text).toContain("<< before >>");
+        expect(operation()).toBe(before);
+        await session.press("escape");
+        await harness.waitForSnapshot(
+          session,
+          (text) => text.includes("A source") && !text.includes("Scope: Revisions"),
+        );
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+jjTest("tiny Rebase keeps visible mouse Cancel and refuses hidden Rebase", async () => {
+  const f = createOperationPtyTestRepo();
+  const session = await launchOperationPtyTest(f);
+  const operation = () =>
+    f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+  try {
+    await beginOperationPtyTest(session, "rebase");
+    await session.click("B destination");
+    await session.waitForText(/Enter Rebase/);
+    const before = operation();
+    session.resize({ cols: 24, rows: 8 });
+    let text = await session.waitForText(/Esc Cancel/);
+    expect(text).toContain("Resize to continue.");
+    expect(text).not.toContain("Enter Rebase");
+    await session.press("enter");
+    expect(operation()).toBe(before);
+    await session.click("Cancel");
+    await harness.waitForSnapshot(
+      session,
+      (text) => !text.includes("Scope: Revisions") && !text.includes("Resize to continue."),
+    );
+    expect(operation()).toBe(before);
+  } finally {
+    session.close();
+  }
+});
+
+jjTest("inline Rebase copy uses full immutable ID without moving the destination", async () => {
+  const f = createOperationPtyTestRepo();
+  const session = await launchOperationPtyTest(f, 120, 28);
+  try {
+    await beginOperationPtyTest(session, "rebase");
+    await session.click("B destination");
+    let text = await session.waitForText(/Enter Rebase/);
+    const captionLine = (frame: string) =>
+      frame.split("\n").find((line) => line.includes("rebase revisions"));
+    const caption = captionLine(text);
+    expect(caption, text).toContain(`onto ${f.destination[1].slice(0, 8)}`);
+    const lines = text.replace(/^\n/, "").split("\n");
+    const y = lines.findIndex((line) => line.includes("A source"));
+    const x = lines[y]!.indexOf("⧉");
+    expect(x).toBeGreaterThan(0);
+    await session.clickAt(x, y);
+    const copied = `Rebase · 1 source · Scope: Revisions · Copied ${f.source[1].slice(0, 8)}`;
+    await harness.waitForSnapshot(session, (frame) => frame.includes(copied));
+    // Re-read a settled frame before checking that nothing else changed.
+    await session.waitIdle();
+    text = await session.text();
+    expect(text).toContain(copied);
+    expect(captionLine(text)).toBe(caption);
+    expect(text).toContain("Enter Rebase");
+    expect(text).not.toContain("Confirm rebase");
+    expect(text).not.toContain("This is the source");
+    expect(text.split("\n").find((line) => line.includes("A source"))).toContain(
+      f.source[1].slice(0, 8),
+    );
+    expect(session.getRawOutput()).toContain(Buffer.from(f.source[0]).toString("base64"));
+    await session.press("escape");
+  } finally {
+    session.close();
+  }
+});
+
+/** Operation labels that sit at the start of a row's first line in every view. */
+const HISTORY_ROW_LABEL =
+  /(?:<< move >>|Selected|From|Into|Abandon|\[[^\]\s]+\])(?: (?:<< move >>|Selected|From|Into|Abandon|\[[^\]\s]+\]))* /gu;
+
+/** A label opening a first line once the gutter and graph glyphs are stripped. */
+const HISTORY_ROW_LABEL_START = new RegExp(`^${HISTORY_ROW_LABEL.source}`, "u");
+
+/** Graph glyphs and spaces that stand between the gutter and a row's first words. */
+const HISTORY_GRAPH_PREFIX = /^[\s│├┤╭╮╯╰─┬┴┼○◆●@~*|]*/u;
+
+/**
+ * Compare rows by their text lines: marks, the label opening line 1, and the clock-dependent age
+ * are not layout. A label anywhere else stays in the line, so it fails the comparison.
+ */
+function normalizeHistoryRowLine(line: string, first: boolean) {
+  const rest = line.slice(3);
+  const prefix = rest.match(HISTORY_GRAPH_PREFIX)![0];
+  return (first ? prefix + rest.slice(prefix.length).replace(HISTORY_ROW_LABEL_START, "") : rest)
+    .replace(/\b(?:just now|\d+ (?:seconds?|minutes?|hours?) ago)\b/gu, "AGE")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/**
+ * Read each named revision's row as the lines under its ID: two in timeline and Hunk graph (title,
+ * then metadata), three in the JJ view (metadata, description, spilled bookmarks).
+ */
+function readHistoryRows(
+  text: string,
+  view: string,
+  ids: Record<string, string>,
+  tall: readonly string[] = [],
+) {
+  const lines = text.replace(/^\n/u, "").split("\n");
+  const rows: Record<string, { y: number; lines: string[]; text: string[]; labelled: boolean }> =
+    {};
+  for (const [name, id] of Object.entries(ids)) {
+    // The copy icon tells the row's first line from a caption row that names the same ID.
+    const y = lines.findIndex((line) => line.includes(id) && line.includes("⧉"));
+    if (y < 0) continue;
+    // The row that carries workspace names has a third line in every view.
+    const height = view === "jj" || tall.includes(name) ? 3 : 2;
+    const own = lines
+      .slice(y, y + height)
+      .map((line, index) => normalizeHistoryRowLine(line, index === 0));
+    rows[name] = {
+      y,
+      lines: own,
+      // Graph glyphs follow the topology, which Rebase, Squash and Create change: the fields are
+      // what a row keeps.
+      text: own.map((line) => line.replace(/^[\s│├┤╭╮╯╰─┬┴┼○◆●@~*|]+/u, "")),
+      labelled: HISTORY_ROW_LABEL_START.test(
+        lines[y]!.slice(3).replace(/^[\s│├┤╭╮╯╰─┬┴┼○◆●@~*|]+/u, ""),
+      ),
+    };
+  }
+  return rows;
+}
+
+type HoldsView = "timeline" | "graph" | "jj";
+type HoldsRows = ReturnType<typeof readHistoryRows>;
+
+/**
+ * Launch the production CLI in one history view with the shared four-revision fixture and return
+ * the helpers every "history view holds" case uses to compare rows against ordinary history.
+ */
+async function startHoldsTest(
+  view: HoldsView,
+  options: { immutableSource?: boolean; color?: boolean } = {},
+) {
+  const f = createOperationPtyTestRepo(0, true, true);
+  if (options.immutableSource)
+    writeFileSync(
+      f.env.JJ_CONFIG,
+      readFileSync(f.env.JJ_CONFIG, "utf8").replace("none()", f.source[0]),
+    );
+  const configHome = harness.createIsolatedConfigHome();
+  mkdirSync(join(configHome, "hunk"), { recursive: true });
+  writeFileSync(
+    join(configHome, "hunk", "config.toml"),
+    `history_view = "${view}"\nprompt_save_view_preferences = false\n`,
+  );
+  const change = (revset: string) =>
+    f
+      .jj("--ignore-working-copy", "log", "--no-graph", "-r", revset, "-T", "change_id")
+      .trim()
+      .slice(0, 8);
+  const ids = {
+    source: f.source[1].slice(0, 8),
+    destination: f.destination[1].slice(0, 8),
+    current: change("@"),
+    base: change('description(glob:"C base*")'),
+  };
+  /** Each row's description as the screen shows it; Describe changes the source's. */
+  const subjects: Record<keyof typeof ids, string> = {
+    source: "A source",
+    destination: "B destination",
+    current: "W current",
+    base: "C base",
+  };
+  const session = await harness.launchHunk({
+    args: [
+      "log",
+      "--vcs",
+      "jj",
+      "--all",
+      ...(options.color ? ["--color", "always", "--theme", "nord"] : ["--color", "never"]),
+      "--no-extensions",
+    ],
+    cwd: f.cwd,
+    env: { ...f.env, XDG_CONFIG_HOME: configHome },
+    cols: 120,
+    rows: 40,
+  });
+  const quiet = (text: string) =>
+    !/Enter (?:Rebase|Squash|Abandon|Save|Undo|Redo)|Esc (?:Cancel|Dismiss|Close)|Space (?:Select|Remove)|Scope:|will be/u.test(
+      text,
+    );
+  const settle = () => harness.waitForSnapshot(session, quiet, 15_000);
+
+  /** The screen each snapshot was read from, so a guard can look at the frame it compares. */
+  const screens = new WeakMap<object, string[]>();
+  const read = async () => {
+    const text = await session.text();
+    const rows = readHistoryRows(text, view, ids, ["current"]);
+    screens.set(rows, text.replace(/^\n/u, "").split("\n"));
+    return rows;
+  };
+  await session.waitForText(/A source/, { timeout: 15_000 });
+  const ordinary = await read();
+  expect(Object.keys(ordinary).sort()).toEqual(["base", "current", "destination", "source"]);
+  // The fixture row really carries a long bookmark and both workspace names: the bookmark on the
+  // ID line (JJ view) or the metadata line, the names alone on the third line.
+  const current = ordinary.current!.lines;
+  expect(current[view === "jj" ? 0 : 1], `${view}: the bookmark row`).toContain(
+    WORKSPACE_ROW_BOOKMARK,
+  );
+  expect(current[2], `${view}: the workspace names`).toContain("@default, @peer");
+
+  /**
+   * Rows keep their text lines. They move only for operation chrome: a caption row adds one line
+   * between the row above the destination and the destination, and a whole-entry scroll can hide
+   * the top entries (hk-47's rule that keeps focus above the dock). Neither changes a row's own
+   * layout, so the gap between visible neighbors grows only by a caption.
+   *
+   * `textOnly` compares the fields without graph glyphs (Rebase, Squash and Create reshape the
+   * graph), `replace` names a description that Describe changed, and `unlabeled` requires that no
+   * row still carries an operation label (the comparison itself strips labels).
+   */
+  const compare = (
+    state: string,
+    now: HoldsRows,
+    against: HoldsRows,
+    compareOptions: {
+      /** The row a caption sits above: it and the rows below it move down one line, no others. */
+      caption?: keyof typeof ids;
+      mutated?: boolean;
+      textOnly?: boolean;
+      unlabeled?: boolean;
+      /** Rows that may be gone (an abandoned one); any other missing row fails, scrolled or not. */
+      allowMissing?: readonly (keyof typeof ids)[];
+      /** Exactly this many whole rows are scrolled off the top by the open dock (none by default). */
+      scrolled?: number;
+      replace?: Partial<Record<keyof typeof ids, readonly [string, string]>>;
+    } = {},
+  ) => {
+    const key = compareOptions.textOnly ? "text" : "lines";
+    const order = Object.keys(against).sort((a, b) => against[a]!.y - against[b]!.y);
+    const names = order.filter((name) => name in now);
+    expect(names.length, state).toBeGreaterThan(0);
+    for (const name of names) {
+      let expected = against[name]![key];
+      const replacement = compareOptions.replace?.[name as keyof typeof ids];
+      if (replacement) {
+        expect(
+          expected.filter((line) => line.includes(replacement[0])),
+          `${state}: ${name} has its description on one line`,
+        ).toHaveLength(1);
+        expected = expected.map((line) => line.replace(replacement[0], replacement[1]));
+      }
+      expect(now[name]![key], `${state}: ${name}`).toEqual(expected);
+      if (compareOptions.unlabeled)
+        expect(now[name]!.labelled, `${state}: ${name} label`).toBe(false);
+    }
+    if (compareOptions.mutated) {
+      // A row can only be missing if the operation removed it, or the dock scrolled it off the
+      // top (when the state says so) with nothing of it left half-drawn.
+      const removed = (name: string) =>
+        compareOptions.allowMissing?.includes(name as keyof typeof ids) ?? false;
+      const missing = order.filter((name) => !(name in now) && !removed(name));
+      const kept = order.filter((name) => !removed(name));
+      expect(missing, `${state}: rows missing from the frame`).toEqual(
+        kept.slice(0, compareOptions.scrolled ?? 0),
+      );
+      const screen = screens.get(now);
+      if (screen && names.length)
+        for (const name of missing)
+          for (const line of screen.slice(0, now[names[0]!]!.y))
+            expect(line, `${state}: ${name} lost its ID line`).not.toContain(
+              subjects[name as keyof typeof subjects],
+            );
+      return;
+    }
+    // Only the whole entries the state names scroll off the top, and no others.
+    expect(names, `${state}: rows missing from the frame`).toEqual(
+      order.slice(compareOptions.scrolled ?? 0),
+    );
+    // A row that left the list must be scrolled out, not left half-drawn without its ID line: its
+    // description may not show above the first row that still has its ID and `⧉`, in this frame.
+    const screen = screens.get(now);
+    if (screen)
+      for (const name of order.filter((entry) => !(entry in now)))
+        for (const line of screen.slice(0, now[names[0]!]!.y))
+          expect(line, `${state}: ${name} lost its ID line`).not.toContain(
+            subjects[name as keyof typeof subjects],
+          );
+    // Every row stays on its own screen line. Only a caption row, which pushes its destination row
+    // and the rows below it down by one line, moves any; a scroll the state names moves them all.
+    if (!compareOptions.scrolled) {
+      // The top row sits above every caption in these fixtures, so it never moves.
+      expect(
+        now[names[0]!]!.y - against[names[0]!]!.y,
+        `${state}: the top row moved from its screen line`,
+      ).toBe(0);
+      let below = false;
+      for (const name of names) {
+        below = below || name === compareOptions.caption;
+        expect(
+          now[name]!.y - against[name]!.y,
+          `${state}: ${name} moved from its screen line`,
+        ).toBe(below ? 1 : 0);
+      }
+    }
+  };
+  const holds = async (
+    state: string,
+    holdsOptions: Parameters<typeof compare>[3] & { against?: HoldsRows } = {},
+  ) => compare(state, await read(), holdsOptions.against ?? ordinary, holdsOptions);
+  /** A check after an operation ended: the rows are ordinary again, with no label left behind. */
+  const holdsAfter = async (state: string, afterOptions: Parameters<typeof holds>[1] = {}) =>
+    holds(state, { unlabeled: true, ...afterOptions });
+  const select = async (subject: string) => {
+    await session.click(subject);
+    await harness.waitForSnapshot(session, quiet, 15_000);
+  };
+  /** The label opens the row's first line: before the change ID in the JJ view, before the subject elsewhere. */
+  const expectLabelFirst = async (label: string, name: keyof typeof ids) => {
+    const text = (await session.text()).replace(/^\n/u, "");
+    const needle = view === "jj" ? `${label} ${ids[name]} ⧉` : `${label} ${subjects[name]}`;
+    const line = text.split("\n").find((entry) => entry.includes(needle));
+    expect(line, `${view}: ${label} opens ${name}'s first line\n${text}`).toBeDefined();
+    // Only the gutter and graph may stand before the label.
+    expect(line!.slice(0, line!.indexOf(label)), `${view}: ${label}`).not.toMatch(/[\p{L}\p{N}]/u);
+  };
+  return {
+    f,
+    session,
+    ids,
+    subjects,
+    ordinary,
+    read,
+    settle,
+    quiet,
+    compare,
+    holds,
+    holdsAfter,
+    select,
+    expectLabelFirst,
+  };
+}
+
+describe("history view holds its rows through operations", () => {
+  for (const view of ["timeline", "graph", "jj"] as const)
+    jjTest(
+      `history view holds its row layout through every operation in ${view}`,
+      async () => {
+        const t = await startHoldsTest(view);
+        const { session, settle, holds, holdsAfter, select, expectLabelFirst } = t;
+        try {
+          // Rebase: destination with its caption row, then Esc.
+          await select("A source");
+          session.writeRaw("R");
+          await session.waitForText(
+            /This is the source\. Pick another revision as the destination\./,
+            { timeout: 10_000 },
+          );
+          await holds("Rebase destination (on source)", { caption: "source" });
+          await session.click("B destination");
+          await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+          await holds("Rebase destination", { caption: "destination" });
+          await expectLabelFirst("<< move >>", "source");
+          await session.press("escape");
+          await settle();
+          await holdsAfter("after Rebase Esc", {});
+
+          // Squash: sources, destination, then Esc.
+          await select("A source");
+          session.writeRaw("S");
+          await session.waitForText(/ From /, { timeout: 10_000 });
+          await holds("Squash sources");
+          await session.press("enter");
+          await session.waitForText(/ From /);
+          await session.click("B destination");
+          await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+          await holds("Squash destination");
+          await expectLabelFirst("From", "source");
+          await expectLabelFirst("Into", "destination");
+          await session.press("escape");
+          await settle();
+          await holdsAfter("after Squash Esc", {});
+
+          // Abandon preview, creation between and the inline summary editor, each cancelled.
+          await select("A source");
+          session.writeRaw("a");
+          await session.waitForText(/Abandon \w{8} .+\?/, { timeout: 15_000 });
+          await holds("Abandon preview");
+          await expectLabelFirst("Abandon", "source");
+          await session.press("escape");
+          await settle();
+          await holdsAfter("after Abandon Esc", {});
+
+          await select("A source");
+          session.writeRaw("\x1bn");
+          await session.waitForText(/Space Select Before/, { timeout: 10_000 });
+          await holds("Create between");
+          await expectLabelFirst("[After]", "source");
+          await session.click("B destination");
+          await session.click("Select Before");
+          await session.waitForText(/Enter Create/, { timeout: 20_000 });
+          await holds("Create between with Before chosen");
+          await expectLabelFirst("[After]", "source");
+          await expectLabelFirst("[Before]", "destination");
+          await session.press("escape");
+          await settle();
+          await holdsAfter("after Create Esc", {});
+
+          if (describeOffered) {
+            await select("A source");
+            await session.press("e");
+            await session.waitForText("Enter Save", { timeout: 20_000 });
+            await holds("Describe inline");
+            await session.press("escape");
+            await settle();
+            await holdsAfter("after Describe inline Esc", {});
+          }
+
+          // A persistent mark labels its row `Selected` at the start of the first line.
+          await select("A source");
+          await session.press("m");
+          await session.waitForText(/1 selected/, { timeout: 10_000 });
+          await expectLabelFirst("Selected", "source");
+          await holds("Selected mark");
+          session.writeRaw("M");
+          await harness.waitForSnapshot(session, (text) => !text.includes("Selected"), 10_000);
+          await holdsAfter("after clearing the mark", {});
+
+          // Describe in the editor, aborted from the editor, leaves the view as it was.
+          if (describeOffered) {
+            await select("A source");
+            session.writeRaw("E");
+            await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+            session.writeRaw("x");
+            await session.waitForText(/Editor failed\. Description unchanged\.[\s\S]*Esc Close/, {
+              timeout: 15_000,
+            });
+            await holds("Describe editor failed result", { unlabeled: true });
+            await session.press("escape");
+            await settle();
+            await holdsAfter("after aborted editor Describe", {});
+          }
+
+          // Abandon for real, then Undo and Redo: every row still present keeps its lines.
+          await select("A source");
+          session.writeRaw("a");
+          await session.waitForText(/Abandon \w{8} .+\?/, { timeout: 15_000 });
+          await session.press("enter");
+          await session.waitForText(/1 revision was abandoned\./, { timeout: 20_000 });
+          await holds("Abandon result", {
+            mutated: true,
+            allowMissing: ["source"],
+          });
+          await session.press("escape");
+          await settle();
+          await holdsAfter("after Abandon", {
+            mutated: true,
+            allowMissing: ["source"],
+          });
+          // Undo and Redo ask in the footer, and Enter runs them.
+          for (const [key, name, gone] of [
+            ["u", "Undo", false],
+            ["r", "Redo", true],
+          ] as const) {
+            session.writeRaw(key);
+            await session.waitForText(`Enter ${name}`, { timeout: 20_000 });
+            await holds(`${name} question`, {
+              mutated: true,
+              allowMissing: gone ? [] : ["source"],
+            });
+            await session.press("enter");
+            await harness.waitForSnapshot(
+              session,
+              (text) => !text.includes(`Enter ${name}`) && text.includes("A source") !== gone,
+              20_000,
+            );
+            await settle();
+            await holdsAfter(`after ${name}`, {
+              mutated: true,
+              allowMissing: gone ? ["source"] : [],
+            });
+          }
+        } finally {
+          session.close();
+        }
+      },
+      180_000,
+    );
+
+  for (const view of ["timeline", "graph", "jj"] as const)
+    describeTest(
+      `history view holds its row layout in the result of applied operations in ${view}`,
+      async () => {
+        const t = await startHoldsTest(view);
+        const { f, session, subjects, settle, read, compare, select } = t;
+        try {
+          const saveSummary = () => saveSummaryUntilClosed(session);
+          /** Dismiss a result notice if one shows; a quiet return has nothing to dismiss. */
+          const dismiss = async () => {
+            if (/Esc (?:Dismiss|Close)/u.test(await session.text())) await session.press("escape");
+            await settle();
+          };
+          const savedSummary = (text: string) =>
+            text.includes(subjects.source) && !text.includes("Edit summary");
+          const operationId = () =>
+            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+          /** A frame used as a baseline must not still carry a label on any row. */
+          const expectUnlabeled = (state: string, frame: Awaited<ReturnType<typeof read>>) => {
+            for (const [name, row] of Object.entries(frame))
+              expect(row.labelled, `${state}: ${name} still carries a label`).toBe(false);
+          };
+
+          // Describe inline, saved: only the described row's description changes, in the result
+          // notice and after it is dismissed, and no label stays behind.
+          let before = await read();
+          await select(subjects.source);
+          await session.press("e");
+          await session.waitForText("Enter Save", { timeout: 20_000 });
+          await session.type(" edited");
+          await session.waitForText("A source edited");
+          await saveSummary();
+          subjects.source = "A source edited";
+          await session.waitForText(/Summary saved\./, { timeout: 30_000 });
+          // Describe reorders the rows by time, which reshapes the graph, so fields are compared.
+          const described = {
+            mutated: true,
+            textOnly: true,
+            unlabeled: true,
+            replace: { source: ["A source", "A source edited"] },
+          } as const;
+          compare("Describe inline saved result", await read(), before, described);
+          await dismiss();
+          compare("Describe inline saved after", await read(), before, described);
+
+          // Describe in the editor, saved with a new description: a clean return is quiet.
+          before = await read();
+          await select(subjects.source);
+          session.writeRaw("E");
+          await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+          session.writeRaw("y");
+          subjects.source = "PTY chosen description";
+          await harness.waitForSnapshot(session, savedSummary, 30_000);
+          const editorDescribed = {
+            ...described,
+            replace: { source: ["A source edited", "PTY chosen description"] },
+          } as const;
+          compare("after the editor Describe returns", await read(), before, editorDescribed);
+          await dismiss();
+          compare(
+            "after the editor Describe returns and Esc",
+            await read(),
+            before,
+            editorDescribed,
+          );
+
+          // Create between A source (After) and B destination (Before); the new revision is an
+          // extra row, so the four named rows are compared by their fields, graph aside.
+          before = await read();
+          await select(subjects.source);
+          const beforeCreate = operationId();
+          session.writeRaw("\x1bn");
+          await session.waitForText(/Space Select Before/, { timeout: 10_000 });
+          await session.click(subjects.destination);
+          await session.click("Select Before");
+          await session.waitForText(/Enter Create/, { timeout: 20_000 });
+          await session.press("enter");
+          const createdId = await waitForCreatedRevisionTest(
+            session,
+            f,
+            beforeCreate,
+            `${f.destination[1]}-`,
+          );
+          await harness.waitForSnapshot(session, (text) => text.includes(createdId), 30_000);
+          const created = { mutated: true, textOnly: true, unlabeled: true } as const;
+          compare("after Create returns", await read(), before, created);
+          await dismiss();
+          compare("after Create returns and Esc", await read(), before, created);
+
+          // Direct Create (`n`) on top of the highlighted row is quiet: the new revision is one
+          // more row, and no row changes its fields or loses a label.
+          before = await read();
+          await select(subjects.source);
+          const beforeDirect = operationId();
+          session.writeRaw("n");
+          const directId = await waitForCreatedRevisionTest(session, f, beforeDirect, "@");
+          await harness.waitForSnapshot(session, (text) => text.includes(directId), 30_000);
+          // The working copy `@` moves to the new revision, so the row that had it is left out.
+          const { current: _movedWorkingCopy, ...stillThere } = before;
+          compare("after direct Create returns", await read(), stillThere, created);
+          await dismiss();
+          compare("after direct Create returns and Esc", await read(), stillThere, created);
+
+          // Rebase applied: the result state projects every row with no sources. The revisions are
+          // the same before and after the result is dismissed, so the rows match line for line, and
+          // the rows the Rebase didn't touch are exactly what they were before it.
+          before = await read();
+          expectUnlabeled("before Rebase", before);
+          await select(subjects.source);
+          session.writeRaw("R");
+          await session.waitForText(/o \[Onto\]/, { timeout: 10_000 });
+          await session.click(subjects.destination);
+          await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+          await session.press("enter");
+          await session.waitForText(/Rebase · Result/, { timeout: 30_000 });
+          const rebased = await read();
+          await dismiss();
+          const afterRebase = await read();
+          const unlabeled = { unlabeled: true } as const;
+          compare("Rebase applied result", rebased, afterRebase, unlabeled);
+          compare("after Rebase returns and Esc", afterRebase, rebased, unlabeled);
+          for (const [state, frame] of [
+            ["Rebase applied result", rebased],
+            ["after Rebase returns and Esc", afterRebase],
+          ] as const) {
+            // The rows the Rebase left alone are exactly what they were before it ...
+            compare(
+              state,
+              frame,
+              { current: before.current!, base: before.base! },
+              {
+                mutated: true,
+                unlabeled: true,
+              },
+            );
+            // ... and the moved source and its destination keep their fields on their own lines
+            // (the graph glyphs around them change with the topology).
+            compare(
+              state,
+              frame,
+              { source: before.source!, destination: before.destination! },
+              { mutated: true, textOnly: true, unlabeled: true },
+            );
+          }
+
+          // Squash applied through the test editor: the uninvolved rows come back exactly as they
+          // were before the operation, and the destination keeps its fields on their lines.
+          before = await read();
+          expectUnlabeled("before Squash", before);
+          await select(subjects.source);
+          session.writeRaw("S");
+          await session.waitForText(/ From /, { timeout: 10_000 });
+          await session.press("enter");
+          await session.waitForText(/ From /);
+          await session.click(subjects.destination);
+          await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+          await session.press("enter");
+          await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+          await session.press("enter");
+          await session.waitForText(/was squashed\./, { timeout: 30_000 });
+          const squashed = await read();
+          await dismiss();
+          const afterSquash = await read();
+          const squashedDescription = f
+            .jj(
+              "--ignore-working-copy",
+              "log",
+              "--no-graph",
+              "-r",
+              `change_id(${f.destination[1]})`,
+              "-T",
+              'description.first_line() ++ "\\n"',
+            )
+            .trim();
+          expect(squashedDescription).not.toBe("");
+          for (const [state, frame] of [
+            ["Squash applied result", squashed],
+            ["after Squash returns and Esc", afterSquash],
+          ] as const) {
+            expect("source" in frame, `${state}: the squashed row is gone`).toBe(false);
+            // Uninvolved rows: exactly the lines they had before.
+            compare(
+              state,
+              frame,
+              { current: before.current!, base: before.base! },
+              {
+                mutated: true,
+                unlabeled: true,
+              },
+            );
+            // The destination: same fields on the same lines, its description replaced.
+            compare(
+              state,
+              frame,
+              { destination: before.destination! },
+              {
+                mutated: true,
+                textOnly: true,
+                unlabeled: true,
+                replace: { destination: [subjects.destination, squashedDescription] },
+              },
+            );
+          }
+        } finally {
+          session.close();
+        }
+      },
+      240_000,
+    );
+
+  for (const view of ["timeline", "graph", "jj"] as const)
+    jjTest(
+      `history view holds its row layout when an operation is refused as a no-op in ${view}`,
+      async () => {
+        const t = await startHoldsTest(view);
+        const { f, session, subjects, settle, read, compare, select, ordinary } = t;
+        try {
+          const operation = () =>
+            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+          const before = operation();
+
+          // Rebase onto the parent the revision already has: the ready step refuses, with the
+          // caption on the destination and `<< move >>` on the source.
+          await select(subjects.source);
+          session.writeRaw("R");
+          await session.waitForText(/o \[Onto\]/, { timeout: 10_000 });
+          await session.click(subjects.base);
+          await session.waitForText(/Nothing would change/, { timeout: 20_000 });
+          expect(await session.text()).not.toContain("Enter Rebase");
+          compare("Rebase no-op refusal", await read(), ordinary, { caption: "base" });
+          await session.press("escape");
+          await settle();
+          compare("after the Rebase no-op", await read(), ordinary, {
+            unlabeled: true,
+          });
+          expect(operation()).toBe(before);
+
+          // Describe saved without a change returns the unchanged description, in the notice and after.
+          if (describeOffered) {
+            await Bun.sleep(450);
+            await select(subjects.source);
+            await session.press("e");
+            await session.waitForText("Enter Save", { timeout: 20_000 });
+            await saveSummaryUntilClosed(session);
+            // The refusal itself must have been reached, not just a closed editor.
+            await session.waitForText(/Summary unchanged\./, { timeout: 30_000 });
+            compare("Describe saved unchanged result", await read(), ordinary, { unlabeled: true });
+            await session.press("escape");
+            await settle();
+            compare("after Describe saved unchanged", await read(), ordinary, { unlabeled: true });
+            expect(operation()).toBe(before);
+          }
+        } finally {
+          session.close();
+        }
+      },
+      120_000,
+    );
+
+  for (const view of ["timeline", "graph", "jj"] as const)
+    jjTest(
+      `history view holds its row layout when an immutable source is refused in ${view}`,
+      async () => {
+        const t = await startHoldsTest(view, { immutableSource: true });
+        const { f, session, settle, read, compare, holdsAfter, select, ordinary } = t;
+        try {
+          const operation = () =>
+            f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+          const before = operation();
+          for (const [key, state] of [
+            ["R", "Rebase"],
+            ["a", "Abandon"],
+          ] as const) {
+            // Two clicks on one row within 400 ms are a double click, which opens the review.
+            await Bun.sleep(450);
+            await select("A source");
+            session.writeRaw(key);
+            await session.waitForText(/immutable/iu, { timeout: 15_000 });
+            await compare(`${state} refused`, await read(), ordinary);
+            expect(operation(), `${state} runs nothing`).toBe(before);
+            await session.press("escape");
+            await settle();
+            await holdsAfter(`after ${state} refusal`);
+          }
+        } finally {
+          session.close();
+        }
+      },
+      120_000,
+    );
+
+  /**
+   * A long comb on top of the shared fixture: trunk commits `T1..T18`, each with a leaf child `L1..L18`
+   * listed just above its parent. With the highlight on a leaf at the bottom edge, its parent is the
+   * next row down, so Rebase onto that parent changes nothing.
+   */
+  function createLongHistoryTestRepo(immutable = false) {
+    const f = createOperationPtyTestRepo(0, true);
+    let trunk = "@";
+    for (let i = 1; i <= 18; i++) {
+      f.jj("new", "-r", trunk, "-m", `T${String(i).padStart(2, "0")} chain`);
+      writeFileSync(join(f.cwd, `trunk-${i}.ts`), `export const trunk${i} = ${i};\n`);
+      f.jj("status");
+      trunk = f
+        .jj("--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id")
+        .trim();
+      f.jj("new", "-r", trunk, "-m", `L${String(i).padStart(2, "0")} chain`);
+      writeFileSync(join(f.cwd, `leaf-${i}.ts`), `export const leaf${i} = ${i};\n`);
+      f.jj("status");
+    }
+    if (immutable)
+      writeFileSync(
+        f.env.JJ_CONFIG,
+        readFileSync(f.env.JJ_CONFIG, "utf8").replace('"none()"', `'description(glob:"*chain*")'`),
+      );
+    return f;
+  }
+
+  /** The screen as text with the clock-dependent age normalized, so two frames compare exactly. */
+  function normalizedFrame(text: string) {
+    return text
+      .replace(/^\n/u, "")
+      .split("\n")
+      .map((line) =>
+        line.replace(/\b(?:just now|\d+ (?:seconds?|minutes?|hours?) ago)\b/gu, "AGE").trimEnd(),
+      )
+      .join("\n");
+  }
+
+  /** The change ID on the first history row the frame shows. */
+  function topHistoryId(text: string) {
+    return text.match(/([a-z]{8}) ⧉/u)?.[1];
+  }
+
+  describe("closing an operation restores the view it opened with", () => {
+    for (const view of ["timeline", "graph", "jj"] as const) {
+      /** Start the long history in one view, highlight the row at the bottom edge and return the frame. */
+      const start = async (immutable = false, gate = false, rows = 24, noticeMs?: number) => {
+        const f = createLongHistoryTestRepo(immutable);
+        // A `jj describe` shim that waits for a release file, so a save can be held in flight.
+        const release = join(f.cwd, "..", "describe-release");
+        const env: Record<string, string | undefined> = { ...f.env };
+        if (noticeMs) env.HUNK_TEST_HISTORY_NOTICE_MS = String(noticeMs);
+        if (gate) {
+          const shimDir = join(f.cwd, "..", "describe-shim");
+          mkdirSync(shimDir);
+          writeFileSync(
+            join(shimDir, "jj"),
+            `#!${process.execPath}
+import { existsSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("describe") && !args.includes("--no-integrate-operation")) while (!existsSync(${JSON.stringify(release)})) await Bun.sleep(10);
+const child = Bun.spawn([${JSON.stringify(Bun.which("jj")!)}, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+process.exit(await child.exited);
+`,
+          );
+          chmodSync(join(shimDir, "jj"), 0o755);
+          env.PATH = `${shimDir}${delimiter}${process.env.PATH ?? ""}`;
+        }
+        const configHome = harness.createIsolatedConfigHome();
+        mkdirSync(join(configHome, "hunk"), { recursive: true });
+        writeFileSync(
+          join(configHome, "hunk", "config.toml"),
+          `history_view = "${view}"
+prompt_save_view_preferences = false
+`,
+        );
+        const session = await harness.launchHunk({
+          args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+          cwd: f.cwd,
+          env: { ...env, XDG_CONFIG_HOME: configHome },
+          cols: 100,
+          rows,
+        });
+        await session.waitForText(/L18 chain/, { timeout: 20_000 });
+        const first = topHistoryId(await session.text());
+        // Move down until the list first scrolls and the bottom row is a leaf: every further step
+        // scrolls by one entry, so the highlight stays on the bottom line.
+        let scrolled = false;
+        for (let step = 0; step < 40; step++) {
+          await session.press("down");
+          await Bun.sleep(120);
+          const text = await session.text();
+          scrolled = scrolled || topHistoryId(text) !== first;
+          const ids = text
+            .split("\n")
+            .flatMap((line, index, lines) =>
+              /[a-z]{8} ⧉/u.test(line) ? [`${line} ${lines[index + 1] ?? ""}`] : [],
+            );
+          if (scrolled && /L\d\d chain/u.test(ids.at(-1) ?? "")) break;
+        }
+        await Bun.sleep(300);
+        const settled = async () => {
+          await harness.waitForSnapshot(
+            session,
+            (text) =>
+              !/Enter (?:Rebase|Squash|Abandon|Save|Undo|Redo)|Esc (?:Cancel|Dismiss|Close)|Space (?:Select|Remove)|Scope:|will be|Edit summary|History refreshed/u.test(
+                text,
+              ),
+            15_000,
+          );
+          return normalizedFrame(await session.text());
+        };
+        const pre = await settled();
+        expect(
+          topHistoryId(pre),
+          `${view}: the list scrolled to put the highlight at the bottom`,
+        ).not.toBe(first);
+        return { f, session, pre, settled, first, release };
+      };
+
+      /** Open an operation, confirm the dock scrolled the list, close it and compare with the opening frame. */
+      const roundTrip = async (
+        t: Awaited<ReturnType<typeof start>>,
+        name: string,
+        open: () => Promise<void>,
+        close: () => Promise<void>,
+        options: { mustScroll?: boolean } = {},
+      ) => {
+        const before = topHistoryId(t.pre);
+        await open();
+        const docked = topHistoryId(await t.session.text());
+        if (options.mustScroll !== false)
+          expect(docked, `${view}: ${name} scrolled the list while docked`).not.toBe(before);
+        await close();
+        expect(await t.settled(), `${view}: after ${name}`).toBe(t.pre);
+      };
+
+      jjTest(
+        `closing a cancelled operation puts the opening view back in ${view}`,
+        async () => {
+          const t = await start();
+          const { session } = t;
+          try {
+            await roundTrip(
+              t,
+              "Rebase",
+              async () => {
+                session.writeRaw("R");
+                await session.waitForText(/o \[Onto\]/, { timeout: 10_000 });
+                await session.press("up");
+                await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+              },
+              () => session.press("escape"),
+            );
+            await roundTrip(
+              t,
+              "Squash",
+              async () => {
+                session.writeRaw("S");
+                await session.waitForText(/ From /, { timeout: 10_000 });
+                await session.press("enter");
+                await session.waitForText(/ From /);
+                await session.press("up");
+                await session.waitForText(/Enter Squash/, { timeout: 15_000 });
+              },
+              () => session.press("escape"),
+            );
+            await roundTrip(
+              t,
+              "Abandon",
+              async () => {
+                session.writeRaw("a");
+                await session.waitForText(/Abandon \w{8} .+\?/, { timeout: 15_000 });
+              },
+              () => session.press("escape"),
+            );
+            await roundTrip(
+              t,
+              "Create",
+              async () => {
+                session.writeRaw("\x1bn");
+                await session.waitForText(/Space Select Before/, { timeout: 10_000 });
+              },
+              () => session.press("escape"),
+            );
+            if (describeOffered) {
+              await roundTrip(
+                t,
+                "Describe inline",
+                async () => {
+                  await session.press("e");
+                  await session.waitForText("Enter Save", { timeout: 20_000 });
+                },
+                () => session.press("escape"),
+              );
+              await roundTrip(
+                t,
+                "Describe in the editor, aborted",
+                async () => {
+                  session.writeRaw("E");
+                  await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+                  session.writeRaw("x");
+                  await session.waitForText(
+                    /Editor failed\. Description unchanged\.[\s\S]*Esc Close/,
+                    {
+                      timeout: 15_000,
+                    },
+                  );
+                },
+                () => session.press("escape"),
+              );
+            }
+            await roundTrip(
+              t,
+              "Rebase onto its own parent",
+              async () => {
+                session.writeRaw("R");
+                await session.waitForText(/o \[Onto\]/, { timeout: 10_000 });
+                await session.press("down");
+                await session.waitForText(/Nothing would change/, { timeout: 20_000 });
+              },
+              () => session.press("escape"),
+            );
+          } finally {
+            session.close();
+          }
+        },
+        240_000,
+      );
+
+      jjTest(
+        `an early Esc restores the second operation's view, not the first's in ${view}`,
+        async () => {
+          const t = await start();
+          const { session } = t;
+          try {
+            // First operation: open Abandon at the bottom edge and cancel it.
+            await roundTrip(
+              t,
+              "Abandon",
+              async () => {
+                session.writeRaw("a");
+                await session.waitForText(/Abandon \w{8} .+\?/, { timeout: 15_000 });
+              },
+              () => session.press("escape"),
+            );
+            // Scroll somewhere else: four rows further down.
+            for (let step = 0; step < 4; step++) {
+              await session.press("down");
+              await Bun.sleep(150);
+            }
+            const second = await t.settled();
+            expect(second, `${view}: the list moved on`).not.toBe(t.pre);
+            // Second operation, cancelled as early as the keyboard allows.
+            session.writeRaw("R");
+            await session.press("escape");
+            expect(await t.settled(), `${view}: the second operation's opening view`).toBe(second);
+            session.writeRaw("S");
+            await session.press("escape");
+            expect(await t.settled(), `${view}: the third operation's opening view`).toBe(second);
+          } finally {
+            session.close();
+          }
+        },
+        180_000,
+      );
+
+      /** Where each change ID stands on screen. */
+      const positions = (text: string) => {
+        const map = new Map<string, number>();
+        for (const [y, line] of text.replace(/^\n/u, "").split("\n").entries()) {
+          const id = line.match(/([a-z]{8}) ⧉/u)?.[1];
+          if (id) map.set(id, y);
+        }
+        return map;
+      };
+      /** No row of `earlier` may have moved in `later`: a notice clearing never scrolls the list. */
+      const expectNoJump = (name: string, earlier: string, later: string) => {
+        const after = positions(later);
+        for (const [id, y] of positions(earlier))
+          expect(after.get(id), `${view}: ${name}: ${id} moved`).toBe(y);
+      };
+
+      describeTest(
+        `a no-op ends at the opening view, and browsing afterwards is never undone in ${view}`,
+        async () => {
+          const t = await start();
+          const { session } = t;
+          try {
+            await session.press("e");
+            await session.waitForText("Enter Save", { timeout: 20_000 });
+            await saveSummaryUntilClosed(session);
+            await session.waitForText(/Summary unchanged\./, { timeout: 30_000 });
+            // The visit ended here: the notice rows may push the bottom-edge highlight up once ...
+            const justAfter = await session.text();
+            // ... and the list does not move again when `History refreshed.` clears.
+            await harness.waitForSnapshot(
+              session,
+              (text) => !text.includes("History refreshed."),
+              20_000,
+            );
+            expectNoJump("the notice clearing", justAfter, await session.text());
+            // The user browses; dismissing the notice afterwards must not undo it.
+            for (let step = 0; step < 5; step++) {
+              await session.press("down");
+              await Bun.sleep(150);
+            }
+            const browsed = await session.text();
+            expect(topHistoryId(browsed), `${view}: browsing moved the list`).not.toBe(
+              topHistoryId(await t.pre),
+            );
+            await session.press("escape");
+            await Bun.sleep(300);
+            expectNoJump("dismissing the notice", browsed, await session.text());
+            expect(topHistoryId(await session.text())).toBe(topHistoryId(browsed));
+          } finally {
+            session.close();
+          }
+        },
+        180_000,
+      );
+
+      jjTest(
+        `Esc with a refresh notice on screen is invisible to the list in ${view}`,
+        async () => {
+          // The notice outlives the whole Rebase round trip, so the comparison never races it.
+          const t = await start(false, false, 24, 15_000);
+          const { session } = t;
+          const noticeGone = (text: string) => !text.includes("History refreshed.");
+          try {
+            /** One refresh notice, from appearing to clearing, with or without an operation in the middle. */
+            const cycle = async (withOperation: boolean) => {
+              session.sendKey(["ctrl", "r"]);
+              await session.waitForText(/History refreshed\./, { timeout: 10_000 });
+              const showingText = await session.text();
+              const showing = positions(showingText);
+              let afterEsc: Map<string, number> | null = null;
+              if (withOperation) {
+                session.writeRaw("R");
+                await session.waitForText(/o \[Onto\]/, { timeout: 15_000 });
+                // The Rebase dock scrolled the list, so the Esc below has something to put back.
+                expect(
+                  topHistoryId(await session.text()),
+                  `${view}: the Rebase dock scrolled the list`,
+                ).not.toBe(topHistoryId(showingText));
+                await session.press("escape");
+                await harness.waitForSnapshot(
+                  session,
+                  (text) => !text.includes("o [Onto]"),
+                  10_000,
+                );
+                const afterText = await session.text();
+                // The comparison is only meaningful while the notice is still up.
+                expect(
+                  noticeGone(afterText),
+                  `${view}: the notice expired before Esc settled`,
+                ).toBe(false);
+                afterEsc = positions(afterText);
+              }
+              await harness.waitForSnapshot(session, noticeGone, 30_000);
+              return { showing, afterEsc, cleared: positions(await session.text()) };
+            };
+            // Without an operation the notice scrolls the bottom-edge highlight and the list
+            // backfills when it clears: the app's own behavior, steady from the second cycle.
+            await cycle(false);
+            const control = await cycle(false);
+            const operated = await cycle(true);
+            expect(operated.showing).toEqual(control.showing);
+            // Esc puts the list exactly where it was while the notice shows ...
+            expect(operated.afterEsc).toEqual(control.showing);
+            // ... and clearing the notice then moves it exactly as it moves with no operation at all.
+            expect(operated.cleared).toEqual(control.cleared);
+          } finally {
+            session.close();
+          }
+        },
+        120_000,
+      );
+
+      /** The ID and screen line of every row whose subject matches `pattern`. */
+      const rowOf = (text: string, pattern: RegExp) => {
+        const lines = text.replace(/^\n/u, "").split("\n");
+        const y = lines.findIndex((line) => pattern.test(line));
+        // The ID is on the subject's line (timeline, graph) or the line above it (JJ view).
+        const id = lines
+          .slice(Math.max(0, y - 1), y + 1)
+          .join(" ")
+          .match(/([a-z]{8}) ⧉/u)?.[1];
+        return y >= 0 ? { y, id, subject: lines[y]!.match(pattern)![0] } : null;
+      };
+
+      describeTest(
+        `hiding a running save takes the history back for good in ${view}`,
+        async () => {
+          // A save that ends unchanged, then one that saves a change: both run in the background
+          // while the user browses, and neither settling nor dismissing its notice moves the
+          // highlight off the row the user browsed to.
+          for (const typed of ["", "x"]) {
+            const t = await start(false, true);
+            const { session } = t;
+            try {
+              await session.press("e");
+              await session.waitForText("Enter Save", { timeout: 20_000 });
+              if (typed) await session.type(typed);
+              expect(
+                topHistoryId(await session.text()),
+                `${view}: the editor's dock scrolled the list`,
+              ).not.toBe(topHistoryId(t.pre));
+              // Enter can land before the draft is ready; press until the save is running.
+              for (let attempt = 0; attempt < 8; attempt++) {
+                if (/Hide/u.test(await session.text())) break;
+                session.writeRaw("\r");
+                await Bun.sleep(1000);
+              }
+              await session.waitForText(/Hide/u, { timeout: 10_000 });
+              await session.press("escape");
+              await harness.waitForSnapshot(session, (text) => !/Edit summary/u.test(text), 10_000);
+              for (let step = 0; step < 4; step++) {
+                await session.press("down");
+                await Bun.sleep(150);
+              }
+              await Bun.sleep(300);
+              // The highlight sits on the bottom line after the user's four steps down.
+              const browsedText = await session.text();
+              const browsedSubject = [...browsedText.matchAll(/\b([LT]\d\d) chain\b/gu)].at(
+                -1,
+              )![1]!;
+              // Let the save finish: it ends in a notice, which the user dismisses.
+              writeFileSync(t.release, "release");
+              await session.waitForText(/Summary (?:unchanged|saved)\./, { timeout: 30_000 });
+              if (/Esc Dismiss/u.test(await session.text())) await session.press("escape");
+              await t.settled();
+              // Copying names the selected row: it is still the one the user browsed to.
+              await session.press("y");
+              const copied = await session.waitForText(/Copied [a-z]+/u, { timeout: 5000 });
+              const copiedId = copied.match(/Copied ([a-z]+)/u)![1]!;
+              expect(
+                rowOf(copied, new RegExp(browsedSubject, "u"))?.id,
+                `${view}: ${typed ? "changed" : "unchanged"} hidden save moved the highlight`,
+              ).toBe(copiedId);
+            } finally {
+              session.close();
+            }
+          }
+        },
+        240_000,
+      );
+
+      describeTest(
+        `a click that closes the inline editor lands the row under the pointer in ${view}`,
+        async () => {
+          const t = await start();
+          const { session } = t;
+          try {
+            await session.press("e");
+            await session.waitForText("Enter Save", { timeout: 20_000 });
+            const docked = await session.text();
+            expect(topHistoryId(docked), `${view}: the editor's dock scrolled the list`).not.toBe(
+              topHistoryId(t.pre),
+            );
+            // Click the first subject in view; the editor closes and that row is selected where it was.
+            const target = rowOf(docked, /\b[LT]\d\d chain\b/u)!;
+            const subject = target.subject;
+            await session.click(subject);
+            await harness.waitForSnapshot(session, (text) => !/Edit summary/u.test(text), 10_000);
+            await Bun.sleep(300);
+            const landed = await session.text();
+            expect(
+              rowOf(landed, new RegExp(subject, "u"))?.y,
+              `${view}: the clicked row moved`,
+            ).toBe(target.y);
+            // It is the selected row: copying names its ID.
+            await session.press("y");
+            const copied = await session.waitForText(/Copied [a-z]+/u, { timeout: 5000 });
+            expect(copied).toContain(`Copied ${target.id}`);
+          } finally {
+            session.close();
+          }
+        },
+        120_000,
+      );
+
+      describeTest(
+        `a no-op returns to the opening view, from the inline editor and from the external one in ${view}`,
+        async () => {
+          // The unit tests guard that the restore runs; here the real screen ends within the one
+          // entry a notice may push the bottom-edge highlight up, with the same row selected.
+          const t = await start();
+          const { session } = t;
+          const idsOf = (text: string) => [...text.matchAll(/([a-z]{8}) ⧉/gu)].map((m) => m[1]!);
+          const preIds = idsOf(t.pre);
+          /** How many entries the list is scrolled from the opening frame. */
+          const shift = (text: string) => preIds.indexOf(idsOf(text)[0]!);
+          try {
+            await session.press("e");
+            await session.waitForText("Enter Save", { timeout: 20_000 });
+            expect(
+              shift(await session.text()),
+              `${view}: the dock scrolled the list`,
+            ).toBeGreaterThan(0);
+            await saveSummaryUntilClosed(session);
+            await session.waitForText(/Summary unchanged\./, { timeout: 30_000 });
+            await session.press("escape");
+            await t.settled();
+            expect(
+              shift(await session.text()),
+              `${view}: after Summary unchanged.`,
+            ).toBeLessThanOrEqual(1);
+            // The external editor leaves without a change: no notice, so the screen is the opening one.
+            session.writeRaw("E");
+            await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+            session.writeRaw("u");
+            await harness.waitForSnapshot(
+              session,
+              (text) => !/HK27_EDITOR_READY/u.test(text) && /Jujutsu/u.test(text),
+              20_000,
+            );
+            if (/Esc (?:Dismiss|Close)/u.test(await session.text())) await session.press("escape");
+            await t.settled();
+            expect(
+              shift(await session.text()),
+              `${view}: after the unchanged editor return`,
+            ).toBeLessThanOrEqual(1);
+          } finally {
+            session.close();
+          }
+        },
+        180_000,
+      );
+
+      jjTest(
+        `moving the highlight while a refusal is docked is never undone by closing it in ${view}`,
+        async () => {
+          const t = await start(true);
+          const { session } = t;
+          try {
+            session.writeRaw("R");
+            await session.waitForText(/immutable/iu, { timeout: 15_000 });
+            for (let step = 0; step < 2; step++) {
+              await session.press("down");
+              await Bun.sleep(200);
+            }
+            // The comb lists L18, T18, L17, T17, …: the highlight started on the bottom row of the
+            // opening frame and moved two rows down.
+            const order = Array.from({ length: 18 }, (_, i) => 18 - i).flatMap((n) => [
+              `L${String(n).padStart(2, "0")}`,
+              `T${String(n).padStart(2, "0")}`,
+            ]);
+            const opened = [...t.pre.matchAll(/\b([LT]\d\d) chain\b/gu)].at(-1)![1]!;
+            const subject = order[order.indexOf(opened) + 2]!;
+            await session.press("escape");
+            await t.settled();
+            await session.press("y");
+            const copied = await session.waitForText(/Copied [a-z]+/u, { timeout: 5000 });
+            expect(
+              rowOf(copied, new RegExp(subject, "u"))?.id,
+              `${view}: Esc after browsing moved the highlight back`,
+            ).toBe(copied.match(/Copied ([a-z]+)/u)![1]);
+          } finally {
+            session.close();
+          }
+        },
+        120_000,
+      );
+
+      jjTest(
+        `closing a refused operation puts the opening view back in ${view}`,
+        async () => {
+          // Every commit is immutable, so the bottom-edge highlight is refused.
+          const t = await start(true);
+          const { session } = t;
+          try {
+            await roundTrip(
+              t,
+              "immutable Rebase",
+              async () => {
+                session.writeRaw("R");
+                await session.waitForText(/immutable/iu, { timeout: 15_000 });
+              },
+              () => session.press("escape"),
+            );
+            await Bun.sleep(450);
+            await roundTrip(
+              t,
+              "immutable Abandon",
+              async () => {
+                session.writeRaw("a");
+                await session.waitForText(/Cannot abandon immutable revision/, { timeout: 15_000 });
+              },
+              () => session.press("escape"),
+            );
+          } finally {
+            session.close();
+          }
+        },
+        180_000,
+      );
+    }
+  });
+});
+
+describe("Rebase reads like jjui", () => {
+  for (const view of ["timeline", "graph", "jj"] as const)
+    jjTest(
+      `Rebase reads like jjui in ${view}: no > mark, only the caption IDs accented, << move >> first`,
+      async () => {
+        const t = await startHoldsTest(view, { color: true });
+        const { session, ids, select, expectLabelFirst } = t;
+        const graphOnly = /^[\s│○●◆@├─╮╯╰|~]*$/u;
+        const rowIds = Object.values(ids);
+        // The session runs `--theme nord`, so every expected color comes from that theme.
+        const nord = resolveTheme("nord", null);
+        const hex = (color: string | null | undefined) => color?.toLowerCase();
+        const styled = () =>
+          session.getTerminalData().lines.map((line) => ({
+            text: line.spans.map((span) => span.text).join(""),
+            spans: line.spans,
+          }));
+        /** History rows (those with a change ID and `⧉`) and caption rows carry no `>` gutter mark. */
+        const expectNoGutterMark = (state: string) => {
+          const lines = styled();
+          const dock = lines.findIndex((line) => line.text.includes("Find rebase destination"));
+          const history = dock < 0 ? lines : lines.slice(0, dock);
+          const read = new Set<string>();
+          for (const line of history) {
+            const id = rowIds.find((entry) => line.text.includes(`${entry} ⧉`));
+            if (id) read.add(id);
+            if (id || line.text.includes("rebase revisions"))
+              expect(line.text.slice(0, 3), `${view} ${state}: ${line.text}`).not.toContain(">");
+          }
+          expect(
+            [...read].sort(),
+            `${view} ${state}: every row read\n${lines.map((line) => line.text).join("\n")}`,
+          ).toEqual([...rowIds].sort());
+        };
+        const expectNoRowMarkTags = (text: string, state: string) => {
+          expect(text, `${view} ${state}`).not.toContain("[source]");
+          expect(text, `${view} ${state}`).not.toContain("[destination]");
+        };
+        /** By style: the two IDs are nord's accent in bold, every caption word nord's text, not bold. */
+        const expectCaption = (state: string, placement: string, expected: [string, string]) => {
+          const line = styled().find((entry) => entry.text.includes(`<< ${placement} >>`));
+          expect(line, `${view} ${state}`).toBeDefined();
+          expect(line!.text.replace(/\s+/gu, " "), `${view} ${state}`).toContain(
+            `<< ${placement} >> rebase revisions ${expected[0]} ${placement} ${expected[1]}`,
+          );
+          const spans = line!.spans.filter((span) => !graphOnly.test(span.text));
+          const idSpans = spans.filter((span) => rowIds.includes(span.text.trim()));
+          const words = spans.filter((span) => !rowIds.includes(span.text.trim()));
+          expect(
+            idSpans.map((span) => span.text.trim()),
+            `${view} ${state}`,
+          ).toEqual(expected);
+          expect(words.length, `${view} ${state}`).toBeGreaterThan(0);
+          for (const span of idSpans) {
+            expect(span.flags & StyleFlags.BOLD, `${view} ${state}: ${span.text}`).toBe(
+              StyleFlags.BOLD,
+            );
+            expect(hex(span.fg), `${view} ${state}: ${span.text}`).toBe(hex(nord.accent));
+          }
+          for (const span of words) {
+            for (const id of rowIds) expect(span.text, `${view} ${state}`).not.toContain(id);
+            expect(span.flags & StyleFlags.BOLD, `${view} ${state}: "${span.text}"`).toBe(0);
+            expect(hex(span.fg), `${view} ${state}: "${span.text}"`).toBe(hex(nord.text));
+          }
+        };
+        /** `<< move >>` opens the source's first line in bold, in the move color for its row. */
+        const expectMoveFirst = async (state: string) => {
+          await expectLabelFirst("<< move >>", "source");
+          const line = styled().find((entry) => entry.text.includes("<< move >>"))!;
+          // In the jj view the ID follows, and its unique letters can share the label's style.
+          const span = line.spans.find((entry) => entry.text.trim().startsWith("<< move >>"));
+          expect(span, `${view} ${state}`).toBeDefined();
+          expect(span!.flags & StyleFlags.BOLD, `${view} ${state}`).toBe(StyleFlags.BOLD);
+          expect(span!.bg, `${view} ${state}: row background`).toBeTruthy();
+          // nord's accent raised to 4.5:1 against this row, through the shared role palette.
+          const move = hex(ensureMinimumContrast(nord.accent, span!.bg!, 4.5));
+          expect(hex(resolveOperationRolePalette(nord, "move", span!.bg!, true).fg)).toBe(move);
+          expect(hex(span!.fg), `${view} ${state}: << move >> color`).toBe(move);
+        };
+        try {
+          await select("A source");
+          session.writeRaw("R");
+          let text = await session.waitForText(
+            /This is the source\. Pick another revision as the destination\./,
+            { timeout: 10_000 },
+          );
+          expectNoRowMarkTags(text, "after R");
+          expectNoGutterMark("after R");
+          expectCaption("after R", "onto", [ids.source, ids.source]);
+          await expectMoveFirst("after R");
+
+          await session.click("B destination");
+          text = await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+          expectNoRowMarkTags(text, "ready");
+          expectNoGutterMark("ready");
+          expectCaption("ready", "onto", [ids.source, ids.destination]);
+          await expectMoveFirst("ready");
+
+          session.writeRaw("B");
+          text = await session.waitForText(/<< before >>[\s\S]*Enter Rebase/, { timeout: 15_000 });
+          expectNoGutterMark("Before");
+          expectCaption("Before", "before", [ids.source, ids.destination]);
+
+          session.writeRaw("F");
+          text = await session.waitForText(/Find rebase destination/, { timeout: 10_000 });
+          expectNoRowMarkTags(text, "Find");
+          expectNoGutterMark("Find");
+          await expectMoveFirst("Find");
+          await session.press("escape");
+          await harness.waitForSnapshot(
+            session,
+            (frame) => !frame.includes("Find rebase destination") && frame.includes("Enter Rebase"),
+            10_000,
+          );
+
+          session.writeRaw("o");
+          await waitForReadyRebaseTest(session, "onto", 15_000);
+          await session.press("enter");
+          await session.waitForText(/Rebased\./, { timeout: 25_000 });
+          // Wait for the refreshed history: every row back on screen beside the result.
+          text = await harness.waitForSnapshot(
+            session,
+            (frame) =>
+              frame.includes("Rebased.") &&
+              Object.values(t.subjects).every((subject) => frame.includes(subject)),
+            15_000,
+          );
+          expectNoRowMarkTags(text, "inline result");
+          await session.press("escape");
+          await harness.waitForSnapshot(session, (frame) => !frame.includes("Rebased."), 10_000);
+        } finally {
+          session.close();
+        }
+      },
+      120_000,
+    );
+});
+
+describe("a Before rebase result keeps every row in view", () => {
+  for (const view of ["timeline", "graph", "jj"] as const)
+    jjTest(
+      `a Before rebase result keeps every row in view with the source highlighted in ${view}`,
+      async () => {
+        const { session, ids, subjects, select } = await startHoldsTest(view, { color: true });
+        /** The background behind a row's change ID, where every view draws its highlight. */
+        const rowBackground = (id: string) => {
+          const line = session.getTerminalData().lines.find((entry) =>
+            entry.spans
+              .map((span) => span.text)
+              .join("")
+              .includes(`${id} ⧉`),
+          );
+          // The ID is drawn in two parts: its unique letters, then the rest.
+          const mark = line?.spans.findIndex((span) => span.text.includes("⧉")) ?? -1;
+          return mark < 0 ? null : (line!.spans[mark]!.bg ?? null);
+        };
+        try {
+          await select("A source");
+          session.writeRaw("R");
+          await session.waitForText(
+            /This is the source\. Pick another revision as the destination\./,
+            { timeout: 10_000 },
+          );
+          await session.click("B destination");
+          await session.waitForText(/Enter Rebase/, { timeout: 15_000 });
+          session.writeRaw("B");
+          await waitForReadyRebaseTest(session, "before", 15_000);
+          await session.press("enter");
+          await session.waitForText(/Rebased\./, { timeout: 25_000 });
+          // The rewritten destination sorts first after the refresh; the rows above the
+          // highlighted source must still be drawn, not left scrolled off with blank rows below.
+          const all = (frame: string) =>
+            frame.includes("Rebased.") &&
+            Object.values(subjects).every((subject) => frame.includes(subject));
+          await harness.waitForSnapshot(session, all, 15_000);
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          const settled = await session.text();
+          expect(all(settled), `${view}: every row after the settle\n${settled}`).toBe(true);
+          const source = rowBackground(ids.source);
+          expect(source, `${view}: source row\n${settled}`).not.toBeNull();
+          for (const name of ["current", "base"] as const)
+            expect(rowBackground(ids[name]), `${view}: ${name} is not highlighted`).not.toBe(
+              source,
+            );
+        } finally {
+          session.close();
+        }
+      },
+      90_000,
+    );
+
+  jjTest(
+    "real Rebase Enter during an auto-refresh signature check runs once after the check settles",
+    async () => {
+      const f = createOperationPtyTestRepo();
+      // Put a `jj` on Hunk's PATH that parks every call while the hold file exists, so the
+      // auto-refresh check can be kept in flight at the moment Enter lands.
+      const realJj = Bun.which("jj")!;
+      const bin = join(f.cwd, "..", "held-jj-bin");
+      mkdirSync(bin);
+      const hold = join(f.cwd, "..", "hold-jj");
+      const seen = `${hold}.seen`;
+      writeFileSync(
+        join(bin, "jj"),
+        `#!/bin/sh\nif [ -f ${JSON.stringify(hold)} ]; then\n  printf '%s\\n' "$*" >> ${JSON.stringify(seen)}\n  while [ -f ${JSON.stringify(hold)} ]; do sleep 0.02; done\nfi\nexec ${JSON.stringify(realJj)} "$@"\n`,
+      );
+      chmodSync(join(bin, "jj"), 0o755);
+      const operations = () =>
+        f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-T", 'description ++ "\\n"');
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+        cwd: f.cwd,
+        env: {
+          ...f.env,
+          PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+          XDG_CONFIG_HOME: harness.createConfigHome("history_auto_refresh = true\n"),
+        },
+        cols: 80,
+        rows: 18,
+      });
+      try {
+        await session.waitForText(/A source/, { timeout: 15_000 });
+        await beginOperationPtyTest(session, "rebase");
+        await session.click("B destination");
+        await waitForReadyRebaseTest(session, "onto");
+        const before = operations();
+        writeFileSync(hold, "");
+        // Any operation-heads event wakes the watch; this file is not an operation head.
+        const poke = join(f.cwd, ".jj", "repo", "op_heads", "hunk-test-poke");
+        writeFileSync(poke, "");
+        rmSync(poke);
+        for (let i = 0; i < 300 && !existsSync(seen); i++) await Bun.sleep(50);
+        expect(readFileSync(seen, "utf8")).toContain("log --no-graph");
+        await session.press("enter");
+        await Bun.sleep(400);
+        let text = await session.text();
+        // Waiting, not refused: nothing has run and nothing claims a result yet.
+        expect(text).not.toContain("Error:");
+        expect(text).not.toContain("still running");
+        expect(operations()).toBe(before);
+        rmSync(hold);
+        text = await session.waitForText(/Rebased\./, { timeout: 25_000 });
+        expect(text).not.toContain("Error:");
+        expect(text).not.toContain("could not be read");
+        expect(text).not.toContain("may be out of date");
+        // Exactly one new operation, and it is the Rebase.
+        const after = operations();
+        expect(after.endsWith(before)).toBe(true);
+        expect(
+          after
+            .slice(0, after.length - before.length)
+            .trim()
+            .split("\n"),
+        ).toEqual([expect.stringMatching(/^rebase /)]);
+      } finally {
+        if (existsSync(hold)) rmSync(hold);
+        session.close();
+      }
+    },
+  );
+});
