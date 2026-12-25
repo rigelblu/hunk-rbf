@@ -46,6 +46,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-25 - fix (ux) | keep my light and dark theme pair in config when I save another view preference on quit — before, saving line wrap also replaced the pair with one theme and wrote every other option (#hk-163)
 
+- 2026-12-25 - fix (ux) | get my prompt back at once when I quit Hunk while it's reading a folder it watches, right after launch for example, instead of up to a second later (#hk-147)
+
 - 2026-12-24 - fix (ux) | keep `hunk log` in my light or dark theme when macOS switches appearance, as `hunk diff` does — before, it always opened in the dark one and stayed there (#hk-162)
 
 - 2026-12-14 - fix (ux) | press `u` in history right after a Redo, or after a new change that follows an Undo, and have it run instead of refusing with "JJ's recorded recovery does not match its target." (#hk-140)

@@ -7,6 +7,7 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { watch, type FSWatcher } from "chokidar";
+import { closeWatcher } from "./closeWatcher";
 
 export const PORTABLE_TREE_BATCH_SIZE = 32;
 
@@ -111,7 +112,7 @@ export function createChunkedTreeWatcher(
       }
       batch.roots.clear();
       const released = Promise.resolve()
-        .then(() => watcher.close())
+        .then(() => closeWatcher(watcher))
         .catch(reportError);
       retiring.add(released);
       void released.then(() => retiring.delete(released));
@@ -247,7 +248,9 @@ export function createChunkedTreeWatcher(
       closing = Promise.all([
         draining,
         ...retiring,
-        ...[...watchers.keys()].map((watcher) => Promise.resolve().then(() => watcher.close())),
+        ...[...watchers.keys()].map((watcher) =>
+          Promise.resolve().then(() => closeWatcher(watcher)),
+        ),
       ]).then(() => {
         watchers.clear();
       });
