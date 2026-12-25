@@ -21,8 +21,10 @@ import { NativeHistoryParser } from "./nativeHistoryParser";
 const HISTORY_FIELDS_PER_COMMIT = 18;
 const REF_SEPARATOR = "\x1f";
 const REF_MARKER_SEPARATOR = "\x1d";
-/** Closed set of markers a bookmark or tag label may carry: none, or `??` for a conflict. */
+/** Markers every bookmark or tag label, local or remote, may carry: none, or `??` for a conflict. */
 const REF_MARKERS: readonly string[] = ["", "??"];
+/** Markers a local bookmark or tag label may carry: `REF_MARKERS`, or `*` when out of sync. */
+const LOCAL_REF_MARKERS: readonly string[] = [...REF_MARKERS, "*"];
 const FULL_COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DISPLAY_ID_PATTERN = /^[a-z0-9]{4,64}(?:\/[0-9]+)?$/;
 const ROOT_COMMIT_ID_PATTERN = /^0+$/;
@@ -40,18 +42,22 @@ const WORKING_COPY_SAFE_EMPTY_FIELD =
  * Builds the four ref-list template expressions (local bookmarks, remote bookmarks, local tags,
  * remote tags) shared by both history templates, which differ only in escaping.
  *
- * Reproduces jj's own `bookmarks` and `tags` keywords without jj's trailing `*`: names keep jj's
- * quoting (`"a@b"`), a remote copy is listed only when it is untracked or out of sync with its
- * local ref, and each entry is `name`, `\x1d`, then a marker from `REF_MARKERS` (`??` when the
- * ref is conflicted).
+ * Reproduces jj's own `bookmarks` and `tags` keywords: names keep jj's quoting (`"a@b"`), a remote
+ * copy is listed only when it is untracked or out of sync with its local ref, and each entry is
+ * `name`, `\x1d`, then a marker. A remote copy takes a marker from `REF_MARKERS` (`??` when
+ * conflicted); a local name takes one from `LOCAL_REF_MARKERS`: `??` wins, else `*` when it differs
+ * from a tracked remote copy, as jj prints it.
  */
 function buildJjRefFields(escaped: boolean): [string, string, string, string] {
   // `++ ""` keeps the quoting jj applies to a name; `stringify` alone returns the raw name.
-  const entry = (name: string) =>
-    `${escaped ? `stringify(${name} ++ "").escape_json()` : name} ++ "\\x1d" ++ if(r.conflict(), "??", "")`;
-  const local = (refs: string) => `${refs}.map(|r| ${entry("r.name()")}).join("\\x1f")`;
+  const entry = (name: string, marker: string) =>
+    `${escaped ? `stringify(${name} ++ "").escape_json()` : name} ++ "\\x1d" ++ ${marker}`;
+  const localMarker = 'if(r.conflict(), "??", if(!r.synced(), "*", ""))';
+  const remoteMarker = 'if(r.conflict(), "??", "")';
+  const local = (refs: string) =>
+    `${refs}.map(|r| ${entry("r.name()", localMarker)}).join("\\x1f")`;
   const remote = (refs: string) =>
-    `${refs}.filter(|r| !r.tracked() || !r.synced()).map(|r| ${entry('r.name() ++ "@" ++ r.remote()')}).join("\\x1f")`;
+    `${refs}.filter(|r| !r.tracked() || !r.synced()).map(|r| ${entry('r.name() ++ "@" ++ r.remote()', remoteMarker)}).join("\\x1f")`;
   return [
     local("local_bookmarks"),
     remote("remote_bookmarks"),
@@ -447,7 +453,7 @@ function splitDescription(description: string) {
  * Convert one ref-list field into typed, provider-neutral decorations.
  *
  * Each entry is `name`, `\x1d`, marker: the entry splits at its last `\x1d`, the marker must be in
- * `REF_MARKERS`, the decoded name must be non-empty, and the label is the decoded name plus the
+ * `markers`, the decoded name must be non-empty, and the label is the decoded name plus the
  * marker. An escaped name is a JSON string, so a name like `""` is judged empty after decoding.
  */
 function appendDecorations(
@@ -455,12 +461,13 @@ function appendDecorations(
   field: string,
   kind: ExtensionVcsHistoryDecoration["kind"],
   escaped: boolean,
+  markers: readonly string[],
 ) {
   for (const entry of field.split(REF_SEPARATOR)) {
     if (!entry) continue;
     const split = entry.lastIndexOf(REF_MARKER_SEPARATOR);
     const marker = entry.slice(split + 1);
-    if (split <= 0 || !REF_MARKERS.includes(marker)) {
+    if (split <= 0 || !markers.includes(marker)) {
       throw new Error("Jujutsu returned an invalid history record.");
     }
     const name = entry.slice(0, split);
@@ -569,10 +576,22 @@ export function parseJjHistory(
     for (const name of decodeWorkspaceNames(workspaceNames)) {
       decorations.push({ kind: "ref", label: `@${name}`, workspaceName: name });
     }
-    appendDecorations(decorations, localBookmarks, "local-branch", decodeEscapedJson);
-    appendDecorations(decorations, remoteBookmarks, "remote-branch", decodeEscapedJson);
-    appendDecorations(decorations, localTags, "tag", decodeEscapedJson);
-    appendDecorations(decorations, remoteTags, "tag", decodeEscapedJson);
+    appendDecorations(
+      decorations,
+      localBookmarks,
+      "local-branch",
+      decodeEscapedJson,
+      LOCAL_REF_MARKERS,
+    );
+    appendDecorations(
+      decorations,
+      remoteBookmarks,
+      "remote-branch",
+      decodeEscapedJson,
+      REF_MARKERS,
+    );
+    appendDecorations(decorations, localTags, "tag", decodeEscapedJson, LOCAL_REF_MARKERS);
+    appendDecorations(decorations, remoteTags, "tag", decodeEscapedJson, REF_MARKERS);
 
     commits.push({
       revisionId,

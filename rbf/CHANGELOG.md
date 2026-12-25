@@ -14,11 +14,15 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-25 - change (BREAKING technical) | tell from `hunk.apiVersion` 38 that a `rebase` mutation request no longer carries `skipEmptied`: a revision the move empties stays, as in JJ (#hk-122, #hk-124)
 
+- 2026-11-23 - feat (BREAKING technical) | expect a local bookmark's or tag's label in `hunk log --static` and the bundled JJ provider's decorations to end with `*` when it differs from a tracked remote copy (#hk-111)
+
 - 2026-11-23 - fix (BREAKING technical) | expect no in-sync `@git`, `@origin` or other remote copies in `hunk log --static` or the bundled JJ provider's decorations, and `??` at the end of a conflicted bookmark's or tag's label, local or remote, and quotes around names that jj quotes (#hk-116)
 
 - 2026-11-16 - fix (BREAKING technical) | expect no `isEmpty` on a working-copy commit from the JJ provider: detect the field by presence and read `undefined` as unknown (#hk-91.2)
 
 ## 🟠⋯ Added for End Users
+
+- 2026-11-23 - feat (ux) | see which bookmarks have changes their remote doesn't, marked `name*` as in `jj log` and jjui (#hk-111)
 
 - 2026-11-11 - feat (ux) | copy a revision ID during a rebase and see `Copied <change ID>` on the Rebase line, while the destination I chose stays put (#hk-46.5)
 

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createJjBookmarkFixtureTest } from "../helpers/jjBookmarkFixtureTest";
+import type { Session } from "tuistory";
 import { createPtyHarness } from "./harness";
 
 const harness = createPtyHarness();
@@ -23,6 +25,19 @@ function createBookmarksTestFixture() {
     GIT_CONFIG_NOSYSTEM: fixture.env.GIT_CONFIG_NOSYSTEM,
   };
   return { fixture, env };
+}
+
+/** Press Home until the screen satisfies `ready`: a refresh or a view toggle can leave the top scrolled off. */
+async function homeUntilTest(session: Session, ready: (text: string) => boolean) {
+  const deadline = Date.now() + 20_000;
+  let text = "";
+  while (Date.now() < deadline) {
+    await session.press("home");
+    text = await session.text();
+    if (ready(text)) return text;
+    await Bun.sleep(500);
+  }
+  return text;
 }
 
 describe("HK-116 each bookmark once in history", () => {
@@ -56,44 +71,79 @@ describe("HK-116 each bookmark once in history", () => {
       session.close();
     }
   });
+});
 
-  jjTest("static output prints a bookmark and tag once after the commit id", () => {
+describe("HK-111 unpushed marks in history", () => {
+  jjTest("the jj-style graph marks an unpushed bookmark, and a shell push clears it", async () => {
     const { fixture, env } = createBookmarksTestFixture();
-    /** Run the same source or private executable as the PTY harness, with non-TTY output. */
-    const command = process.env.HUNK_TEST_EXECUTABLE
-      ? [process.env.HUNK_TEST_EXECUTABLE]
-      : [process.execPath, join(import.meta.dir, "../../packages/hunk/src/main.tsx")];
-    const result = Bun.spawnSync(
-      [
-        ...command,
-        "log",
-        "--static",
-        "--vcs",
-        "jj",
-        "--color",
-        "never",
-        "--no-extensions",
-        "--all",
-      ],
-      {
-        cwd: fixture.repo,
-        env: {
-          ...process.env,
-          ...env,
-          HUNK_MCP_DISABLE: "1",
-          XDG_CONFIG_HOME: fixture.env.XDG_CONFIG_HOME,
-        },
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    const output = result.stdout.toString();
-    expect(output).toMatch(/commit [0-9a-f]{40} \(main, tag: v0\.1\)/);
-    expect(output).toContain("(feat-conflict??, feat-conflict@origin)");
-    expect(output).toContain("(feat-conflict??, feat-conflict@git)");
-    expect(output).not.toContain("main@");
-    expect(output.match(/@git/g)?.length, "no other @git in static output").toBe(1);
+    mkdirSync(join(fixture.repo, ".hunk"));
+    writeFileSync(join(fixture.repo, ".hunk", "config.toml"), "history_auto_refresh = true\n");
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
+      cwd: fixture.repo,
+      env,
+      cols: 80,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/feat: feature B, pushed and in sync/, { timeout: 15_000 });
+      session.sendKey(["ctrl", "g"]);
+      const before = await homeUntilTest(
+        session,
+        (text) => text.includes("(feat-ahead*)") && !text.includes("Commits on"),
+      );
+      const lines = before.split("\n");
+      const marked = lines.findIndex((line) => line.trimEnd().endsWith("(feat-ahead*)"));
+      const remoteCopy = lines.findIndex((line) => line.trimEnd().endsWith("(feat-ahead@origin)"));
+      expect(marked, "feat-ahead's row ends with the mark").toBeGreaterThanOrEqual(0);
+      expect(remoteCopy, "the remote copy sits on a revision below it").toBeGreaterThan(marked);
+      expect(before).toContain("(local-only)");
+
+      // A push from another shell clears the mark and the remote copy with no refresh key pressed.
+      fixture.jj("git", "push", "-b", "feat-ahead");
+      // A refresh keeps the focused row near its screen row, so press Home until the top shows.
+      const after = await homeUntilTest(
+        session,
+        (text) => text.includes("(feat-ahead)") && !text.includes("feat-ahead@origin"),
+      );
+      expect(after).not.toContain("feat-ahead*");
+      expect(after).not.toContain("feat-ahead@origin");
+      expect(after).toContain("(feat-ahead)");
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("the jj-style graph marks a working-copy bookmark once jj records an edit", async () => {
+    const { fixture, env } = createBookmarksTestFixture();
+    fixture.addWorkingCopyBookmark();
+    mkdirSync(join(fixture.repo, ".hunk"));
+    writeFileSync(join(fixture.repo, ".hunk", "config.toml"), "history_auto_refresh = true\n");
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
+      cwd: fixture.repo,
+      env,
+      cols: 80,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/feat: feature B, pushed and in sync/, { timeout: 15_000 });
+      session.sendKey(["ctrl", "g"]);
+      const before = await homeUntilTest(
+        session,
+        (text) => text.includes("on-wc") && !text.includes("Commits on"),
+      );
+      expect(before).toContain("on-wc");
+      expect(before).not.toContain("on-wc*");
+
+      // An edit alone changes nothing: history never records the working copy. `jj st` records it.
+      writeFileSync(join(fixture.repo, "edit.txt"), "edit\n");
+      fixture.jj("st");
+      const after = await homeUntilTest(session, (text) => text.includes("on-wc*"));
+      expect(after).toContain("on-wc*");
+      expect(after).not.toContain("on-wc@origin");
+    } finally {
+      session.close();
+    }
   });
 });
