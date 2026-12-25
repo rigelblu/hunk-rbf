@@ -496,6 +496,16 @@ export const CONFIG_REFERENCE_OPTIONS: readonly ConfigReferenceOption[] = [
     topLevelOnly: true,
   },
   {
+    key: "history_compact_rows",
+    property: "historyCompactRows",
+    type: "boolean",
+    accepted: "`true` or `false`",
+    runtimeDefault: false,
+    description:
+      "Draw Graph view (jj style) with two rows for most revisions, like `jj log`, when interactive history opens. A revision keeps a third row for bookmarks or workspace names that do not fit its first line, a graph connector, or the `~` that marks an elided parent. The View menu overrides it for this session without saving config. Timeline and Graph view keep their own spacing, and static and piped output ignore it.",
+    topLevelOnly: true,
+  },
+  {
     key: "history_revset",
     property: "historyRevset",
     type: "string",
@@ -1246,6 +1256,7 @@ function mergeOptions(
     historyGraph: overrides.historyGraph ?? base.historyGraph,
     historyView: overrides.historyView ?? base.historyView,
     historyShowAuthor: overrides.historyShowAuthor ?? base.historyShowAuthor,
+    historyCompactRows: overrides.historyCompactRows ?? base.historyCompactRows,
     historyRevset: overrides.historyRevset ?? base.historyRevset,
     experimental: overrides.experimental ?? base.experimental,
     fast: overrides.fast ?? base.fast,
@@ -1657,6 +1668,13 @@ export function resolveConfiguredCliInput(
       Object.hasOwn(config, "history_show_author") &&
       normalizeConfigReferenceValue("historyShowAuthor", config.history_show_author) === undefined,
   );
+  const invalidHistoryCompactRows = [sources.userConfig, sources.repoConfig].some(
+    (config) =>
+      config &&
+      Object.hasOwn(config, "history_compact_rows") &&
+      normalizeConfigReferenceValue("historyCompactRows", config.history_compact_rows) ===
+        undefined,
+  );
 
   return {
     input: {
@@ -1685,6 +1703,14 @@ export function resolveConfiguredCliInput(
             {
               key: "invalid:history-show-author",
               message: "Ignored history_show_author: use a boolean.",
+            },
+          ]
+        : []),
+      ...(invalidHistoryCompactRows
+        ? [
+            {
+              key: "invalid:history-compact-rows",
+              message: "Ignored history_compact_rows: use a boolean.",
             },
           ]
         : []),

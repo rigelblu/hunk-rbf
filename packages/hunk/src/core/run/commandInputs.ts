@@ -53,6 +53,8 @@ export interface CommonOptions {
   historyView?: HistoryView;
   /** Initial author metadata visibility, independent of the CLI author filter. */
   historyShowAuthor?: boolean;
+  /** Initial Graph view (jj style) spacing: compact drops a revision's blank third row. */
+  historyCompactRows?: boolean;
   /** Exact initial query for an interactive history provider that accepts expressions. */
   historyRevset?: string;
   /** Enable launch-scoped experimental review features. */

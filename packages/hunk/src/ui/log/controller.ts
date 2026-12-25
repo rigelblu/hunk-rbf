@@ -340,6 +340,7 @@ export class LogController {
         date: true,
         decorations: true,
         workspaceNames: runtime.initialViewPreferences.historyWorkspaceNames ?? true,
+        compactRows: runtime.initialCompactRows ?? false,
       },
     };
   }

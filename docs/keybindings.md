@@ -122,6 +122,7 @@ History-specific commands:
 | `hunk.history.editRevset`              | Edit the history revset                  | `L`                          |
 | `hunk.history.toggleGraph`             | Toggle Hunk graph view                   | `alt+g`                      |
 | `hunk.history.toggleNativeGraph`       | Toggle Graph view (jj style)             | `ctrl+g`                     |
+| `hunk.history.toggleCompactRows`       | Toggle compact rows in jj style          | _(none)_                     |
 | `hunk.history.toggleUnicode`           | Toggle Unicode graph lines               | _(none)_                     |
 | `hunk.history.toggleAuthor`            | Toggle author metadata                   | _(none)_                     |
 | `hunk.history.toggleDate`              | Toggle date metadata                     | _(none)_                     |

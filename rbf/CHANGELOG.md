@@ -22,6 +22,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-11-23 - feat (ux) | draw the jj-style graph with two rows for most revisions, like `jj log`: set `history_compact_rows = true` or choose View → Compact rows; a revision keeps a third row for bookmarks or workspace names that don't fit, a graph connector or `~` (#hk-110)
+
 - 2026-11-23 - feat (ux) | switch between the timeline and Graph view with `Alt+G` in history, as `Ctrl+G` reaches Graph view (jj style): View and `?` help show it, `"hunk.history.toggleGraph" = "<chord>"` under `[keybindings]` changes the key, and `false` unbinds it (#hk-102)
 
 - 2026-11-23 - feat (ux) | spot bookmarks on the jj-style graph the way jjui shows them: bare names after the time, in their own color (#hk-101)

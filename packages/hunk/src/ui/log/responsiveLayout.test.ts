@@ -571,6 +571,113 @@ describe("JJ view metadata header", () => {
       .join(" ");
   };
 
+  /** Project a native row with the given third body line, spacing and operation label. */
+  const spaced = (
+    input: typeof shortBookmarks,
+    third: string,
+    width: number,
+    extra: { compact?: boolean; operationLabel?: string } = {},
+  ) =>
+    projectResponsiveLogRow({
+      row: {
+        ...input,
+        commit: {
+          ...input.commit,
+          nativeGraph: { body: ["○  ", "│  ", third] as [string, string, string], after: [] },
+        },
+      },
+      presentation: { ...presentation, compactRows: extra.compact ?? true },
+      width,
+      now,
+      ...(extra.operationLabel ? { operationLabel: extra.operationLabel } : {}),
+    });
+
+  test("hk-110: compact spacing drops a plain third line and keeps one with a connector or a spill", () => {
+    // No spill: a plain third line goes in compact only, and an absent flag means comfortable.
+    expect(spaced(shortBookmarks, "│  ", 120, { compact: false }).textRowCount).toBe(3);
+    expect(
+      projectResponsiveLogRow({ row: shortBookmarks, presentation, width: 120, now }).textRowCount,
+    ).toBe(3);
+    const plain = spaced(shortBookmarks, "│  ", 120);
+    expect(plain.textRowCount).toBe(2);
+    expect(plain.commitHeight).toBe(2);
+    expect(spaced(shortBookmarks, "│ │", 120).textRowCount).toBe(2);
+    // A connector or the elided-parent marker keeps the row.
+    expect(spaced(shortBookmarks, "├─╯", 120).textRowCount).toBe(3);
+    expect(spaced(shortBookmarks, "~", 120).textRowCount).toBe(3);
+    // Spilled bookmarks keep it at 80 columns; the same row at 120 columns, unspilled, does not.
+    const run = nativeCommit([
+      { kind: "local-branch", label: "feature/tokenizer" },
+      { kind: "local-branch", label: "release/0.4" },
+      { kind: "local-branch", label: "tom/try-streaming-parser-v2" },
+    ]);
+    const wide = spaced(run, "│  ", 120);
+    expect(wide.metadataHeader!.spillSummary).toBe("");
+    expect(wide.textRowCount).toBe(2);
+    const narrow = spaced(run, "│  ", 80);
+    expect(narrow.metadataHeader!.spillSummary).toBe(
+      "feature/tokenizer release/0.4 tom/try-streaming-parser-v2",
+    );
+    expect(narrow.textRowCount).toBe(3);
+    expect(narrow.commitHeight).toBe(3);
+    // Spilled workspace names keep it too.
+    const names = nativeCommit(
+      [
+        { kind: "ref", label: "@workspace-with-a-long-recorded-name", workspaceName: "w" },
+        { kind: "ref", label: "@another-workspace-with-a-long-name", workspaceName: "x" },
+      ],
+      "kkwlswwx",
+    );
+    expect(spaced(names, "│  ", 50).textRowCount).toBe(3);
+  });
+
+  test("hk-110: an operation label never changes a row's height in either spacing", () => {
+    const run = nativeCommit([
+      { kind: "local-branch", label: "feature/tokenizer" },
+      { kind: "local-branch", label: "release/0.4" },
+      { kind: "local-branch", label: "tom/try-streaming-parser-v2" },
+    ]);
+    for (const compact of [true, false])
+      for (const input of [shortBookmarks, longBookmarks, run, intoRow, workingCopyWithBookmark])
+        for (const width of [40, 60, 80, 100, 120])
+          for (const third of ["│  ", "├─╯"]) {
+            const base = spaced(input, third, width, { compact });
+            for (const operationLabel of labels)
+              expect(
+                spaced(input, third, width, { compact, operationLabel }).textRowCount,
+                `${compact} ${width} ${third} ${operationLabel}`,
+              ).toBe(base.textRowCount);
+          }
+  });
+
+  test("hk-110: the rebase Before caption keeps reading line 3 whether or not it is drawn", () => {
+    const fork = {
+      ...shortBookmarks,
+      commit: {
+        ...shortBookmarks.commit,
+        nativeGraph: { body: ["○  ", "├─╯", "│  "] as [string, string, string], after: [] },
+      },
+    };
+    for (const compact of [true, false]) {
+      const projected = projectResponsiveLogRow({
+        row: fork,
+        presentation: { ...presentation, compactRows: compact },
+        width: 100,
+        now,
+        rebase: {
+          sourceRevisionIds: ["other"],
+          sourceLabels: ["othrrevn"],
+          destinationRevisionId: fork.commit.revisionId,
+          destinationLabel: "txktmups",
+          placement: "before",
+        },
+      });
+      // Line 3's lanes continue below line 2's connector, drawn or not.
+      expect(projected.rebase?.annotationPrefix, `${compact}`).toBe("│  ");
+      expect(projected.textRowCount, `${compact}`).toBe(compact ? 2 : 3);
+    }
+  });
+
   test("hk-101: bookmarks and tags print bare after the time, or spill whole to line 3", () => {
     const at = Date.parse(commitDate) + 21 * 60_000;
     const asAuthor = (input: typeof shortBookmarks, authorName: string, prefix: string[]) => ({
