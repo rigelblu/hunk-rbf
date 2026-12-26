@@ -6,6 +6,12 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-26 - fix (ux) | see which unsaved files abandoning my working copy takes before I press Enter, and be asked again when another one was saved meanwhile (#hk-152)
+
+- 2026-12-26 - fix (ux) | see before I press Enter that an Abandon leaves conflicts in later revisions (#hk-170)
+
 # 🔵⋯ v0.29.0 (2026-12-30)
 
 Operations in JJ history finish in about half the time, with every check kept.

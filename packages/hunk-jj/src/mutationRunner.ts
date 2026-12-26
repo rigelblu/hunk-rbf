@@ -215,6 +215,8 @@ interface PreparedMutation {
   /** The jj subcommand, which the command's own operation is recognised by. */
   commandWord: string;
   fingerprint: string;
+  /** What an Abandon of this workspace's working copy takes with it. */
+  abandonedFiles?: AbandonedFiles;
   recovery?: JjRecoveryProof;
   descriptionOriginal?: DescriptionOriginal;
   descriptionContent?: JjDescribeContentPlan;
@@ -796,6 +798,71 @@ async function readPendingFiles(session: JjSession, operationId: string): Promis
     if (!(error instanceof JjReadError)) throw error;
     return read({ kind: "unknown", reason: error.providerText });
   }
+}
+
+/** The unrecorded files of a working copy that an Abandon takes with it. */
+interface AbandonedFiles {
+  /** One path per file, the new one of a renamed file. */
+  named: string[];
+  /** Every old and new path, so a rename JJ later reads as two files is still the same set. */
+  touched: string[];
+  /** The files that hold something. A file saved at a renamed file's old path is one of them. */
+  present: string[];
+}
+
+/** Reads the paths between a working copy and a snapshot of its files, apart from their display text. */
+async function readAbandonedFiles(
+  session: JjSession,
+  workingCopyId: string,
+  snapshotId: string,
+): Promise<AbandonedFiles> {
+  const text = await readJj(session, [
+    "--at-op",
+    snapshotId,
+    "diff",
+    "--from",
+    `commit_id(${workingCopyId})`,
+    "--to",
+    "@",
+    "-T",
+    `'[' ++ json(source.path()) ++ ',' ++ json(target.path()) ++ ',' ++ json(status) ++ "]\\n"`,
+  ]);
+  const files = parseJsonLines<[source: string, target: string, status: string]>(text);
+  return {
+    named: files.map(([, target]) => target),
+    touched: [...new Set(files.flatMap(([source, target]) => [source, target]))],
+    present: files.filter(([, , status]) => status !== "removed").map(([, target]) => target),
+  };
+}
+
+/**
+ * Says whether an Abandon prepared again asks what the user confirmed: the same revision, the same
+ * conflicts and, for this workspace's working copy, the same files, with every one that holds
+ * something named. New text in a named file is not a new question. For any other revision
+ * unrecorded files stay where they are.
+ */
+function asksSameAbandon(confirmed: PreparedMutation, again: PreparedMutation): boolean {
+  const [before, after] = [confirmed.prepared, again.prepared];
+  const revision = before.facts.revisions[0];
+  const known = new Set(confirmed.abandonedFiles?.touched);
+  const named = new Set(confirmed.abandonedFiles?.named);
+  const touched = again.abandonedFiles?.touched ?? [];
+  return (
+    after.facts.revisions.length === 1 &&
+    after.facts.revisions[0]?.revisionId === revision?.revisionId &&
+    after.projection.warnings.join("\n") === before.projection.warnings.join("\n") &&
+    touched.length === known.size &&
+    touched.every((path) => known.has(path)) &&
+    (again.abandonedFiles?.present ?? []).every((path) => named.has(path))
+  );
+}
+
+/** Puts files the last question didn't name first, so a new one is never only part of a count. */
+function nameNewFilesFirst(confirmed: PreparedMutation, again: PreparedMutation) {
+  const { files } = again.prepared.facts;
+  if (files.kind !== "pending" || !again.abandonedFiles) return;
+  const named = new Set(confirmed.abandonedFiles?.named);
+  files.paths.sort((left, right) => Number(named.has(left)) - Number(named.has(right)));
 }
 
 /** Says whether two reads hold the same pending files with the same content. */
@@ -1877,6 +1944,17 @@ async function prepareMutation(
       });
     }
 
+    // Only this workspace's working copy takes unrecorded files with it. They are named from the
+    // snapshot the dry run itself took: a file saved since the pending read is in it too.
+    const abandonedSnapshot =
+      request.kind === "abandon" && revisions[0]?.isWorkingCopy && dryRun?.kind === "change"
+        ? dryRun.change.operations.find((operation) => operation.isSnapshot && operation.isOwn)
+        : undefined;
+    const abandonedFiles =
+      abandonedSnapshot &&
+      (await readAbandonedFiles(session, revisions[0]!.revisionId, abandonedSnapshot.operationId));
+    if (abandonedFiles) facts.files = { kind: "pending", paths: abandonedFiles.named };
+
     let descriptionContent: JjDescribeContentPlan | undefined;
     let descriptionMetadata: PreparedMutation["descriptionMetadata"];
     let descriptionRevision: ExtensionVcsMutationRevision | undefined;
@@ -1996,6 +2074,7 @@ async function prepareMutation(
         addresses,
         commandWord,
         fingerprint: pending.fingerprint,
+        ...(abandonedFiles ? { abandonedFiles } : {}),
         ...(dryRun?.kind === "change" && dryRun.recovery ? { recovery: dryRun.recovery } : {}),
         ...(descriptionOriginal ? { descriptionOriginal } : {}),
         ...(descriptionContent ? { descriptionContent } : {}),
@@ -2566,14 +2645,15 @@ export function createJjMutationCapability({
             const isSame =
               mutation !== undefined &&
               (confirmed.prepared.request.kind === "abandon"
-                ? mutation.prepared.facts.revisions.length === 1 &&
-                  mutation.prepared.facts.revisions[0]?.revisionId ===
-                    confirmed.prepared.facts.revisions[0]?.revisionId
+                ? asksSameAbandon(confirmed, mutation)
                 : confirmedShape(mutation) === confirmedShape(confirmed)) &&
               // The operation moving again during this one re-preview is "different". It never loops.
               (await readCurrentOperation(checking)) === mutation.prepared.facts.operationId;
             if (!isSame) {
-              if (mutation) handles.set(mutation.prepared.handleId, mutation);
+              if (mutation) {
+                nameNewFilesFirst(confirmed, mutation);
+                handles.set(mutation.prepared.handleId, mutation);
+              }
               return {
                 kind: "not-run",
                 reason: "changed",

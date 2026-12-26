@@ -21,6 +21,7 @@ import { resolveModalGeometry } from "../lib/modalGeometry";
 import { layoutDialogActionRows } from "../lib/dialogActions";
 import { sanitizeTerminalLine, sanitizeTerminalText } from "../../lib/terminalText";
 import {
+  abandonConsequenceLines,
   mutationConfirmationLines,
   mutationResultLines,
   mutationOutcomeLines,
@@ -299,7 +300,7 @@ export function abandonDockLayout(
     flow.closeResult(s.attempt);
     frame.reviewMarks?.();
   };
-  const actions: ConfirmDialogAction[] =
+  const offered: ConfirmDialogAction[] =
     s.phase === "applying"
       ? s.reason === "Interrupting action…"
         ? []
@@ -355,7 +356,7 @@ export function abandonDockLayout(
           : ready
             ? split
               ? [s.reason, ...mutationConfirmationLines(s.prepared!)]
-              : []
+              : [...abandonConsequenceLines(s.prepared!), s.reason]
             : result && s.result
               ? split
                 ? splitOutcomeLines(
@@ -390,8 +391,14 @@ export function abandonDockLayout(
       .filter(Boolean)
       .flatMap((line) => wrapText(line, width)),
   ];
+  // Another width wraps the lines anew, and the old position would skip some: start at the top.
+  const scroll = (s.scrollWidth ?? frame.terminalWidth) === frame.terminalWidth ? s.scroll : 0;
+  const body = dockBody(all, scroll, frame, layoutDialogActionRows(offered, width, 0).length);
+  // What else goes, or what changed, can sit below the edge of a very small window. Enter waits
+  // until it has been scrolled into view.
+  const hasUnreadNotice = all.length > headlineLines.length && body.top < body.maxScroll;
+  const actions = hasUnreadNotice ? offered.filter((action) => action.id !== "abandon") : offered;
   const actionRows = layoutDialogActionRows(actions, width, 0);
-  const body = dockBody(all, s.scroll, frame, actionRows.length);
   return {
     ...body,
     actions,
@@ -951,8 +958,11 @@ export function HistoryOperationView({
         onMouseScroll={(event) => {
           event.stopPropagation();
           const direction = event.scroll?.direction;
-          // Split can receive a burst before React paints the preceding wheel event.
-          const current = s.operation === "split" ? abandonDockLayout(flow, frame) : layout;
+          // Split and Abandon can receive a burst before React paints the preceding wheel event.
+          const current =
+            s.operation === "split" || s.operation === "abandon"
+              ? abandonDockLayout(flow, frame)
+              : layout;
           if (current.overflow && (direction === "up" || direction === "down"))
             flow.updateView(
               {
@@ -960,6 +970,7 @@ export function HistoryOperationView({
                   current.maxScroll,
                   Math.max(0, current.top + (direction === "up" ? -1 : 1)),
                 ),
+                scrollWidth: frame.terminalWidth,
               },
               s,
             );

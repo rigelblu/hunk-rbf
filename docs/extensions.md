@@ -785,8 +785,10 @@ The capability has four methods:
   identities describe effects, not promised future commit IDs.
 - `apply(handleId, execution, context)` consumes that handle once. Recheck the exact target,
   effects and pending files before calling `execution.run(invocation)` once. If they changed,
-  return `not-run` with a refreshed preparation. For Abandon, Undo and Redo the host disposes the
-  replacement and stops with an inline reason; for other kinds it obtains confirmation again.
+  return `not-run` with a refreshed preparation. The host disposes the replacement and stops with an
+  inline reason for Undo, Redo, Edit, a New on top that asked nothing, and a description written in
+  an editor. So it does for an Abandon of another revision than the confirmed one. For an Abandon of
+  the same revision, and for the other kinds, it obtains confirmation again.
 - `dispose(handleId)` discards an unused preparation and may return a promise. It runs on
   cancellation and superseded/late preparations too; retain no durable draft or handle store.
 

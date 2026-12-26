@@ -6,7 +6,7 @@ import type {
   ExtensionVcsMutationRevision,
   ExtensionVcsMutationRevisionRef,
 } from "../../extension-api/types";
-import { sanitizeTerminalLine } from "../../lib/terminalText";
+import { formatTerminalPath, sanitizeTerminalLine } from "../../lib/terminalText";
 
 export const MUTATION_OTHER_TOOLS_NOTICE =
   "Other tools can still change files or history after the last check.";
@@ -354,6 +354,25 @@ export function cleanSquashResultNotice(
   const id = destination.logicalId ?? destination.revisionId;
   if (!id || /[^a-zA-Z0-9-]/.test(id)) return null;
   return `${sources.length} ${sources.length === 1 ? "revision was" : "revisions were"} squashed.`;
+}
+
+/** How many unsaved files Abandon's question names before it counts the rest. */
+const NAMED_UNSAVED_FILES = 3;
+
+/** Say what else an Abandon takes or leaves: unsaved edits of the working copy, and new conflicts. */
+export function abandonConsequenceLines(prepared: ExtensionVcsMutationPrepared): string[] {
+  const { files, revisions } = prepared.facts;
+  const paths = files.kind === "pending" && revisions[0]?.isWorkingCopy ? files.paths : [];
+  const rest = paths.length - NAMED_UNSAVED_FILES;
+  const named = paths.slice(0, NAMED_UNSAVED_FILES).map(formatTerminalPath).join(", ");
+  return mutationSafeLines([
+    ...(named
+      ? [
+          `Unsaved edits go with it: ${named}${rest > 0 ? ` and ${rest} more file${rest === 1 ? "" : "s"}` : ""}`,
+        ]
+      : []),
+    ...prepared.projection.warnings,
+  ]);
 }
 
 /** Retain material preview consequences without repeating the selected identities or raw reports. */

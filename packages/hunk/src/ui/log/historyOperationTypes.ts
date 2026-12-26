@@ -86,6 +86,8 @@ export interface HistoryOperationSnapshot {
   readonly selectionNotice?: string;
   readonly focus: number;
   readonly scroll: number;
+  /** The width that `scroll` was set at. Text wraps anew at another one. */
+  readonly scrollWidth?: number;
   readonly refreshFailed: boolean;
   readonly modal: HistoryMutationModal | null;
   /** Retain only owned built-in Rebase outcomes in the shared inline result slot. */
@@ -124,7 +126,7 @@ export interface HistoryOperationViewFlow {
   toggleConfirmation(id: string, visit: symbol, attempt: number): Promise<void>;
   apply(visit: symbol, attempt: number): void;
   updateView(
-    update: Pick<Partial<HistoryOperationSnapshot>, "focus" | "details" | "scroll">,
+    update: Pick<Partial<HistoryOperationSnapshot>, "focus" | "details" | "scroll" | "scrollWidth">,
     expected?: Pick<HistoryOperationSnapshot, "visit" | "attempt" | "phase">,
   ): void;
   closeResult(attempt?: number): void;
