@@ -27,6 +27,7 @@ import {
 } from "./history";
 import { readJjHistoryWatchSignature } from "./historyWatchSignature";
 import { createJjBookmarkFixtureTest } from "../../../test/helpers/jjBookmarkFixtureTest";
+import { createJjEditTestRepo, EDIT_TEST_ROWS } from "../../../test/helpers/jjEditTestRepo";
 
 const tempDirs: string[] = [];
 const initialConfigHome = process.env.XDG_CONFIG_HOME;
@@ -165,6 +166,7 @@ describe("Jujutsu history production", () => {
       "false",
       "false",
       "k",
+      "false",
     ];
     for (const encoded of ['"unterminated', "false", "{}", "[]"]) {
       fields[14] = encoded;
@@ -348,6 +350,7 @@ describe("Jujutsu history production", () => {
       "false",
       "false",
       "kk",
+      "false",
     ].join("\0");
     expect(parseJjHistory(raw)).toEqual([
       {
@@ -372,6 +375,7 @@ describe("Jujutsu history production", () => {
         isEmpty: false,
         isImmutable: false,
         isDivergent: false,
+        hasConflict: false,
       },
     ]);
   });
@@ -401,6 +405,7 @@ describe("Jujutsu history production", () => {
       "false",
       "false",
       "a",
+      "false",
     ].join("\0");
     const parsed = parseJjHistory(raw, false, true)[0]!;
     expect(parsed.parentRevisionIds).toEqual(["b".repeat(40)]);
@@ -428,6 +433,7 @@ describe("Jujutsu history production", () => {
       "false",
       "false",
       "a",
+      "false",
     ].join("\0");
     const parsed = parseJjHistory(raw, true)[0]!;
     expect(parsed.parentRevisionIds).toEqual(["b".repeat(40)]);
@@ -454,6 +460,7 @@ describe("Jujutsu history production", () => {
       "false",
       "false",
       "a".repeat(10),
+      "false",
     ].join("\0");
     expect(parseJjHistory(raw)[0]!.displayIdUniqueLength).toBe(8);
   });
@@ -479,6 +486,7 @@ describe("Jujutsu history production", () => {
         immutableValue,
         "false",
         "a",
+        "false",
       ].join("\0");
 
     expect(parseJjHistory(makeRaw("true"))[0]!.isEmpty).toBe(true);
@@ -518,6 +526,7 @@ describe("Jujutsu history production", () => {
         "false",
         "false",
         "a",
+        "false",
       ].join("\0");
 
     expect("isEmpty" in parseJjHistory(makeRaw("unknown"))[0]!).toBe(false);
@@ -596,6 +605,42 @@ describe("Jujutsu history production", () => {
     }
   });
 
+  jjTest("says which revisions JJ records a conflict in, the working copy too", async () => {
+    const repo = createJjEditTestRepo();
+    try {
+      repo.jj("edit", repo.named(EDIT_TEST_ROWS.conflicted));
+      const previous = process.env.JJ_CONFIG;
+      process.env.JJ_CONFIG = repo.env.JJ_CONFIG;
+      try {
+        for (const graphStyle of ["default", "native"] as const) {
+          const source = await openJjHistory({ all: true }, { cwd: repo.dir, graphStyle });
+          const page = await source.read({ limit: 50 });
+          await source.close();
+          const conflicted = page.commits.filter((commit) => commit.hasConflict);
+          expect(conflicted.map((commit) => commit.subject)).toEqual([EDIT_TEST_ROWS.conflicted]);
+          expect(conflicted[0]!.decorations).toContainEqual({ kind: "head", label: "@" });
+          expect(page.commits.every((commit) => typeof commit.hasConflict === "boolean")).toBe(
+            true,
+          );
+        }
+      } finally {
+        if (previous === undefined) delete process.env.JJ_CONFIG;
+        else process.env.JJ_CONFIG = previous;
+      }
+    } finally {
+      repo.dispose();
+    }
+  });
+
+  test("refuses a conflict field that isn't true or false", () => {
+    const fields = refRecordTestFields(["", "", "", ""]).split("\0");
+    expect(parseJjHistory(fields.join("\0"))[0]!.hasConflict).toBe(false);
+    for (const invalid of ["", "1", "True", "null"])
+      expect(() => parseJjHistory([...fields.slice(0, 18), invalid].join("\0"))).toThrow(
+        "Jujutsu returned an invalid history record.",
+      );
+  });
+
   test("rejects truncated history records missing expected fields", () => {
     const fields = [
       "a".repeat(40),
@@ -645,13 +690,13 @@ printf '%s\\0%s\\0%s\\0%s\\0' "Ada" "" "2026-01-01T00:00:00+00:00" "First split"
 printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "0" "" "" "" ""
 printf 'tr'
 sleep 0.02
-printf 'ue\\0\\0false\\0false\\0a\\0'
+printf 'ue\\0\\0false\\0false\\0a\\0false\\0'
 printf '%s\\0%s\\0%s\\0%s\\0' "${"b".repeat(40)}" "bbbbbbbb" "${"k".repeat(32)}" "${"a".repeat(40)}"
 printf '%s\\0%s\\0%s\\0%s\\0' "Ada" "" "2026-01-02T00:00:00+00:00" "Second split"
 printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "0" "" "" "" ""
 printf 'fal'
 sleep 0.02
-printf 'se\\0\\0true\\0false\\0b\\0'
+printf 'se\\0\\0true\\0false\\0b\\0false\\0'
 `;
     writeFileSync(executable, script);
     chmodSync(executable, 0o755);
@@ -787,6 +832,7 @@ printf 'se\\0\\0true\\0false\\0b\\0'
       "false",
       "false",
       "k",
+      "false",
     ];
     const names = (count: number) =>
       Array.from({ length: count }, (_, index) => `agent-${String(index).padStart(3, "0")}`);
@@ -1856,7 +1902,7 @@ const args=process.argv.slice(2);
 if(args.includes("root")){console.log(process.cwd());process.exit(0);}
 if(args.includes("config")){console.log("fixture=true");process.exit(0);}
 for(let i=1;i<=50;i++){
- const record=[i.toString(16).padStart(40,"0"),"abcd1234","logical","",JSON.stringify("Ada"),JSON.stringify("ada@example.invalid"),"2026-01-01T00:00:00Z",JSON.stringify("subject"),"0","","","","","false","","false","false","abcd"].join("\\0");
+ const record=[i.toString(16).padStart(40,"0"),"abcd1234","logical","",JSON.stringify("Ada"),JSON.stringify("ada@example.invalid"),"2026-01-01T00:00:00Z",JSON.stringify("subject"),"0","","","","","false","","false","false","abcd","false"].join("\\0");
  process.stdout.write("@  \\x02HUNK:B1\\x1e"+record+"\\x1eHUNK:E1\\x03\\n|  \\x02HUNK:B2\\x1e\\x1eHUNK:E2\\x03\\n|  \\x02HUNK:B3\\x1e\\x1eHUNK:E3\\x03\\n");
  for(let n=0;n<30;n++)process.stdout.write("|".repeat(4096)+"\\n");
 }
@@ -1870,7 +1916,7 @@ for(let i=1;i<=50;i++){
     graphSnapshotId: "snapshot",
     template: "unused",
     nativeTemplate: "unused",
-    fieldsPerCommit: 18,
+    fieldsPerCommit: 19,
   };
   const source = await openJjHistory({ all: true }, options, prepared, "native");
   const commits = [];
@@ -1963,7 +2009,7 @@ jjTest(
   15000,
 );
 
-/** Build one 17-field history record whose ref-list fields 9 to 12 come from the caller. */
+/** Build one history record whose ref-list fields 9 to 12 come from the caller. */
 function refRecordTestFields(refs: [string, string, string, string], escaped = false) {
   return [
     "a".repeat(40),
@@ -1981,6 +2027,7 @@ function refRecordTestFields(refs: [string, string, string, string], escaped = f
     "false",
     "false",
     "k",
+    "false",
   ].join("\0");
 }
 
@@ -2066,7 +2113,7 @@ describe("HK-116 each bookmark once", () => {
       ),
       false,
       false,
-      18,
+      19,
       true,
     );
     expect(native[0]!.decorations).toEqual([
@@ -2087,7 +2134,7 @@ describe("HK-116 each bookmark once", () => {
         expect(() => parseJjHistory(refRecordTestFields(refs))).toThrow(invalid);
       }
       expect(() =>
-        parseJjHistory(refRecordTestFields([field, "", "", ""], true), false, false, 18, true),
+        parseJjHistory(refRecordTestFields([field, "", "", ""], true), false, false, 19, true),
       ).toThrow(invalid);
     }
     // An escaped empty name is the JSON string `""`, which only decoding reveals.
@@ -2099,7 +2146,7 @@ describe("HK-116 each bookmark once", () => {
         ["", "", "", field],
       ] as [string, string, string, string][]) {
         expect(() =>
-          parseJjHistory(refRecordTestFields(refs, true), false, false, 18, true),
+          parseJjHistory(refRecordTestFields(refs, true), false, false, 19, true),
         ).toThrow(invalid);
       }
     }
@@ -2211,7 +2258,7 @@ describe("HK-111 unpushed marks", () => {
       refRecordTestFields(['"a@b"\x1d*', '"x@origin"\x1d??', "", ""], true),
       false,
       false,
-      18,
+      19,
       true,
     );
     expect(native[0]!.decorations).toEqual([

@@ -6,6 +6,14 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Added for End Users
+
+- 2026-12-30 - feat (ux) | see which revisions have conflicts, my working copy included: a red `conflict` at the end of the change ID's line in jj style, as in jjui, and `(conflict)` before the title in the other views (#hk-136)
+
+## 🟠⋯ Added for Technical Users
+
+- 2026-12-26 - feat (technical) | mark a revision with conflicts from a history provider with `hasConflict`, in extension API 43 (#hk-136)
+
 # 🔵⋯ v0.29.1 (2026-12-30)
 
 Abandon says what else it takes before you press Enter: your unsaved files, and the conflicts it leaves in later revisions.

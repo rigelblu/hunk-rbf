@@ -72,7 +72,7 @@ function DecorationGroups({
 }
 
 /**
- * Draw line 1 (label, change ID with copy icon, author · time, names), line 2 (description)
+ * Draw line 1 (label, change ID with copy icon, author · time, names, `conflict`), line 2 (description)
  * and optional line 3 (bookmarks or workspace names that don't fit on line 1) of one JJ-view row,
  * in ordinary history and in every operation. Line 1 starts left of the other two, so a title reads as indented under its revision.
  * Cell widths come from the responsive projection; this component only paints them.
@@ -81,6 +81,7 @@ export function JjMetadataRow({
   projected: p,
   palette,
   roleColor,
+  conflictColor,
   attributes,
   mutedRefs,
   revisionControl,
@@ -95,7 +96,9 @@ export function JjMetadataRow({
   >;
   /** Color of the operation label: Squash's From/Into palette, Rebase's accent, else plain text. */
   roleColor: string;
-  /** Weight and strike of the author, time and bookmarks. */
+  /** The red of `conflict`, readable on this row's background. */
+  conflictColor: string;
+  /** Weight and strike of the author, time, bookmarks and `conflict`. */
   attributes: number;
   /** Color of the ref group spilled to line 3: dimmed on a refused destination, as in the other views. */
   mutedRefs: string;
@@ -167,6 +170,14 @@ export function JjMetadataRow({
               attributes={attributes}
               onSummaryMouseUp={onBookmarkMouseUp}
             />
+          ) : null}
+          {header.conflict ? (
+            <>
+              <text> </text>
+              <text fg={conflictColor} attributes={attributes}>
+                {header.conflict}
+              </text>
+            </>
           ) : null}
         </box>
       </box>

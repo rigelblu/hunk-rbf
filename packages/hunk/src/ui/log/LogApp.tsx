@@ -2226,7 +2226,7 @@ export function LogApp({
               text: rowColors.text,
             };
             const idColors = resolveChangeIdColors(logPalette, rowBackground);
-            const titlePrefix = planHistoryTitlePrefix(row.commit);
+            const titlePrefix = planHistoryTitlePrefix(projected.titleCommit);
             /** Paint only measured placement rows around the unchanged ordinary commit body. */
             const renderRebaseAnnotations = (
               lines: readonly RebaseCaptionLine[],
@@ -2303,15 +2303,17 @@ export function LogApp({
                 </>
               ) : (
                 <text fg={rowColors.text} style={{ height: 1 }}>
-                  {splitHistoryTitle(row.commit, projected.title).map((span, spanIndex) => (
-                    <span
-                      key={spanIndex}
-                      fg={titlePalette[span.role]}
-                      attributes={contentAttributes}
-                    >
-                      {span.text}
-                    </span>
-                  ))}
+                  {splitHistoryTitle(projected.titleCommit, projected.title).map(
+                    (span, spanIndex) => (
+                      <span
+                        key={spanIndex}
+                        fg={titlePalette[span.role]}
+                        attributes={contentAttributes}
+                      >
+                        {span.text}
+                      </span>
+                    ),
+                  )}
                 </text>
               );
             /** Timeline and Hunk graph rows carry the operation label before the subject. */
@@ -2572,6 +2574,7 @@ export function LogApp({
                             projected={projected}
                             palette={rowColors.palette}
                             roleColor={rolePalette?.fg ?? rowColors.text}
+                            conflictColor={titlePalette.conflict}
                             attributes={contentAttributes}
                             mutedRefs={
                               operationMark?.muted ? rowColors.muted : rowColors.palette.decoration

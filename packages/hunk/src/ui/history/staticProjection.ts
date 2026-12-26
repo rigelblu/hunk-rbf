@@ -228,7 +228,7 @@ function clampLine(text: string, width: number | undefined) {
   return width === undefined ? text : fitText(text, Math.max(1, width), "…");
 }
 
-/** Reserve divergent markers and the existing title budget before fitting optional graph columns. */
+/** Reserve red state markers and the existing title budget before fitting optional graph columns. */
 function fitStaticHistoryGraph(
   text: string,
   row: HistoryGraphRow,
@@ -236,7 +236,8 @@ function fitStaticHistoryGraph(
   format: "compact" | "medium" = "compact",
 ) {
   const prefix = planHistoryTitlePrefix(row.commit);
-  if (options.width === undefined || row.commit.isDivergent !== true) return text;
+  const hasRedMarker = row.commit.isDivergent === true || row.commit.hasConflict === true;
+  if (options.width === undefined || !hasRedMarker) return text;
   const displayId = sanitizeTerminalLine(row.commit.displayId).replaceAll("\t", " ");
   const fixedWidth = format === "medium" ? 6 : measureTextWidth(displayId) + 4;
   const width = Math.max(1, options.width - fixedWidth - prefix.minimumTitleWidth);

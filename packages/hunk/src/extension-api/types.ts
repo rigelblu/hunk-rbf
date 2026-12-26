@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 42;
+export const HUNK_EXTENSION_API_VERSION = 43;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -857,6 +857,11 @@ export interface ExtensionVcsHistoryCommit {
    * display fact never changes write identity. Added in API 37.
    */
   isDivergent?: boolean;
+  /**
+   * Whether this revision holds unresolved conflicts, as your tool last recorded it. Omit it when
+   * unknown. A display fact: Hunk writes it on the revision's row. Added in API 43.
+   */
+  hasConflict?: boolean;
   /** The provider refuses to rewrite this revision. `undefined` when the provider does not say. Added in API 33. */
   isImmutable?: boolean;
   /**

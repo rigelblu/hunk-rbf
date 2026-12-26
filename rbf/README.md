@@ -155,6 +155,20 @@ divergent. If that version is your working copy or sits above it, and you change
 recorded yet, both keys refuse: JJ would describe the old commit and leave one more version. Run
 `jj status` to record the files, then try again.
 
+# 🔵⋯ See which JJ revisions have conflicts
+
+Every revision that has conflicts says so in red. In jj style the line with the change ID ends in
+**conflict**, as in jjui. When that line gets narrow, long names move to a line of their own
+and the time gets shorter, so the word stays. It's the only sign on your working copy, where `@` takes the
+place of `×`, and on an immutable revision, where `◆` does.
+
+The timeline, Hunk's own graph and `hunk log --static` have no such line. There **(conflict)** stands before
+the title, after **(empty)** and **(divergent)**. So it does in jj style when a window is too narrow for the
+word beside the change ID. Without color it's plain text.
+
+It says what jj last recorded. After you fixed the files, press **Ctrl+R** or run a jj command, and it's
+gone. On another workspace's working copy it goes when a jj command runs there.
+
 # 🔵⋯ Edit a JJ summary in history
 
 Highlight a mutable revision and press **i**, or choose **Commit > Edit summary…**. Type directly
