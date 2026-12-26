@@ -5,11 +5,12 @@ type NativeRead = (args: readonly string[]) => Promise<string>;
 const EVOLUTION_LIMIT = 4_097;
 const COMMIT_ID = /^[0-9a-f]{40,128}$/;
 const OPERATION_ID = /^[0-9a-f]{128}$/;
+// JJ knows no operation for a commit it fetched from Git, or whose operation was abandoned.
 const EVOLUTION_TEMPLATE =
-  'json(commit.commit_id()) ++ "\\t" ++ json(operation.id()) ++ "\\t" ++ json(predecessors.map(|p| p.commit_id())) ++ "\\n"';
+  'json(commit.commit_id()) ++ "\\t" ++ if(operation, json(operation.id()), "null") ++ "\\t" ++ json(predecessors.map(|p| p.commit_id())) ++ "\\n"';
 interface NativePredecessorEdge {
   revisionId: string;
-  operationId: string;
+  operationId: string | null;
   predecessors: string[];
 }
 
@@ -26,8 +27,8 @@ function parsePredecessorEdges(text: string): NativePredecessorEdge[] {
       if (
         typeof revisionId !== "string" ||
         !COMMIT_ID.test(revisionId) ||
-        typeof operationId !== "string" ||
-        !OPERATION_ID.test(operationId) ||
+        (operationId !== null &&
+          (typeof operationId !== "string" || !OPERATION_ID.test(operationId))) ||
         !Array.isArray(predecessors) ||
         predecessors.some((id) => typeof id !== "string" || !COMMIT_ID.test(id)) ||
         new Set(predecessors).size !== predecessors.length
@@ -82,12 +83,13 @@ async function readNativeBranchEvidence(
         ]),
       )
     : [];
-  const edgesByRevision = new Map<string, NativePredecessorEdge>();
+  const edgesByRevision = new Map<string, NativePredecessorEdge & { operationId: string }>();
   for (const edge of edges) {
-    if (!boundary.has(edge.operationId)) continue;
+    const { operationId } = edge;
+    if (operationId === null || !boundary.has(operationId)) continue;
     if (edgesByRevision.has(edge.revisionId) || originals.has(edge.revisionId))
       throw new JjDescribeContentError();
-    edgesByRevision.set(edge.revisionId, edge);
+    edgesByRevision.set(edge.revisionId, { ...edge, operationId });
   }
   const origins = new Map<string, string>();
   const operationPaths = new Map<string, readonly string[]>();

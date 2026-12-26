@@ -2188,7 +2188,7 @@ export function LogApp({
                           {inlineSummaryRow && operation.summary?.draft ? (
                             <>
                               {membership ? (
-                                <text fg={theme.text}>
+                                <text fg={rowColors.text}>
                                   <b>{membership}</b>{" "}
                                 </text>
                               ) : null}

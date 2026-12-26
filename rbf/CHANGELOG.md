@@ -64,6 +64,12 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-26 - fix (ux) | edit a revision that came from a clone or a Git import with `e` or `E`: `e` refused it, and `E` saved it but said the result was unknown (#hk-43.3)
+
+- 2026-12-26 - fix (ux) | read that my description is saved after `E` on a revision I had pushed, instead of "Edit changed more than the description." (#hk-43.3)
+
+- 2026-12-26 - fix (ux) | edit a divergent revision's summary with GPG set up but signing turned off (#hk-43.3)
+
 - 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
 
 - 2026-12-25 - fix (ux) | get my terminal back at once when a program my editor started keeps it after JJ is done: Hunk quits, instead of hanging on a blank screen (#hk-44)

@@ -1231,3 +1231,57 @@ nativeTest(
   },
   60_000,
 );
+
+/** Save a new first line through `e` and return the host's result. */
+async function saveTestSummary(
+  repo: ReturnType<typeof createTestDescribeRepo>,
+  source: ReturnType<ReturnType<typeof createTestDescribeRepo>["ref"]>,
+) {
+  const read = await repo.host.descriptions!.read(source);
+  if (read.kind !== "read") throw new Error(read.kind);
+  const prepared = await repo.host.prepare({
+    kind: "describe",
+    source,
+    originalObservationId: read.observation.observationId,
+    description: "edited summary\n",
+  });
+  if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+  const result = await repo.host.apply(prepared.prepared.handleId, new AbortController().signal);
+  if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+  return result;
+}
+
+nativeTest(
+  "a summary can be edited when JJ no longer knows which operation created the revision",
+  async () => {
+    const repo = createTestDescribeRepo();
+    try {
+      const source = repo.ref("@--");
+      // A clone or a Git import leaves the same gap: JJ prints no operation for the commit.
+      repo.jj("operation", "abandon", "..@-");
+      expect((await saveTestSummary(repo, source)).verdict.outcome).toBe("completed");
+    } finally {
+      await repo.host.close();
+    }
+  },
+  60_000,
+);
+
+nativeTest(
+  "a divergent summary is saved when another signing program is set up but signs nothing",
+  async () => {
+    const repo = createTestDescribeRepo();
+    try {
+      const config = readFileSync(repo.config, "utf8");
+      writeFileSync(
+        repo.config,
+        config.replace('behavior="drop"', 'behavior="drop"\nbackend="gpg"'),
+      );
+      const versions = createTestDivergentDescriptionVersions(repo);
+      expect((await saveTestSummary(repo, versions.chosen)).verdict.outcome).toBe("completed");
+    } finally {
+      await repo.host.close();
+    }
+  },
+  60_000,
+);
