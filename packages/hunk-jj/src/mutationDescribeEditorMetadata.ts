@@ -114,7 +114,8 @@ export async function readEditorMetadataPolicy(
   const name = await setting("user.name"),
     email = await setting("user.email");
   const behavior = (await setting("signing.behavior")) ?? "drop";
-  const backend = (await setting("signing.backend")) ?? "none";
+  // Under `drop` JJ signs nothing, whatever program is set up.
+  const backend = behavior === "drop" ? "none" : ((await setting("signing.backend")) ?? "none");
   if (
     name === undefined ||
     email === undefined ||

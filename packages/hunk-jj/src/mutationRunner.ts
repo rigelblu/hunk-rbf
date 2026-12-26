@@ -867,7 +867,10 @@ async function readBookmarks(
   return bookmarks;
 }
 
-/** Allows bookmarks to follow admitted rewrites while retaining all other exact targets and conflicts. */
+/**
+ * Allows local bookmarks to follow admitted rewrites while retaining all other exact targets and
+ * conflicts. A remote bookmark stays on the commit that was pushed.
+ */
 async function editorBookmarkShape(
   session: JjSession,
   operation: string,
@@ -880,7 +883,12 @@ async function editorBookmarkShape(
         key,
         record.x,
         record.t
-          .map(([revision, logical]) => [logical, describeBranchIdentity(correspondence, revision)])
+          .map(([revision, logical]) => [
+            logical,
+            record.r === null
+              ? describeBranchIdentity(correspondence, revision)
+              : ["physical", revision],
+          ])
           .sort(),
       ])
       .sort(),

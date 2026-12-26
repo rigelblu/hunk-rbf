@@ -1428,3 +1428,57 @@ process.stdout.write(output);process.stderr.write(p.stderr);process.exit(p.exitC
       },
       60_000,
     );
+
+/** Edit one revision through `E` and return the host's result. */
+async function editTestDescription(
+  repo: ReturnType<typeof createTestEditorRepo>,
+  source: ReturnType<ReturnType<typeof createTestEditorRepo>["ref"]>,
+) {
+  const read = await repo.host.descriptions!.read(source);
+  if (read.kind !== "read") throw new Error(read.kind);
+  const prepared = await repo.host.prepare({
+    kind: "describe-editor",
+    source,
+    originalObservationId: read.observation.observationId,
+  });
+  if (prepared.kind !== "ready") throw new Error(JSON.stringify(prepared));
+  const result = await repo.host.apply(
+    prepared.prepared.handleId,
+    new AbortController().signal,
+    repo.handoff,
+  );
+  if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+  return result;
+}
+
+nativeTest(
+  "a description can be edited when JJ no longer knows which operation created the revision",
+  async () => {
+    const repo = createTestEditorRepo("edited\n\nbody\n");
+    const source = repo.ref("@--");
+    repo.jj("operation", "abandon", "..@-");
+    const result = await editTestDescription(repo, source);
+    expect(result.verdict).toMatchObject({ outcome: "completed", headline: "Description saved." });
+    await repo.host.close();
+  },
+  60_000,
+);
+
+nativeTest(
+  "a pushed revision's remote bookmark stays behind, and the edit still counts as saved",
+  async () => {
+    const repo = createTestEditorRepo("edited pushed\n\nbody\n");
+    const remote = join(repo.root, "remote.git");
+    repo.git("init", "--bare", "-q", remote);
+    const source = repo.ref("@--");
+    repo.jj("git", "remote", "add", "origin", remote);
+    repo.jj("bookmark", "create", "pushed", "-r", source.revisionId);
+    repo.jj("git", "push", "--bookmark", "pushed");
+    const result = await editTestDescription(repo, source);
+    expect(result.verdict).toMatchObject({ outcome: "completed", headline: "Description saved." });
+    expect(repo.ref("pushed@origin").revisionId).toBe(source.revisionId);
+    expect(repo.ref("pushed").revisionId).not.toBe(source.revisionId);
+    await repo.host.close();
+  },
+  60_000,
+);
