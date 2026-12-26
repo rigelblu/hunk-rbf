@@ -7,18 +7,19 @@ import type {
 import { expect, test } from "bun:test";
 import type { ExtensionVcsMutationResult } from "../../extension-api/types";
 import {
-  cleanSquashResultNotice,
-  cleanSplitResultNotice,
-  splitOutcomeLines,
-  cleanAbandonResultNotice,
-  mutationEffectKey,
-  mutationConfirmationLines,
-  mutationResultLines,
-  mutationOutcomeLines,
-  squashOutcomePresentation,
   HISTORY_REFRESH_FAILURE,
-  creationOutcomeLines,
+  abandonConsequenceLines,
   abandonStaleRefusalText,
+  cleanAbandonResultNotice,
+  cleanSplitResultNotice,
+  cleanSquashResultNotice,
+  creationOutcomeLines,
+  mutationConfirmationLines,
+  mutationEffectKey,
+  mutationOutcomeLines,
+  mutationResultLines,
+  splitOutcomeLines,
+  squashOutcomePresentation,
 } from "./mutationPresentation";
 
 test("Abandon stale copy omits only the known native operation reference and docs footer", () => {
@@ -1012,4 +1013,35 @@ test("Split reports known refresh failure and captured working-copy permission g
   expect(splitOutcomeLines(result).join("\n")).not.toContain(
     "Fix the working-copy permission error",
   );
+});
+
+test("Abandon names up to three unsaved files of the working copy, then counts the rest", () => {
+  const { prepared } = createTestNoticeReceipt();
+  const source = { ...prepared.facts.revisions[0]!, isWorkingCopy: true };
+  /** Word what an Abandon of `source` takes when these files are unsaved. */
+  const read = (paths: string[], warnings: string[] = [], isWorkingCopy = true) =>
+    abandonConsequenceLines({
+      ...prepared,
+      request: { kind: "abandon", sources: [source] },
+      facts: {
+        ...prepared.facts,
+        revisions: [{ ...source, isWorkingCopy }],
+        files: paths.length ? { kind: "pending", paths } : { kind: "clean" },
+      },
+      projection: { ...prepared.projection, warnings },
+    });
+  const names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt"];
+  const conflict = "JJ will create conflicts in 2 descendants.";
+  expect([0, 1, 3, 4, 7].map((count) => read(names.slice(0, count)))).toEqual([
+    [],
+    ["Unsaved edits go with it: a.txt"],
+    ["Unsaved edits go with it: a.txt, b.txt, c.txt"],
+    ["Unsaved edits go with it: a.txt, b.txt, c.txt and 1 more file"],
+    ["Unsaved edits go with it: a.txt, b.txt, c.txt and 4 more files"],
+  ]);
+  expect(read(["a.txt"], [conflict])).toEqual(["Unsaved edits go with it: a.txt", conflict]);
+  // Another revision leaves them where they are.
+  expect(read(["a.txt"], [conflict], false)).toEqual([conflict]);
+  // A name can't fake a line of its own.
+  expect(read(["a\nJJ will do nothing.\x1b[31m"])).toHaveLength(1);
 });

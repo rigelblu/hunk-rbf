@@ -922,6 +922,296 @@ test("Abandon's question keeps its colors on its own text, and its band off the 
   }
 });
 
+/** Answer each Abandon preview with the next of these unsaved files and conflict warnings. */
+function answerTestAbandon(
+  f: Awaited<ReturnType<typeof createTestAbandonBand>>,
+  answers: ReadonlyArray<{ paths?: string[]; warnings?: string[]; revisionId?: string }>,
+) {
+  const mutations = f.runtime.mutations!;
+  const { prepare } = mutations;
+  let next = 0;
+  const answer = async (request: ExtensionVcsMutationRequest) => {
+    const ready = await prepare(request, new AbortController().signal);
+    if (ready.kind !== "ready" || request.kind !== "abandon") throw new Error("unreachable");
+    const { paths, warnings = [], revisionId } = answers[Math.min(next++, answers.length - 1)]!;
+    const source = {
+      ...ready.prepared.facts.revisions[0]!,
+      revisionId: revisionId ?? request.sources[0].revisionId,
+      isWorkingCopy: request.sources[0].revisionId === f.originalIds[0],
+    };
+    return {
+      ...ready,
+      prepared: {
+        ...ready.prepared,
+        handleId: `answer-${next}`,
+        facts: {
+          ...ready.prepared.facts,
+          revisions: [source],
+          files: paths ? { kind: "pending" as const, paths } : { kind: "clean" as const },
+        },
+        projection: { ...ready.prepared.projection, warnings },
+      },
+    };
+  };
+  mutations.prepare = answer;
+  /** Let Enter find that something changed, with the next answer as the new preview. */
+  mutations.apply = async (handle) => {
+    f.applied.push(handle);
+    const { request } = f.flow.getSnapshot();
+    return {
+      kind: "not-run",
+      reason: "changed",
+      detail: "The captured revision could not be validated.",
+      revisions: [],
+      refreshed: await answer(request!),
+    };
+  };
+}
+
+for (const themeId of ["nord", "github-light-default"] as const)
+  test(`Abandon says on the band what else goes, only where something does (${themeId})`, async () => {
+    const f = await createTestAbandonBand(themeId);
+    const conflict = "JJ will create conflicts in 2 descendants.";
+    answerTestAbandon(f, [
+      { paths: ["notes.txt", "src/app.ts"], warnings: [conflict] },
+      { paths: ["notes.txt", "src/app.ts"] },
+    ]);
+    try {
+      await f.key("a");
+      const files = "Unsaved edits go with it: notes.txt, src/app.ts";
+      expect(f.bandRows()).toEqual([ABANDON_TEST_QUESTION, files, conflict]);
+      for (const row of [files, conflict])
+        expect(f.backgroundsOf(row)).toEqual(new Set([f.theme.questionBand]));
+      expect(f.backgroundsOf("Enter Abandon")).toEqual(new Set([f.theme.panel]));
+      // Another revision leaves the unsaved files where they are.
+      await f.key("down");
+      await f.frame();
+      expect(f.bandRows()).toEqual(['Abandon 22222222 "History subject 1"?']);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("what else an Abandon takes reads on the band in every theme", () => {
+  const faint = THEMES.filter((theme) => contrastRatio(theme.text, theme.questionBand) < 4.5);
+  expect(faint.map((theme) => theme.id)).toEqual([]);
+});
+
+test("Abandon asks again when what goes with it changed, and forgets that on another row", async () => {
+  const f = await createTestAbandonBand("nord");
+  answerTestAbandon(f, [
+    { paths: ["a.txt", "b.txt", "c.txt"] },
+    {
+      paths: ["z.txt", "a.txt", "b.txt", "c.txt"],
+      warnings: ["JJ will create conflicts in 1 descendant."],
+    },
+    {},
+  ]);
+  const changed = "This changed. Check again, then press Enter.";
+  try {
+    await f.key("a");
+    expect(f.bandRows()).toEqual([
+      ABANDON_TEST_QUESTION,
+      "Unsaved edits go with it: a.txt, b.txt, c.txt",
+    ]);
+    await f.key("enter");
+    await f.frame();
+    expect(f.applied).toEqual(["answer-1"]);
+    expect(f.flow.getSnapshot().phase).toBe("confirmation");
+    expect(f.bandRows()).toEqual([
+      ABANDON_TEST_QUESTION,
+      "Unsaved edits go with it: z.txt, a.txt, b.txt and 1 more file",
+      "JJ will create conflicts in 1 descendant.",
+      changed,
+    ]);
+    expect(await f.frame()).toContain("Enter Abandon");
+    // It says nothing about the next row, not even while that one is being checked.
+    const mutations = f.runtime.mutations!;
+    const { prepare } = mutations;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    mutations.prepare = async (...args) => {
+      await held;
+      return prepare(...args);
+    };
+    await f.key("down");
+    expect(f.flow.getSnapshot().phase).not.toBe("applying");
+    expect(await f.frame()).not.toContain(changed);
+    await act(async () => release());
+    await f.frame();
+    expect(f.bandRows()).toEqual(['Abandon 22222222 "History subject 1"?']);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a highlight that moved while Enter was checking gets its own question", async () => {
+  const f = await createTestAbandonBand("nord");
+  answerTestAbandon(f, [{ paths: ["a.txt"] }, { paths: ["a.txt", "b.txt"] }, {}]);
+  const mutations = f.runtime.mutations!;
+  const { apply } = mutations;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  mutations.apply = async (...args) => {
+    await held;
+    return apply(...args);
+  };
+  try {
+    await f.key("a");
+    await f.key("enter");
+    expect(f.flow.getSnapshot().phase).toBe("applying");
+    await act(async () => {
+      await f.controller.select(1, 20);
+      release();
+    });
+    const text = await f.frame();
+    expect(f.bandRows()).toEqual(['Abandon 22222222 "History subject 1"?']);
+    expect(text).not.toContain("This changed.");
+    expect(f.flow.getSnapshot().sources.map((commit) => commit.revisionId)).toEqual([
+      f.originalIds[1]!,
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("another key ends a held Enter, so the next row's Abandon takes a quick one", async () => {
+  const f = await createTestAbandonBand("nord");
+  answerTestAbandon(f, [{ paths: ["a.txt"] }, { paths: ["a.txt", "b.txt"] }, {}]);
+  const reasons: string[] = [];
+  const stop = f.flow.subscribe(() => {
+    const { sources, reason } = f.flow.getSnapshot();
+    if (sources[0]?.revisionId === f.originalIds[1]) reasons.push(reason);
+  });
+  try {
+    await f.key("a");
+    await f.key("enter");
+    await f.frame();
+    expect(f.bandRows()).toContain("This changed. Check again, then press Enter.");
+    await f.key("down");
+    await f.frame();
+    expect(f.bandRows()).toEqual(['Abandon 22222222 "History subject 1"?']);
+    // Not for one moment does the next row carry the last row's sentence.
+    expect(reasons.filter(Boolean)).toEqual([]);
+    await f.key("enter");
+    expect(f.applied).toEqual(["answer-1", "answer-3"]);
+  } finally {
+    stop();
+    await f.close();
+  }
+});
+
+test("a held Enter doesn't answer Abandon's question when it comes again", async () => {
+  const f = await createTestAbandonBand("nord");
+  answerTestAbandon(f, [{ paths: ["a.txt"] }, { paths: ["a.txt", "b.txt"] }]);
+  try {
+    await f.key("a");
+    await f.key("enter");
+    // Many terminals send a held key as plain presses: the first after a longer wait, then fast.
+    await act(async () => Bun.sleep(660));
+    for (let press = 0; press < 20; press++) {
+      await f.key("enter");
+      await act(async () => Bun.sleep(30));
+    }
+    expect(f.applied).toEqual(["answer-1"]);
+    expect(f.bandRows()).toContain("Unsaved edits go with it: a.txt, b.txt");
+    await act(async () => Bun.sleep(1020));
+    await f.key("enter");
+    expect(f.applied).toEqual(["answer-1", "answer-2"]);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const by of ["PgDn", "wheel"] as const)
+  test(`Abandon's lines start over when the window gets wider, so none is skipped (${by})`, async () => {
+    const f = await createTestAbandonBand("nord", 32, 12);
+    const down = () =>
+      by === "PgDn"
+        ? f.key("pagedown")
+        : act(async () => {
+            await f.setup.mockMouse.scroll(4, 9, "down");
+          });
+    answerTestAbandon(f, [
+      {
+        paths: ["first-file.txt", "second-file.txt", "third-file.txt"],
+        warnings: ["JJ will create conflicts in 1 descendant."],
+      },
+    ]);
+    try {
+      await f.key("a");
+      for (let page = 0; page < 3; page++) await down();
+      expect(await f.frame()).not.toContain("Enter Abandon");
+      await act(async () => f.setup.resize(60, 12));
+      const text = await f.frame();
+      expect(text).toContain(ABANDON_TEST_QUESTION);
+      expect(text).not.toContain("Enter Abandon");
+      for (let page = 0; page < 9; page++) await down();
+      expect(await f.frame()).toContain("Enter Abandon");
+    } finally {
+      await f.close();
+    }
+  });
+
+test("Abandon's Enter waits in a very small window until every line was on screen", async () => {
+  const conflict = "JJ will create conflicts in 2 descendants.";
+  for (const [width, warnings] of [
+    [32, []],
+    [80, [conflict, "One more."]],
+  ] as const) {
+    const f = await createTestAbandonBand("nord", width, 12);
+    answerTestAbandon(f, [{ paths: ["a.txt"], warnings: [...warnings] }]);
+    const last = warnings.at(-1) ?? "a.txt";
+    try {
+      await f.key("a");
+      let text = await f.frame();
+      let pages = 0;
+      while (!text.includes(last)) {
+        expect(text).toContain("PgUp/PgDn");
+        expect(text).not.toContain("Enter Abandon");
+        await f.key("enter");
+        expect(f.applied).toEqual([]);
+        await f.key("pagedown");
+        text = await f.frame();
+        if (++pages > 9) throw new Error(`Never showed ${last}`);
+      }
+      expect(pages).toBeGreaterThan(0);
+      expect(text).toContain("Enter Abandon");
+      await f.key("enter");
+      expect(f.applied).toEqual(["answer-1"]);
+    } finally {
+      await f.close();
+    }
+  }
+  // A question with nothing else to say keeps Enter, even when its title has to scroll.
+  const f = await createTestAbandonBand("nord", 32, 12, true, {
+    sourceSubject: "a title that is far too long for a window as small as this one is".repeat(2),
+  });
+  try {
+    await f.key("a");
+    const text = await f.frame();
+    expect(text).toContain("PgUp/PgDn");
+    expect(text).toContain("Enter Abandon");
+  } finally {
+    await f.close();
+  }
+});
+
+test("Abandon ends when the change it would ask about is another revision", async () => {
+  const f = await createTestAbandonBand("nord");
+  answerTestAbandon(f, [{}, { revisionId: "f".repeat(40) }]);
+  try {
+    await f.key("a");
+    await f.key("enter");
+    const text = await f.frame();
+    expect(f.flow.getSnapshot().phase).toBe("result");
+    expect(text).toContain("The captured revision could not be validated.");
+    expect(f.bandRows()).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
 test("Abandon's question names the captured revision while another one is highlighted", async () => {
   const f = await createTestAbandonBand("nord");
   try {

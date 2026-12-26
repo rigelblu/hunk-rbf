@@ -412,3 +412,52 @@ readsTest("checks the files again when another command lands during the final ch
   // preview, and the read-back.
   expect(repo.calls().filter(({ args }) => args.includes("status"))).toHaveLength(5);
 });
+
+describe("the unsaved files an Abandon takes", () => {
+  /** Save one more file right before the dry run, after Hunk has read which files are unsaved. */
+  const saveBeforeDryRun = (flag: string) => `
+if (has(${JSON.stringify(flag)}) && !has("late") && args.includes("abandon")) {
+  set("late");
+  writeFileSync("late.txt", "saved between two reads\\n");
+}`;
+
+  readsTest("names one saved while the question was being prepared", async () => {
+    const repo = createReadsTestRepo(saveBeforeDryRun("asking"));
+    repo.write("a.txt", "unsaved\n");
+    repo.set("asking");
+    expect(await repo.prepare({ kind: "abandon", sources: [repo.ref("@")] })).toMatchObject({
+      kind: "ready",
+      prepared: { facts: { files: { kind: "pending", paths: ["a.txt", "late.txt"] } } },
+    });
+  });
+
+  readsTest("asks again for one saved during the check that Enter starts", async () => {
+    const repo = createReadsTestRepo(saveBeforeDryRun("applying"));
+    repo.write("a.txt", "unsaved\n");
+    // New text in a file the question named makes Hunk prepare again, without a new question.
+    const result = await repo.confirm({ kind: "abandon", sources: [repo.ref("@")] }, () =>
+      repo.write("a.txt", "unsaved, and changed again\n"),
+    );
+    expect(repo.has("late")).toBe(true);
+    expect(repo.has("ran")).toBe(false);
+    expect(repo.files()).toMatchObject({ "late.txt": "saved between two reads\n" });
+    expect(result).toMatchObject({
+      kind: "not-run",
+      reason: "changed",
+      refreshed: {
+        prepared: { facts: { files: { kind: "pending", paths: ["late.txt", "a.txt"] } } },
+      },
+    });
+  });
+
+  readsTest("refuses when JJ's list of them can't be read", async () => {
+    const repo = createReadsTestRepo(
+      `if (args.includes("diff") && args.includes("-T")) { console.log("not what Hunk expects"); process.exit(0); }`,
+    );
+    repo.write("a.txt", "unsaved\n");
+    expect(await repo.prepare({ kind: "abandon", sources: [repo.ref("@")] })).toMatchObject({
+      kind: "refused",
+      reason: "JJ's output was not what Hunk expects.",
+    });
+  });
+});

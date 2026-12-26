@@ -234,6 +234,9 @@ export class HistoryMutationFlowController
     row: null,
     at: Number.NEGATIVE_INFINITY,
   };
+  private lastAbandonEnter = Number.NEGATIVE_INFINITY;
+  /** Set while an Abandon's question came again and no fresh Enter has answered it. */
+  private abandonAskedAgain = false;
   private pendingSelectAfter: { revisionId: string; logicalId?: string } | null = null;
   private pendingSuccessor: Parameters<LogController["refreshAfterMutation"]>[4];
   private snapshot: HistoryOperationSnapshot;
@@ -1002,6 +1005,7 @@ export class HistoryMutationFlowController
     // The key press that opened the action also runs it, once it is prepared.
     let runsAtOnce = false;
     this.abandonCandidate = null;
+    this.abandonAskedAgain = false;
     this.abandonAdmitting = false;
     // The full editor and recovery take their target before any wait, and own their keys from here.
     // The inline summary opens when its text is read, so what's typed after `i` waits for the field.
@@ -1834,6 +1838,7 @@ export class HistoryMutationFlowController
     if (s.prepared) void this.discardInQueue(s.prepared.handleId);
     this.publish({
       prepared: null,
+      reason: "",
       sources:
         highlighted && !abandonTargetRefusal(highlighted)
           ? [Object.freeze({ ...highlighted })]
@@ -2694,8 +2699,16 @@ export class HistoryMutationFlowController
             }
             return;
           }
+          // The same revision with other files or conflicts is a new question. Any other change
+          // ends the Abandon.
+          const asksAbandonAgain =
+            prepared.request.kind === "abandon" &&
+            prepared.facts.revisions[0] !== undefined &&
+            result.refreshed.kind === "ready" &&
+            result.refreshed.prepared.facts.revisions[0]?.revisionId ===
+              prepared.facts.revisions[0].revisionId;
           if (
-            prepared.request.kind === "abandon" ||
+            (prepared.request.kind === "abandon" && !asksAbandonAgain) ||
             isHistoryRecoveryOperation(this.snapshot.operation) ||
             this.isDirectAction()
           ) {
@@ -2747,8 +2760,15 @@ export class HistoryMutationFlowController
                     ? "History or files changed. Review the updated squash, then press Enter again."
                     : this.snapshot.operation === "describe" && this.snapshot.summary?.stale
                       ? "Revision changed."
-                      : result.detail,
+                      : asksAbandonAgain
+                        ? "This changed. Check again, then press Enter."
+                        : result.detail,
             });
+          if (asksAbandonAgain) {
+            this.abandonAskedAgain = true;
+            // The highlight can have moved while the check ran.
+            this.scheduleAbandonRetarget();
+          }
           return;
         }
         if (result.kind === "not-run" && result.reason !== "start-failed") {
@@ -4213,7 +4233,7 @@ export class HistoryMutationFlowController
   }
   /** Change presentation-only focus/details/scroll without touching source membership. */
   updateView(
-    update: Pick<Partial<HistoryOperationSnapshot>, "focus" | "details" | "scroll">,
+    update: Pick<Partial<HistoryOperationSnapshot>, "focus" | "details" | "scroll" | "scrollWidth">,
     expected?: Pick<HistoryOperationSnapshot, "visit" | "attempt" | "phase">,
   ) {
     if (
@@ -4418,7 +4438,18 @@ export class HistoryMutationFlowController
     const recovery = isHistoryRecoveryOperation(s.operation);
     if (recovery || s.operation === "abandon" || s.operation === "split") {
       const layout = recovery ? recoveryDockLayout(this, frame) : abandonDockLayout(this, frame);
+      // Another key in between ends a held Enter, so the next one is a new press.
+      if (s.operation === "abandon" && !["enter", "return"].includes(key.name))
+        this.lastAbandonEnter = Number.NEGATIVE_INFINITY;
       if (!plain || repeat) return true;
+      if (s.operation === "abandon" && ["enter", "return"].includes(key.name)) {
+        // The rest of a held Enter must not answer a question that just came again.
+        const now = performance.now();
+        const isHeld = now - this.lastAbandonEnter < FIRST_REPEAT_MS;
+        this.lastAbandonEnter = now;
+        if (this.abandonAskedAgain && isHeld) return true;
+        this.abandonAskedAgain = false;
+      }
       if (recovery && s.visit && key.name === "escape") {
         void this.cancelVisit(s.visit, s.attempt);
         return true;
@@ -4439,6 +4470,7 @@ export class HistoryMutationFlowController
               layout.maxScroll,
               Math.max(0, layout.top + (key.name === "pageup" ? -1 : 1) * layout.bodyRows),
             ),
+            scrollWidth: frame.terminalWidth,
           },
           s,
         );

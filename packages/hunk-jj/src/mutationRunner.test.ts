@@ -2,9 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -259,7 +261,7 @@ describe("createJjMutationCapability", () => {
       expect(repo.operation()).toBe(before);
       expect(readFileSync(join(repo.dir, "three.txt"), "utf8")).toBe("three, edited\n");
       expect(prepared.facts.files).toEqual({ kind: "pending", paths: ["new.txt", "three.txt"] });
-      // The pending edits belong to the revision; the preview shows no separate warning.
+      // The host names the files itself, so the provider adds no warning.
       expect(prepared.projection.warnings).toEqual([]);
       expect(prepared.preview?.operations).toMatchObject([
         { isSnapshot: true },
@@ -272,6 +274,154 @@ describe("createJjMutationCapability", () => {
       expect(repo.log()).toEqual(["", "two", "one"]);
       expect(existsSync(join(repo.dir, "new.txt"))).toBe(false);
       expect(existsSync(join(repo.dir, "three.txt"))).toBe(false);
+    },
+    JjMutationTestTimeoutMs,
+  );
+
+  for (const [change, before, after, names] of [
+    ["joins none", [], ["late.txt"], ["late.txt"]],
+    ["joins three", ["a.txt", "b.txt", "c.txt"], ["z.txt"], ["z.txt", "a.txt", "b.txt", "c.txt"]],
+    ["left two", ["a.txt", "b.txt"], ["-b.txt"], ["a.txt"]],
+    ["took another's place", ["a.txt"], ["-a.txt", "b.txt"], ["b.txt"]],
+    ["was deleted in another's place", ["a.txt"], ["-a.txt", "-one.txt"], ["one.txt"]],
+  ] as ReadonlyArray<[string, string[], string[], string[]]>)
+    jjTest(
+      `asks again when a file ${change} before the working copy is abandoned`,
+      async () => {
+        const repo = createMutationTestRepo();
+        for (const file of before) writeFileSync(join(repo.dir, file), "unsaved\n");
+        const { capability, prepared } = await prepareTestAbandon(repo, repo.ref("@"));
+        for (const file of after)
+          if (file.startsWith("-")) rmSync(join(repo.dir, file.slice(1)));
+          else writeFileSync(join(repo.dir, file), "saved after the question\n");
+
+        const asked = await capability.apply(prepared.handleId, repo.execution, { cwd: repo.dir });
+
+        expect(repo.commands).toEqual([]);
+        expect(asked).toMatchObject({
+          kind: "not-run",
+          reason: "changed",
+          refreshed: { prepared: { facts: { files: { kind: "pending", paths: [...names] } } } },
+        });
+        // Nothing ran: a saved file is there, and a deleted one isn't back.
+        const wasDeleted = (file: string) => after.includes(`-${file}`);
+        for (const file of names)
+          expect([file, existsSync(join(repo.dir, file))]).toEqual([file, !wasDeleted(file)]);
+        if (asked.kind !== "not-run" || asked.reason !== "changed") throw new Error("unreachable");
+        if (asked.refreshed.kind !== "ready") throw new Error("expected a new question");
+        const result = await capability.apply(asked.refreshed.prepared.handleId, repo.execution, {
+          cwd: repo.dir,
+        });
+        expect(result).toMatchObject({ kind: "ran", verdict: { outcome: "completed" } });
+        for (const file of names)
+          expect([file, existsSync(join(repo.dir, file))]).toEqual([file, wasDeleted(file)]);
+      },
+      JjMutationTestTimeoutMs,
+    );
+
+  jjTest(
+    "abandons at once when a listed file only changed again, a renamed one too",
+    async () => {
+      const repo = createMutationTestRepo();
+      mkdirSync(join(repo.dir, "src"));
+      const lines = Array.from({ length: 20 }, (_, line) => `line ${line}\n`).join("");
+      writeFileSync(join(repo.dir, "src", "a.txt"), lines);
+      repo.jj("new", "-m", "four");
+      mkdirSync(join(repo.dir, "lib"));
+      renameSync(join(repo.dir, "src", "a.txt"), join(repo.dir, "lib", "a.txt"));
+      writeFileSync(join(repo.dir, "notes.txt"), "first\n");
+
+      // Every other request goes on showing jj's own words for a rename.
+      const theirs = { paths: [expect.stringContaining("=>"), "notes.txt"] };
+      const other = await prepareTestAbandon(repo, repo.ref("@--"));
+      expect(other.prepared.facts.files).toMatchObject(theirs);
+      expect(
+        await createJjMutationCapability({ env: repo.env }).prepare(
+          { kind: "squash", sources: [repo.ref("@")], destination: repo.ref("@-") },
+          { cwd: repo.dir },
+        ),
+      ).toMatchObject({ kind: "ready", prepared: { facts: { files: theirs } } });
+      const { capability, prepared } = await prepareTestAbandon(repo, repo.ref("@"));
+      expect(prepared.facts.files).toEqual({ kind: "pending", paths: ["lib/a.txt", "notes.txt"] });
+
+      // With no line left of it, jj reads the rename as one removed and one added file.
+      writeFileSync(join(repo.dir, "lib", "a.txt"), "nothing of it is left\n");
+      writeFileSync(join(repo.dir, "notes.txt"), "second\n");
+      const result = await capability.apply(prepared.handleId, repo.execution, { cwd: repo.dir });
+
+      expect(repo.commands).toHaveLength(1);
+      expect(result).toMatchObject({ kind: "ran", verdict: { outcome: "completed" } });
+      expect(existsSync(join(repo.dir, "lib", "a.txt"))).toBe(false);
+      expect(readFileSync(join(repo.dir, "src", "a.txt"), "utf8")).toBe(lines);
+    },
+    JjMutationTestTimeoutMs,
+  );
+
+  jjTest(
+    "asks again when a new file takes a renamed file's old path, and names it first",
+    async () => {
+      const repo = createMutationTestRepo();
+      const lines = Array.from({ length: 20 }, (_, line) => `line ${line}\n`).join("");
+      writeFileSync(join(repo.dir, "z.txt"), lines);
+      repo.jj("new", "-m", "four");
+      renameSync(join(repo.dir, "z.txt"), join(repo.dir, "b.txt"));
+      const { capability, prepared } = await prepareTestAbandon(repo, repo.ref("@"));
+      expect(prepared.facts.files).toEqual({ kind: "pending", paths: ["b.txt"] });
+
+      writeFileSync(join(repo.dir, "z.txt"), "work the question never named\n");
+      const result = await capability.apply(prepared.handleId, repo.execution, { cwd: repo.dir });
+
+      expect(result).toMatchObject({
+        kind: "not-run",
+        reason: "changed",
+        refreshed: {
+          prepared: { facts: { files: { kind: "pending", paths: ["z.txt", "b.txt"] } } },
+        },
+      });
+      expect(repo.commands).toEqual([]);
+      expect(readFileSync(join(repo.dir, "z.txt"), "utf8")).toBe("work the question never named\n");
+    },
+    JjMutationTestTimeoutMs,
+  );
+
+  jjTest(
+    "warns about every descendant an abandon leaves in conflict",
+    async () => {
+      const repo = createMutationTestRepo();
+      writeFileSync(join(repo.dir, "line.txt"), "added\n");
+      const lowest = repo.ref("@").logicalId!;
+      for (const text of ["second", "third", "fourth"]) {
+        repo.jj("new", "-m", text);
+        writeFileSync(join(repo.dir, "line.txt"), `${text}\n`);
+      }
+      // The empty working copy on top has the conflict too.
+      repo.jj("new");
+      const { prepared } = await prepareTestAbandon(repo, repo.ref(lowest));
+      expect(prepared.projection.warnings).toEqual(["JJ will create conflicts in 4 descendants."]);
+    },
+    JjMutationTestTimeoutMs,
+  );
+
+  jjTest(
+    "asks again when a late edit makes the abandon leave a conflict",
+    async () => {
+      const repo = createMutationTestRepo();
+      const two = repo.ref("@-");
+      const { capability, prepared } = await prepareTestAbandon(repo, two);
+      expect(prepared.projection.warnings).toEqual([]);
+
+      writeFileSync(join(repo.dir, "two.txt"), "two, edited in the working copy\n");
+      const asked = await capability.apply(prepared.handleId, repo.execution, { cwd: repo.dir });
+
+      expect(repo.commands).toEqual([]);
+      expect(asked).toMatchObject({
+        kind: "not-run",
+        reason: "changed",
+        refreshed: {
+          prepared: { projection: { warnings: ["JJ will create conflicts in 1 descendant."] } },
+        },
+      });
+      expect(repo.log()).toEqual(["three", "two", "one"]);
     },
     JjMutationTestTimeoutMs,
   );

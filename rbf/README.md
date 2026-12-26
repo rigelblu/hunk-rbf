@@ -291,8 +291,20 @@ browse. A highlighted row that can't be abandoned, such as an immutable one, sho
 offers no **Enter Abandon**. The graph, fixed target heading and controls stay unstruck. When
 ready, the footer names the revision and asks: `Abandon yxsxwuko "fix: try a shorter answer"?`
 **Enter Abandon** runs it once;
-**Esc Cancel** leaves it and restores normal styling. There is no separate confirmation. File edits belong to the
-working-copy revision and leave your files when that revision is abandoned.
+**Esc Cancel** leaves it and restores normal styling. There is no separate confirmation.
+
+Under the question Hunk says what else goes, when something does:
+
+- **`Unsaved edits go with it: notes.txt, src/app.ts`** when you abandon your working copy. File edits
+  belong to that revision and leave your files with it. It names three files and counts the rest
+- **`JJ will create conflicts in 2 descendants.`** when the revisions on top can't do without this one
+
+When another file joins or leaves that list before you press Enter, or the conflicts change, nothing
+runs. The question comes again with the new files first, and ends with `This changed. Check again, then
+press Enter.` More edits in a file it named already don't ask again. In a very small window these lines
+can sit below the edge: **Enter Abandon** appears once **PgDn** has shown the last one. Below 32 by 12
+characters Hunk asks for a larger window. A question that came again takes no Enter within a second of
+the last one, so that a held key can't answer it.
 
 Clean verified completion returns to browsing with a persistent notice of how many revisions
 were abandoned; after abandoning your working copy it adds "(including unsaved edits)" when

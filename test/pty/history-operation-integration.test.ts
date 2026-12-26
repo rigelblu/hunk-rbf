@@ -2782,13 +2782,58 @@ describe("real Abandon clean notice after JJ records pending edits", () => {
     }
   });
 
-  jjTest("edits written after the ready line read as case 1", async () => {
+  jjTest("in a very small window Enter waits until the new file's name was on screen", async () => {
+    const f = createAbandonNoticePtyTestRepo();
+    const session = await launchAbandonNoticePtyTest(f, 32, 12);
+    try {
+      session.writeRaw("a");
+      await session.waitForText(/Enter Abandon/, { timeout: 15_000 });
+      writeFileSync(join(f.cwd, "important-notes.txt"), "never seen\n");
+      const before = f.operations();
+      await session.press("enter");
+      const asked = await harness.waitForSnapshot(
+        session,
+        (text) =>
+          text.includes("PgUp/PgDn") &&
+          !text.includes("Enter Abandon") &&
+          !text.includes("Running action…"),
+        15_000,
+      );
+      expect(asked).toContain("PgUp/PgDn");
+      await session.press("enter");
+      let text = asked;
+      while (!text.includes("important-notes.txt")) {
+        await session.press("pagedown");
+        text = await harness.waitForSnapshot(session, (next) => next !== text, 5_000);
+      }
+      expect(existsSync(join(f.cwd, "important-notes.txt"))).toBe(true);
+      expect(f.operations()).toEqual(before);
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("a file saved after the question is named before a second Enter takes it", async () => {
     const f = createAbandonNoticePtyTestRepo();
     const session = await launchAbandonNoticePtyTest(f);
     try {
       session.writeRaw("a");
-      await session.waitForText(ABANDON_QUESTION, { timeout: 15_000 });
+      const clean = await session.waitForText(ABANDON_QUESTION, { timeout: 15_000 });
+      expect(clean).not.toContain("Unsaved edits");
       writeFileSync(join(f.cwd, "notes.txt"), "late note\n");
+      const before = f.operations();
+      await session.press("enter");
+      const again = await session.waitForText("This changed. Check again, then press Enter.", {
+        timeout: 15_000,
+      });
+      expect(again).toContain("Unsaved edits go with it: notes.txt");
+      expect(again).toContain("Enter Abandon");
+      expect(readFileSync(join(f.cwd, "notes.txt"), "utf8")).toBe("late note\n");
+      expect(f.operations()).toEqual(before);
+      // The same file saved once more is no news.
+      writeFileSync(join(f.cwd, "notes.txt"), "late note, longer\n");
+      // An Enter within a second counts as the rest of a held one.
+      await Bun.sleep(1_100);
       await session.press("enter");
       const text = await session.waitForText(/1 revision was abandoned\b/, { timeout: 15_000 });
       expect(abandonNoticePtyTestRows(text, "fx11-notice-late-edit-80")).toEqual([
@@ -2845,11 +2890,14 @@ jjTest("refresh-only recovery after Abandon", async () => {
     session.writeRaw("r");
     text = await harness.waitForSnapshot(
       session,
-      (text) => !text.includes("History out of date") && !text.includes("R1 older"),
+      // The rows are drawn first, and the footer closes a moment later.
+      (text) =>
+        !text.includes("History out of date") &&
+        !text.includes("R1 older") &&
+        !text.includes("History couldn’t be refreshed."),
       15_000,
     );
     expect(text).toContain("R2 newer");
-    expect(text).not.toContain("History couldn’t be refreshed.");
     expect(realAbandons()).toHaveLength(1);
   } finally {
     session.close();
