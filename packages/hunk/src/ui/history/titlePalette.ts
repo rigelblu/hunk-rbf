@@ -15,7 +15,8 @@ export function resolveHistoryTitlePalette(
   color = true,
 ): Record<HistoryTitleRole, string> {
   if (!color) {
-    return { empty: theme.text, divergent: theme.text, undescribed: theme.text, text: theme.text };
+    const { text } = theme;
+    return { empty: text, divergent: text, conflict: text, undescribed: text, text };
   }
   const fallback = FALLBACK_TERMINAL_COLORS[theme.appearance];
   const detected = theme.id === TERMINAL_THEME_ID ? getDetectedTerminalColors() : undefined;
@@ -25,6 +26,7 @@ export function resolveHistoryTitlePalette(
   return {
     empty: ensureMinimumContrast(yellow, background),
     divergent: ensureMinimumContrast(red, background),
+    conflict: ensureMinimumContrast(red, background),
     undescribed: ensureMinimumContrast(yellow, background),
     text: theme.text,
   };

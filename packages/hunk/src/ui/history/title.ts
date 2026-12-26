@@ -4,18 +4,20 @@ import { fitText } from "../lib/text";
 
 /** The subject a provider gives a revision that has no description. */
 export const HISTORY_NO_DESCRIPTION = "(no description set)";
-type TitleCommit = Pick<HistoryCommit, "subject" | "isEmpty" | "isDivergent">;
-export type HistoryTitleRole = "empty" | "divergent" | "undescribed" | "text";
+type StateCommit = Pick<HistoryCommit, "isEmpty" | "isDivergent" | "hasConflict">;
+export type TitleCommit = StateCommit & Pick<HistoryCommit, "subject">;
+export type HistoryTitleRole = "empty" | "divergent" | "conflict" | "undescribed" | "text";
 export interface HistoryTitleSpan {
   text: string;
   role: HistoryTitleRole;
 }
 
 /** Plan generated ASCII state markers without modifying the semantic subject or editor value. */
-export function planHistoryTitlePrefix(commit: Pick<TitleCommit, "isEmpty" | "isDivergent">) {
+export function planHistoryTitlePrefix(commit: StateCommit) {
   const markers: HistoryTitleSpan[] = [];
   if (commit.isEmpty === true) markers.push({ text: "(empty)", role: "empty" });
   if (commit.isDivergent === true) markers.push({ text: "(divergent)", role: "divergent" });
+  if (commit.hasConflict === true) markers.push({ text: "(conflict)", role: "conflict" });
   const spans = markers.flatMap((marker, index) =>
     index ? [{ text: " ", role: "text" as const }, marker] : [marker],
   );
@@ -51,7 +53,10 @@ export function splitHistoryTitle(commit: TitleCommit, title: string): HistoryTi
   return spans;
 }
 
-/** Fit titles while retaining each complete leading marker whenever its cells fit. */
+/**
+ * Fit titles while retaining each complete leading marker whenever its cells fit. A marker that
+ * found no cell at all leaves the overflow marker behind, at the cost of a closing parenthesis.
+ */
 export function formatHistoryTitle(commit: TitleCommit, width?: number, overflowMarker = ".") {
   const subject = sanitizeTerminalLine(commit.subject).replaceAll("\t", " ");
   const prefix = planHistoryTitlePrefix(commit);
@@ -64,7 +69,8 @@ export function formatHistoryTitle(commit: TitleCommit, width?: number, overflow
   let remaining = width;
   for (const [index, marker] of prefix.markers.entries()) {
     const gap = fitted ? 1 : 0;
-    if (remaining <= gap) return fitted;
+    if (remaining <= gap)
+      return `${remaining ? fitted : fitted.slice(0, -overflowMarker.length)}${overflowMarker}`;
     if (remaining < gap + marker.text.length) {
       const rest = [...prefix.markers.slice(index).map((entry) => entry.text), subject].join(" ");
       return `${fitted}${gap ? " " : ""}${fitText(rest, remaining - gap, overflowMarker)}`;

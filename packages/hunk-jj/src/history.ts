@@ -20,7 +20,7 @@ import { firstJjErrorLine } from "./commands";
 import { NativeHistoryParser } from "./nativeHistoryParser";
 import { joinStoppedChecks, type WorkingCopyEmptiness } from "./workingCopyEmptiness";
 
-const HISTORY_FIELDS_PER_COMMIT = 18;
+const HISTORY_FIELDS_PER_COMMIT = 19;
 const REF_SEPARATOR = "\x1f";
 const REF_MARKER_SEPARATOR = "\x1d";
 /** Markers every bookmark or tag label, local or remote, may carry: none, or `??` for a conflict. */
@@ -87,6 +87,7 @@ const JJ_HISTORY_TEMPLATE =
     // A hidden old version isn't the one its change id finds, though JJ calls it not divergent.
     'if(divergent, "true", if(hidden, "", "false"))',
     "change_id.shortest()",
+    'if(conflict, "true", "false")',
   ].join(' ++ "\\0" ++ ') + ' ++ "\\0"';
 
 /** Emits distinguished native graph body records and escaped machine fields. */
@@ -112,6 +113,7 @@ function buildNativeHistoryTemplate(
     // A hidden old version isn't the one its change id finds, though JJ calls it not divergent.
     'if(divergent, "true", if(hidden, "", "false"))',
     "change_id.shortest()",
+    'if(conflict, "true", "false")',
   ];
   if (input?.kind === "expression" && fieldsPerCommit > HISTORY_FIELDS_PER_COMMIT) {
     const selected = `(${input.expression}) | root()`;
@@ -547,6 +549,7 @@ export function parseJjHistory(
     const immutableField = fields[offset + 15]!;
     const divergentField = fields[offset + 16]!;
     const shortestChangeId = fields[offset + 17]!;
+    const conflictField = fields[offset + 18]!;
 
     if (
       !FULL_COMMIT_ID_PATTERN.test(revisionId) ||
@@ -555,6 +558,7 @@ export function parseJjHistory(
       !authoredAt ||
       (emptyField !== "true" && emptyField !== "false" && emptyField !== "unknown") ||
       (immutableField !== "true" && immutableField !== "false") ||
+      (conflictField !== "true" && conflictField !== "false") ||
       !["true", "false", ""].includes(divergentField) ||
       displayId.includes("/") !== (divergentField === "true")
     ) {
@@ -616,6 +620,7 @@ export function parseJjHistory(
       ...(emptyField === "unknown" ? {} : { isEmpty: emptyField === "true" }),
       isImmutable: immutableField === "true",
       ...(divergentField ? { isDivergent: divergentField === "true" } : {}),
+      hasConflict: conflictField === "true",
     });
   }
   return commits;

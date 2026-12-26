@@ -8,7 +8,7 @@ import {
   renderHistoryCutoffs,
   renderHistoryCutoffConvergence,
 } from "../history/staticProjection";
-import { formatHistoryTitle, planHistoryTitlePrefix } from "../history/title";
+import { formatHistoryTitle, planHistoryTitlePrefix, type TitleCommit } from "../history/title";
 import { fitText, measureTextWidth } from "../lib/text";
 import {
   fitJjSummary,
@@ -29,8 +29,8 @@ import {
 
 /**
  * Lay out the JJ view's metadata-first first line: operation label, change ID with copy icon,
- * author · time, the head/bookmark/tag summary, then the bare workspace-ref group (hk-92's two
- * groups). Every cell is measured here so the renderer only paints.
+ * author · time, the head/bookmark/tag summary, the bare workspace-ref group (hk-92's two groups),
+ * then `conflict`. Every cell is measured here so the renderer only paints.
  */
 export interface JjMetadataHeader {
   /**
@@ -53,6 +53,8 @@ export interface JjMetadataHeader {
   summaryHead: string;
   /** Workspace and other generic refs as the bare group `@default, @peer` on line 1. */
   refs: string;
+  /** `conflict` at the end of line 1 for a conflicted revision, else empty. */
+  conflict: string;
   /** The part of the summary that did not fit on line 1, usually the bookmark run; drawn on line 3. */
   spillSummary: string;
   /** The head part `spillSummary` starts with. */
@@ -96,6 +98,8 @@ export interface LogResponsiveRow {
   summaryGap: number;
   secondaryWidth: number;
   title: string;
+  /** The commit as its title tells it: without the conflict when line 1 says that already. */
+  titleCommit: TitleCommit;
   author: string;
   relativeTime: string;
   metadata: string;
@@ -156,6 +160,9 @@ function graphCells(line: string) {
   const wordsAt = line.indexOf("(");
   return wordsAt < 0 ? line : line.slice(0, wordsAt).trimEnd();
 }
+
+/** The word that ends a conflicted revision's line, as in jjui. */
+const JJ_CONFLICT_WORD = "conflict";
 
 /** Drop a `…` cut's dangling separator, so `hk46 ·…` reads `hk46…`. */
 function trimCutSeparator(fitted: string) {
@@ -303,8 +310,13 @@ export function projectResponsiveLogRow({
   const minimumGraphWidth = presentation.graph
     ? Math.min(4, Math.max(0, contentWidth - rightWidth - 10))
     : Math.min(3, Math.max(0, contentWidth - rightWidth - 1));
+  const nativeGraph = presentation.graph && Boolean(row.commit.nativeGraph);
+  /** The same commit with its conflict told elsewhere than before the title. */
+  const withoutConflict: HistoryGraphRow["commit"] = { ...row.commit, hasConflict: undefined };
   // Keep the existing title/membership budget beside metadata before clipping optional graph lanes.
-  const desiredTitleWidth = planHistoryTitlePrefix(row.commit).minimumTitleWidth;
+  const desiredTitleWidth = planHistoryTitlePrefix(
+    nativeGraph ? withoutConflict : row.commit,
+  ).minimumTitleWidth;
   const minimumLeftWidth = Math.min(
     desiredTitleWidth,
     Math.max(1, contentWidth - rightWidth - minimumGraphWidth),
@@ -367,15 +379,10 @@ export function projectResponsiveLogRow({
         ? minimumIdentityWidth(summaryPlan.full, summaryPlan.identity)
         : 3;
   // Reserve a clock-independent budget: even the formatter's valid-Date year extremes fit16 cells.
+  const neededMetadataWidth =
+    measureTextWidth(author) + (author && presentation.date ? 3 : 0) + (presentation.date ? 16 : 0);
   const desiredMetadataWidth =
-    presentation.author || presentation.date
-      ? Math.max(
-          24,
-          measureTextWidth(author) +
-            (author && presentation.date ? 3 : 0) +
-            (presentation.date ? 16 : 0),
-        )
-      : 0;
+    presentation.author || presentation.date ? Math.max(24, neededMetadataWidth) : 0;
   const metadataReserve = Math.min(
     desiredMetadataWidth,
     Math.max(0, textWidth - minimumSummaryWidth - (minimumSummaryWidth ? 2 : 0)),
@@ -405,7 +412,6 @@ export function projectResponsiveLogRow({
   const metadata = fitText([author, relativeTime].filter(Boolean).join(" · "), metadataWidth);
   // Default rows are two rows, three with a ref line or a convergence. A jj-style row takes its
   // count from `drawsNativeThirdLine` once its names are placed and any spill is known.
-  const nativeGraph = presentation.graph && Boolean(row.commit.nativeGraph);
   let textRowCount: 2 | 3 = refLine || hasConvergence ? 3 : 2;
   const cutoffCount = row.commit.nativeGraph ? 0 : (row.cutoffLanes?.length ?? 0);
   const compactionCount =
@@ -430,6 +436,14 @@ export function projectResponsiveLogRow({
     ? fitText(prefix, graphContentWidth, "…")
     : "";
   const outdent = nativeGraph ? planFirstLineOutdent(graph, graphWidth) : 0;
+  // Decided from the shortest operation label (`F… `), whether one shows or not, so starting an
+  // operation never moves the word. Where it doesn't fit it stands before the title.
+  const conflictWidth = JJ_CONFLICT_WORD.length + 1;
+  const endsInConflict =
+    nativeGraph &&
+    row.commit.hasConflict === true &&
+    textWidth + outdent - idActionWidth >= conflictWidth + 3;
+  const titleCommit: TitleCommit = endsInConflict ? withoutConflict : row.commit;
   const rebaseRow: RebaseLogRow | undefined = rebase
     ? {
         role: rebase.sourceRevisionIds.includes(row.commit.revisionId) ? "<< move >>" : "",
@@ -461,14 +475,20 @@ export function projectResponsiveLogRow({
     // Place the decorations from the width without the label and from hk-92's clock-independent
     // metadata reserve: starting an operation or a clock tick never moves a field to another line.
     // While a label shows, author and time give way first, then the refs, then the summary.
-    const unlabeledRoom = Math.max(0, lineWidth - idActionWidth - 1);
-    const reserve = Math.min(desiredMetadataWidth, unlabeledRoom);
+    // `conflict` keeps its room before all of them.
+    const conflictRoom = endsInConflict ? conflictWidth : 0;
+    const unlabeledRoom = Math.max(0, lineWidth - idActionWidth - 1 - conflictRoom);
+    // The word takes the reserve's spare cells first, so it seldom moves a name to another line.
+    const reserve = Math.min(
+      Math.max(neededMetadataWidth, desiredMetadataWidth - conflictRoom),
+      unlabeledRoom,
+    );
     const budget = Math.max(0, unlabeledRoom - reserve - (reserve ? 1 : 0));
     const names = placeJjNames(summaryParts, refs, budget);
     const inlineSummary = jjSummaryText(names.inline);
     // The label gives up its own tail before the summary's leading marker disappears: `(@)`, or
     // `(@) …` once the run is shortened. It keeps its first letter, `…` and the trailing space.
-    const available = Math.max(0, lineWidth - idActionWidth);
+    const available = Math.max(0, lineWidth - idActionWidth - conflictRoom);
     const groupsMinimum =
       Math.min(measureTextWidth(inlineSummary), minimumJjSummaryWidth(names.inline)) +
       (names.inlineRefs ? 1 + (inlineSummary ? 1 : 0) : 0);
@@ -487,7 +507,7 @@ export function projectResponsiveLogRow({
           ? `${fitText(label, labelRoom - 1, "…")} `
           : fitText(label, labelRoom, "…");
     const identityWidth = measureTextWidth(roleText) + idActionWidth;
-    const metadataRoom = Math.max(0, lineWidth - identityWidth - 1);
+    const metadataRoom = Math.max(0, lineWidth - identityWidth - 1 - conflictRoom);
     const inline = fitDecorationGroups(names.inline, names.inlineRefs, metadataRoom, 1);
     const afterGroups = Math.max(
       0,
@@ -507,6 +527,7 @@ export function projectResponsiveLogRow({
       summary: inline.summary,
       summaryHead: inline.summaryHead,
       refs: inline.refs,
+      conflict: endsInConflict ? JJ_CONFLICT_WORD : "",
       spillSummary: spill.summary,
       spillSummaryHead: spill.summaryHead,
       spillRefs: spill.refs,
@@ -551,7 +572,8 @@ export function projectResponsiveLogRow({
     secondaryWidth,
     label: lineLabel,
     titleWidth,
-    title: formatHistoryTitle(row.commit, titleWidth),
+    title: formatHistoryTitle(titleCommit, titleWidth),
+    titleCommit,
     author: fittedAuthor,
     relativeTime: fittedRelativeTime,
     metadata,

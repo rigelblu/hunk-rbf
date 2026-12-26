@@ -746,6 +746,12 @@ as `kkkkkkkk/0`. Offsets can change after repository operations. Keep the raw `l
 physical `revisionId` separate: Hunk still keys selection/review/copy and mutation targets by exact
 revision identity. Showing a divergent version says nothing about whether it can be edited.
 
+API version 43 adds optional `hasConflict?: boolean` history metadata: whether the revision holds unresolved
+conflicts, as your tool last recorded it. Hunk writes `(conflict)` before the title of a revision that has
+them, after `(empty)` and `(divergent)`. In the graph your provider draws, a row ends its first line in
+`conflict` instead, unless the window is too narrow for the word there. Omission leaves the fact unknown
+and draws nothing. The bundled JJ provider reports it for every revision, working copies included.
+
 API version 34 adds optional `displayIdUniqueLength?: number` history metadata: how many leading
 characters of `displayId` your tool marks as the unique part. Hunk draws those bold and never works
 the number out itself. It describes marking only, not a promise that typing those characters names one

@@ -107,9 +107,10 @@ test("HK-43.2 refuses malformed or contradictory native divergence fields", () =
     "false",
     "true",
     "k",
+    "false",
   ];
   // Nine unique letters mark the eight drawn, not the offset after them.
-  const longPrefix = [...fields.slice(0, -1), "k".repeat(9)];
+  const longPrefix = [...fields.slice(0, 17), "k".repeat(9), "false"];
   expect(parseJjHistory(longPrefix.join("\0"))[0]!.displayIdUniqueLength).toBe(8);
   expect(parseJjHistory(fields.join("\0"))[0]).toMatchObject({
     displayId: "kkkkkkkk/0",
