@@ -1159,6 +1159,10 @@ export function LogApp({
       });
     },
     "hunk.history.startVisualSelection": () => controller.beginVisualSelection(),
+    "hunk.history.changeWorkingCopy": (key) => {
+      if (key.eventType === "repeat" || key.repeated) return;
+      void operations.editRevision();
+    },
     "hunk.history.create": (key) => {
       // New creates at once, so a held key would leave a revision for every repeat.
       if (key.eventType === "repeat" || key.repeated) return;
@@ -1368,6 +1372,7 @@ export function LogApp({
       commandItem("hunk.history.editDescription"),
       commandItem("hunk.history.squash"),
       commandItem("hunk.history.rebase"),
+      commandItem("hunk.history.changeWorkingCopy"),
       commandItem("hunk.history.create"),
       commandItem("hunk.history.createBetween"),
       commandItem("hunk.history.splitRevision"),

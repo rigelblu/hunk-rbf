@@ -939,7 +939,7 @@ nativeTest(
       await session.waitForText(/one\b/, { timeout: 15_000 });
       await session.waitIdle();
       // Move onto "five", refresh, mark "five", step to "four", open e and type command letters qRnS.
-      session.writeRaw(`${DOWN}\x12m${DOWN}e\x15four qRnS`);
+      session.writeRaw(`${DOWN}\x12m${DOWN}i\x15four qRnS`);
       const screen = await harness.waitForSnapshot(
         session,
         (text) => text.includes("four qRnS") && text.includes("Enter Save"),
@@ -964,7 +964,7 @@ nativeTest(
 );
 
 nativeTest(
-  "Ctrl+R, e, a summary and Enter in one burst save exactly that summary once",
+  "Ctrl+R, i, a summary and Enter in one burst save exactly that summary once",
   async () => {
     const repo = createFastKeysTestRepo("fresh");
     const session = await harness.launchHunk({
@@ -980,7 +980,7 @@ nativeTest(
       const before = repo.operation();
       // "five" is under the working copy; "q", "R" and "S" are commands anywhere but in the field.
       // F10 comes while the save waits for its check, and opens no menu over it.
-      session.writeRaw(`${DOWN}\x12e\x15five qRS\r\x1b[21~`);
+      session.writeRaw(`${DOWN}\x12i\x15five qRS\r\x1b[21~`);
       await harness.waitForSnapshot(
         session,
         (text) => repo.operation() !== before && !text.includes("Saving summary"),

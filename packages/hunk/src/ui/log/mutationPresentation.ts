@@ -474,34 +474,48 @@ function isRoutineCreationHeadline(headline: string) {
  * reason to stay instead has a line in `creationOutcomeLines`.
  */
 export function isCleanCreationResult(result: ExtensionVcsMutationResult | null): boolean {
-  if (
-    result?.kind !== "ran" ||
-    result.verdict.outcome !== "completed" ||
-    !result.verdict.selectAfter ||
-    !isRoutineCreationHeadline(result.verdict.headline) ||
-    result.change.kind !== "read" ||
-    result.isWorkingCopyStale ||
-    !result.process.started ||
-    result.process.exitCode !== 0 ||
-    result.process.signal ||
-    result.process.wasInterrupted ||
-    !result.process.terminalRestored ||
-    result.verdict.warnings.length ||
-    !result.change.value.operations.some((op) => op.isOwn && !op.isSnapshot) ||
-    result.change.value.operations.some((op) => !op.isOwn)
-  )
-    return false;
-  if (
-    result.change.value.bookmarks.some((bookmark) => !bookmark.followsRevision) ||
-    result.verdict.notes.some(
-      (note) =>
-        note !== "Started editing the new revision." &&
-        note !== "Kept your current logical working copy." &&
-        !/^\d+ existing revisions? rewritten\.$/.test(note),
-    )
-  )
-    return false;
-  return true;
+  return (
+    result?.kind === "ran" &&
+    hasCleanProcessAndChange(result) &&
+    isRoutineCreationHeadline(result.verdict.headline) &&
+    !result.verdict.warnings.length &&
+    result.verdict.notes.every(isRoutineActionNote)
+  );
+}
+
+/**
+ * Whether an action that moves the working copy completed, was read back whole and was the only
+ * writer. What its verdict says beyond that is for each action to judge.
+ */
+export function hasCleanProcessAndChange(
+  result: Extract<ExtensionVcsMutationResult, { kind: "ran" }>,
+): boolean {
+  const { process, verdict, change } = result;
+  return (
+    verdict.outcome === "completed" &&
+    Boolean(verdict.selectAfter) &&
+    change.kind === "read" &&
+    !result.isWorkingCopyStale &&
+    process.started &&
+    process.exitCode === 0 &&
+    !process.signal &&
+    !process.wasInterrupted &&
+    process.terminalRestored &&
+    change.value.operations.some((op) => op.isOwn && !op.isSnapshot) &&
+    change.value.operations.every((op) => op.isOwn) &&
+    change.value.bookmarks.every((bookmark) => bookmark.followsRevision)
+  );
+}
+
+/** Recognize what New and Edit always do, which history shows anyway. */
+export function isRoutineActionNote(note: string): boolean {
+  return (
+    note === "Started editing the new revision." ||
+    note === "Kept your current logical working copy." ||
+    note === "JJ recorded your file changes in the revision you left." ||
+    note === "JJ discarded the revision you left, because it was empty and had no description." ||
+    /^\d+ existing revisions? rewritten\.$/.test(note)
+  );
 }
 
 /** Retain creation problems and necessary consequences without narrating completed work. */
@@ -520,12 +534,7 @@ export function creationOutcomeLines(
     result.process.wasInterrupted
   )
     return mutationOutcomeLines(result, diagnostics);
-  const notes = result.verdict.notes.filter(
-    (note) =>
-      note !== "Started editing the new revision." &&
-      note !== "Kept your current logical working copy." &&
-      !/^\d+ existing revisions? rewritten\.$/.test(note),
-  );
+  const notes = result.verdict.notes.filter((note) => !isRoutineActionNote(note));
   const said = [...notes, ...result.verdict.warnings];
   // A bookmark the provider moved without a word about it would leave the result without a line.
   const unsaid = result.change.value.bookmarks.filter(

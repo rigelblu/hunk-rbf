@@ -30,7 +30,7 @@ import { createPtyHarness } from "./harness";
 const harness = createPtyHarness();
 const roots: string[] = [];
 const jjTest = Bun.which("jj") ? test : test.skip;
-/** Hunk offers Describe (`e`, `E`) only on the jj version and platform its profile admits, and refuses it elsewhere. */
+/** Hunk offers Describe (`i`, `D`) only on the jj version and platform its profile admits, and refuses it elsewhere. */
 const describeOffered =
   Bun.which("jj") !== null &&
   supportsDescribeProfile(
@@ -3887,7 +3887,7 @@ describe("history view holds its rows through operations", () => {
 
           if (describeOffered) {
             await select("A source");
-            await session.press("e");
+            await session.press("i");
             await session.waitForText("Enter Save", { timeout: 20_000 });
             await holds("Describe inline");
             await session.press("escape");
@@ -3908,7 +3908,7 @@ describe("history view holds its rows through operations", () => {
           // Describe in the editor, aborted from the editor, leaves the view as it was.
           if (describeOffered) {
             await select("A source");
-            session.writeRaw("E");
+            session.writeRaw("D");
             await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
             session.writeRaw("x");
             await session.waitForText(/Editor failed\. Description unchanged\.[\s\S]*Esc Close/, {
@@ -3993,7 +3993,7 @@ describe("history view holds its rows through operations", () => {
           // notice and after it is dismissed, and no label stays behind.
           let before = await read();
           await select(subjects.source);
-          await session.press("e");
+          await session.press("i");
           await session.waitForText("Enter Save", { timeout: 20_000 });
           await session.type(" edited");
           await session.waitForText("A source edited");
@@ -4014,7 +4014,7 @@ describe("history view holds its rows through operations", () => {
           // Describe in the editor, saved with a new description: a clean return is quiet.
           before = await read();
           await select(subjects.source);
-          session.writeRaw("E");
+          session.writeRaw("D");
           await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
           session.writeRaw("y");
           subjects.source = "PTY chosen description";
@@ -4207,7 +4207,7 @@ describe("history view holds its rows through operations", () => {
           if (describeOffered) {
             await Bun.sleep(450);
             await select(subjects.source);
-            await session.press("e");
+            await session.press("i");
             await session.waitForText("Enter Save", { timeout: 20_000 });
             await saveSummaryUntilClosed(session);
             // The refusal itself must have been reached, not just a closed editor.
@@ -4462,7 +4462,7 @@ prompt_save_view_preferences = false
                 t,
                 "Describe inline",
                 async () => {
-                  await session.press("e");
+                  await session.press("i");
                   await session.waitForText("Enter Save", { timeout: 20_000 });
                 },
                 () => session.press("escape"),
@@ -4471,7 +4471,7 @@ prompt_save_view_preferences = false
                 t,
                 "Describe in the editor, aborted",
                 async () => {
-                  session.writeRaw("E");
+                  session.writeRaw("D");
                   await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
                   session.writeRaw("x");
                   await session.waitForText(
@@ -4561,7 +4561,7 @@ prompt_save_view_preferences = false
           const t = await start();
           const { session } = t;
           try {
-            await session.press("e");
+            await session.press("i");
             await session.waitForText("Enter Save", { timeout: 20_000 });
             await saveSummaryUntilClosed(session);
             await session.waitForText(/Summary unchanged\./, { timeout: 30_000 });
@@ -4689,7 +4689,7 @@ prompt_save_view_preferences = false
             const t = await start(false, true);
             const { session } = t;
             try {
-              await session.press("e");
+              await session.press("i");
               await session.waitForText("Enter Save", { timeout: 20_000 });
               if (typed) await session.type(typed);
               expect(
@@ -4744,7 +4744,7 @@ prompt_save_view_preferences = false
           const t = await start();
           const { session } = t;
           try {
-            await session.press("e");
+            await session.press("i");
             await session.waitForText("Enter Save", { timeout: 20_000 });
             const docked = await session.text();
             expect(topHistoryId(docked), `${view}: the editor's dock scrolled the list`).not.toBe(
@@ -4784,7 +4784,7 @@ prompt_save_view_preferences = false
           /** How many entries the list is scrolled from the opening frame. */
           const shift = (text: string) => preIds.indexOf(idsOf(text)[0]!);
           try {
-            await session.press("e");
+            await session.press("i");
             await session.waitForText("Enter Save", { timeout: 20_000 });
             expect(
               shift(await session.text()),
@@ -4799,7 +4799,7 @@ prompt_save_view_preferences = false
               `${view}: after Summary unchanged.`,
             ).toBeLessThanOrEqual(1);
             // The external editor leaves without a change: no notice, so the screen is the opening one.
-            session.writeRaw("E");
+            session.writeRaw("D");
             await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
             session.writeRaw("u");
             await harness.waitForSnapshot(
@@ -5175,11 +5175,11 @@ describe("a Before rebase result keeps every row in view", () => {
       await pressDuringRefresh("m");
       await session.waitForText(/No explicit selection/, { timeout: 10_000 });
 
-      await pressDuringRefresh("eq\x1b");
+      await pressDuringRefresh("iq\x1b");
       for (let i = 0; i < 15; i++, await Bun.sleep(40))
         expect(await session.text()).not.toContain("Edit summary");
 
-      await pressDuringRefresh("e\x15Summary after refresh");
+      await pressDuringRefresh("i\x15Summary after refresh");
       await session.waitForText(/Summary after refresh/, { timeout: 10_000 });
       await session.waitForText(/Enter Save/, { timeout: 10_000 });
       await session.press("escape");
@@ -5187,7 +5187,7 @@ describe("a Before rebase result keeps every row in view", () => {
       await session.press("d");
       await session.waitForText(/F10 Menu/, { timeout: 10_000 });
 
-      await pressDuringRefresh("E");
+      await pressDuringRefresh("D");
       await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
       session.writeRaw("s");
       await session.waitForText(/PTY chosen description/, { timeout: 15_000 });
@@ -5911,7 +5911,7 @@ describe("hk-105 the wheel only scrolls history", () => {
   });
 
   jjTest(
-    "the wheel scrolls without moving the highlight: R, S, a and e act on it off view",
+    "the wheel scrolls without moving the highlight: R, S, a and i act on it off view",
     async () => {
       const f = createWheelTestRepo();
       const session = await launchWheelTest(f);
@@ -5926,9 +5926,9 @@ describe("hk-105 the wheel only scrolls history", () => {
           ["R", /Pick another revision as the destination/],
           ["S", /Pick another revision as the destination/],
           ["a", /Enter Abandon/],
-          ["e", /Enter Save/],
+          ["i", /Enter Save/],
         ];
-        for (const [key, opened] of opens.filter(([key]) => key !== "e" || describeOffered)) {
+        for (const [key, opened] of opens.filter(([key]) => key !== "i" || describeOffered)) {
           session.writeRaw(key);
           const text = await session.waitForText(opened, { timeout: 20_000 });
           // Each operation names src, the off-view highlight, never a row the view shows.
@@ -5937,16 +5937,16 @@ describe("hk-105 the wheel only scrolls history", () => {
           if (key !== "a") {
             // Scroll src back into view to read the row the operation marks.
             await wheelTest(session, "up", 4);
-            if (key === "e") await session.type("zz");
+            if (key === "i") await session.type("zz");
             const marked: Record<string, RegExp> = {
               R: /<< move >> src — revision to move/u,
               S: /From src — revision to move/u,
-              e: /src — revision to movezz/u,
+              i: /src — revision to movezz/u,
             };
             const screen = await session.waitForText(marked[key]!, { timeout: 10_000 });
             const named = screen.split("\n").filter((line) => marked[key]!.test(line));
             expect(named, screen).toEqual([expect.stringContaining(`${f.short("src")} ⧉`)]);
-            if (key === "e") {
+            if (key === "i") {
               await session.press("backspace");
               await session.press("backspace");
               await session.waitForText(/src — revision to move +[k-z]{8} ⧉/u);

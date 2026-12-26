@@ -10,6 +10,7 @@ import { abandonKind } from "./mutationAbandon";
 import { createKind } from "./mutationCreate";
 import { describeKind } from "./mutationDescribe";
 import { describeEditorKind } from "./mutationDescribeEditor";
+import { editKind } from "./mutationEdit";
 import type { JjMutationKind } from "./mutationKind";
 import { undoKind, redoKind } from "./mutationRecovery";
 import { rebaseKind } from "./mutationRebase";
@@ -23,6 +24,7 @@ export const JJ_MUTATION_KINDS: {
   create: createKind,
   describe: describeKind,
   "describe-editor": describeEditorKind,
+  edit: editKind,
   rebase: rebaseKind,
   redo: redoKind,
   split: splitKind,

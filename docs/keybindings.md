@@ -95,50 +95,51 @@ View → Graph view (jj style) displays JJ’s native projected graph for the sa
 
 History-specific commands:
 
-| Command id                             | Does                                     | Default keys                 |
-| -------------------------------------- | ---------------------------------------- | ---------------------------- |
-| `hunk.history.openSelection`           | Open the selected commit(s)              | `enter`                      |
-| `hunk.history.copyRevision`            | Copy the focused commit id               | `y`                          |
-| `hunk.history.refresh`                 | Refresh repository history               | `ctrl+r`                     |
-| `hunk.history.undo`                    | Undo the latest repository operation     | `u`                          |
-| `hunk.history.redo`                    | Redo a native Undo                       | `r`                          |
-| `hunk.history.previousCommit`          | Move to the previous commit              | `up`, `k`                    |
-| `hunk.history.nextCommit`              | Move to the next commit                  | `down`, `j`                  |
-| `hunk.history.toggleRevisionSelection` | Select or unselect the focused revision  | `m`                          |
-| `hunk.history.clearRevisionSelection`  | Clear selected revisions                 | `M`                          |
-| `hunk.history.startVisualSelection`    | Start a review range                     | `v`                          |
-| `hunk.history.clearSelection`          | Clear the review range                   | `escape`                     |
-| `hunk.history.extendPrevious`          | Extend review range upward               | `shift+up`, `K`              |
-| `hunk.history.extendNext`              | Extend review range downward             | `shift+down`, `J`            |
-| `hunk.history.pageUp`                  | Move up one page                         | `pageup`, `b`, `shift+space` |
-| `hunk.history.pageDown`                | Move down one page                       | `pagedown`, `space`, `f`     |
-| `hunk.history.halfPageUp`              | Move up half a page                      | `ctrl+u`                     |
-| `hunk.history.halfPageDown`            | Move down half a page                    | `d`, `ctrl+d`                |
-| `hunk.history.jumpToFirst`             | Jump to the first commit                 | `home`, `g`                  |
-| `hunk.history.jumpToLast`              | Jump to the last commit                  | `end`, `G`                   |
-| `hunk.history.search`                  | Search history                           | `/`                          |
-| `hunk.history.nextMatch`               | Select the next match                    | _(none)_                     |
-| `hunk.history.previousMatch`           | Select the previous match                | `N`                          |
-| `hunk.history.editRevset`              | Edit the history revset                  | `L`                          |
-| `hunk.history.toggleGraph`             | Toggle Hunk graph view                   | `alt+g`                      |
-| `hunk.history.toggleNativeGraph`       | Toggle Graph view (jj style)             | `ctrl+g`                     |
-| `hunk.history.toggleMinimal`           | Hide or show the menu and header         | `alt+m`                      |
-| `hunk.history.toggleUnicode`           | Toggle Unicode graph lines               | _(none)_                     |
-| `hunk.history.toggleAuthor`            | Toggle author metadata                   | _(none)_                     |
-| `hunk.history.toggleDate`              | Toggle date metadata                     | _(none)_                     |
-| `hunk.history.toggleWorkspaceNames`    | Toggle workspace names                   | _(none)_                     |
-| `hunk.history.toggleDecorations`       | Toggle ref decorations                   | _(none)_                     |
-| `hunk.history.editSummary`             | Edit the highlighted summary inline      | `e`                          |
-| `hunk.history.editDescription`         | Edit the full description in JJ's editor | `E`                          |
-| `hunk.history.create`                  | Create and start editing a revision      | `n`, `ctrl+n`                |
-| `hunk.history.createBetween`           | Create between chosen revisions          | `alt+n`                      |
-| `hunk.history.squash`                  | Squash selected or focused revisions     | `S`                          |
-| `hunk.history.rebase`                  | Rebase revision…                         | `R`                          |
-| `hunk.history.abandon`                 | Abandon one revision                     | `a`                          |
-| `hunk.history.splitRevision`           | Split a revision in two                  | _(none)_                     |
-| `hunk.history.openFirstParent`         | Compare with first parent                | _(none)_                     |
-| `hunk.history.openParent`              | Choose a parent to compare               | _(none)_                     |
-| `hunk.history.showAbout`               | Show application information             | _(none)_                     |
+| Command id                             | Does                                            | Default keys                 |
+| -------------------------------------- | ----------------------------------------------- | ---------------------------- |
+| `hunk.history.openSelection`           | Open the selected commit(s)                     | `enter`                      |
+| `hunk.history.copyRevision`            | Copy the focused commit id                      | `y`                          |
+| `hunk.history.refresh`                 | Refresh repository history                      | `ctrl+r`                     |
+| `hunk.history.undo`                    | Undo the latest repository operation            | `u`                          |
+| `hunk.history.redo`                    | Redo a native Undo                              | `r`                          |
+| `hunk.history.previousCommit`          | Move to the previous commit                     | `up`, `k`                    |
+| `hunk.history.nextCommit`              | Move to the next commit                         | `down`, `j`                  |
+| `hunk.history.toggleRevisionSelection` | Select or unselect the focused revision         | `m`                          |
+| `hunk.history.clearRevisionSelection`  | Clear selected revisions                        | `M`                          |
+| `hunk.history.startVisualSelection`    | Start a review range                            | `v`                          |
+| `hunk.history.clearSelection`          | Clear the review range                          | `escape`                     |
+| `hunk.history.extendPrevious`          | Extend review range upward                      | `shift+up`, `K`              |
+| `hunk.history.extendNext`              | Extend review range downward                    | `shift+down`, `J`            |
+| `hunk.history.pageUp`                  | Move up one page                                | `pageup`, `b`, `shift+space` |
+| `hunk.history.pageDown`                | Move down one page                              | `pagedown`, `space`, `f`     |
+| `hunk.history.halfPageUp`              | Move up half a page                             | `ctrl+u`                     |
+| `hunk.history.halfPageDown`            | Move down half a page                           | `d`, `ctrl+d`                |
+| `hunk.history.jumpToFirst`             | Jump to the first commit                        | `home`, `g`                  |
+| `hunk.history.jumpToLast`              | Jump to the last commit                         | `end`, `G`                   |
+| `hunk.history.search`                  | Search history                                  | `/`                          |
+| `hunk.history.nextMatch`               | Select the next match                           | _(none)_                     |
+| `hunk.history.previousMatch`           | Select the previous match                       | `N`                          |
+| `hunk.history.editRevset`              | Edit the history revset                         | `L`                          |
+| `hunk.history.toggleGraph`             | Toggle Hunk graph view                          | `alt+g`                      |
+| `hunk.history.toggleNativeGraph`       | Toggle Graph view (jj style)                    | `ctrl+g`                     |
+| `hunk.history.toggleMinimal`           | Hide or show the menu and header                | `alt+m`                      |
+| `hunk.history.toggleUnicode`           | Toggle Unicode graph lines                      | _(none)_                     |
+| `hunk.history.toggleAuthor`            | Toggle author metadata                          | _(none)_                     |
+| `hunk.history.toggleDate`              | Toggle date metadata                            | _(none)_                     |
+| `hunk.history.toggleWorkspaceNames`    | Toggle workspace names                          | _(none)_                     |
+| `hunk.history.toggleDecorations`       | Toggle ref decorations                          | _(none)_                     |
+| `hunk.history.editSummary`             | Edit the highlighted summary inline             | `i`                          |
+| `hunk.history.editDescription`         | Edit the full description in JJ's editor        | `D`                          |
+| `hunk.history.changeWorkingCopy`       | Make the highlighted revision your working copy | `e`                          |
+| `hunk.history.create`                  | Create and start editing a revision             | `n`, `ctrl+n`                |
+| `hunk.history.createBetween`           | Create between chosen revisions                 | `alt+n`                      |
+| `hunk.history.squash`                  | Squash selected or focused revisions            | `S`                          |
+| `hunk.history.rebase`                  | Rebase revision…                                | `R`                          |
+| `hunk.history.abandon`                 | Abandon one revision                            | `a`                          |
+| `hunk.history.splitRevision`           | Split a revision in two                         | _(none)_                     |
+| `hunk.history.openFirstParent`         | Compare with first parent                       | _(none)_                     |
+| `hunk.history.openParent`              | Choose a parent to compare                      | _(none)_                     |
+| `hunk.history.showAbout`               | Show application information                    | _(none)_                     |
 
 Review and shared commands:
 
@@ -242,7 +243,7 @@ habits, so a checkout you review cannot rearrange them.
 
 Ordinary history uses m to select/unselect the focused revision and M to clear selected revisions; Navigate exposes the same actions. Focus, explicit revision selection, and the v/Shift review range remain separate. Space pages and Enter opens the highlighted revision or review range.
 
-Commit > Edit summary… (e) edits the highlighted mutable JJ revision, whatever else is selected.
+Commit > Edit summary… (i) edits the highlighted mutable JJ revision, whatever else is selected.
 Leave any review range first. Edit its first physical
 line in place and retain the complete original description suffix. Enter saves the text on screen:
 at once when Hunk has checked that exact text and its effects, or else as soon as that check
@@ -254,10 +255,17 @@ keeping the draft and editing history, then requires another fresh Save.
 Multiline paste is refused atomically. Field letters remain literal; F10 opens the existing menus.
 See [how to edit a JJ summary in history](../rbf/README.md#-edit-a-jj-summary-in-history).
 
-Commit > Edit full description… (E) uses the same target rule and opens JJ's configured editor
+Commit > Edit full description… (D) uses the same target rule and opens JJ's configured editor
 with stored text. Save and quit there to return directly to history. A verified clean save or no-op
-returns quietly, without a success notice or dismissal. In an inline field E is text;
+returns quietly, without a success notice or dismissal. In an inline field D is text;
 use the Commit menu to switch, with the existing Keep editing/Discard guard for a dirty draft.
+
+Commit > Change working copy (e) runs `jj edit` on the highlighted JJ revision at once, whatever is
+selected, and `@` moves to that row. JJ records unsaved changes in the revision you leave, and
+discards that one when it's empty and has no description, bookmark or child. Hunk refuses an
+immutable revision and another workspace's working copy, and points to `n` for a new revision on top.
+A conflicted revision is taken, with a short notice about its conflict markers. `u` undoes it.
+See [how to change your working copy](../rbf/README.md#-change-your-jj-working-copy-from-history).
 
 Commit > Squash revision… (S) captures the resolved explicit selection once, or the settled highlighted revision when there is no selection or review range, then opens destination choice directly. Checking, failed, or unresolved selection refuses the whole capture. A review range alone is not a Squash source. Selected Into is excluded from the effective sources before provider capability checks. Enter Squash runs the existing provider command when the destination is ready; Escape cancels. Squash has no source picker, Continue, Inspect, or separate confirmation. Selection survives cancellation and completion; after history refresh, actual readback removes only revision IDs proved removed. Surviving selected revisions, including Into, remain selected.
 

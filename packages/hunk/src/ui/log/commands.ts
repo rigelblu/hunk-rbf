@@ -78,6 +78,7 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
     id === "hunk.history.squash" ||
     id === "hunk.history.rebase" ||
     id === "hunk.history.create" ||
+    id === "hunk.history.changeWorkingCopy" ||
     id === "hunk.history.createBetween" ||
     id === "hunk.history.abandon" ||
     id === "hunk.history.undo" ||
@@ -136,6 +137,7 @@ export function historyOperationCommandAllowed(
   if (
     [
       "hunk.history.create",
+      "hunk.history.changeWorkingCopy",
       "hunk.history.createBetween",
       "hunk.history.clearSelection",
       "hunk.history.toggleRevisionSelection",

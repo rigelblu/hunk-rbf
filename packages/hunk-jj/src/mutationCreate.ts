@@ -92,7 +92,7 @@ function recognizedCreation(
  * revision takes over from its only parent. A merge can add conflicts of its own to a parent's,
  * and JJ doesn't say which is which, so a conflicted merge is always reported.
  */
-function creationEffects(
+export function creationEffects(
   change: ExtensionVcsMutationChange,
   facts: readonly ExtensionVcsMutationRevision[],
   tense: "will" | "did",

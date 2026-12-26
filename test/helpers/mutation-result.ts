@@ -110,3 +110,40 @@ export function createTestCleanCreationResult(
     isWorkingCopyStale: false,
   };
 }
+
+/** Build verified Edit evidence: one operation that moved the working copy and rewrote nothing. */
+export function createTestCleanEditResult(
+  selectAfter: { revisionId: string; logicalId?: string } = { revisionId: "edited" },
+): Extract<ExtensionVcsMutationResult, { kind: "ran" }> {
+  return {
+    kind: "ran",
+    process: {
+      started: true,
+      exitCode: 0,
+      signal: null,
+      wasInterrupted: false,
+      terminal: "captured",
+      terminalRestored: true,
+      text: "",
+    },
+    change: {
+      kind: "read",
+      value: {
+        operations: [
+          { operationId: "edit-operation", description: "edit", isOwn: true, isSnapshot: false },
+        ],
+        revisions: [],
+        bookmarks: [],
+      },
+    },
+    verdict: {
+      outcome: "completed",
+      headline: 'Working copy changed to edited "Row".',
+      notes: [],
+      warnings: [],
+      named: [{ label: "Working copy", revision: selectAfter }],
+      selectAfter,
+    },
+    isWorkingCopyStale: false,
+  };
+}

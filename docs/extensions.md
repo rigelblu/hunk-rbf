@@ -790,7 +790,7 @@ The capability has four methods:
 - `dispose(handleId)` discards an unused preparation and may return a promise. It runs on
   cancellation and superseded/late preparations too; retain no durable draft or handle store.
 
-`ExtensionVcsMutationRequest` covers Abandon, Create, Squash, Rebase, Split, Undo, Redo and captured Describe. API 34
+`ExtensionVcsMutationRequest` covers Abandon, Create, Edit, Squash, Rebase, Split, Undo, Redo and captured Describe. API 34
 adds the provider-selected `{ kind: "undo" }` and `{ kind: "redo" }` branches. They name no
 revision or caller-supplied operation; `facts.revisions` is empty. Advertise them only when
 the provider implements recovery. Unsupported providers retain their unavailable reason. A `rebase` request may name several `sources`, topmost first. Move all of them or refuse: a provider that can move only one must refuse the others.
@@ -895,6 +895,22 @@ text. Hunk never treats that as clearing the description.
   so there's nothing to compare it with. The other effects still decide the verdict
 
 The bundled JJ provider offers it on the same profiles as Describe: macOS and JJ 0.47.1 or 0.48.0.
+
+### Making a revision the working copy (API 42)
+
+API 42 adds `{ kind: "edit", source }`: make that exact revision the working copy, so that edits to files
+change it. `e` runs it at once, without a question, so your provider has to be sure.
+
+- Refuse a revision that is the working copy of another workspace, an immutable one, and one your
+  tool can't follow while files are unrecorded. Hunk shows your reason
+- The command may rewrite nothing: read back where the working copy is, and call it completed only
+  when that's the source, or what the source became when your tool recorded the files first. Set
+  `selectAfter` to it
+- `ExtensionVcsMutationRevision` has an optional `workspaceNames`: every workspace whose working copy
+  the revision is, this one included. An empty list means that there is only one workspace. Leave it
+  out when your tool can't say: Hunk then can't warn that another workspace has the revision
+- Offer it by listing `edit` in `availability().kinds`, as the bundled JJ provider does. Extensions that
+  need it should declare `{ "hunk": { "apiVersion": 42 } }`
 
 ### Provider-native history graph
 

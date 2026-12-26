@@ -1,7 +1,7 @@
 /**
  * Prepares and applies history changes by running plain `jj` processes.
  *
- * A history command asks to abandon, create, describe, squash, rebase or recover an
+ * A history command asks to abandon, create, describe, edit, squash, rebase or recover an
  * operation. `prepare` reads the facts, asks the kind for a plan, previews it with a dry run that jj
  * never makes current, and returns the kind's words for the confirm step.
  * `apply` checks that nothing moved since that preview, lets the host run the
@@ -117,7 +117,7 @@ const REVISION_TEMPLATE =
   '",\\"r\\":" ++ root ++ ",\\"h\\":" ++ hidden ++ ",\\"b\\":[" ++ ' +
   'local_bookmarks.map(|b| b.name().escape_json()).join(",") ++ "],\\"rb\\":[" ++ ' +
   'remote_bookmarks.map(|b| "[" ++ b.name().escape_json() ++ "," ++ b.remote().escape_json() ++ "]").join(",") ++ ' +
-  '"]}\\n"';
+  '"],\\"ws\\":[" ++ working_copies.map(|w| w.name().escape_json()).join(",") ++ "]}\\n"';
 
 const OPERATION_TEMPLATE =
   '"{\\"o\\":\\"" ++ id ++ "\\",\\"s\\":" ++ snapshot ++ ",\\"d\\":" ++ description.escape_json() ++ ' +
@@ -391,6 +391,7 @@ interface RevisionRecord {
   h: boolean;
   b: string[];
   rb: [string, string][];
+  ws: string[];
 }
 
 /** Reads the revisions a revset names, as they stood at one operation. */
@@ -466,7 +467,18 @@ async function readRevisions(
         .filter(([, remote]) => remote !== "git")
         .map(([name, remote]) => ({ name, remote })),
     ],
+    // JJ names no workspace in a repository that has only one.
+    workspaceNames: [...new Set(record.ws)].sort(),
   }));
+}
+
+/** Reads this workspace's working copy as it stood at one operation. */
+async function readWorkingCopy(
+  session: JjSession,
+  operationId: string,
+): Promise<ExtensionVcsMutationRevision | null> {
+  const [revision] = await readRevisions(session, operationId, "@");
+  return revision ? toPublicRevision(revision) : null;
 }
 
 /** Hashes effective native configuration without exposing its values in result diagnostics. */
@@ -1510,6 +1522,9 @@ async function runDryRun(
     kind: "change",
     change,
     ...(abandonCommand ? { abandonCommand } : {}),
+    ...(commandWord === "edit"
+      ? { workingCopy: await readWorkingCopy(session, others[0]![2]!) }
+      : {}),
     ...(recovery ? { recovery } : {}),
     ...(recoveryQuestion ? { recoveryQuestion } : {}),
     text,
@@ -2051,6 +2066,7 @@ function followRecordedRevisions(
         destination: follow(request.destination),
       };
     case "split":
+    case "edit":
       return { ...request, source: follow(request.source) };
     case "undo":
     case "redo":
@@ -2611,6 +2627,10 @@ export function createJjMutationCapability({
                 return null;
               })
             : null;
+        const workingCopy =
+          commandWord === "edit" && change.kind === "read"
+            ? await readWorkingCopy(readingBack, headOperationId).catch(() => null)
+            : null;
         // Two rewriting commands that collide both exit 0, so only a second working-copy read shows a stale one.
         let workingCopyDiagnostic: string | undefined;
         const after = await readPendingFiles(readingBack, headOperationId).catch((error) => {
@@ -2866,6 +2886,7 @@ export function createJjMutationCapability({
           preview: prepared.preview ?? null,
           change: change.kind === "read" ? change.value : null,
           ...(commandWord === "abandon" ? { abandonCommand } : {}),
+          ...(commandWord === "edit" ? { workingCopy } : {}),
           ...(describeEvidence ? { describeEvidence } : {}),
           ...(running.recovery
             ? { recovery: { confirmed: running.recovery, actual: actualRecovery } }
@@ -2878,6 +2899,7 @@ export function createJjMutationCapability({
         if (
           (commandWord === "abandon" ||
             commandWord === "split" ||
+            commandWord === "edit" ||
             running.recovery !== undefined) &&
           (!after || (after.files.kind === "unknown" && !after.isStale))
         ) {

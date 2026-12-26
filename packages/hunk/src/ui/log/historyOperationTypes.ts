@@ -16,6 +16,7 @@ export type HistoryOperationKind =
   | "split"
   | "abandon"
   | "create"
+  | "edit"
   | "undo"
   | "redo"
   | "describe"

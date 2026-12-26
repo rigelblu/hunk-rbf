@@ -1,4 +1,4 @@
-/** Keeps creation controls, warnings and actual feedback beside live history. */
+/** Keeps the controls, warnings and actual feedback of New and Edit beside live history. */
 import type { HistoryOperationSnapshot } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { DialogActionRow, type ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
@@ -29,7 +29,12 @@ export function creationPickerLayout(
   const width = Math.max(1, frame.terminalWidth - 2);
   const draft = state.creation;
   const direct = state.creationEntry === "direct";
-  const title = direct && state.phase !== "result" ? "Creating revision…" : "";
+  const title =
+    !direct || state.phase === "result"
+      ? ""
+      : state.operation === "edit"
+        ? "Changing working copy…"
+        : "Creating revision…";
   const result = state.phase === "result";
   const running = state.phase === "applying";
   const editable =

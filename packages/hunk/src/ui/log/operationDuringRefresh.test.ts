@@ -3,7 +3,7 @@ import { createTestRevisionSourcePanelController } from "../../../../../test/hel
 import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 
-type Operation = "create" | "rebase" | "squash" | "describe" | "describe-editor";
+type Operation = "create" | "edit" | "rebase" | "squash" | "describe" | "describe-editor";
 
 /** Name a revision by its version, and by the change it is a version of. */
 const revision = (id: string, change = id, isDivergent = false): ExtensionVcsHistoryCommit => ({
@@ -27,6 +27,7 @@ async function pressDuringRefresh(
     markedElsewhere = false,
     automatic = false,
     cancelled = false,
+    pressAgain = false,
     before = [revision("A"), revision("B"), revision("C")],
   } = {},
 ) {
@@ -44,7 +45,7 @@ async function pressDuringRefresh(
     {
       availability: async () => ({
         kind: "supported",
-        kinds: ["squash", "rebase", "create", "describe", "describe-editor", "undo"],
+        kinds: ["squash", "rebase", "create", "edit", "describe", "describe-editor", "undo"],
         providerVersion: "test",
       }),
       descriptions: {
@@ -114,7 +115,8 @@ async function pressDuringRefresh(
       ? controller.refreshAfterMutation(() => !flow.isAdmitting(), [], undefined, "keep-notice")
       : controller.refreshByHand(() => flow.getSnapshot().visit === null);
     await Bun.sleep(5);
-    const pressed = flow.beginSources(operation, "direct");
+    const pressed =
+      operation === "edit" ? flow.editRevision() : flow.beginSources(operation, "direct");
     await Bun.sleep(5);
     expect(flow.isAdmitting()).toBe(true);
     if (cancelled) flow.cancelAdmission();
@@ -123,6 +125,10 @@ async function pressDuringRefresh(
     await refresh;
     const opened = await pressed;
     await Bun.sleep(10);
+    if (pressAgain) {
+      void flow.editRevision();
+      await Bun.sleep(10);
+    }
     return {
       opened,
       reads,
@@ -153,8 +159,16 @@ const SIBLINGS = [
 ];
 const REWRITTEN = [revision("A"), revision("B"), revision("C1", "C")];
 
-for (const operation of ["create", "rebase", "squash", "describe", "describe-editor"] as const) {
+for (const operation of [
+  "create",
+  "edit",
+  "rebase",
+  "squash",
+  "describe",
+  "describe-editor",
+] as const) {
   const isDescription = operation === "describe" || operation === "describe-editor";
+  const preparesAtOnce = operation === "create" || operation === "edit" || isDescription;
 
   test(`${operation} never moves to another revision when a refresh takes its own away`, async () => {
     for (const after of [GONE, DIVERGENT]) {
@@ -178,18 +192,18 @@ for (const operation of ["create", "rebase", "squash", "describe", "describe-edi
 
   test(`${operation} acts on the newest version of its revision after a refresh`, async () => {
     const result = await pressDuringRefresh(operation, REWRITTEN);
-    if (operation === "create" || isDescription) expect(result.requests).toContain('"C1"');
+    if (preparesAtOnce) expect(result.requests).toContain('"C1"');
     if (isDescription) expect(result.reads).toEqual(["C1"]);
-    else if (operation !== "create") expect(result.sources).toEqual(["C1"]);
+    else if (!preparesAtOnce) expect(result.sources).toEqual(["C1"]);
     expect(result.requests).not.toContain('"A"');
     expect(result.requests).not.toContain('"B"');
   });
 
   test(`${operation} keeps the rows it was pressed on when an automatic refresh waits`, async () => {
     const result = await pressDuringRefresh(operation, GONE, { automatic: true });
-    if (operation === "create" || isDescription) expect(result.requests).toContain('"C"');
+    if (preparesAtOnce) expect(result.requests).toContain('"C"');
     if (isDescription) expect(result.reads).toEqual(["C"]);
-    else if (operation !== "create") expect(result.sources).toEqual(["C"]);
+    else if (!preparesAtOnce) expect(result.sources).toEqual(["C"]);
     expect(result.markStatus).toBe("ready");
   });
 
@@ -214,6 +228,44 @@ for (const operation of ["create", "rebase", "squash", "describe", "describe-edi
     });
   });
 }
+
+test("Edit ignores marks while history refreshes, also one that the refresh takes away", async () => {
+  const kept = [revision("B"), revision("C1", "C")];
+  const result = await pressDuringRefresh("edit", kept, { markedElsewhere: true });
+  expect(result.requests).toContain('"C1"');
+});
+
+test("the rest of a held `e` doesn't take the row that a refresh moved the highlight to", async () => {
+  for (const after of [GONE, DIVERGENT]) {
+    const result = await pressDuringRefresh("edit", after, { pressAgain: true });
+    expect(result.requests).toBe("[]");
+    expect(result.notice).toContain("The highlighted revision changed");
+  }
+});
+
+test("`e` right after Esc is a new try while it waits for a refresh", async () => {
+  const same = [revision("A"), revision("B"), revision("C")];
+  const result = await pressDuringRefresh("edit", same, { cancelled: true, pressAgain: true });
+  expect(result.requests).toContain('"C"');
+});
+
+test("Edit says why a row can't be edited only once the refresh is in", async () => {
+  const workingCopy = (id: string): ExtensionVcsHistoryCommit => ({
+    ...revision(id),
+    decorations: [{ kind: "head", label: "@" }],
+  });
+  const left = await pressDuringRefresh("edit", [revision("A"), workingCopy("B"), revision("C")], {
+    before: [revision("A"), revision("B"), workingCopy("C")],
+  });
+  expect(left.requests).toContain('"C"');
+  const reached = await pressDuringRefresh("edit", [
+    revision("A"),
+    revision("B"),
+    workingCopy("C"),
+  ]);
+  expect(reached.requests).toBe("[]");
+  expect(reached.notice).toBe("This is already your working copy.");
+});
 
 test("Esc and shutdown return promptly for Abandon and Split queued after m while a refresh hangs", async () => {
   for (const operation of ["abandon", "split"] as const) {

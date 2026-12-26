@@ -6,6 +6,18 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Added for End Users
+
+- 2026-12-29 - feat (ux) | change my JJ working copy from history: highlight a revision and press e, as in jjui, or choose Commit → Change working copy, and `@` moves there (#hk-115)
+
+## 🟠⋯ Changed for End Users
+
+- 2026-12-29 - change (BREAKING ux) | press i to edit a revision's summary and D for its full description: `e` and `E` did that before, and `e` changes the working copy now (#hk-115)
+
+## 🟠⋯ Added for Technical Users
+
+- 2026-12-26 - feat (technical) | make a revision the working copy from a VCS extension with an `edit` request, and read which workspaces have a revision checked out in `workspaceNames`, in extension API 42 (#hk-115)
+
 ## 🟠⋯ Fixed for End Users
 
 - 2026-12-26 - fix (ux) | save a summary with Enter right after typing it: Hunk shows `Saving summary…` while it checks, instead of dropping that Enter (#hk-109)

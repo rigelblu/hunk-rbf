@@ -150,14 +150,14 @@ stays, in plain text.
 IDs such as `kkkkkkkk/0` and `kkkkkkkk/1` tell the versions apart. The number after the slash can
 change after a repository operation. Copy still copies the exact commit ID.
 
-**e** and **E** edit the version you highlighted and keep the others as they are. The revision stays
+**i** and **D** edit the description of the version you highlighted and keep the others as they are. The revision stays
 divergent. If that version is your working copy or sits above it, and you changed files JJ hasn't
 recorded yet, both keys refuse: JJ would describe the old commit and leave one more version. Run
 `jj status` to record the files, then try again.
 
 # 🔵⋯ Edit a JJ summary in history
 
-Highlight a mutable revision and press **e**, or choose **Commit > Edit summary…**. Type directly
+Highlight a mutable revision and press **i**, or choose **Commit > Edit summary…**. Type directly
 in its first-line field. The highlighted revision is always the one you edit. Selected revisions stay
 selected, and keep their **Selected** label while you type. Leave an active review range first. The existing separator
 and every remaining character of the description are retained. A failed description read never
@@ -173,7 +173,7 @@ disables Save, except for one that already waits.
 
 **Ctrl+U Clear** clears only the summary; **Ctrl+Y Recover** restores its last cleared text at the
 caret. Arrow/Home/End, Shift selection and local Undo/Redo edit the draft. A multiline paste is
-rejected as a whole. While the field is focused, letters such as **e**, **E** and **q** are text.
+rejected as a whole. While the field is focused, letters such as **e**, **i** and **q** are text.
 **Esc Cancel**, a menu command or navigating elsewhere protects a changed draft with **Keep
 editing** and **Discard**. Keep returns to the exact draft; Discard performs the requested
 navigation or quit without saving it.
@@ -192,11 +192,11 @@ with their available recovery and Close actions. Refresh never replays a started
 
 ## 🟠⋯ Edit the full description in your configured editor
 
-Press **E** (Shift+E), or choose **Commit > Edit full description…**. It uses the same single
-revision selection rule as **e**. JJ opens its configured editor with the complete stored message.
+Press **D** (Shift+D), or choose **Commit > Edit full description…**. It uses the same single
+revision selection rule as **i**. JJ opens its configured editor with the complete stored message.
 Save and quit using that editor's normal commands. Hunk returns directly to history and reads what
 JJ recorded. There is no extra Apply or return-key acknowledgement. Both commands can be remapped
-independently; **E** typed in the inline summary stays literal text.
+independently; **D** typed in the inline summary stays literal text.
 
 Configure the editor through JJ, for example:
 
@@ -253,6 +253,30 @@ Both return quietly to history with the new revision highlighted. These stay on 
 
 **n** used to jump to the next search match. **Next match** is still in the Navigate menu, and you can
 give it a key with `hunk.history.nextMatch`. **N** still jumps to the previous one.
+
+# 🔵⋯ Change your JJ working copy from history
+
+Press **e**, or choose **Commit > Change working copy**, to make the highlighted revision your
+working copy, as `jj edit` does and as **e** does in jjui. There's no question: `@` moves to that row, and your files are that revision's.
+It takes the highlighted revision, whatever is selected.
+
+- JJ records your unsaved changes in the revision you leave
+- An empty revision without a description goes when you leave it, unless it has a bookmark or a child.
+  **u** brings it back
+- The revision has conflicts: your files contain conflict markers, and Hunk says so
+- A file on disk that JJ hadn't recorded, such as an ignored one, stays when the revision has another
+  version of it. The next jj command puts yours into the revision. Hunk says so, with the command that
+  takes the revision's version instead
+- An immutable revision, or another workspace's working copy, stays as it is. Press **n** for a new
+  revision on top
+- A divergent revision waits while you have unsaved changes: record them with a jj command first
+
+What you change in your files from then on goes into that revision, and the ones on top of it follow.
+To leave it as it is, use **n**.
+
+**e** used to edit the summary and **E** the full description. Those are **i** and **D** now. To have
+the old keys back, set `hunk.history.editSummary`, `hunk.history.editDescription` and
+`hunk.history.changeWorkingCopy` under `[keybindings]`.
 
 # 🔵⋯ Abandon one JJ revision from history
 

@@ -10,6 +10,8 @@ const ALLOWED_KIND_IMPORTS = new Set([
   "./mutationKind",
   "./mutationWording",
   "./mutationDescribeIdentity",
+  // Edit words its side effects as New does. As a kind module this one is checked below too.
+  "./mutationCreate",
 ]);
 /** Names that reach a module or a process without an import statement. */
 const SIDE_DOOR_NAMES = new Set([

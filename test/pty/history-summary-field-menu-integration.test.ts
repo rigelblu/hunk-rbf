@@ -23,7 +23,7 @@ nativeTest(
       rows: 24,
     });
     await session.waitForText("third", { timeout: 20000 });
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20000 });
     await session.press(["ctrl", "u"]);
     await session.type("x".repeat(400) + "VISIBLE_TAIL_MARKER");
