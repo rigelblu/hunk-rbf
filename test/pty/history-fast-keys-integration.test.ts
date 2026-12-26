@@ -112,7 +112,7 @@ function createFastKeysTestRepo(kind: RepositoryKind) {
   }
   if (kind === "operations abandoned") jj("op", "abandon", "..@-");
 
-  /** Name every revision's parents, so one comparison shows everything that moved. */
+  /** Name every revision's parents and changed files, so one comparison shows everything that moved. */
   const shape = () =>
     Object.fromEntries(
       jj(
@@ -122,11 +122,14 @@ function createFastKeysTestRepo(kind: RepositoryKind) {
         "-r",
         "all() ~ root()",
         "-T",
-        'coalesce(description.first_line(), if(current_working_copy, "@", "?")) ++ "\\t" ++ parents.map(|p| coalesce(p.description().first_line(), "root")).join(",") ++ "\\n"',
+        'coalesce(description.first_line(), if(current_working_copy, "@", "?")) ++ "\\t" ++ parents.map(|p| coalesce(p.description().first_line(), "root")).join(",") ++ "\\t" ++ self.diff().files().map(|f| f.path()).join(",") ++ "\\n"',
       )
         .split("\n")
         .filter(Boolean)
-        .map((line) => line.split("\t") as [string, string]),
+        .map((line) => {
+          const [name, parents = "", files = ""] = line.split("\t");
+          return [name!, `${parents} [${files}]`];
+        }),
     );
   const operation = () =>
     jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
@@ -136,7 +139,8 @@ function createFastKeysTestRepo(kind: RepositoryKind) {
 /** Turn each `<click NAME>` into a left click on the subject of the row that shows it now. */
 function withClicksTest(keys: string, text: string) {
   return keys.replace(/<click (\w+)>/gu, (_, name: string) => {
-    const lines = text.split("\n");
+    // tuistory's text() begins with a leading newline; drop it so line index + 1 is the terminal row.
+    const lines = text.replace(/^\n/u, "").split("\n");
     // A pushed bookmark is named after its revision, so its hyphen must not count as a word's end.
     const subject = new RegExp(`(?<![\\w-])${name}(?![\\w-])`, "u");
     const y = lines.findIndex((line) => subject.test(line));
@@ -147,7 +151,14 @@ function withClicksTest(keys: string, text: string) {
 }
 
 /** The other version of a divergent "five" keeps its own parent unless its parent goes. */
-const BASE = { one: "root", two: "one", three: "two", four: "three", five: "four", "@": "five" };
+const BASE = {
+  one: "root [one.txt]",
+  two: "one [two.txt]",
+  three: "two [three.txt]",
+  four: "three [four.txt]",
+  five: "four [five.txt]",
+  "@": "five []",
+};
 const CASES: {
   name: string;
   /** What to send at once. `<click NAME>` clicks the row of that revision. */
@@ -163,91 +174,138 @@ const CASES: {
     name: "Rebase onto",
     keys: `${DOWN}R${DOWN}${DOWN}\r`,
     ready: "Enter Rebase",
-    expected: { ...BASE, five: "three", "@": "four" },
+    expected: { ...BASE, five: "three [five.txt]", "@": "four []" },
   },
   {
     name: "Rebase after",
     keys: `${DOWN}R${DOWN}${DOWN}A\r`,
     ready: "Enter Rebase",
-    expected: { ...BASE, four: "five", five: "three", "@": "four" },
+    expected: { ...BASE, four: "five [four.txt]", five: "three [five.txt]", "@": "four []" },
     refusesDivergent: true,
   },
   {
     name: "Rebase before",
     keys: `${DOWN}R${DOWN}${DOWN}B\r`,
     ready: "Enter Rebase",
-    expected: { ...BASE, five: "two", three: "five", "@": "four" },
+    expected: { ...BASE, five: "two [five.txt]", three: "five [three.txt]", "@": "four []" },
     refusesDivergent: true,
   },
   {
     name: "Squash",
     keys: `${DOWN}S${DOWN}\r`,
     ready: "Enter Squash",
-    expected: { one: "root", two: "one", three: "two", four: "three", "@": "four" },
+    expected: {
+      one: "root [one.txt]",
+      two: "one [two.txt]",
+      three: "two [three.txt]",
+      four: "three [five.txt,four.txt]",
+      "@": "four []",
+    },
+    // "five other" holds the same five.txt, so once four gets it its own diff empties.
+    other: "four []",
   },
   {
     name: "Abandon",
     keys: `${DOWN}a${DOWN}\r`,
     ready: "Enter Abandon",
-    expected: { one: "root", two: "one", three: "two", five: "three", "@": "five" },
-    other: "three",
+    expected: {
+      one: "root [one.txt]",
+      two: "one [two.txt]",
+      three: "two [three.txt]",
+      five: "three [five.txt]",
+      "@": "five []",
+    },
+    other: "three [five.txt]",
   },
   {
     name: "Squash of a marked revision",
     // Marks "five", moves on to "four", and clears the marks right after S.
     keys: `${DOWN}m${DOWN}SM\r`,
     ready: "Enter Squash",
-    expected: { one: "root", two: "one", three: "two", four: "three", "@": "four" },
+    expected: {
+      one: "root [one.txt]",
+      two: "one [two.txt]",
+      three: "two [three.txt]",
+      four: "three [five.txt,four.txt]",
+      "@": "four []",
+    },
+    other: "four []",
   },
   {
     name: "Rebase onto a clicked revision",
     // The arrow goes on from the row the click chose.
     keys: `${DOWN}R<click two>${UP}\r`,
     ready: "Enter Rebase",
-    expected: { ...BASE, five: "three", "@": "four" },
+    expected: { ...BASE, five: "three [five.txt]", "@": "four []" },
   },
   {
     name: "Squash into a clicked revision",
     keys: `${DOWN}S<click four>\r`,
     ready: "Enter Squash",
-    expected: { one: "root", two: "one", three: "two", four: "three", "@": "four" },
+    expected: {
+      one: "root [one.txt]",
+      two: "one [two.txt]",
+      three: "two [three.txt]",
+      four: "three [five.txt,four.txt]",
+      "@": "four []",
+    },
+    other: "four []",
   },
   {
     name: "Abandon of a clicked revision",
     keys: `${DOWN}a<click four>\r`,
     ready: "Enter Abandon",
-    expected: { one: "root", two: "one", three: "two", five: "three", "@": "five" },
-    other: "three",
+    expected: {
+      one: "root [one.txt]",
+      two: "one [two.txt]",
+      three: "two [three.txt]",
+      five: "three [five.txt]",
+      "@": "five []",
+    },
+    other: "three [five.txt]",
   },
   {
     name: "Rebase with wheel turns between the keys",
     keys: `${DOWN}${WHEEL}R${WHEEL}${DOWN}${WHEEL}${DOWN}${WHEEL}\r`,
     ready: "Enter Rebase",
-    expected: { ...BASE, five: "three", "@": "four" },
+    expected: { ...BASE, five: "three [five.txt]", "@": "four []" },
   },
   {
     name: "Abandon with wheel turns between the keys",
     keys: `${DOWN}${WHEEL}a${WHEEL}${DOWN}${WHEEL}\r`,
     ready: "Enter Abandon",
-    expected: { one: "root", two: "one", three: "two", five: "three", "@": "five" },
-    other: "three",
+    expected: {
+      one: "root [one.txt]",
+      two: "one [two.txt]",
+      three: "two [three.txt]",
+      five: "three [five.txt]",
+      "@": "five []",
+    },
+    other: "three [five.txt]",
   },
   {
     name: "New",
     keys: `${DOWN}${DOWN}n${DOWN}`,
-    expected: { ...BASE, "@": "four" },
+    expected: { ...BASE, "@": "four []" },
   },
 ];
 
 describe.each(["fresh", "cloned", "operations abandoned", "pushed", "divergent"] as const)(
   "fast keys in a %s repository",
   (kind) => {
-    for (const { name, keys, ready, expected, other = "four", refusesDivergent } of CASES)
+    for (const {
+      name,
+      keys,
+      ready,
+      expected,
+      other = "four [five.txt]",
+      refusesDivergent,
+    } of CASES)
       jjTest(`${name} changes exactly the chosen revisions`, async () => {
         const repo = createFastKeysTestRepo(kind);
-        const extra = (parent: string): Record<string, string> =>
-          kind === "divergent" ? { "five other": parent } : {};
-        expect(repo.shape()).toEqual({ ...BASE, ...extra("four") });
+        const extra = (state: string): Record<string, string> =>
+          kind === "divergent" ? { "five other": state } : {};
+        expect(repo.shape()).toEqual({ ...BASE, ...extra("four [five.txt]") });
         const before = repo.operation();
         const session = await harness.launchHunk({
           // Only the line with the working copy, so a row's place never depends on the repository.
@@ -343,7 +401,7 @@ jjTest(
       expect(screen).toContain("●");
       await session.press("enter");
       for (let i = 0; i < 300 && repo.operation() === before; i++) await sleep(100);
-      expect(repo.shape()).toEqual({ ...BASE, five: "three", "@": "four" });
+      expect(repo.shape()).toEqual({ ...BASE, five: "three [five.txt]", "@": "four []" });
     } finally {
       session.close();
     }

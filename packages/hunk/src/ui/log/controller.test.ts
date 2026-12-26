@@ -2001,87 +2001,6 @@ test("compact toggles and resize retain focused identity at the nearest whole-en
   await controller.close();
 });
 
-/** A runtime whose source is already Graph view (jj style), with plain-lane third lines. */
-function createNativeSpacingTestRuntime(count: number, initialCompactRows?: boolean) {
-  const { runtime } = createTestRuntime([]);
-  const commits = Array.from({ length: count }, (_, index) => ({
-    revisionId: `revision-${index}`,
-    displayId: `revision-${index}`,
-    parentRevisionIds: index + 1 < count ? [`revision-${index + 1}`] : [],
-    subject: `subject ${index}`,
-    authorName: "Ada",
-    authoredAt: "2026-01-01T00:00:00Z",
-    decorations: [],
-    nativeGraph: { body: ["○  ", "│  ", "│  "] as [string, string, string], after: [] },
-  }));
-  runtime.source = {
-    graphStyle: "native",
-    graphSnapshotId: "snap-1",
-    async read() {
-      return { commits, done: true };
-    },
-    async close() {},
-  } as unknown as HistoryRuntime["source"];
-  runtime.initialGraphView = true;
-  if (initialCompactRows !== undefined) runtime.initialCompactRows = initialCompactRows;
-  return runtime;
-}
-
-describe("HK-110 compact rows", () => {
-  test.each([true, false])(
-    "initializes compactRows %s and keeps session changes through refresh",
-    async (compact) => {
-      const c = new LogController(createNativeSpacingTestRuntime(6, compact));
-      try {
-        await c.loadMore();
-        expect(c.getSnapshot().presentation.compactRows).toBe(compact);
-        c.togglePresentation("compactRows");
-        expect(c.getSnapshot().presentation.compactRows).toBe(!compact);
-        await c.refresh();
-        expect(c.getSnapshot().presentation.compactRows).toBe(!compact);
-      } finally {
-        await c.close();
-      }
-    },
-  );
-
-  test("absent config starts comfortable", async () => {
-    const c = new LogController(createNativeSpacingTestRuntime(3));
-    try {
-      expect(c.getSnapshot().presentation.compactRows).toBe(false);
-    } finally {
-      await c.close();
-    }
-  });
-
-  test("the toggle keeps the highlighted line or the nearest one, and moves up near the top", async () => {
-    const c = new LogController(createNativeSpacingTestRuntime(30));
-    try {
-      while (!c.getSnapshot().historyDone) await c.loadMore();
-      c.setViewport(120, 13);
-      // Scrolled: the highlighted revision sits at offset 9, with revisions above the screen.
-      await c.select(8, 13);
-      const before = c.planViewport().selectedRowOffset!;
-      expect(before).toBe(9);
-      c.togglePresentation("compactRows");
-      expect(c.getSelectedRow()?.commit.revisionId).toBe("revision-8");
-      expect(Math.abs(c.planViewport().selectedRowOffset! - before)).toBe(1);
-      // At the top of history the 5th revision sits at offset 12 and can reach only 8.
-      c.togglePresentation("compactRows");
-      c.setViewport(120, 17);
-      await c.select(0, 17);
-      await c.select(4, 17);
-      expect(c.planViewport().top).toBe(0);
-      expect(c.planViewport().selectedRowOffset).toBe(12);
-      c.togglePresentation("compactRows");
-      expect(c.getSelectedRow()?.commit.revisionId).toBe("revision-4");
-      expect(c.planViewport().selectedRowOffset).toBe(8);
-    } finally {
-      await c.close();
-    }
-  });
-});
-
 test("compact pointer-only label refresh keeps the old focus instead of following a new head", async () => {
   const entries = Array.from({ length: 20 }, (_, index) => ({
     revisionId: `revision-${index}`,
@@ -3561,7 +3480,7 @@ describe("native graph accepted transactions", () => {
     await c.close();
   });
 
-  test("latest selected ID, marks and physical offset are sampled after a delayed read", async () => {
+  test("latest selected ID and marks are sampled after a delayed read", async () => {
     const { runtime, makeSource } = createTestGraphRuntime();
     const c = new LogController(runtime);
     c.togglePresentation("graph");
@@ -5244,7 +5163,8 @@ describe("HK-93.2 range-chain refusal and partial-candidate viewport fill", () =
               authorName: "Ada",
               authoredAt: "2026-01-01T00:00:00Z",
               decorations: [],
-              nativeGraph: { body: ["@  ", "│  ", "│  "], after: [] },
+              // `~` keeps the third row, so the revision is taller than the window.
+              nativeGraph: { body: ["@  ", "│  ", "~  "], after: [] },
             },
           ],
           done: true,

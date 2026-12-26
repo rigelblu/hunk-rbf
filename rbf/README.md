@@ -369,20 +369,11 @@ The View menu still changes the active view and **Show author** for this session
 
 To choose the initial revisions too, add the optional `history_revset` described below. Hunk does not define `log_ours()`; that expression works when you define the alias in JJ.
 
-# 🔵⋯ Compact rows in jj style
+# 🔵⋯ Two rows per revision in jj style
 
-**Graph view (jj style)** draws three rows per revision by default: the change ID line, the description, and a third row that is blank unless it holds spilled names or a graph connector. Compact rows draw two for most revisions, as `jj log` does, so more revisions fit on one screen. Add the root key above the first `[table]` header in `~/.config/hunk/config.toml` or your repository's `.hunk/config.toml`:
+**Graph view (jj style)** draws two rows for most revisions, as `jj log` does: the change ID line and the description. A third row comes only when it holds something: bookmarks or workspace names that don't fit on the first line, a graph connector, or the `~` that marks an elided parent. So nothing is hidden, and the graph lines match `jj log`'s default drawing. With `ui.log-synthetic-elided-nodes = false` in your jj config, jj draws `╷` spacer lines that Hunk keeps, so those rows stay one row taller than `jj log`'s.
 
-```toml
-history_view = "jj"
-history_compact_rows = true
-```
-
-Run `hunk log --vcs jj`. The default is `false`, and the value must be an unquoted Boolean: `"true"` is ignored with the notice `Ignored history_compact_rows: use a boolean.` Repository config wins over user config. A key written below a `[table]` header belongs to that table, so Hunk ignores it.
-
-A revision keeps its third row only when it holds something: bookmarks or workspace names that don't fit on the first line, a graph connector, or the `~` that marks an elided parent. Compact never hides content, and its graph lines match `jj log`'s default drawing. With `ui.log-synthetic-elided-nodes = false` in your jj config, jj draws `╷` spacer lines that compact keeps, so those rows stay one row taller than `jj log`'s. Timeline and Hunk's Graph view keep their own spacing, so the setting does nothing there, and `hunk log --static` and piped output are unchanged.
-
-**View → Compact rows** changes the spacing for this session without saving config. It is disabled outside jj style (its label then reads `Compact rows (jj style)`) and while a Squash, Rebase or Abandon step is open, so no row moves under an operation. The highlighted revision keeps its screen line when the rows above allow it; otherwise it moves to the nearest line, and near the top of history it moves up. `PgUp`, `PgDn`, `Ctrl+U` and `Ctrl+D` page by the revisions the screen shows, so a compact page moves further. Refresh, revset Apply or Reset and a return from a review keep the session's choice. The command `hunk.history.toggleCompactRows` ships with no key and can be bound under `[keybindings]`.
+There's no setting for it. The timeline and Hunk's Graph view keep their own spacing, and `hunk log --static` and piped output are unchanged.
 
 # 🔵⋯ Start history with an exact revset
 
@@ -593,7 +584,7 @@ In interactive `hunk log --vcs jj`, press `Ctrl+G` or choose **View → Graph vi
 
 Press `Alt+G` (**View → Graph view**) to switch between the timeline and Hunk's Graph view, or to select Hunk's Graph view from Graph view (jj style). `Ctrl+G` is unchanged. If `Alt+G` does nothing on macOS, the terminal is typing `©` instead of sending Alt: turn on Option-as-Meta (Ghostty: `macos-option-as-alt = true`) or bind another chord with `"hunk.history.toggleGraph" = "<chord>"` under `[keybindings]`.
 
-When active, Hunk presents JJ's exact graph prefixes, node glyphs, and connector lines alongside Hunk's three-line commit entries. JJ configuration controls native graph characters and node symbols. The View menu command **Unicode lines** is disabled while native graph is active (`Unicode lines (JJ config)`), and Hunk's prior Unicode preference is retained for default mode.
+When active, Hunk presents JJ's exact graph prefixes, node glyphs, and connector lines alongside Hunk's two-line commit entries, which take a third line only when they need it. JJ configuration controls native graph characters and node symbols. The View menu command **Unicode lines** is disabled while native graph is active (`Unicode lines (JJ config)`), and Hunk's prior Unicode preference is retained for default mode.
 
 Graph view (jj style) is session-local and applies to the active log view. If a custom revset is active, native graph continues to draw JJ's connectors, while range review remains unavailable (`Custom revset: range review unavailable.`). Bounded scope notes (`Older mainline history hidden.`) remain visible above the status line.
 

@@ -72,9 +72,9 @@ describe("Rebase graph-local projection", () => {
         expect(p.commitHeight).toBe(p.textRowCount + before.length + after.length);
       }
   });
-  test("retains ordinary native continuation rows, real connectors and cutoffs", () => {
-    const compact = projectResponsiveLogRow({ row: source, presentation, width: 80, rebase });
-    expect(compact.textRowCount).toBe(3);
+  test("draws an ordinary native row in two lines, and keeps real connectors and cutoffs", () => {
+    const ordinary = projectResponsiveLogRow({ row: source, presentation, width: 80, rebase });
+    expect(ordinary.textRowCount).toBe(2);
     const joined = {
       ...source,
       commit: {

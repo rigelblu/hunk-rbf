@@ -2582,8 +2582,8 @@ function normalizeHistoryRowLine(line: string, first: boolean) {
 }
 
 /**
- * Read each named revision's row as the lines under its ID: two in timeline and Hunk graph (title,
- * then metadata), three in the JJ view (metadata, description, spilled bookmarks).
+ * Read each named revision's row as the lines under its ID: title, then metadata in timeline and
+ * Hunk graph; metadata, then description in the JJ view.
  */
 function readHistoryRows(
   text: string,
@@ -2599,7 +2599,7 @@ function readHistoryRows(
     const y = lines.findIndex((line) => line.includes(id) && line.includes("⧉"));
     if (y < 0) continue;
     // The row that carries workspace names has a third line in every view.
-    const height = view === "jj" || tall.includes(name) ? 3 : 2;
+    const height = tall.includes(name) ? 3 : 2;
     const own = lines
       .slice(y, y + height)
       .map((line, index) => normalizeHistoryRowLine(line, index === 0));

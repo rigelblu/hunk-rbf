@@ -162,7 +162,7 @@ function inlineRebaseTestBody(text: string, view: "timeline" | "graph" | "jj") {
   expect(first, text).toBeGreaterThanOrEqual(0);
   // The JJ view draws its metadata line above the description.
   const start = view === "jj" ? first - 1 : first;
-  return lines.slice(start, start + (view === "jj" ? 3 : 2)).map((line) => line.slice(3));
+  return lines.slice(start, start + 2).map((line) => line.slice(3));
 }
 
 /** Retain actual terminal text/cells and a rendered SVG when a dogfood capture directory is supplied. */
@@ -244,7 +244,7 @@ for (const cols of [80, 120])
               )
                 .replace(/\s+/gu, " ")
                 .trim();
-            expect(lines.slice(titleRow - 1, titleRow + 2).map(unlabeled)).toEqual(
+            expect(lines.slice(titleRow - 1, titleRow + 1).map(unlabeled)).toEqual(
               body.map((line) => line.replace(/\s+/gu, " ").trim()),
             );
           };

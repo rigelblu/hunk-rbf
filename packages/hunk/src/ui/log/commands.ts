@@ -79,13 +79,6 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
   if (id === "hunk.history.abandon" || id === "hunk.history.undo" || id === "hunk.history.redo")
     return !snapshot.stagingGraph && !snapshot.queryTransitionPending;
   if (id === "hunk.history.toggleUnicode") return snapshot.graphStyle !== "native";
-  if (id === "hunk.history.toggleCompactRows")
-    return (
-      snapshot.presentation.graph &&
-      snapshot.graphStyle === "native" &&
-      !snapshot.stagingGraph &&
-      !snapshot.sourceTransitionPending
-    );
   if (id === "hunk.history.editRevset") return snapshot.query?.editable === true;
   if (id === "hunk.history.clearSelection")
     return (
@@ -144,7 +137,6 @@ export function historyOperationCommandAllowed(
       "hunk.history.editDescription",
       "hunk.history.toggleGraph",
       "hunk.history.toggleNativeGraph",
-      "hunk.history.toggleCompactRows",
       "hunk.history.openSelection",
       "hunk.history.openFirstParent",
       "hunk.history.openParent",
@@ -194,10 +186,7 @@ export function buildHistoryCommands({
               : "Select revision"
             : entry.id === "hunk.history.toggleUnicode" && getSnapshot().graphStyle === "native"
               ? "Unicode lines (JJ config)"
-              : entry.id === "hunk.history.toggleCompactRows" &&
-                  !(getSnapshot().presentation.graph && getSnapshot().graphStyle === "native")
-                ? "Compact rows (jj style)"
-                : entry.title,
+              : entry.title,
       keys,
       keyLabels: keys.map(formatKeyChord),
       defaultKeys: entry.defaultKeys,

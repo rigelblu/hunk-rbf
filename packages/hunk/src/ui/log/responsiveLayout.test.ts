@@ -571,12 +571,12 @@ describe("JJ view metadata header", () => {
       .join(" ");
   };
 
-  /** Project a native row with the given third body line, spacing and operation label. */
+  /** Project a native row with the given third body line and operation label. */
   const spaced = (
     input: typeof shortBookmarks,
     third: string,
     width: number,
-    extra: { compact?: boolean; operationLabel?: string } = {},
+    operationLabel?: string,
   ) =>
     projectResponsiveLogRow({
       row: {
@@ -586,18 +586,13 @@ describe("JJ view metadata header", () => {
           nativeGraph: { body: ["○  ", "│  ", third] as [string, string, string], after: [] },
         },
       },
-      presentation: { ...presentation, compactRows: extra.compact ?? true },
+      presentation,
       width,
       now,
-      ...(extra.operationLabel ? { operationLabel: extra.operationLabel } : {}),
+      ...(operationLabel ? { operationLabel } : {}),
     });
 
-  test("hk-110: compact spacing drops a plain third line and keeps one with a connector or a spill", () => {
-    // No spill: a plain third line goes in compact only, and an absent flag means comfortable.
-    expect(spaced(shortBookmarks, "│  ", 120, { compact: false }).textRowCount).toBe(3);
-    expect(
-      projectResponsiveLogRow({ row: shortBookmarks, presentation, width: 120, now }).textRowCount,
-    ).toBe(3);
+  test("hk-110: a jj-style row drops a plain third line and keeps one with a connector or a spill", () => {
     const plain = spaced(shortBookmarks, "│  ", 120);
     expect(plain.textRowCount).toBe(2);
     expect(plain.commitHeight).toBe(2);
@@ -631,26 +626,25 @@ describe("JJ view metadata header", () => {
     expect(spaced(names, "│  ", 50).textRowCount).toBe(3);
   });
 
-  test("hk-110: an operation label never changes a row's height in either spacing", () => {
+  test("hk-110: an operation label never changes a row's height", () => {
     const run = nativeCommit([
       { kind: "local-branch", label: "feature/tokenizer" },
       { kind: "local-branch", label: "release/0.4" },
       { kind: "local-branch", label: "tom/try-streaming-parser-v2" },
     ]);
-    for (const compact of [true, false])
-      for (const input of [shortBookmarks, longBookmarks, run, intoRow, workingCopyWithBookmark])
-        for (const width of [40, 60, 80, 100, 120])
-          for (const third of ["│  ", "├─╯"]) {
-            const base = spaced(input, third, width, { compact });
-            for (const operationLabel of labels)
-              expect(
-                spaced(input, third, width, { compact, operationLabel }).textRowCount,
-                `${compact} ${width} ${third} ${operationLabel}`,
-              ).toBe(base.textRowCount);
-          }
+    for (const input of [shortBookmarks, longBookmarks, run, intoRow, workingCopyWithBookmark])
+      for (const width of [40, 60, 80, 100, 120])
+        for (const third of ["│  ", "├─╯"]) {
+          const base = spaced(input, third, width);
+          for (const operationLabel of labels)
+            expect(
+              spaced(input, third, width, operationLabel).textRowCount,
+              `${width} ${third} ${operationLabel}`,
+            ).toBe(base.textRowCount);
+        }
   });
 
-  test("hk-110: the rebase Before caption keeps reading line 3 whether or not it is drawn", () => {
+  test("hk-110: the rebase Before caption reads line 3, which is not drawn", () => {
     const fork = {
       ...shortBookmarks,
       commit: {
@@ -658,24 +652,22 @@ describe("JJ view metadata header", () => {
         nativeGraph: { body: ["○  ", "├─╯", "│  "] as [string, string, string], after: [] },
       },
     };
-    for (const compact of [true, false]) {
-      const projected = projectResponsiveLogRow({
-        row: fork,
-        presentation: { ...presentation, compactRows: compact },
-        width: 100,
-        now,
-        rebase: {
-          sourceRevisionIds: ["other"],
-          sourceLabels: ["othrrevn"],
-          destinationRevisionId: fork.commit.revisionId,
-          destinationLabel: "txktmups",
-          placement: "before",
-        },
-      });
-      // Line 3's lanes continue below line 2's connector, drawn or not.
-      expect(projected.rebase?.annotationPrefix, `${compact}`).toBe("│  ");
-      expect(projected.textRowCount, `${compact}`).toBe(compact ? 2 : 3);
-    }
+    const projected = projectResponsiveLogRow({
+      row: fork,
+      presentation,
+      width: 100,
+      now,
+      rebase: {
+        sourceRevisionIds: ["other"],
+        sourceLabels: ["othrrevn"],
+        destinationRevisionId: fork.commit.revisionId,
+        destinationLabel: "txktmups",
+        placement: "before",
+      },
+    });
+    // Line 3's lanes continue below line 2's connector.
+    expect(projected.rebase?.annotationPrefix).toBe("│  ");
+    expect(projected.textRowCount).toBe(2);
   });
 
   test("hk-101: bookmarks and tags print bare after the time, or spill whole to line 3", () => {

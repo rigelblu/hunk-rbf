@@ -123,15 +123,6 @@ const HISTORY_COMMANDS = [
     helpSection: "Application",
   },
   {
-    id: "hunk.history.toggleCompactRows",
-    title: "Compact rows",
-    category: "history",
-    defaultKeys: [],
-    locus: "client-local",
-    publicToExtensions: false,
-    group: "view",
-  },
-  {
     id: "hunk.history.toggleUnicode",
     title: "Unicode lines",
     category: "history",

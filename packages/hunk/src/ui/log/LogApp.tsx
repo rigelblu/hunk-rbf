@@ -1112,7 +1112,6 @@ export function LogApp({
     },
     "hunk.history.toggleGraph": () => controller.togglePresentation("graph"),
     "hunk.history.toggleNativeGraph": () => controller.toggleNativeGraph(),
-    "hunk.history.toggleCompactRows": () => controller.togglePresentation("compactRows"),
     "hunk.history.toggleUnicode": () => controller.togglePresentation("unicode"),
     "hunk.history.toggleAuthor": () => controller.togglePresentation("author"),
     "hunk.history.toggleDate": () => controller.togglePresentation("date"),
@@ -1294,9 +1293,6 @@ export function LogApp({
       }),
       commandItem("hunk.history.toggleNativeGraph", {
         checked: snapshot.presentation.graph && snapshot.graphStyle === "native",
-      }),
-      commandItem("hunk.history.toggleCompactRows", {
-        checked: snapshot.presentation.compactRows === true,
       }),
       commandItem("hunk.history.toggleUnicode", { checked: snapshot.presentation.unicode }),
       commandItem("hunk.history.toggleAuthor", { checked: snapshot.presentation.author }),
