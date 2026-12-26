@@ -9,7 +9,6 @@ import {
   buildHistoryHelpSections,
   historyCommand,
   historyCommandKeyDefaults,
-  historyOperationCommandAllowed,
   isHistoryCommandEnabled,
   type HistoryCommandHandlers,
   type HistoryCommandId,
@@ -167,41 +166,6 @@ describe("history command authority", () => {
         "hunk.history.startVisualSelection": false,
       }),
     ).toBeUndefined();
-  });
-
-  test("HK-110 enables Compact rows only in jj style, and titles it by where it applies", () => {
-    const jjStyle = { ...snapshot(), graphStyle: "native" as const };
-    // Graph off while the source is still jj style: `presentation.graph` alone must disable it.
-    const timeline = { ...jjStyle, presentation: { ...jjStyle.presentation, graph: false } };
-    const hunkGraph = { ...snapshot(), graphStyle: "default" as const };
-    const id = "hunk.history.toggleCompactRows";
-    expect(isHistoryCommandEnabled(id, jjStyle)).toBe(true);
-    expect(isHistoryCommandEnabled(id, timeline)).toBe(false);
-    expect(isHistoryCommandEnabled(id, hunkGraph)).toBe(false);
-    expect(isHistoryCommandEnabled(id, { ...jjStyle, stagingGraph: true })).toBe(false);
-    expect(isHistoryCommandEnabled(id, { ...jjStyle, sourceTransitionPending: true })).toBe(false);
-    const titleIn = (value: LogSnapshot) =>
-      buildHistoryCommands({ getSnapshot: () => value, handlers: noopHandlers }).find(
-        (command) => command.id === id,
-      )?.title;
-    expect(titleIn(jjStyle)).toBe("Compact rows");
-    expect(titleIn(hunkGraph)).toBe("Compact rows (jj style)");
-    expect(titleIn(timeline)).toBe("Compact rows (jj style)");
-  });
-
-  test("HK-110 refuses Compact rows during an operation visit, and binds no default key", () => {
-    expect(
-      historyOperationCommandAllowed("hunk.history.toggleCompactRows", {
-        visit: true,
-        phase: "destination",
-        operation: "rebase",
-      } as never),
-    ).toBe(false);
-    expect(historyOperationCommandAllowed("hunk.history.toggleCompactRows", undefined)).toBe(true);
-    expect(
-      historyCommandKeyDefaults().find(({ id }) => id === "hunk.history.toggleCompactRows")
-        ?.defaultKeys,
-    ).toEqual([]);
   });
 
   test("derives parent and search enabled state from current snapshot", () => {

@@ -83,18 +83,15 @@ function createCompactFixtureTest() {
   return { repo, configs, run };
 }
 
-/** A presentation for Graph view (jj style) at one spacing. */
-function nativePresentation(compactRows: boolean): LogPresentation {
-  return {
-    graph: true,
-    unicode: true,
-    author: false,
-    date: true,
-    decorations: true,
-    workspaceNames: true,
-    compactRows,
-  };
-}
+/** The presentation of Graph view (jj style). */
+const NATIVE_PRESENTATION: LogPresentation = {
+  graph: true,
+  unicode: true,
+  author: false,
+  date: true,
+  decorations: true,
+  workspaceNames: true,
+};
 
 /** Strip trailing spaces so a prefix compares by its drawn cells. */
 const trimmed = (text: string) => text.trimEnd();
@@ -110,7 +107,7 @@ function jjPrefixes(output: string, markers: readonly string[]) {
     });
 }
 
-describe("HK-110 compact rows match jj's own two-line graph", () => {
+describe("HK-110 jj-style rows match jj's own two-line graph", () => {
   for (const style of GRAPH_STYLES)
     jjTest(`in ${style}`, async () => {
       const fixture = createCompactFixtureTest();
@@ -130,24 +127,21 @@ describe("HK-110 compact rows match jj's own two-line graph", () => {
       expect(commits.length).toBeGreaterThanOrEqual(14);
       const rows = planHistoryPage(commits).rows;
 
-      /** Every graph prefix of the projected rows, top to bottom, at one spacing. */
-      const projectedPrefixes = (compactRows: boolean) => {
-        const lines: string[] = [];
-        for (const row of rows) {
-          const projected = projectResponsiveLogRow({
-            row,
-            presentation: nativePresentation(compactRows),
-            width: 120,
-            now: Date.now(),
-          });
-          // The fixture's bookmarks are short, so no revision spills at 120 columns.
-          expect(projected.metadataHeader!.spillSummary).toBe("");
-          lines.push(trimmed(projected.graph), trimmed(projected.continuation));
-          if (projected.textRowCount === 3) lines.push(trimmed(projected.convergence));
-          lines.push(...projected.nativeAfter.map(trimmed));
-        }
-        return lines;
-      };
+      /** Every graph prefix of the projected rows, top to bottom. */
+      const projectedPrefixes: string[] = [];
+      for (const row of rows) {
+        const projected = projectResponsiveLogRow({
+          row,
+          presentation: NATIVE_PRESENTATION,
+          width: 120,
+          now: Date.now(),
+        });
+        // The fixture's bookmarks are short, so no revision spills at 120 columns.
+        expect(projected.metadataHeader!.spillSummary).toBe("");
+        projectedPrefixes.push(trimmed(projected.graph), trimmed(projected.continuation));
+        if (projected.textRowCount === 3) projectedPrefixes.push(trimmed(projected.convergence));
+        projectedPrefixes.push(...projected.nativeAfter.map(trimmed));
+      }
       const jjLog = (template: string) =>
         fixture.run(style, fixture.repo, "log", "-r", LAUNCH_REVSET, "-T", template);
 
@@ -155,16 +149,8 @@ describe("HK-110 compact rows match jj's own two-line graph", () => {
         "B1",
         "B2",
       ]);
-      expect(projectedPrefixes(true)).toEqual(two);
-      // Control: comfortable spacing equals jj's three-line form.
-      const three = jjPrefixes(
-        jjLog('"B1 " ++ change_id.short(8) ++ "\\n" ++ "B2\\n" ++ "B3\\n"'),
-        ["B1", "B2", "B3"],
-      );
-      expect(projectedPrefixes(false)).toEqual(three);
-      // Compact drops rows, yet keeps the connectors: in this fixture they sit on line 2, and the
-      // bottom `~` is the one third row that stays.
-      expect(two.length).toBeLessThan(three.length);
+      expect(projectedPrefixes).toEqual(two);
+      // The fixture has connectors: they sit on line 2, and the bottom `~` is the one third row.
       expect(two.some((line) => /[├┤┬┴┼+\\/]/u.test(line))).toBe(true);
     });
 });

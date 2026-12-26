@@ -149,9 +149,9 @@ const altGEncodings = [
 
 /**
  * Create a merge followed by a straight run of described revisions, opened in jj style by an
- * isolated Hunk config. `compact` writes `history_compact_rows = true` there.
+ * isolated Hunk config.
  */
-function createCompactRowsTestRepo(compact: boolean, steps = 12) {
+function createCompactRowsTestRepo(steps = 12) {
   const cwd = mkdtempSync(join(tmpdir(), "hunk-compact-rows-pty-"));
   const config = mkdtempSync(join(tmpdir(), "hunk-compact-config-"));
   directories.push(cwd, config);
@@ -191,9 +191,7 @@ function createCompactRowsTestRepo(compact: boolean, steps = 12) {
   mkdirSync(join(config, "hunk"));
   writeFileSync(
     join(config, "hunk", "config.toml"),
-    `history_view = "jj"\nhistory_show_author = false\nprompt_save_view_preferences = false\n${
-      compact ? "history_compact_rows = true\n" : ""
-    }`,
+    `history_view = "jj"\nhistory_show_author = false\nprompt_save_view_preferences = false\n`,
   );
   /** The 8-letter change ID and description of every revision in `all()`, newest first. */
   const identities = jj(
@@ -626,8 +624,8 @@ describe("Alt+G graph view key", () => {
 
 describe("HK-110 compact rows in the real terminal", () => {
   /** Launch jj style at 120x34 and wait for the first screen. */
-  const launchCompactTest = async (compact: boolean) => {
-    const f = createCompactRowsTestRepo(compact);
+  const launchCompactTest = async () => {
+    const f = createCompactRowsTestRepo();
     const session = await harness.launchHunk({
       args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
       cwd: f.cwd,
@@ -639,97 +637,56 @@ describe("HK-110 compact rows in the real terminal", () => {
     return { f, session };
   };
 
-  jjTest(
-    "compact rows toggle: two rows per revision, nothing hidden, state in the menu",
-    async () => {
-      const { f, session } = await launchCompactTest(false);
-      try {
-        const ids = f.identities.map(idOf);
-        const comfortable = await session.text();
-        const before = screenLinesOfIds(comfortable, ids);
-        // Comfortable: every revision takes three rows, and the menu offers the item unchecked.
-        const rows = [...before.values()].sort((a, b) => a - b);
-        expect(rows.length).toBeGreaterThan(4);
-        expect(rows[1]! - rows[0]!).toBe(3);
-        const menu = await openNativeTestView(session);
-        expect(menu).toMatch(/\[x\] Graph view \(jj style\)[^\n]*\n[^\n]*\[ \] Compact rows/);
-        await session.click("Compact rows");
-        const compact = await harness.waitForSnapshot(
-          session,
-          (text) => !text.includes("Compact rows") && text.includes("Compact step 12"),
-          10000,
-        );
-        const after = screenLinesOfIds(compact, ids);
-        const compactRows = [...after.values()].sort((a, b) => a - b);
-        expect(compactRows[1]! - compactRows[0]!).toBe(2);
-        expect(after.size).toBeGreaterThan(before.size);
-        // The newest steps, visible before, are still visible: compact hides nothing.
-        for (const step of [12, 11, 10, 9, 8]) expect(compact).toContain(`Compact step ${step}`);
-        const checked = await openNativeTestView(session);
-        expect(checked).toContain("[x] Compact rows");
-        await session.click("Compact rows");
-        const restored = await harness.waitForSnapshot(
-          session,
-          (text) => !text.includes("Compact rows") && text.includes("Compact step 12"),
-          10000,
-        );
-        const again = [...screenLinesOfIds(restored, ids).values()].sort((a, b) => a - b);
-        expect(again[1]! - again[0]!).toBe(3);
-      } finally {
-        session.close();
-      }
-    },
-  );
+  jjTest("compact rows: two rows per revision, and no other spacing to choose", async () => {
+    const { f, session } = await launchCompactTest();
+    try {
+      const rows = [...screenLinesOfIds(await session.text(), f.identities.map(idOf)).values()];
+      // The twelve steps and the working copy above them: no graph line joins among those.
+      const gaps = rows.slice(1, 13).map((row, index) => row - rows[index]!);
+      expect(gaps).toEqual(Array.from({ length: gaps.length }, () => 2));
+      expect(gaps.length).toBeGreaterThan(9);
+      const menu = await openNativeTestView(session);
+      expect(menu).toContain("[x] Graph view (jj style)");
+      expect(menu).not.toContain("ompact rows");
+    } finally {
+      session.close();
+    }
+  });
 
-  jjTest(
-    "compact rows toggle: the highlight moves up near the top and keeps the choice through refresh and a review",
-    async () => {
-      const { f, session } = await launchCompactTest(false);
-      try {
-        const ids = f.identities.map(idOf);
-        for (let down = 0; down < 4; down += 1) await session.press("down");
-        /** The commit `y` copies is the highlighted revision. */
-        const highlighted = async () => {
-          await session.press("y");
-          const copied = await session.waitForText(/Copied commit [0-9a-f]{8}/, { timeout: 5000 });
-          return copied.match(/Copied commit ([0-9a-f]{8})/)![1]!;
-        };
-        const target = await highlighted();
-        const comfortable = screenLinesOfIds(await session.text(), ids);
-        // The 5th revision sits four revisions below the first: 12 rows in comfortable.
-        expect(comfortable.get(ids[4]!)! - comfortable.get(ids[0]!)!).toBe(12);
-        await openNativeTestView(session);
-        await session.click("Compact rows");
-        const compact = await harness.waitForSnapshot(
-          session,
-          (text) => !text.includes("Compact rows") && text.includes("Compact step 12"),
-          10000,
-        );
-        const rows = screenLinesOfIds(compact, ids);
+  jjTest("compact rows and the highlight stay through a refresh and a review", async () => {
+    const { f, session } = await launchCompactTest();
+    try {
+      const ids = f.identities.map(idOf);
+      for (let down = 0; down < 4; down += 1) await session.press("down");
+      /** The commit `y` copies is the highlighted revision. */
+      const highlighted = async () => {
+        await session.press("y");
+        const copied = await session.waitForText(/Copied commit [0-9a-f]{8}/, { timeout: 5000 });
+        return copied.match(/Copied commit ([0-9a-f]{8})/)![1]!;
+      };
+      const target = await highlighted();
+      /** The 5th revision sits four revisions below the first: 8 rows. */
+      const expectCompact = async () => {
+        const rows = screenLinesOfIds(await session.text(), ids);
         expect(rows.get(ids[4]!)! - rows.get(ids[0]!)!).toBe(8);
-        expect(await highlighted(), "the same revision stays highlighted").toBe(target);
-        await session.press(["ctrl", "r"]);
-        await session.waitForText(/History refreshed./, { timeout: 15000 });
-        const refreshed = [...screenLinesOfIds(await session.text(), ids).values()].sort(
-          (a, b) => a - b,
-        );
-        expect(refreshed[1]! - refreshed[0]!).toBe(2);
-        await session.press("enter");
-        await session.waitForText(/step\d+\.ts|merge\.ts/, { timeout: 15000 });
-        await session.press("q");
-        await session.waitForText(/Compact step 12/, { timeout: 15000 });
-        const returned = [...screenLinesOfIds(await session.text(), ids).values()].sort(
-          (a, b) => a - b,
-        );
-        expect(returned[1]! - returned[0]!).toBe(2);
-      } finally {
-        session.close();
-      }
-    },
-  );
+      };
+      await expectCompact();
+      await session.press(["ctrl", "r"]);
+      await session.waitForText(/History refreshed./, { timeout: 15000 });
+      await expectCompact();
+      await session.press("enter");
+      await session.waitForText(/step\d+\.ts|merge\.ts/, { timeout: 15000 });
+      await session.press("q");
+      await session.waitForText(/Compact step 12/, { timeout: 15000 });
+      await expectCompact();
+      expect(await highlighted(), "the same revision stays highlighted").toBe(target);
+    } finally {
+      session.close();
+    }
+  });
 
   jjTest("compact rows hold still: an operation moves no row but its caption's", async () => {
-    const { f, session } = await launchCompactTest(true);
+    const { f, session } = await launchCompactTest();
     try {
       const ids = f.identities.map(idOf);
       await session.press("down");
@@ -776,7 +733,7 @@ describe("HK-110 compact rows in the real terminal", () => {
   jjTest(
     "compact rows hit testing: clicks, keys and paging land on the right revision",
     async () => {
-      const { f, session } = await launchCompactTest(true);
+      const { f, session } = await launchCompactTest();
       try {
         const ids = f.identities.map(idOf);
         const lines = (await session.text()).split("\n");
@@ -812,40 +769,34 @@ describe("HK-110 compact rows in the real terminal", () => {
       }
     },
   );
-  jjTest(
-    "compact rows hit testing: PgDn lands further down because a compact page holds more",
-    async () => {
-      /** Press PgDn from the top, copy the revision it lands on, and return its index in history. */
-      const landing = async (compact: boolean) => {
-        const { f, session } = await launchCompactTest(compact);
-        try {
-          await session.press("pagedown");
-          await session.press("y");
-          const copied = await session.waitForText(/Copied commit [0-9a-f]{8}/, { timeout: 5000 });
-          const commit = copied.match(/Copied commit ([0-9a-f]{8})/)![1]!;
-          const order = f
-            .jj(
-              "--ignore-working-copy",
-              "log",
-              "--no-graph",
-              "-r",
-              "all()",
-              "-T",
-              'commit_id.short(8) ++ "\\n"',
-            )
-            .split("\n")
-            .filter(Boolean);
-          return order.indexOf(commit);
-        } finally {
-          session.close();
-        }
-      };
-      const comfortable = await landing(false);
-      const compact = await landing(true);
-      expect(comfortable).toBeGreaterThan(0);
-      expect(compact).toBeGreaterThan(comfortable);
-    },
-  );
+  jjTest("compact rows hit testing: PgDn goes down by the revisions a page holds", async () => {
+    const { f, session } = await launchCompactTest();
+    try {
+      const ids = f.identities.map(idOf);
+      const visible = screenLinesOfIds(await session.text(), ids).size;
+      await session.press("pagedown");
+      await session.press("y");
+      const copied = await session.waitForText(/Copied commit [0-9a-f]{8}/, { timeout: 5000 });
+      const commit = copied.match(/Copied commit ([0-9a-f]{8})/)![1]!;
+      const order = f
+        .jj(
+          "--ignore-working-copy",
+          "log",
+          "--no-graph",
+          "-r",
+          "all()",
+          "-T",
+          'commit_id.short(8) ++ "\\n"',
+        )
+        .split("\n")
+        .filter(Boolean);
+      // Three rows per revision would put about nine on this page.
+      expect(visible).toBeGreaterThan(11);
+      expect(Math.abs(order.indexOf(commit) - visible)).toBeLessThanOrEqual(1);
+    } finally {
+      session.close();
+    }
+  });
 });
 
 jjTest("Escape cancels a delayed native cursor without changing accepted menu state", async () => {

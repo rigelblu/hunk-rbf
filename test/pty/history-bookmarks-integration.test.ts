@@ -192,4 +192,79 @@ describe("HK-101 bookmarks in their own color on the jj-style graph", () => {
       session.close();
     }
   });
+
+  jjTest(
+    "interactive history paints bookmarks in the terminal's reported magenta when answered per query",
+    async () => {
+      const { fixture, env } = createBookmarksTestFixture();
+      mkdirSync(join(fixture.repo, ".hunk"), { recursive: true });
+      writeFileSync(
+        join(fixture.repo, ".hunk", "config.toml"),
+        'history_view = "jj"\n[theme]\nlight = "github-dark-default"\ndark = "github-dark-default"\n',
+      );
+      const rgbReply = (hex: string) =>
+        `rgb:${[1, 3, 5].map((index) => hex.slice(index, index + 2).repeat(2)).join("/")}`;
+      const palette: Record<string, string> = {
+        "0": "#393552",
+        "1": "#eb6f92",
+        "2": "#3e8fb0",
+        "3": "#f6c177",
+        "4": "#9ccfd8",
+        "5": "#ea9a97",
+        "6": "#c4a7e7",
+        "7": "#e0def4",
+        "8": "#6e6a86",
+        "9": "#eb6f92",
+        "10": "#3e8fb0",
+        "11": "#f6c177",
+        "12": "#9ccfd8",
+        "13": "#ea9a97",
+        "14": "#c4a7e7",
+        "15": "#e0def4",
+      };
+      const session = await harness.launchHunk({
+        args: ["log", "--vcs", "jj", "--color", "always", "--no-extensions"],
+        cwd: fixture.repo,
+        env,
+        cols: 80,
+        rows: 40,
+      });
+      try {
+        let seen = 0;
+        const asked: string[] = [];
+        const deadline = Date.now() + 15_000;
+        let bookmarkFg: string | undefined;
+        // Answer like a terminal: reply to each colour question as it is asked, and to nothing else.
+        while (Date.now() < deadline) {
+          const out = session.getRawOutput();
+          const fresh = out.slice(seen);
+          seen = out.length;
+          let reply = "";
+          for (const match of fresh.matchAll(/\x1b\](10|11|4;(\d+));\?/gu)) {
+            const key = match[1]!;
+            asked.push(key);
+            if (key === "10") reply += `\x1b]10;${rgbReply("#e0def4")}\x1b\\`;
+            else if (key === "11") reply += `\x1b]11;${rgbReply("#232136")}\x1b\\`;
+            else if (palette[match[2]!]) {
+              reply += `\x1b]4;${match[2]};${rgbReply(palette[match[2]!]!)}\x1b\\`;
+            }
+          }
+          if (reply) session.writeRaw(reply);
+          const span = session
+            .getTerminalData()
+            .lines.flatMap((line) => line.spans)
+            .find((entry) => entry.text.includes("feat-ahead*"));
+          if (span?.fg?.toLowerCase() === "#ea9a97") {
+            bookmarkFg = span.fg.toLowerCase();
+            break;
+          }
+          await Bun.sleep(10);
+        }
+        expect(asked).toContain("4;5");
+        expect(bookmarkFg).toBe("#ea9a97");
+      } finally {
+        session.close();
+      }
+    },
+  );
 });

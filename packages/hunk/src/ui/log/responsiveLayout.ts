@@ -466,14 +466,9 @@ export function projectResponsiveLogRow({
       spillSummaryHead: spill.summaryHead,
       spillRefs: spill.refs,
     };
-    // Compact spacing drops the third row when it holds neither spilled names nor a connector.
-    textRowCount = drawsNativeThirdLine({
-      compactRows: presentation.compactRows === true,
-      thirdBodyLine: row.commit.nativeGraph!.body[2],
-      hasSpill: Boolean(spill.summary || spill.refs),
-    })
-      ? 3
-      : 2;
+    // The third row is drawn only for spilled names or a connector, as `jj log` does.
+    textRowCount =
+      spill.summary || spill.refs || drawsNativeThirdLine(row.commit.nativeGraph!.body[2]) ? 3 : 2;
   }
   return {
     graph,

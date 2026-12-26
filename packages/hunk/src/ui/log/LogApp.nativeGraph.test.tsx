@@ -97,7 +97,6 @@ test("View menu presents Graph view (jj style) adjacent to Graph view and toggle
     customThemes: [],
     keybindings: {},
     initialViewPreferences: preferences,
-    initialCompactRows: true,
     promptSaveViewPreferences: false,
     extensionSession: createTestExtensionSession(),
     initialization: createInteractiveSessionInitialization({
@@ -138,8 +137,6 @@ test("View menu presents Graph view (jj style) adjacent to Graph view and toggle
 
   expect(frame).toContain("Graph view");
   expect(frame).toContain("[ ] Graph view (jj style)");
-  // Outside jj style the item says where it applies, and still shows the session's value.
-  expect(frame).toContain("[x] Compact rows (jj style)");
 
   // Trigger toggleNativeGraph via keybinding Ctrl+G
   await act(async () => setup.mockInput.pressKey("g", { ctrl: true }));
@@ -160,8 +157,6 @@ test("View menu presents Graph view (jj style) adjacent to Graph view and toggle
 
   expect(frame).toContain("[x] Graph view (jj style)");
   expect(frame).toContain("Unicode lines (JJ config)");
-  // Compact rows sits under the jj-style item, checked because the config chose it.
-  expect(frame).toMatch(/\[x\] Graph view \(jj style\)[^\n]*\n[^\n]*\[x\] Compact rows(?! \(jj)/u);
 
   await act(async () => setup.renderer.destroy());
   await controller.close();

@@ -5858,10 +5858,9 @@ for (const width of [100, 56])
       sourceGraph: "○  ",
       commits: [
         nativeTestCommit(0, {
-          decorations: [
-            { kind: "local-branch", label: "preview-bookmark" },
-            { kind: "local-branch", label: "second-preview-bookmark" },
-          ],
+          decorations: [{ kind: "local-branch", label: "preview-bookmark" }],
+          // A joining graph line keeps the third row, with nothing beside it.
+          nativeGraph: { body: ["○  ", "│  ", "├─╯"], after: [] },
         }),
         nativeTestCommit(1),
         nativeTestCommit(2),
