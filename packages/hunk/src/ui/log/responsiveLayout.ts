@@ -124,7 +124,16 @@ export function projectResponsiveLogRow({
     1,
     Math.min(measureTextWidth(safeId), Math.max(8, Math.floor(contentWidth * 0.35))),
   );
-  const displayId = fitText(safeId, maxIdWidth, "…");
+  // Clip the letters, not the version number: it alone tells a divergent revision's versions apart.
+  const versionSuffix = row.commit.isDivergent ? (/\/\d+$/.exec(safeId)?.[0] ?? "") : "";
+  const keepsVersion = maxIdWidth > versionSuffix.length + 1;
+  const displayId = keepsVersion
+    ? fitText(
+        safeId.slice(0, safeId.length - versionSuffix.length),
+        maxIdWidth - versionSuffix.length,
+        "…",
+      ) + versionSuffix
+    : fitText(safeId, maxIdWidth, "…");
   const copyIcon = presentation.unicode ? "⧉" : "c";
   const idActionWidth = measureTextWidth(displayId) + 1 + measureTextWidth(copyIcon);
   const rightWidth = idActionWidth;
@@ -137,7 +146,9 @@ export function projectResponsiveLogRow({
     desiredTitleWidth,
     Math.max(1, contentWidth - rightWidth - minimumGraphWidth),
   );
-  const desiredGap = contentWidth > rightWidth + minimumLeftWidth + minimumGraphWidth ? 2 : 0;
+  // State markers widen the title's budget. They must not cost the space before the ID.
+  const desiredGap =
+    contentWidth > rightWidth + Math.min(12, minimumLeftWidth) + minimumGraphWidth ? 2 : 0;
   const maximumGraphWidth = Math.max(
     minimumGraphWidth,
     contentWidth - rightWidth - minimumLeftWidth - desiredGap,
@@ -289,7 +300,7 @@ export function projectResponsiveLogRow({
     // A shortened id's truncation mark is never one of the unique letters.
     displayIdUniqueLength:
       row.commit.displayIdUniqueLength && displayId !== safeId
-        ? Math.min(row.commit.displayIdUniqueLength, displayId.length - 1)
+        ? Math.min(row.commit.displayIdUniqueLength, Math.max(0, displayId.lastIndexOf("…")))
         : row.commit.displayIdUniqueLength,
     copyIcon,
     secondary,
