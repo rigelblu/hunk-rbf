@@ -82,6 +82,20 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-26 - fix (ux) | move, squash or build on the revision I pressed `R`, `S` or `n` on, also when I press an arrow key right after it: Hunk could take the row I moved to (#hk-46)
+
+- 2026-12-26 - fix (ux) | keep After, Before and Find when I press `A`, `B` or `F` fast, and never run what I type for Find as a history key (#hk-46)
+
+- 2026-12-26 - fix (ux) | keep what I type right after `e`, while Hunk is still reading the summary (#hk-46)
+
+- 2026-12-26 - fix (ux) | edit the revision I jump to when I press `e` or `E` before a long history has loaded: Hunk opened the one I came from (#hk-46)
+
+- 2026-12-26 - fix (ux) | abandon only the row I'm on: Enter is ignored while the highlight is still on its way to a row that's loading (#hk-118)
+
+- 2026-12-26 - fix (ux) | read that a revision is already in place when I rebase it after or before its neighbour, or with files JJ hasn't recorded (#hk-46)
+
+- 2026-12-26 - fix (ux) | find one version of a divergent revision as a Rebase destination by the id its row shows, like `kkkkkkkk/0` (#hk-46.2)
+
 - 2026-12-26 - fix (ux) | edit a revision that came from a clone or a Git import with `e` or `E`: `e` refused it, and `E` saved it but said the result was unknown (#hk-43.3)
 
 - 2026-12-26 - fix (ux) | read that my description is saved after `E` on a revision I had pushed, instead of "Edit changed more than the description." (#hk-43.3)

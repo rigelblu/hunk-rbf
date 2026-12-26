@@ -886,6 +886,7 @@ export function LogApp({
       claimInterrupt?.(() => {
         if (!activity.active) return false;
         if (reviewPending.current) return false;
+        if (operations.cancelAdmission()) return true;
         const currentOperation = operations.getSnapshot();
         if (currentOperation.modal) {
           if (currentOperation.visit) void operations.cancelVisit(currentOperation.visit);
@@ -1199,6 +1200,8 @@ export function LogApp({
     ]);
   }, [controller, historyKeymap]);
   const executeCommand = (id: HistoryCommandId) => {
+    // Like clicks on rows: nothing may change what an opening operation acts on.
+    if (operations.isAdmitting()) return;
     clearTransientNotice();
     return executeAppCommand(commands, id);
   };
@@ -1520,7 +1523,8 @@ export function LogApp({
     viewportBodyHeight,
   ]);
 
-  useKeyboard((key: KeyEvent) => {
+  const handleKeyRef = useRef<(key: KeyEvent) => void>(() => {});
+  const handleKey = (key: KeyEvent) => {
     if (!activity.active) return;
     clearTransientNotice();
     const consume = () => {
@@ -1529,10 +1533,16 @@ export function LogApp({
     };
     const name = key.name;
     const sequence = key.sequence ?? "";
-    // A gesture waiting for in-flight navigation owns the keyboard: Esc and Ctrl+C drop it, and
-    // nothing else reaches ordinary history (no quit, no review opening, no stray commands).
+    // An operation that is opening owns the keyboard: Esc and Ctrl+C drop it. Other keys wait until
+    // it has read which rows it acts on, so none of them can change that or reach ordinary history.
     if (operations.isAdmitting()) {
       if (name === "escape" || (key.ctrl && name === "c")) operations.cancelAdmission();
+      else operations.holdKey(() => handleKeyRef.current(key));
+      consume();
+      return;
+    }
+    if (operations.isFindOpening() && !(key.ctrl && name === "c")) {
+      if (name === "escape") operations.cancelFindOpening();
       consume();
       return;
     }
@@ -1591,8 +1601,9 @@ export function LogApp({
       consume();
       return;
     }
-    if (operation.modal?.presentation === "overlay") {
-      operation.modal.handleKey(key, operationFrame());
+    // Read live: a key of the same burst may have opened it since the last render.
+    if (liveSummary.modal?.presentation === "overlay") {
+      liveSummary.modal.handleKey(key, operationFrame());
       consume();
       return;
     }
@@ -1704,7 +1715,7 @@ export function LogApp({
       return;
     }
     if (
-      !operation.visit &&
+      !operations.getSnapshot().visit &&
       name === "r" &&
       !hasModifier(key) &&
       snapshot.marks.some((mark) => mark.kind === "unresolved")
@@ -1724,6 +1735,15 @@ export function LogApp({
       findAppCommandById(commands, "hunk.history.editSummary"),
       findAppCommandById(commands, "hunk.history.editDescription"),
     ].find((command) => command?.match(key));
+    // During a jump the highlight isn't the row to edit yet. Opening the edit waits for it and says
+    // the same about the row it lands on.
+    if (editCommand && controller.hasPendingNavigation() && !operations.getSnapshot().visit) {
+      void operations.beginSources(
+        editCommand.id === "hunk.history.editSummary" ? "describe" : "describe-editor",
+      );
+      consume();
+      return;
+    }
     if (editCommand?.isEnabled?.() === false) {
       const current = controller.getSnapshot();
       const highlighted = current.rows[current.selected]?.commit;
@@ -1746,7 +1766,9 @@ export function LogApp({
     );
     if (!command) return;
     consume();
-  });
+  };
+  handleKeyRef.current = handleKey;
+  useKeyboard(handleKey);
 
   // Input focus follows the captured edit row without changing the stored browsing highlight.
   const inlineSummaryRevisionId =
@@ -1810,6 +1832,7 @@ export function LogApp({
   }
   /** Scroll history from its rows or breathing space in very short terminals. */
   const scrollHistory = (event: TuiMouseEvent) => {
+    if (operations.isAdmitting()) return;
     if (!activity.active || operations.getSnapshot().find) {
       event.stopPropagation();
       return;
@@ -1849,10 +1872,11 @@ export function LogApp({
         theme={theme}
         topTitle={`${sanitizeTerminalLine(basename(runtime.repoRoot))} · ${sanitizeTerminalLine(runtime.providerName)} history`}
         onHoverMenu={(id) => {
+          if (operations.isAdmitting()) return;
           if (menu.activeMenuId && !operations.hasCustomModal()) menu.openMenu(id);
         }}
         onToggleMenu={(id) => {
-          if (!operations.hasCustomModal()) menu.toggleMenu(id);
+          if (!operations.hasCustomModal() && !operations.isAdmitting()) menu.toggleMenu(id);
         }}
       />
 
@@ -2076,7 +2100,8 @@ export function LogApp({
              */
             const handleRevisionMouseUp = (event: TuiMouseEvent) => {
               event.stopPropagation();
-              if (!activity.active || operations.getSnapshot().find) return;
+              if (!activity.active || operations.isAdmitting() || operations.getSnapshot().find)
+                return;
               if (event.button !== MouseButton.LEFT) return;
               clearTransientNotice();
               if (event.modifiers.ctrl) {
@@ -2232,7 +2257,8 @@ export function LogApp({
                 copyColor={rowColors.palette.copyAction}
                 copyIcon={projected.copyIcon}
                 onRevisionClick={() => {
-                  if (!activity.active || operations.getSnapshot().find) return;
+                  if (!activity.active || operations.isAdmitting() || operations.getSnapshot().find)
+                    return;
                   clearTransientNotice();
                   selectCapturedRow(() => {
                     if (!operations.getSnapshot().visit) void openSelected();
@@ -2242,18 +2268,21 @@ export function LogApp({
                 // Ctrl-click is intentionally inert (does not toggle marks or mutate selection)
                 // in ordinary history and across operation steps; it clears double-click state only.
                 onMarkClick={() => {
-                  if (!activity.active || operations.getSnapshot().find) return;
+                  if (!activity.active || operations.isAdmitting() || operations.getSnapshot().find)
+                    return;
                   lastClick.current = { revisionId: null, at: 0 };
                 }}
                 onShiftClick={() => {
-                  if (!activity.active || operations.getSnapshot().find) return;
+                  if (!activity.active || operations.isAdmitting() || operations.getSnapshot().find)
+                    return;
                   if (operations.getSnapshot().visit) return;
                   clearTransientNotice();
                   lastClick.current = { revisionId: null, at: 0 };
                   selectCapturedRow(undefined, true);
                 }}
                 onCopy={() => {
-                  if (!activity.active || operations.getSnapshot().find) return;
+                  if (!activity.active || operations.isAdmitting() || operations.getSnapshot().find)
+                    return;
                   clearTransientNotice();
                   // While the highlight names the Rebase destination, copy only.
                   if (
@@ -2324,6 +2353,7 @@ export function LogApp({
                         clearTransientNotice();
                         if (
                           !activity.active ||
+                          operations.isAdmitting() ||
                           event.button !== MouseButton.LEFT ||
                           operations.getSnapshot().find ||
                           operation.modal?.presentation === "overlay"
@@ -2699,6 +2729,7 @@ export function LogApp({
           onCloseMenu={menu.closeMenu}
           onItemClick={(id) => {
             menu.closeMenu();
+            if (operations.isAdmitting()) return;
             if (id === "log:marks") setMarksDialogIndex(0);
             else if (id === "log:clear") controller.clearSelection();
           }}
@@ -2725,7 +2756,7 @@ export function LogApp({
           theme={chromeTheme}
           onHoverItem={menu.setActiveMenuItemIndex}
           onSelectItem={(entry: Extract<MenuEntry, { kind: "item" }>) => {
-            if (!entry.disabled) entry.action();
+            if (!entry.disabled && !operations.isAdmitting()) entry.action();
             menu.closeMenu();
           }}
         />

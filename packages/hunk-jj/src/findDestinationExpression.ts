@@ -10,8 +10,10 @@ export function buildJjFindDestinationExpressions(text: string) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(value))
     return { refused: "Remove control characters to find a destination." };
   const quoted = quoteRevsetString(value);
+  // `/0` names one version of a divergent revision, as its row shows it.
+  const isId = /^[a-zA-Z0-9]+(?:\/[0-9]+)?$/.test(value);
   return {
     names: `bookmarks(substring-i:${quoted}) | tags(substring-i:${quoted})`,
-    ...(/^[a-zA-Z0-9]+$/.test(value) ? { id: `present(${value})` } : {}),
+    ...(isId ? { id: `present(${value})` } : {}),
   };
 }

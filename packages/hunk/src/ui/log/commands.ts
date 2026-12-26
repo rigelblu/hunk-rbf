@@ -262,14 +262,15 @@ export function buildHistoryHelpSections(
           description:
             operation?.operation === "squash"
               ? "squash into the ready highlighted destination"
-              : "preview the highlighted destination",
+              : "rebase when the preview is ready",
         },
-        ...(operation?.operation === "squash"
-          ? [{ keys: "PgUp / PgDn", description: "scroll messages when they overflow" }]
-          : []),
+        { keys: "PgUp / PgDn", description: "scroll messages when they overflow" },
         { keys: "Esc", description: "cancel this action" },
         ...(operation?.operation === "rebase"
-          ? [{ keys: "o / A / B", description: "choose onto, after or before" }]
+          ? [
+              { keys: "o / A / B", description: "choose onto, after or before" },
+              { keys: "F", description: "find a destination" },
+            ]
           : []),
       ],
     });

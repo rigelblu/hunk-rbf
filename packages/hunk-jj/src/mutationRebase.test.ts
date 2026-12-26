@@ -161,7 +161,13 @@ test("Rebase explains JJ's skipped-in-place no-op without accepting unrelated ou
     ["Skipped rebase of 1 commits that were already in place.\nNothing changed.", true],
     ["Skipped rebase of 1 commits that were already in place.\r\nNothing changed.", true],
     ["Unknown diagnostic\nNothing changed.", false],
-    ["Skipped rebase of 2 commits that were already in place.\nNothing changed.", false],
+    // After and Before also count the neighbour that stays.
+    ["Skipped rebase of 2 commits that were already in place.\nNothing changed.", true],
+    // JJ says this first when files have changes it hasn't recorded.
+    [
+      "Snapshot operation left uncommitted because --no-integrate-operation was requested: 0a1b\nSkipped rebase of 1 commits that were already in place.\nNothing changed.",
+      true,
+    ],
     [
       "Skipped rebase of 1 commits that were already in place.\nNothing changed.\nUnknown diagnostic",
       false,
