@@ -12,6 +12,7 @@ import { setDetectedTerminalColors, TERMINAL_THEME_ID } from "../core/theme/term
 import {
   resolveConfiguredThemeInput,
   themePreferenceFollowsAppearance,
+  type ThemePreference,
 } from "../core/themePreference";
 import {
   openControllingTerminal,
@@ -644,24 +645,29 @@ export async function prepareStartupPlan(
   // Embedded reviews inherit their owner's detected mode so bootstrap never queries a terminal
   // whose input and renderer are already exclusively owned.
   let initialThemeMode: AppBootstrap["initialThemeMode"] = deps.terminalThemeMode;
-  if (
-    !initialThemeMode &&
-    (themePreferenceFollowsAppearance(configured.input.options.theme) ||
-      cliInput.options.theme === TERMINAL_THEME_ID) &&
-    stdoutIsTTY
-  ) {
+  let hasAskedTerminal = false;
+  /** Ask the terminal for its colors when a theme setting depends on them, at most once. */
+  const readTerminalAppearance = async (preference: ThemePreference | undefined) => {
+    if (
+      initialThemeMode ||
+      hasAskedTerminal ||
+      !stdoutIsTTY ||
+      !(themePreferenceFollowsAppearance(preference) || preference === TERMINAL_THEME_ID)
+    )
+      return;
     const themeInput = controllingTerminal?.stdin ?? (stdinIsTTY ? process.stdin : null);
-    if (themeInput) {
-      const terminalColors = await whileStartupOwnsExtensions(() =>
-        detectTerminalColorsImpl({
-          input: themeInput,
-          output: stdout,
-        }),
-      );
-      setDetectedTerminalColors(terminalColors ?? undefined);
-      initialThemeMode = themeModeForTerminalColors(terminalColors);
-    }
-  }
+    if (!themeInput) return;
+    hasAskedTerminal = true;
+    const terminalColors = await whileStartupOwnsExtensions(() =>
+      detectTerminalColorsImpl({
+        input: themeInput,
+        output: stdout,
+      }),
+    );
+    setDetectedTerminalColors(terminalColors ?? undefined);
+    initialThemeMode = themeModeForTerminalColors(terminalColors);
+  };
+  await readTerminalAppearance(configured.input.options.theme);
 
   // Extensions load before the changeset so later stages can hand their VCS adapters and
   // changeset transforms to the loading pipeline. External adapters may settle a root the
@@ -712,10 +718,12 @@ export async function prepareStartupPlan(
       baseVcsCatalog,
     );
     if (selection) {
+      // The chooser shows the user's own theme, which a project folder's fixed one hid above.
+      await readTerminalAppearance(selection.theme.configuredPreference);
       controllingTerminal?.close();
       controllingTerminal = null;
       await retirePreloadedExtensions();
-      return selection;
+      return { ...selection, theme: { ...selection.theme, initialThemeMode } };
     }
   }
 

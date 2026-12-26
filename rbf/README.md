@@ -20,6 +20,8 @@ hunk show HEAD
 
 A complete search with exactly one validated result opens it automatically and continues your original `log`, `diff` or `show` command. For multiple results, type to filter, use Up/Down to select, then press Enter. Click a row to select it; double-click it or click **Enter Open** to open it. **Detected** identifies JJ or Git, and **Target** shows the selected checkout's resolved path. Filtering to one result still requires Open.
 
+This screen uses the theme from your own config, or `--theme`, and follows light and dark with it. A checkout that sets its own theme shows it once you open it.
+
 ## 🟠⋯ Switch during a review
 
 In native JJ/Git history or a repository review, press **Ctrl+O** or open **File → Switch repository…** with the mouse or F10. Select a different checkout, then use Enter/Open or double-click it. Every in-session switch requires Open, including a sole result. **Current** identifies the active checkout; its row says **Already open** and does not reload it.

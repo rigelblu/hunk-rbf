@@ -48,6 +48,7 @@ import {
 } from "./commandInputs";
 import {
   normalizeThemePreference,
+  type ThemePreference,
   validateThemePairPreference,
   type ConfiguredCliInput,
   type ConfiguredCommonOptions,
@@ -187,6 +188,11 @@ export interface HunkConfigResolution {
   input: ConfiguredCliInput;
   /** Config-defined custom themes in declaration order, user layer before repo layer. */
   customThemes: NamedCustomThemeConfig[];
+  /**
+   * The user's own theme setting, or the one the command line named, without any project's. The
+   * repository chooser shows it: at that point no checkout has been picked.
+   */
+  userTheme?: { preference?: ThemePreference; customThemes: readonly NamedCustomThemeConfig[] };
   extensions: ExtensionsConfig;
   /**
    * The user's `[keybindings]` table: command id to chord(s), or `false` to unbind.
@@ -1550,6 +1556,11 @@ export function resolveConfiguredCliInput(
     keybindingsLayer = readKeybindingsLayer(userConfig);
   }
 
+  const userTheme = {
+    preference: input.options.theme ?? resolvedOptions.theme,
+    customThemes: resolvedCustomThemes,
+  };
+
   if (repoConfigPath && sources.repoConfig) {
     const repoConfig = sources.repoConfig;
     const repoLayer = resolveConfigLayer(repoConfig, input, {
@@ -1653,6 +1664,7 @@ export function resolveConfiguredCliInput(
       options: resolvedOptions,
     } as ConfiguredCliInput,
     customThemes: resolvedCustomThemes,
+    userTheme,
     extensions,
     keybindings: keybindingsLayer.bindings,
     explicitVcsId,

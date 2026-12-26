@@ -15,6 +15,11 @@ import { join } from "node:path";
 import { prepareStartupPlan } from "../startup";
 import { RepositoryDiscoveryController, createDiscoveryDependencies } from "./controller";
 import { anchorRepositorySelectionInput } from "./startup";
+import {
+  getDetectedTerminalColors,
+  setDetectedTerminalColors,
+  type TerminalColors,
+} from "../../core/theme/terminalColors";
 import { retireExtensionLoadResult } from "../../extensions/events";
 import {
   createSessionReloadBounds,
@@ -102,6 +107,114 @@ for (const command of ["log", "diff", "show"] as const) {
     }
   });
 }
+
+test("the chooser gets the user's own theme setting, never a checkout's, and --theme wins", async () => {
+  const { parent, repo, home } = createStartupTestFixture();
+  mkdirSync(join(home, "config", "hunk"), { recursive: true });
+  writeFileSync(
+    join(home, "config", "hunk", "config.toml"),
+    '[theme]\nlight = "paper"\ndark = "ink"\n[themes.paper]\nbase = "github-light-default"\n' +
+      '[themes.ink]\nbase = "github-dark-default"\n',
+  );
+  // Neither a listed checkout nor a project folder around them has been picked.
+  for (const folder of [repo, parent]) {
+    mkdirSync(join(folder, ".hunk"));
+    writeFileSync(join(folder, ".hunk", "config.toml"), 'theme = "nord"\n[themes.unchosen]\n');
+  }
+  const extension = join(home, "theme.ts");
+  writeFileSync(
+    extension,
+    'export default (hunk) => hunk.registerTheme({ id: "brought", base: "nord" });\n',
+  );
+  for (const command of ["log", "diff"]) {
+    const read = async (...flags: string[]) => {
+      const plan = await prepareStartupPlan(
+        ["bun", "hunk", command, "--extension", extension, ...flags],
+        {
+          cwd: parent,
+          env: { HOME: home, XDG_CONFIG_HOME: join(home, "config") },
+          stdinIsTTY: true,
+          stdoutIsTTY: true,
+          terminalThemeMode: "dark",
+          allowRepositoryDiscovery: true,
+        },
+      );
+      if (plan.kind !== "repository-selection") throw new Error("No selection plan");
+      return plan.theme!;
+    };
+    const theme = await read();
+    expect(theme.configuredPreference).toEqual({ light: "paper", dark: "ink" });
+    expect(theme.customThemes.map(({ id }) => id)).toEqual(["paper", "ink", "brought"]);
+    // Only a review reads the terminal's background before the chooser opens.
+    expect(theme.initialThemeMode).toBe(command === "diff" ? "dark" : undefined);
+    expect((await read("--theme", "dracula")).configuredPreference).toBe("dracula");
+  }
+});
+
+test("a project folder's fixed theme doesn't hide that the user's own follows the terminal", async () => {
+  const { parent, repo, home } = createStartupTestFixture();
+  mkdirSync(join(home, "config", "hunk"), { recursive: true });
+  mkdirSync(join(parent, ".hunk"));
+  writeFileSync(join(parent, ".hunk", "config.toml"), 'theme = "nord"\n');
+  let answer: TerminalColors | null = null;
+  let asked = 0;
+  const steps: string[] = [];
+  const start = (userTheme: string, flags: string[], cwd: string, stdinIsTTY = true) => {
+    writeFileSync(join(home, "config", "hunk", "config.toml"), userTheme);
+    asked = 0;
+    steps.length = 0;
+    setDetectedTerminalColors(undefined);
+    return prepareStartupPlan(["bun", "hunk", "diff", ...flags], {
+      cwd,
+      env: { HOME: home, XDG_CONFIG_HOME: join(home, "config") },
+      stdinIsTTY,
+      stdoutIsTTY: true,
+      openControllingTerminalImpl: () => {
+        steps.push("open");
+        return { stdin: process.stdin, close: () => void steps.push("close") };
+      },
+      detectTerminalColorsImpl: async () => {
+        asked += 1;
+        steps.push("ask");
+        return answer;
+      },
+      allowRepositoryDiscovery: true,
+    });
+  };
+  const open = async (userTheme: string, ...flags: string[]) => {
+    const plan = await start(userTheme, flags, parent);
+    if (plan.kind !== "repository-selection") throw new Error("No selection plan");
+    return plan.theme!;
+  };
+  const pair = '[theme]\nlight = "github-light-default"\ndark = "github-dark-default"\n';
+  try {
+    answer = { background: "#ffffff", palette: [] };
+    for (const userTheme of [pair, 'theme = "terminal"\n', 'theme = "auto"\n']) {
+      const theme = await open(userTheme);
+      expect([userTheme, asked, theme.initialThemeMode]).toEqual([userTheme, 1, "light"]);
+      expect(getDetectedTerminalColors()).toEqual(answer);
+    }
+    // With piped stdin the question goes to the terminal itself, before Hunk lets go of it.
+    await start(pair, [], parent, false);
+    expect(steps).toEqual(["open", "ask", "close"]);
+    // Inside a repository no chooser opens, so its fixed theme leaves nothing to ask.
+    mkdirSync(join(repo, ".hunk"));
+    writeFileSync(join(repo, ".hunk", "config.toml"), 'theme = "nord"\n');
+    expect((await start(pair, ["--no-extensions"], repo)).kind).toBe("app");
+    expect(asked).toBe(0);
+    // A fixed theme needs no answer, and the terminal is asked once even when it gives none.
+    expect((await open('theme = "dracula"\n')).initialThemeMode).toBeUndefined();
+    expect(asked).toBe(0);
+    await open(pair, "--theme", "dracula");
+    expect(asked).toBe(0);
+    answer = null;
+    writeFileSync(join(parent, ".hunk", "config.toml"), 'theme = "auto"\n');
+    expect((await open(pair)).initialThemeMode).toBeUndefined();
+    expect(asked).toBe(1);
+  } finally {
+    setDetectedTerminalColors(undefined);
+  }
+});
 
 test("original notes survive refresh without granting other files, roles or a retargeted symlink", async () => {
   const { parent, repo, home } = createStartupTestFixture();

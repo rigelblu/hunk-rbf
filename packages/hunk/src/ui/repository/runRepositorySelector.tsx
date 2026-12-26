@@ -1,12 +1,53 @@
 /** Own a temporary terminal surface and return only after its scan and renderer retire. */
-import { useEffect } from "react";
+import { useRenderer } from "@opentui/react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { openControllingTerminal } from "../../core/process/terminal";
 import type {
   RepositorySelectionController,
   RepositorySelectionPlan,
 } from "../../core/run/repositorySelection";
+import {
+  resolveSystemAppearanceMode,
+  subscribeToSystemAppearanceMode,
+} from "../../core/theme/systemAppearance";
 import { runHunkSession } from "../session/runHunkSession";
+import { displayedThemeId, ThemeController } from "../theme/controller";
+import { trackLiveAppearance, type SystemAppearanceSources } from "../theme/liveAppearance";
+import { resolveTheme } from "../themes";
 import { RepositorySelector } from "./RepositorySelector";
+
+/** Show the configured theme and follow light and dark, as the session behind the chooser will. */
+function useSelectorTheme(
+  { theme }: RepositorySelectionPlan,
+  { resolveSystemAppearance, subscribeSystemAppearance }: SystemAppearanceSources,
+) {
+  const renderer = useRenderer();
+  const [controller] = useState(() => {
+    const systemMode = resolveSystemAppearance?.() ?? null;
+    return new ThemeController({
+      customThemes: theme?.customThemes,
+      initialThemeMode: systemMode ?? theme?.initialThemeMode ?? renderer.themeMode,
+      systemAppearanceResolved: systemMode !== null,
+    });
+  });
+  useEffect(
+    () =>
+      trackLiveAppearance(renderer, controller, {
+        resolveSystemAppearance,
+        subscribeSystemAppearance,
+      }),
+    [controller, renderer, resolveSystemAppearance, subscribeSystemAppearance],
+  );
+  const { themeMode, customThemes } = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+  );
+  return resolveTheme(
+    displayedThemeId(controller, theme?.configuredPreference),
+    themeMode ?? null,
+    customThemes,
+  );
+}
 
 /** Acknowledge controller completion or process quit without bypassing owned resource cleanup. */
 function SelectorLifetime({
@@ -15,13 +56,16 @@ function SelectorLifetime({
   quit,
   finish,
   signal,
+  appearance,
 }: {
   controller: RepositorySelectionController;
   plan: RepositorySelectionPlan;
   quit: AbortSignal;
   finish(code?: number): void;
   signal: AbortSignal;
+  appearance: SystemAppearanceSources;
 }) {
+  const theme = useSelectorTheme(plan, appearance);
   useEffect(() => {
     let finishing = false;
     const changed = () => {
@@ -49,7 +93,7 @@ function SelectorLifetime({
       quit.removeEventListener("abort", cancel);
     };
   }, [controller, plan, quit, finish, signal]);
-  return <RepositorySelector controller={controller} plan={plan} />;
+  return <RepositorySelector controller={controller} plan={plan} theme={theme} />;
 }
 
 /** Run selection on stdin or its controlling terminal without consuming piped notes input. */
@@ -59,6 +103,10 @@ export async function runRepositorySelector(
   signal: AbortSignal,
   controllingInput?: NodeJS.ReadStream,
   runSession: typeof runHunkSession = runHunkSession,
+  appearance: SystemAppearanceSources = {
+    resolveSystemAppearance: resolveSystemAppearanceMode,
+    subscribeSystemAppearance: subscribeToSystemAppearanceMode,
+  },
 ) {
   const terminal = process.stdin.isTTY || controllingInput ? null : openControllingTerminal();
   try {
@@ -81,6 +129,7 @@ export async function runRepositorySelector(
           quit={externalQuitSignal}
           finish={finish}
           signal={signal}
+          appearance={appearance}
         />
       ),
     });

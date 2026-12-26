@@ -1,4 +1,5 @@
 /** Describe private startup selection facts without filesystem, provider or renderer dependencies. */
+import type { SessionThemeInitialization } from "../session/initialization";
 import type { CliInput, CommonOptions, HistoryCommandInput } from "./commandInputs";
 export type NativeProvider = "jj" | "git";
 export interface RepositoryResult {
@@ -14,6 +15,8 @@ export interface RepositorySelectionPlan {
   command: "log" | "diff" | "show";
   cwd: string;
   provider?: NativeProvider;
+  /** The user's own theme setting, or `--theme`. A checkout's own theme is unknown until it's picked. */
+  theme?: SessionThemeInitialization;
   recovery?: { results: readonly RepositoryResult[]; reason: string };
 }
 export type DiscoveryPhase =

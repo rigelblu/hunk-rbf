@@ -1,6 +1,7 @@
 /** Adapt only native CLI startup; embedded, delegated and existing repository contexts keep their owners. */
 import { resolve } from "node:path";
 import type { CliInput, HistoryCommandInput } from "../../core/run/commandInputs";
+import { collectSessionCustomThemes } from "../../core/theme/customThemes";
 import { detectVcs, extendVcsCatalog } from "../../core/vcs";
 import type { VcsCatalog } from "../../core/vcs/types";
 import { resolveExtensionVcsAdapters } from "../../extensions/apply";
@@ -16,7 +17,7 @@ export function repositorySelectionPlan(
   resolved: ResolvedConfiguredExtensions,
   cwd: string,
   baseCatalog: VcsCatalog,
-): RepositorySelectionPlan | undefined {
+) {
   if (input.kind !== "history" && input.kind !== "vcs" && input.kind !== "show") return;
   const explicit =
     (input.kind === "history" ? input.vcs : input.options.vcs) ?? resolved.configured.explicitVcsId;
@@ -33,7 +34,14 @@ export function repositorySelectionPlan(
     command: input.kind === "history" ? "log" : input.kind === "vcs" ? "diff" : "show",
     cwd,
     provider: explicit as NativeProvider | undefined,
-  };
+    theme: {
+      configuredPreference: resolved.configured.userTheme?.preference,
+      customThemes: collectSessionCustomThemes(
+        resolved.configured.userTheme?.customThemes,
+        resolved.extensions.registry.themes,
+      ).themes,
+    },
+  } satisfies RepositorySelectionPlan;
 }
 /** Keep CLI supplied files at invocation cwd while repository pathspecs remain provider input. */
 export function anchorRepositorySelectionInput(

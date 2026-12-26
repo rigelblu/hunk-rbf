@@ -54,6 +54,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-26 - fix (ux) | see the "Choose repository" screen at launch in the theme from my config, light or dark like my Mac, instead of always in `github-dark-default` (#hk-84)
+
 - 2026-12-25 - fix (ux) | open the repository I picked when I press Enter twice, instead of cancelling the switch with the second press (#hk-84)
 
 - 2026-12-25 - fix (ux) | quit with Ctrl-C while a repository is opening at launch, instead of having it open anyway (#hk-84)
