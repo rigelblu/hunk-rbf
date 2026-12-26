@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-26 - fix (ux) | save a summary with Enter right after typing it: Hunk shows `Saving summary…` while it checks, instead of dropping that Enter (#hk-109)
+
 # 🔵⋯ v0.27.0 (2026-12-29)
 
 Rebase moves several revisions in one step, alone or with everything on top of them, and says which stay behind.

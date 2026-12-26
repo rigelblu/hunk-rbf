@@ -962,3 +962,46 @@ nativeTest(
     }
   },
 );
+
+nativeTest(
+  "Ctrl+R, e, a summary and Enter in one burst save exactly that summary once",
+  async () => {
+    const repo = createFastKeysTestRepo("fresh");
+    const session = await harness.launchHunk({
+      args: ["log", "::@", "--vcs", "jj", "--no-extensions"],
+      cwd: repo.cwd,
+      env: repo.env,
+      cols: 120,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/one\b/, { timeout: 15_000 });
+      await session.waitIdle();
+      const before = repo.operation();
+      // "five" is under the working copy; "q", "R" and "S" are commands anywhere but in the field.
+      // F10 comes while the save waits for its check, and opens no menu over it.
+      session.writeRaw(`${DOWN}\x12e\x15five qRS\r\x1b[21~`);
+      await harness.waitForSnapshot(
+        session,
+        (text) => repo.operation() !== before && !text.includes("Saving summary"),
+        25_000,
+      );
+      expect(repo.shape()).toEqual({
+        one: BASE.one,
+        two: BASE.two,
+        three: BASE.three,
+        four: BASE.four,
+        "five qRS": "four [five.txt]",
+        "@": "five qRS []",
+      });
+      const saved = repo.operation();
+      await sleep(1500);
+      expect(repo.operation()).toBe(saved);
+      const screen = await session.text();
+      expect(screen).toContain("five qRS");
+      expect(screen).not.toContain("Quit");
+    } finally {
+      session.close();
+    }
+  },
+);

@@ -284,23 +284,202 @@ test("summary starts with exact raw observation and retains the full physical bo
   expect(f.flow.getSnapshot().summary?.draft?.text).toBe("eE");
 });
 
-test("early and repeated Enter cannot save; a fresh exact-ready gesture applies once", async () => {
+test("Enter during the check locks the text and saves it once the check passes", async () => {
   const f = await createSummaryTestFlow();
   f.hold();
   f.key("x");
-  await waitTestState(() => f.requests.length === 2);
+  f.key("enter", { repeated: true, eventType: "repeat" });
+  expect(f.flow.getSnapshot().summary?.saveRequested ?? false).toBe(false);
+  f.key("y");
+  f.key("enter");
+  const waiting = historySummaryLayout(f.flow, f.frame);
+  expect(waiting.lines).toEqual(["Saving summary…"]);
+  expect(waiting.actions.map((action) => [action.keyLabel, action.label])).toEqual([
+    ["Esc", "Keep editing"],
+  ]);
+  // The text on screen at Enter is what gets saved: no key, click or paste changes it.
+  f.key("z");
+  f.key("u", { ctrl: true });
+  f.key("f3");
+  f.flow.pasteSummary(new TextEncoder().encode("pasted"), f.frame);
+  f.flow.editSummary({ kind: "move", to: 0 });
+  f.key("enter");
+  expect(f.flow.getSnapshot().summary?.draft).toMatchObject({ text: "beforexy", caret: 8 });
+  expect(f.applied).toHaveLength(0);
+  // Too small a window shows no field, and the save goes on.
+  expect(
+    historySummaryLayout(f.flow, { ...f.frame, terminalWidth: 50, terminalHeight: 10 }).lines.join(
+      " ",
+    ),
+  ).toContain("Saving continues.");
+  const apply = f.runtime.apply;
+  let actions: string[] = [];
+  f.runtime.apply = async (...args) => {
+    actions = historySummaryLayout(f.flow, f.frame).actions.map((action) => action.id!);
+    return apply(...args);
+  };
+  f.releaseAll();
+  await waitTestState(() => f.flow.getSnapshot().phase === "idle");
+  expect(actions).toEqual(["interrupt", "hide"]);
+  expect(f.applied).toHaveLength(1);
+  expect(f.requests.at(-1)).toMatchObject({ description: "beforexy\r\n\r\nbody\u0000data\n" });
+  expect(f.flow.getSnapshot().summary).toBeNull();
+  // The rest of a held Enter belongs to the save, not to history. Another key ends it.
+  const press = (name: string) => f.flow.isHeldSummaryEnter({ name } as KeyEvent);
+  expect([press("return"), press("return"), press("down"), press("return")]).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
+});
+
+test("Enter on a ready summary applies once, and a held Enter doesn't", async () => {
+  const f = await createSummaryTestFlow();
+  f.key("enter", { repeated: true, eventType: "repeat" });
   f.key("enter");
   expect(f.applied).toHaveLength(0);
-  f.releaseAll();
-  await waitTestState(() => f.flow.summaryReady());
-  expect(f.applied).toHaveLength(0);
-  f.key("enter", { repeated: true, eventType: "repeat" });
-  expect(f.applied).toHaveLength(0);
+  f.key("left");
   f.key("enter");
   f.key("enter");
   await waitTestState(() => f.flow.getSnapshot().phase === "idle");
   expect(f.applied).toHaveLength(1);
-  expect(f.flow.getSnapshot().summary).toBeNull();
+});
+
+test("Enter during the check of a text nobody changed saves nothing", async () => {
+  const f = await createSummaryTestFlow();
+  f.hold();
+  f.key("x");
+  f.key("backspace");
+  f.key("enter");
+  expect(f.flow.getSnapshot().summary?.saveRequested ?? false).toBe(false);
+  f.releaseAll();
+  await waitTestState(() => f.flow.summaryReady());
+  // The same key, still held when the check is done.
+  f.key("enter");
+  expect(f.applied).toHaveLength(0);
+  // Not the same key: something was pasted in between.
+  f.flow.pasteSummary(new TextEncoder().encode(" pasted"), f.frame);
+  f.key("enter");
+  await waitTestState(() => f.flow.getSnapshot().phase === "idle");
+  expect(f.applied).toHaveLength(1);
+});
+
+test("Esc before the save starts goes back to the text, and the check then saves nothing", async () => {
+  const f = await createSummaryTestFlow();
+  f.hold();
+  f.key("x");
+  f.key("enter");
+  f.key("escape");
+  expect(f.flow.getSnapshot().summary).toMatchObject({ discard: false, saveRequested: false });
+  expect(historySummaryLayout(f.flow, f.frame).editable).toBe(true);
+  f.releaseAll();
+  await waitTestState(() => f.flow.summaryReady());
+  expect(f.applied).toHaveLength(0);
+  f.key("y");
+  await waitTestState(() => f.flow.summaryReady());
+  expect(f.flow.getSnapshot().summary?.draft?.text).toBe("beforexy");
+  expect(f.applied).toHaveLength(0);
+});
+
+test("Ctrl+C, another row and a broken paste don't ask to discard a summary that is about to be saved", async () => {
+  const f = await createSummaryTestFlow();
+  f.hold();
+  f.key("x");
+  f.key("enter");
+  const waiting = () => historySummaryLayout(f.flow, f.frame).lines;
+  let left = 0;
+  expect(f.flow.requestSummaryClose(() => (left += 1), true)).toBe(true);
+  f.flow.pasteSummary(new Uint8Array([0xff]), f.frame);
+  expect(f.flow.getSnapshot().summary).toMatchObject({ saveRequested: true, discard: false });
+  expect(waiting()).toEqual(["Saving summary…"]);
+  // The session's own Ctrl+C handler comes in here, past the field's keys.
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  expect(f.flow.getSnapshot().summary).toMatchObject({ saveRequested: false, discard: false });
+  expect(f.flow.getSnapshot().summary?.draft?.text).toBe("beforex");
+  f.releaseAll();
+  await waitTestState(() => f.flow.summaryReady());
+  expect(f.applied).toHaveLength(0);
+  expect(left).toBe(0);
+});
+
+test("shutdown while a save waits ends the check and saves nothing", async () => {
+  const f = await createSummaryTestFlow();
+  f.hold();
+  f.key("x");
+  f.key("enter");
+  expect(f.flow.getSnapshot().summary?.saveRequested).toBe(true);
+  const closing = f.flow.shutdown();
+  f.releaseAll();
+  await closing;
+  expect(f.flow.getSnapshot().visit).toBeNull();
+  expect(f.applied).toHaveLength(0);
+});
+
+test("the rest of a held Enter neither closes a field the menu opened nor answers the discard question", async () => {
+  const f = await createSummaryTestFlow();
+  await waitTestState(() => f.flow.summaryReady());
+  f.flow.noteMenuEnter();
+  f.key("enter");
+  expect(f.flow.getSnapshot().phase).toBe("confirmation");
+  expect(f.applied).toHaveLength(0);
+  f.key("x");
+  const { actions } = historySummaryLayout(f.flow, f.frame);
+  const cancel = actions.find((action) => action.id === "cancel")!.focusIndex;
+  for (let i = 0; i < 6 && f.flow.getSnapshot().focus !== cancel; i += 1) f.key("tab");
+  expect(f.flow.getSnapshot().focus).toBe(cancel!);
+  f.key("enter");
+  expect(f.flow.getSnapshot().summary?.discard).toBe(true);
+  f.key("enter");
+  expect(f.flow.getSnapshot().summary?.discard).toBe(true);
+});
+
+test("a check that fails or finds a changed revision drops the waiting save and keeps the text", async () => {
+  for (const code of [undefined, "description-stale"] as const) {
+    const f = await createSummaryTestFlow();
+    const prepare = f.runtime.prepare;
+    f.runtime.prepare = async (request) => ({
+      kind: "refused",
+      request,
+      reason: "Refused.",
+      providerText: "",
+      ...(code ? { code } : {}),
+    });
+    f.key("x");
+    f.key("enter");
+    await waitTestState(() => f.flow.getSnapshot().reason !== "");
+    expect(f.flow.getSnapshot().summary).toMatchObject({ saveRequested: false });
+    expect(f.flow.getSnapshot().summary?.draft?.text).toBe("beforex");
+    expect(historySummaryLayout(f.flow, f.frame).lines.join(" ")).toContain(
+      code ? "Revision changed." : "Refused.",
+    );
+    expect(historySummaryLayout(f.flow, f.frame).editable).toBe(true);
+    f.runtime.prepare = prepare;
+    f.key("f3");
+    await waitTestState(() => f.flow.summaryReady());
+    expect(f.applied).toHaveLength(0);
+  }
+});
+
+test("a check that can't clean up the one before it says so, and F3 tries again", async () => {
+  const f = await createSummaryTestFlow();
+  const dispose = f.runtime.dispose;
+  f.runtime.dispose = async () => {
+    throw new Error("disposal blocked");
+  };
+  f.key("x");
+  f.key("enter");
+  await waitTestState(() => f.flow.getSnapshot().reason !== "");
+  expect(f.flow.getSnapshot().reason).toContain("disposal blocked");
+  expect(f.flow.getSnapshot().summary).toMatchObject({ saveRequested: false });
+  expect(f.applied).toHaveLength(0);
+  f.runtime.dispose = dispose;
+  f.key("f3");
+  await waitTestState(() => f.flow.summaryReady());
+  expect(f.disposed).toContain("handle-1");
+  f.key("enter");
+  await waitTestState(() => f.flow.getSnapshot().phase === "idle");
+  expect(f.applied).toHaveLength(1);
 });
 
 test("edits quarantine late readiness and dispose it before preparing the latest draft", async () => {
@@ -309,8 +488,6 @@ test("edits quarantine late readiness and dispose it before preparing the latest
   f.key("x");
   await waitTestState(() => f.requests.length === 2);
   f.key("y");
-  f.key("enter");
-  expect(f.applied).toHaveLength(0);
   f.releaseAll();
   await waitTestState(() => f.flow.summaryReady());
   expect(f.requests.at(-1)).toMatchObject({ description: "beforexy\r\n\r\nbody\u0000data\n" });
@@ -456,7 +633,8 @@ test("ordinary editing exposes only quiet effective actions with stable reserved
   expect(checking.slots!.flat().find((slot) => slot.id === "save")?.action).toBeNull();
   expect(checking.actions.find((a) => a.id === "cancel")?.focusIndex).toBe(2);
   f.key("enter");
-  expect(f.applied).toHaveLength(0);
+  expect(historySummaryLayout(f.flow, f.frame).rows).toBe(checking.rows);
+  f.key("escape");
   f.releaseAll();
   await waitTestState(() => f.flow.summaryReady());
   expect(historySummaryLayout(f.flow, f.frame).rows).toBe(checking.rows);

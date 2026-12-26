@@ -24,6 +24,8 @@ export interface HistorySummaryState {
   readonly stale: boolean;
   readonly discard: boolean;
   readonly hidden: boolean;
+  /** Enter came before the check was done: the text is locked, and saved once the check passes. */
+  readonly saveRequested?: boolean;
 }
 
 export type SummaryEdit =
