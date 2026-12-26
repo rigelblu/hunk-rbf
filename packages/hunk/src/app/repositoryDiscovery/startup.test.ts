@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { prepareStartupPlan } from "../startup";
 import { RepositoryDiscoveryController, createDiscoveryDependencies } from "./controller";
 import { anchorRepositorySelectionInput } from "./startup";
@@ -32,7 +32,7 @@ afterEach(() => {
 });
 /** Isolate all configuration and repository state from the invoking checkout. */
 function createStartupTestFixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-selection-startup-")));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-selection-startup-")));
   fixtures.push(root);
   const parent = join(root, "parent");
   const repo = join(parent, "beta");
@@ -91,7 +91,8 @@ for (const command of ["log", "diff", "show"] as const) {
         expect(selected.kind).toBe("app");
         if (selected.kind !== "app") throw new Error("No review");
         expect(selected.bootstrap.reloadContext.cwd).toBe(repo);
-        expect(selected.bootstrap.reloadContext.repoRoot).toBe(repo);
+        // Git writes a Windows path with forward slashes.
+        expect(resolve(selected.bootstrap.reloadContext.repoRoot!)).toBe(repo);
         expect(selected.bootstrap.changeset.files.map((file) => file.path)).toContain(
           "selected.txt",
         );

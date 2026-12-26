@@ -105,7 +105,7 @@ describe("embedded history review bootstrap", () => {
 
 for (const kind of ["revision-show", "revision-range"] as const) {
   test(`embedded ${kind} reads the selected checkout instead of the process launch folder`, async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-embedded-cwd-")));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "hunk-embedded-cwd-")));
     const repo = join(root, "alpha");
     mkdirSync(repo);
     /** Run Git only in the independently identifiable target checkout. */
@@ -156,7 +156,8 @@ for (const kind of ["revision-show", "revision-range"] as const) {
         { env: { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config") } },
       );
       expect(result.bootstrap.reloadContext.cwd).toBe(repo);
-      expect(result.bootstrap.reloadContext.repoRoot).toBe(repo);
+      // Git writes a Windows path with forward slashes.
+      expect(resolve(result.bootstrap.reloadContext.repoRoot!)).toBe(repo);
       expect(result.bootstrap.changeset.files.map((file) => file.path)).toEqual(["alpha.txt"]);
       expect(JSON.stringify(result.bootstrap.changeset)).toContain("alpha selected content");
     } finally {
