@@ -557,7 +557,7 @@ Rows, IDs and graph lines stay in the view you chose while an operation runs.
 
 ## 🟠⋯ Your selection after history refreshes
 
-Refresh preserves exact selection IDs first. A unique logical change can follow a rewrite only under complete, unlimited, unfiltered history with unchanged traversal scope. Missing or ambiguous intent remains unresolved. Selections are process-local. Automatic refresh waits during an operation. The shared provider runtime owns freshness, editor terminal handoff and actual readback. Unix supports interactive execution; Windows refuses it before execution. Providers without mutation capability report Squash/Rebase unavailable. No extension API or session protocol changes are introduced by these controls.
+Refresh preserves exact selection IDs first. A unique logical change can follow a rewrite only under complete, unlimited, unfiltered history with unchanged traversal scope. Missing or ambiguous intent remains unresolved. Selections are process-local. Automatic refresh waits during an operation. The shared provider runtime owns freshness, editor terminal handoff and actual readback. Unix supports interactive execution; Windows refuses it before execution. Providers without mutation capability report Squash/Rebase unavailable.
 
 # 🔵⋯ Recognize JJ's graph in history
 

@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatKeyChord } from "../lib/keymap";
 import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
-import { expect, jest, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import {
   MouseButton,
   TextAttributes,
@@ -7588,4 +7588,206 @@ test("a divergent row's ⧉ copies the commit ID and says commit, since its chan
   } finally {
     await f.close();
   }
+});
+
+describe("keys pressed while an operation opens", () => {
+  const DOWN = "\x1b[B";
+  const SHIFT_DOWN = "\x1b[1;2B";
+  /** Open history with every row operation on offer, and send one burst of keys. */
+  async function burstTest(
+    keys: string,
+    prepare?: (f: Awaited<ReturnType<typeof createTestOperationHistory>>) => Promise<unknown>,
+  ) {
+    const f = await createTestOperationHistory(100, 30, 6);
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["rebase", "squash", "abandon", "create"],
+      providerVersion: "test",
+    });
+    await prepare?.(f);
+    await act(async () => f.setup.mockInput.pressKey(keys));
+    for (let i = 0; i < 8; i++) await f.frame();
+    const at = (index: number) => f.originalIds[index]!;
+    const row = (id: string | undefined) => f.originalIds.indexOf(id ?? "");
+    return { f, at, row };
+  }
+  const sourcesTest = (t: Awaited<ReturnType<typeof burstTest>>) =>
+    t.f.flow.getSnapshot().sources.map((source) => t.row(source.revisionId));
+
+  for (const [name, key] of [
+    ["Rebase", "R"],
+    ["Squash", "S"],
+  ] as const) {
+    test(`${name} takes the row at the key and the arrows after it choose the destination`, async () => {
+      const t = await burstTest(`${DOWN}${key}${DOWN}${DOWN}`);
+      try {
+        expect(sourcesTest(t)).toEqual([1]);
+        expect(t.row(t.f.controller.getSelectedRow()?.commit.revisionId)).toBe(3);
+      } finally {
+        await t.f.close();
+      }
+    });
+
+    test(`${name} keeps the marks it was pressed with`, async () => {
+      const cleared = await burstTest(`${key}M`, async (f) => {
+        await f.key("m");
+        await f.key("down");
+      });
+      try {
+        expect(sourcesTest(cleared)).toEqual([0]);
+      } finally {
+        await cleared.f.close();
+      }
+      const added = await burstTest(`${DOWN}${key}${DOWN}m`);
+      try {
+        expect(sourcesTest(added)).toEqual([1]);
+        expect(added.row(added.f.controller.getSelectedRow()?.commit.revisionId)).toBe(2);
+      } finally {
+        await added.f.close();
+      }
+    });
+  }
+
+  for (const key of ["R", "S", "a", "n"])
+    test(`${key} refuses the review range it was pressed on, even when an arrow follows`, async () => {
+      const t = await burstTest(`${SHIFT_DOWN}${key}${DOWN}`);
+      try {
+        expect(t.f.flow.getSnapshot().phase).toBe("result");
+        expect(t.f.flow.getSnapshot().reason).toContain("range");
+        expect(t.f.applied).toEqual([]);
+        // The arrow was meant for the operation, so the range is still there to look at.
+        expect(t.f.controller.getSnapshot().selectionAnchor).toBe(0);
+      } finally {
+        await t.f.close();
+      }
+    });
+
+  test("Abandon's target follows an arrow pressed in the same burst", async () => {
+    const t = await burstTest(`${DOWN}a${DOWN}\r`);
+    try {
+      expect(sourcesTest(t)).toEqual([2]);
+      expect(t.f.flow.abandonTargetReady()).toBe(true);
+      expect(t.f.applied).toEqual([]);
+    } finally {
+      await t.f.close();
+    }
+  });
+
+  for (const [name, key, operation] of [
+    ["the summary", "e", "describe"],
+    ["the full description", "E", "describe-editor"],
+  ] as const)
+    test(`editing ${name} waits for a jump and takes the row it lands on`, async () => {
+      // The row the jump starts from can't be edited, so asking about that one shows.
+      const row = (index: number) =>
+        nativeTestCommit(index, { nativeGraph: undefined, isImmutable: index === 0 });
+      let release!: (page: { commits: ExtensionVcsHistoryCommit[]; done: boolean }) => void;
+      const second = new Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>(
+        (resolve) => (release = resolve),
+      );
+      const f = await createTestOperationHistory(100, 30, 3, false, 0, {
+        pages: async (call) =>
+          call === 1 ? { commits: [row(0), row(1), row(2)], done: false } : second,
+      });
+      const read: string[] = [];
+      f.runtime.mutations!.availability = async () => ({
+        kind: "supported",
+        kinds: ["describe", "describe-editor", "undo"],
+        providerVersion: "test",
+      });
+      f.runtime.mutations!.descriptions = {
+        read: async (source: { revisionId: string }) => {
+          read.push(source.revisionId);
+          return { kind: "refused", code: "description-stale", reason: "Test read ended" } as never;
+        },
+        dispose: async () => {},
+      } as never;
+      try {
+        await act(async () => f.setup.mockInput.pressKey(`G${key}`));
+        await f.frame();
+        expect(f.flow.isAdmitting()).toBe(true);
+        release({ commits: [row(3), row(4)], done: true });
+        for (let i = 0; i < 8; i++) await f.frame();
+        expect(f.flow.getSnapshot().operation).toBe(operation);
+        expect(read).toEqual([row(4).revisionId]);
+      } finally {
+        await f.close();
+      }
+    });
+
+  test("an operation takes the row a jump lands on, not the one it started from", async () => {
+    const row = (index: number) => nativeTestCommit(index, { nativeGraph: undefined });
+    let release!: (page: { commits: ExtensionVcsHistoryCommit[]; done: boolean }) => void;
+    const second = new Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>(
+      (resolve) => (release = resolve),
+    );
+    const f = await createTestOperationHistory(100, 30, 3, false, 0, {
+      pages: async (call) =>
+        call === 1 ? { commits: [row(0), row(1), row(2)], done: false } : second,
+    });
+    try {
+      await act(async () => f.setup.mockInput.pressKey("GR\x1b[A"));
+      await f.frame();
+      expect(f.flow.isAdmitting()).toBe(true);
+      release({ commits: [row(3), row(4)], done: true });
+      for (let i = 0; i < 8; i++) await f.frame();
+      expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual([
+        row(4).revisionId,
+      ]);
+      expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(row(3).revisionId);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("a second operation key in the burst leaves the keys after it to the first", async () => {
+    const t = await burstTest(`${DOWN}RSa${DOWN}A`);
+    try {
+      expect(t.f.flow.getSnapshot()).toMatchObject({ operation: "rebase", placement: "after" });
+      expect(sourcesTest(t)).toEqual([1]);
+      expect(t.row(t.f.controller.getSelectedRow()?.commit.revisionId)).toBe(2);
+    } finally {
+      await t.f.close();
+    }
+  });
+
+  test("clicks change nothing while an operation opens, and Ctrl+C drops it without quitting", async () => {
+    const row = (index: number) => nativeTestCommit(index, { nativeGraph: undefined });
+    const f = await createTestOperationHistory(100, 30, 3, false, 0, {
+      pages: async (call) =>
+        call === 1
+          ? { commits: [row(0), row(1), row(2)], done: false }
+          : new Promise<never>(() => {}),
+    });
+    try {
+      const marks = f.controller.getSnapshot().marks;
+      await act(async () => f.setup.mockInput.pressKey("GR"));
+      await f.frame();
+      expect(f.flow.isAdmitting()).toBe(true);
+      for (const text of [row(1).displayId, row(1).subject, "Navigate", "⧉"]) await f.click(text);
+      expect(await f.frame()).not.toContain("Next commit");
+      expect(f.flow.isAdmitting()).toBe(true);
+      expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(row(0).revisionId);
+      expect(f.controller.getSnapshot().marks).toEqual(marks);
+      expect(f.copied).toEqual([]);
+      expect(f.outcomes).toHaveLength(0);
+      await f.key("\x03");
+      expect(f.flow.isAdmitting()).toBe(false);
+      expect(f.outcomes).toHaveLength(0);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("keys held for an operation that refuses never reach ordinary history", async () => {
+    const t = await burstTest(`R\ra`, async (f) => {
+      f.controller.getSnapshot().rows[0]!.commit.isImmutable = true;
+    });
+    try {
+      expect(t.f.flow.getSnapshot()).toMatchObject({ phase: "result", operation: "rebase" });
+      expect(t.f.outcomes).toHaveLength(0);
+    } finally {
+      await t.f.close();
+    }
+  });
 });

@@ -181,6 +181,12 @@ export class HistoryMutationFlowController
   /** The check that belongs to a row the highlight has left; its answer no longer counts. */
   private leftAbandonCheck: AbortController | null = null;
   private rebaseCandidate: string | null = null;
+  /** The operation that is opening and hasn't read yet what it acts on. */
+  private opening: symbol | null = null;
+  /** Keys pressed since then, in order. */
+  private heldKeys: (() => void)[] = [];
+  /** The visit whose Find was asked for and hasn't opened yet. */
+  private findOpening: symbol | null = null;
   private rebaseFrame: HistoryMutationModalFrame | null = null;
   private destinationSearch: HistoryDestinationSearch | null = null;
   private destinationAnchor: string | undefined;
@@ -376,21 +382,27 @@ export class HistoryMutationFlowController
   }
   /** Open only the currently admitted scope; unavailable scopes never create requests. */
   openRebaseScope() {
-    const s = this.snapshot;
-    if (
-      !this.hasBuiltInRebasePresentation() ||
-      this.pendingInput > 0 ||
-      !REBASE_SCOPE_PHASES.includes(s.phase) ||
-      s.find ||
-      s.details
-    )
-      return;
-    this.show({ rebaseScopeOpen: true });
+    const open = () => {
+      const s = this.snapshot;
+      if (
+        !this.hasBuiltInRebasePresentation() ||
+        !REBASE_SCOPE_PHASES.includes(s.phase) ||
+        s.find ||
+        s.details
+      )
+        return;
+      this.show({ rebaseScopeOpen: true });
+    };
+    // Earlier keys, such as a new placement, take effect first.
+    if (this.pendingInput > 0 && this.snapshot.visit) this.enqueue(this.snapshot.visit, open);
+    else open();
   }
   /** Return to the same source or destination visit without changing intent. */
   closeRebaseScope(visit: symbol) {
-    if (this.snapshot.visit === visit && this.snapshot.rebaseScopeOpen)
-      this.show({ rebaseScopeOpen: false });
+    if (this.snapshot.visit !== visit || !this.snapshot.rebaseScopeOpen) return;
+    this.show({ rebaseScopeOpen: false });
+    // The destination or placement may have changed behind it.
+    this.scheduleRebasePreview();
   }
   readonly getSnapshot = () => this.snapshot;
   readonly subscribe = (listener: () => void) => {
@@ -635,26 +647,91 @@ export class HistoryMutationFlowController
     return " ";
   }
 
-  /** Whether a gesture is waiting for in-flight navigation before it can open. */
+  /**
+   * Whether an operation is opening: it waits for navigation, or hasn't read yet which rows, range
+   * and marks it acts on. Input that changes those must wait until it has.
+   */
   isAdmitting() {
-    return this.admission !== null;
+    return this.admission !== null || this.opening !== null;
   }
   /**
-   * Esc or Ctrl+C while a gesture waits for in-flight navigation drops the gesture and frees the
-   * keyboard at once, even if the navigation never settles. False when nothing waits.
+   * Hold a key pressed while an operation opens. It takes effect once the operation has read what
+   * it acts on, in the order it was pressed. When nothing opens after all, held keys are dropped:
+   * they were meant for the operation, and ordinary history may give them another meaning.
+   */
+  holdKey(deliver: () => void) {
+    this.heldKeys.push(deliver);
+  }
+  /** Finish opening and hand over the held keys, unless one of them opens another operation. */
+  private finishOpening(opened: boolean) {
+    this.opening = null;
+    const held = this.heldKeys.splice(0);
+    if (!opened || this.closed) return;
+    for (const [index, deliver] of held.entries()) {
+      if (this.isAdmitting()) {
+        this.heldKeys.unshift(...held.slice(index));
+        return;
+      }
+      deliver();
+    }
+  }
+  /**
+   * Esc or Ctrl+C while an operation opens drops it with the keys held for it, and frees the
+   * keyboard at once, even if the navigation it waits for never settles. False when nothing opens.
    */
   cancelAdmission() {
     const admission = this.admission;
-    if (!admission) return false;
+    if (!admission) {
+      const visit = this.opening && this.snapshot.visit;
+      if (!visit) return false;
+      this.finishOpening(false);
+      void this.cancelVisit(visit);
+      return true;
+    }
+    this.finishOpening(false);
     admission.cancelled = true;
     this.admission = null;
     admission.cancel();
     return true;
   }
-  /** Prepare recovery and stop at its question, or capture creation, Rebase, Abandon or Squash. */
+  /**
+   * Prepare recovery and stop at its question, or capture creation, Rebase, Abandon or Squash.
+   * Keys pressed meanwhile are held until the operation has read what it acts on.
+   */
   async beginSources(
     operation: HistoryOperationKind,
     creationEntry: "direct" | "insert" = "insert",
+  ): Promise<boolean> {
+    if (this.opening) return false;
+    // A second operation key that only gets the busy notice must not take over the held keys.
+    if (!this.canOpen()) return this.openSources(operation, creationEntry);
+    const opening = Symbol(operation);
+    this.opening = opening;
+    let opened = false;
+    try {
+      opened = await this.openSources(operation, creationEntry);
+      return opened;
+    } finally {
+      if (this.opening === opening) this.finishOpening(opened);
+    }
+  }
+  /** Whether a new operation may open now, or only gets the busy notice. */
+  private canOpen() {
+    return (
+      this.canInteract() &&
+      !this.closed &&
+      !this.ending &&
+      !this.admission &&
+      !this.snapshot.visit &&
+      !this.work &&
+      !this.snapshot.refreshFailed &&
+      !this.undisposed.size
+    );
+  }
+  /** Open one operation for `beginSources`, which holds the keyboard around it. */
+  private async openSources(
+    operation: HistoryOperationKind,
+    creationEntry: "direct" | "insert",
   ): Promise<boolean> {
     if (!this.canInteract()) return false;
     if (
@@ -663,15 +740,7 @@ export class HistoryMutationFlowController
       })
     )
       return false;
-    if (
-      this.closed ||
-      this.ending ||
-      this.admission ||
-      this.snapshot.visit ||
-      this.work ||
-      this.snapshot.refreshFailed ||
-      this.undisposed.size
-    ) {
+    if (!this.canOpen()) {
       this.controller.setNotice(
         this.cleanupReason ||
           (this.snapshot.refreshFailed
@@ -681,14 +750,6 @@ export class HistoryMutationFlowController
       return false;
     }
     const isDescriptionOperation = operation === "describe" || operation === "describe-editor";
-    // Keep the row highlighted at the key press, even if a refresh changes rows before it settles.
-    const stateAtGesture = this.controller.getSnapshot();
-    const rangeAtGesture =
-      stateAtGesture.selectionAnchor !== null || stateAtGesture.visualSelectionActive;
-    const hadNoRows = stateAtGesture.rows.length === 0;
-    const resolveDescriptionTarget = isDescriptionOperation
-      ? this.controller.captureRevisionTarget(hadNoRows ? { revisionId: null } : undefined)
-      : null;
     // The opening view is the ordinary one: queued navigation has settled and no result dock
     // still covers the list. Only an in-flight selection or an open result makes this wait.
     const resultOpen = this.snapshot.phase === "result" && !this.snapshot.visit;
@@ -712,6 +773,15 @@ export class HistoryMutationFlowController
       if (!this.canInteract() || this.closed || this.ending || this.snapshot.visit || this.work)
         return false;
     }
+    // A jump has landed by now, and later keys are held. Keep its row even if a refresh changes the
+    // rows before the edit opens.
+    const stateAtGesture = this.controller.getSnapshot();
+    const rangeAtGesture =
+      stateAtGesture.selectionAnchor !== null || stateAtGesture.visualSelectionActive;
+    const hadNoRows = stateAtGesture.rows.length === 0;
+    const resolveDescriptionTarget = isDescriptionOperation
+      ? this.controller.captureRevisionTarget(hadNoRows ? { revisionId: null } : undefined)
+      : null;
     this.controller.beginOperationView();
     this.invocation = null;
     this.historyUnchanged = true;
@@ -760,6 +830,10 @@ export class HistoryMutationFlowController
     let entered = false;
     let launchEditor = false;
     this.abandonCandidate = null;
+    // The full editor and recovery take their target before any wait, and own their keys from here.
+    // The inline summary opens when its text is read, so what's typed after `e` waits for the field.
+    if (operation === "describe-editor" || isHistoryRecoveryOperation(operation))
+      this.finishOpening(true);
     let abandonFromHighlight = false;
     await this.track(async () => {
       try {
@@ -1096,6 +1170,13 @@ export class HistoryMutationFlowController
           this.options = {};
           if (abandonFromHighlight) this.abandonCandidate = captured[0]!.revisionId;
           this.publish({ sources: captured, request });
+          // The target is read. From here it follows the highlight, so keys count again.
+          this.finishOpening(true);
+          if (abort.signal.aborted) {
+            // A held arrow has moved the target on already, and that row is checked instead.
+            entered = this.isCurrent(visit, attempt);
+            return;
+          }
           await this.acceptPreparation(
             visit,
             attempt,
@@ -1113,12 +1194,8 @@ export class HistoryMutationFlowController
             this.controller.highlightLoadedRevision(source.revisionId);
           }
           this.rebaseCandidate = null;
-          this.show({
-            phase: "destination",
-            sources: captured,
-            placement: "onto",
-            reason: "",
-          });
+          // The visit began with Onto. A placement key pressed since then counts.
+          this.show({ phase: "destination", sources: captured, reason: "" });
           entered = true;
           this.scheduleRebasePreview();
           return;
@@ -1365,6 +1442,8 @@ export class HistoryMutationFlowController
       )
         return;
       const prepared = this.snapshot.prepared;
+      // Cancelling meanwhile must not find the preview and discard it again.
+      if (prepared) this.publish({ prepared: null });
       if (prepared && !(await this.disposeHandle(prepared.handleId))) {
         this.reopen(this.cleanupReason);
         return;
@@ -1415,6 +1494,15 @@ export class HistoryMutationFlowController
     );
   }
   /**
+   * Discard a preview the screen no longer shows. It keeps its place in the input queue, but unlike
+   * queued input it also runs when the visit ends first, so cancelling never leaves one behind.
+   */
+  private discardInQueue(handleId: string): Promise<boolean> {
+    const discarded = this.queue.then(() => this.disposeHandle(handleId));
+    this.queue = discarded.then(() => undefined);
+    return discarded;
+  }
+  /**
    * Move a highlight-chosen Abandon target with the highlight, as Squash moves its destination:
    * the label, strike-through and heading follow at once, and Enter waits for the new preview.
    */
@@ -1439,7 +1527,10 @@ export class HistoryMutationFlowController
       this.leftAbandonCheck = this.abort;
       this.abort.abort();
     }
+    // The preview goes at once, so a highlight that comes straight back can't find it.
+    if (s.prepared) void this.discardInQueue(s.prepared.handleId);
     this.publish({
+      prepared: null,
       sources:
         highlighted && !abandonTargetRefusal(highlighted)
           ? [Object.freeze({ ...highlighted })]
@@ -1458,24 +1549,9 @@ export class HistoryMutationFlowController
       if (this.undisposed.size) {
         // The left row's preview couldn't be discarded, and nothing new may start before it is.
         this.reopen(this.cleanupReason);
+        this.publish({ refreshFailed: true });
         return;
       }
-      const prepared = this.snapshot.prepared;
-      if (
-        prepared?.request.kind === "abandon" &&
-        this.snapshot.sources[0]?.revisionId === candidate &&
-        prepared.request.sources[0]?.revisionId === candidate
-      )
-        return;
-      if (prepared) {
-        // A highlight that returns to this row must not find the preview being discarded.
-        this.publish({ prepared: null });
-        if (!(await this.disposeHandle(prepared.handleId))) {
-          this.reopen(this.cleanupReason);
-          return;
-        }
-      }
-      if (!stillCurrent()) return;
       const live = this.controller.getSelectedRow()?.commit ?? null;
       if ((live?.revisionId ?? "") !== candidate) return;
       const refusal = abandonTargetRefusal(live);
@@ -1557,7 +1633,7 @@ export class HistoryMutationFlowController
     ]);
     if (!force && this.rebaseCandidate === candidate) return;
     this.rebaseCandidate = candidate;
-    const prepared = s.prepared;
+    const discarded = s.prepared ? this.discardInQueue(s.prepared.handleId) : null;
     const previousWork = this.work;
     this.abort?.abort();
     const attempt = s.attempt + 1;
@@ -1572,20 +1648,19 @@ export class HistoryMutationFlowController
     });
     this.enqueue(s.visit, async () => {
       await previousWork;
-      if (prepared && !(await this.disposeHandle(prepared.handleId))) {
+      if (discarded && !(await discarded)) {
         if (this.isCurrent(s.visit!, attempt)) {
           this.reopen(this.cleanupReason);
           this.publish({ refreshFailed: true });
         }
         return;
       }
-      if (
-        !this.isCurrent(s.visit!, attempt) ||
-        this.rebaseCandidate !== candidate ||
-        this.snapshot.find ||
-        this.snapshot.rebaseScopeOpen
-      )
+      if (!this.isCurrent(s.visit!, attempt) || this.rebaseCandidate !== candidate) return;
+      if (this.snapshot.find || this.snapshot.rebaseScopeOpen) {
+        // Closing Find or Scope asks again, so this choice mustn't count as prepared.
+        this.rebaseCandidate = "";
         return;
+      }
       const live = this.destinationCandidate(this.controller.getSelectedRow()?.commit ?? null);
       const refusal = this.destinationRefusal(live);
       if (refusal || live?.revisionId !== destination?.revisionId) {
@@ -1600,12 +1675,17 @@ export class HistoryMutationFlowController
       });
     });
   }
-  /** Queue placement changes with destination progression under the rendered visit. */
+  /**
+   * Queue placement changes with destination progression under the rendered visit. A control drawn
+   * for an older preview is refused at once. A preview that an earlier key of the same burst asks
+   * for while this one waits doesn't make the choice stale.
+   */
   choosePlacement(
     visit: symbol,
     placement: "onto" | "after" | "before",
-    attempt = this.snapshot.attempt,
+    drawnFor = this.snapshot.attempt,
   ) {
+    if (!this.isCurrent(visit, drawnFor)) return;
     this.enqueue(visit, () => {
       if (
         (this.snapshot.phase === "destination" ||
@@ -1615,7 +1695,6 @@ export class HistoryMutationFlowController
         (!this.hasBuiltInRebasePresentation() ||
           !this.rebaseFrame ||
           !rebaseDockLayout(this, this.rebaseFrame).tooSmall) &&
-        this.snapshot.attempt === attempt &&
         this.snapshot.placement !== placement
       ) {
         this.publish({ placement, reason: "", focus: 0 });
@@ -1647,8 +1726,13 @@ export class HistoryMutationFlowController
     return this.snapshot.operation === "rebase" && Boolean(this.destinationLookup);
   }
   /** Replace the destination dock while retaining its source, placement and candidate. */
-  openDestinationSearch(visit: symbol, attempt = this.snapshot.attempt) {
+  openDestinationSearch(visit: symbol, drawnFor = this.snapshot.attempt) {
+    if (!this.isCurrent(visit, drawnFor)) return;
+    this.findOpening = visit;
     this.enqueue(visit, () => {
+      if (this.findOpening !== visit) return;
+      // An earlier key of the same burst may have asked for a new preview since.
+      const attempt = this.snapshot.attempt;
       if (
         !this.destinationLookup ||
         (this.hasBuiltInRebasePresentation() &&
@@ -1657,7 +1741,6 @@ export class HistoryMutationFlowController
         this.snapshot.rebaseScopeOpen ||
         !this.canFindDestination() ||
         !["destination", "preparing"].includes(this.snapshot.phase) ||
-        this.snapshot.attempt !== attempt ||
         this.destinationSearch
       )
         return;
@@ -1672,6 +1755,21 @@ export class HistoryMutationFlowController
         focus: 0,
       });
     });
+    // Whether Find opened or not, the keyboard is free again.
+    void this.queue.then(() => {
+      if (this.findOpening === visit) this.findOpening = null;
+    });
+  }
+  /**
+   * Whether Find was asked for and isn't on screen yet. What's typed then belongs to Find and must
+   * not run as history's own keys, where q would quit.
+   */
+  isFindOpening() {
+    return this.findOpening !== null && this.findOpening === this.snapshot.visit;
+  }
+  /** Esc before Find is on screen drops only Find. */
+  cancelFindOpening() {
+    this.findOpening = null;
   }
   /** Let only the current native field edit this visit's draft. */
   editDestinationSearch(visit: symbol, attempt: number, draft: string) {
@@ -2139,6 +2237,13 @@ export class HistoryMutationFlowController
       ) ||
       !this.snapshot.prepared ||
       this.work
+    )
+      return;
+    // The highlight has left this row when a row it moves to is still loading.
+    if (
+      this.snapshot.operation === "abandon" &&
+      this.abandonCandidate !== null &&
+      this.controller.hasPendingNavigation()
     )
       return;
     const prepared = this.snapshot.prepared!;
@@ -3251,6 +3356,7 @@ export class HistoryMutationFlowController
     this.checkingTimer = null;
     if (this.summaryCheckingTimer !== null) clearTimeout(this.summaryCheckingTimer);
     this.summaryCheckingTimer = null;
+    if (!this.cancelAdmission()) this.finishOpening(false);
     const visit = this.snapshot.visit;
     this.closed = true;
     this.stopController();

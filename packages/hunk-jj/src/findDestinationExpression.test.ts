@@ -10,6 +10,11 @@ test("destination lookup quotes names and reads alphanumeric IDs separately", ()
     names:
       'bookmarks(substring-i:"x\\\") | all() | bookmarks(\\\"") | tags(substring-i:"x\\\") | all() | bookmarks(\\\"")',
   });
+  // One version of a divergent revision, by the ID its row shows.
+  expect(buildJjFindDestinationExpressions("kkkkkkkk/0")).toMatchObject({
+    id: "present(kkkkkkkk/0)",
+  });
+  expect(buildJjFindDestinationExpressions("feature/one")).not.toHaveProperty("id");
   expect(buildJjFindDestinationExpressions("a\\b")).toEqual({
     names: 'bookmarks(substring-i:"a\\\\b") | tags(substring-i:"a\\\\b")',
   });

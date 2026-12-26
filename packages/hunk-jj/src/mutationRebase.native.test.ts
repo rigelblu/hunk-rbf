@@ -644,3 +644,29 @@ for (const effect of ["conflicted", "empty"] as const)
     },
     60_000,
   );
+
+for (const pending of [false, true])
+  for (const placement of ["onto", "after", "before"] as const)
+    jjTest(
+      `native Rebase ${placement} the place it already has says so, pending=${pending}`,
+      async () => {
+        const f = createNativeRebaseTestRepo();
+        for (const name of ["below", "moved", "above"]) f.jj("new", "-m", name);
+        // Onto moves the last one, so nothing follows. After also counts the revision above.
+        const [source, destination] =
+          placement === "onto" ? ["@", "@-"] : placement === "after" ? ["@-", "@--"] : ["@-", "@"];
+        const request = {
+          kind: "rebase" as const,
+          sources: [f.ref(source!)] as const,
+          destination: f.ref(destination!),
+          placement,
+        };
+        if (pending) writeFileSync(join(f.dir, "pending"), "not recorded yet\n");
+        const result = await f.capability.prepare(request, { cwd: f.dir });
+        if (result.kind !== "refused") throw new Error("The Rebase was offered");
+        expect(result.reason).toBe(
+          "The revision is already in that position. Nothing would change.",
+        );
+      },
+      60_000,
+    );

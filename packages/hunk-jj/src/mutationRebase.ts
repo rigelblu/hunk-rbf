@@ -255,7 +255,7 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
     if (dryRun.kind === "no-operation")
       return {
         refused:
-          /^(?:Skipped rebase of 1 commits that were already in place\.\r?\n)?Nothing changed\.$/.test(
+          /^(?:Snapshot operation left uncommitted [^\n]*\n)?(?:Skipped rebase of \d+ commits that were already in place\.\r?\n)?Nothing changed\.$/.test(
             dryRun.text.trim(),
           )
             ? "The revision is already in that position. Nothing would change."

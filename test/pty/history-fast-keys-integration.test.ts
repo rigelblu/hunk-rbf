@@ -1,0 +1,259 @@
+/**
+ * Presses an operation key and the keys around it in one terminal write, as a fast typist does,
+ * and asks JJ which revisions really changed. Every case runs in each kind of repository that an
+ * operation has gone wrong in before: revisions JJ didn't create itself, pushed ones and divergent
+ * ones, next to a fresh repository.
+ */
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPtyHarness, sleep } from "./harness";
+
+const harness = createPtyHarness();
+const roots: string[] = [];
+const jjTest = Bun.which("jj") ? test : test.skip;
+const DOWN = "\x1b[B";
+const NAMES = ["one", "two", "three", "four", "five"] as const;
+setDefaultTimeout(60_000);
+afterEach(async () => {
+  await harness.cleanup();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+type RepositoryKind = "fresh" | "cloned" | "operations abandoned" | "pushed" | "divergent";
+
+/** Build one line of five named revisions with an empty working copy on top. */
+function createFastKeysTestRepo(kind: RepositoryKind) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-fast-keys-")));
+  roots.push(root);
+  const config = join(root, "jj.toml");
+  writeFileSync(
+    config,
+    '[user]\nname="Fast Tester"\nemail="fast@example.invalid"\n[signing]\nbehavior="drop"\n[revset-aliases]\n"immutable_heads()"="none()"\n',
+  );
+  const profile = join(root, "profile");
+  mkdirSync(join(profile, "hunk"), { recursive: true });
+  writeFileSync(
+    join(profile, "hunk", "config.toml"),
+    'history_view="jj"\nhistory_auto_refresh=false\nprompt_save_view_preferences=false\n',
+  );
+  const env = {
+    JJ_CONFIG: config,
+    JJ_CONFIG_TOML: undefined,
+    // Squash combines two descriptions in an editor. This one keeps the text and leaves.
+    JJ_EDITOR: "true",
+    EDITOR: undefined,
+    VISUAL: undefined,
+    XDG_CONFIG_HOME: profile,
+  };
+  const cwd = join(root, "repo");
+  const remote = join(root, "remote.git");
+  const run = (directory: string, command: string[]) => {
+    const result = Bun.spawnSync(command, {
+      cwd: directory,
+      env: { ...process.env, ...env },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (result.exitCode) throw new Error(`${command.join(" ")}: ${result.stderr.toString()}`);
+    return result.stdout.toString().trim();
+  };
+  const jj = (...args: string[]) => run(cwd, ["jj", "--no-pager", "--color", "never", ...args]);
+
+  if (kind === "cloned") {
+    const origin = join(root, "origin");
+    mkdirSync(origin);
+    const git = (...args: string[]) =>
+      run(origin, [
+        "git",
+        ...[
+          "user.name=Fast Tester",
+          "user.email=fast@example.invalid",
+          "commit.gpgsign=false",
+        ].flatMap((setting) => ["-c", setting]),
+        ...args,
+      ]);
+    git("init", "-q", "-b", "main");
+    for (const name of NAMES) {
+      writeFileSync(join(origin, `${name}.txt`), `${name}\n`);
+      git("add", ".");
+      git("commit", "-q", "-m", name);
+    }
+    run(root, ["jj", "git", "clone", origin, cwd]);
+  } else {
+    run(root, ["jj", "git", "init", cwd]);
+    for (const [index, name] of NAMES.entries()) {
+      if (index) jj("new");
+      writeFileSync(join(cwd, `${name}.txt`), `${name}\n`);
+      jj("describe", "-m", kind === "divergent" && name === "five" ? "draft" : name);
+    }
+    if (kind === "divergent") {
+      // Two commands that rewrote the same draft leave two versions of "five".
+      const operation = jj("op", "log", "--no-graph", "-n", "1", "-T", "id");
+      const five = jj("log", "--no-graph", "-r", "@", "-T", "commit_id");
+      jj("describe", "-m", "five");
+      jj("new");
+      jj("--ignore-working-copy", "--at-op", operation, "describe", "-r", five, "-m", "five other");
+      jj("log", "--no-graph", "-r", "@");
+    } else jj("new");
+  }
+  if (kind === "pushed") {
+    run(root, ["git", "init", "-q", "--bare", remote]);
+    jj("git", "remote", "add", "origin", remote);
+    for (const name of ["three", "five"]) {
+      jj("bookmark", "create", `pushed-${name}`, "-r", `description(exact:"${name}\\n")`);
+      jj("git", "push", "--bookmark", `pushed-${name}`);
+    }
+  }
+  if (kind === "operations abandoned") jj("op", "abandon", "..@-");
+
+  /** Name every revision's parents, so one comparison shows everything that moved. */
+  const shape = () =>
+    Object.fromEntries(
+      jj(
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        "all() ~ root()",
+        "-T",
+        'coalesce(description.first_line(), if(current_working_copy, "@", "?")) ++ "\\t" ++ parents.map(|p| coalesce(p.description().first_line(), "root")).join(",") ++ "\\n"',
+      )
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => line.split("\t") as [string, string]),
+    );
+  const operation = () =>
+    jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
+  return { cwd, env, jj, shape, operation };
+}
+
+/** The other version of a divergent "five" keeps its own parent unless its parent goes. */
+const BASE = { one: "root", two: "one", three: "two", four: "three", five: "four", "@": "five" };
+const CASES: {
+  name: string;
+  keys: string;
+  /** The dock's own words once the preview may run. New runs at once and has none. */
+  ready?: string;
+  expected: Record<string, string>;
+  other?: string;
+  /** JJ moves the other divergent version along, and Hunk can't tell yet which one is which. */
+  refusesDivergent?: boolean;
+}[] = [
+  {
+    name: "Rebase onto",
+    keys: `${DOWN}R${DOWN}${DOWN}\r`,
+    ready: "Enter Rebase",
+    expected: { ...BASE, five: "three", "@": "four" },
+  },
+  {
+    name: "Rebase after",
+    keys: `${DOWN}R${DOWN}${DOWN}A\r`,
+    ready: "Enter Rebase",
+    expected: { ...BASE, four: "five", five: "three", "@": "four" },
+    refusesDivergent: true,
+  },
+  {
+    name: "Rebase before",
+    keys: `${DOWN}R${DOWN}${DOWN}B\r`,
+    ready: "Enter Rebase",
+    expected: { ...BASE, five: "two", three: "five", "@": "four" },
+    refusesDivergent: true,
+  },
+  {
+    name: "Squash",
+    keys: `${DOWN}S${DOWN}\r`,
+    ready: "Enter Squash",
+    expected: { one: "root", two: "one", three: "two", four: "three", "@": "four" },
+  },
+  {
+    name: "Abandon",
+    keys: `${DOWN}a${DOWN}\r`,
+    ready: "Enter Abandon",
+    expected: { one: "root", two: "one", three: "two", five: "three", "@": "five" },
+    other: "three",
+  },
+  {
+    name: "Squash of a marked revision",
+    // Marks "five", moves on to "four", and clears the marks right after S.
+    keys: `${DOWN}m${DOWN}SM\r`,
+    ready: "Enter Squash",
+    expected: { one: "root", two: "one", three: "two", four: "three", "@": "four" },
+  },
+  {
+    name: "New",
+    keys: `${DOWN}${DOWN}n${DOWN}`,
+    expected: { ...BASE, "@": "four" },
+  },
+];
+
+describe.each(["fresh", "cloned", "operations abandoned", "pushed", "divergent"] as const)(
+  "fast keys in a %s repository",
+  (kind) => {
+    for (const { name, keys, ready, expected, other = "four", refusesDivergent } of CASES)
+      jjTest(`${name} changes exactly the chosen revisions`, async () => {
+        const repo = createFastKeysTestRepo(kind);
+        const extra = (parent: string): Record<string, string> =>
+          kind === "divergent" ? { "five other": parent } : {};
+        expect(repo.shape()).toEqual({ ...BASE, ...extra("four") });
+        const before = repo.operation();
+        const session = await harness.launchHunk({
+          // Only the line with the working copy, so a row's place never depends on the repository.
+          args: ["log", "::@", "--vcs", "jj", "--no-extensions"],
+          cwd: repo.cwd,
+          env: repo.env,
+          cols: 120,
+          rows: 40,
+        });
+        try {
+          await session.waitForText(/one\b/, { timeout: 15_000 });
+          session.writeRaw(keys);
+          if (kind === "divergent" && refusesDivergent) {
+            await session.waitForText(/could not recognize the source and destination/, {
+              timeout: 15_000,
+            });
+            expect(repo.operation()).toBe(before);
+            return;
+          }
+          if (ready) {
+            await harness.waitForSnapshot(session, (text) => text.includes(ready), 15_000);
+            await session.waitIdle();
+            // The Enter in the burst came before the preview was ready, so nothing has run.
+            expect(repo.operation()).toBe(before);
+            await session.press("enter");
+          }
+          for (let i = 0; i < 300 && repo.operation() === before; i++) await sleep(100);
+          expect(repo.shape()).toEqual({ ...expected, ...extra(other) });
+        } finally {
+          session.close();
+        }
+      });
+  },
+);
+
+jjTest("text typed in the same burst as F never runs as a history key", async () => {
+  const repo = createFastKeysTestRepo("fresh");
+  const session = await harness.launchHunk({
+    args: ["log", "::@", "--vcs", "jj", "--no-extensions"],
+    cwd: repo.cwd,
+    env: repo.env,
+    cols: 120,
+    rows: 40,
+  });
+  try {
+    await session.waitForText(/one\b/, { timeout: 15_000 });
+    await session.waitIdle();
+    // As history keys, q quits, t opens the themes and o chooses Onto.
+    session.writeRaw("RAFqto");
+    await session.waitForText(/Type part of a bookmark or tag name|Enter searches/);
+    await session.waitIdle();
+    const text = await session.text();
+    expect(text).toContain("Find rebase destination");
+    expect(text).toContain("<< after >>");
+    expect(text).not.toContain("Enter/click accept");
+  } finally {
+    session.close();
+  }
+});

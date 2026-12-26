@@ -5749,3 +5749,175 @@ test("divergent Rebase drops the mark when the source leaves history", async () 
   await tickTestFlow();
   expect(f.controller.getSnapshot().marks).toEqual([]);
 });
+
+test("Abandon ignores Enter while the highlight is still on its way to another row", async () => {
+  const second = deferredTestFlow<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>();
+  const row = (revisionId: string): ExtensionVcsHistoryCommit => ({
+    revisionId,
+    displayId: revisionId,
+    subject: revisionId,
+    parentRevisionIds: [],
+    authorName: "Test",
+    authoredAt: "2026-10-14T00:00:00Z",
+    decorations: [],
+  });
+  const f = await createTestFlow(undefined, undefined, async (call) =>
+    call === 1 ? { commits: [row("A"), row("B")], done: false } : second.promise,
+  );
+  await confirmAbandonTest(f);
+  expect(f.flow.abandonTargetReady()).toBe(true);
+  // The row to go to is on a page that hasn't loaded, so A is still highlighted.
+  const moving = f.controller.select(3, 20);
+  expect(f.controller.hasPendingNavigation()).toBe(true);
+  expect(f.controller.getSelectedRow()?.commit.revisionId).toBe("A");
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  f.flow.apply(f.flow.getSnapshot().visit!, f.flow.getSnapshot().attempt);
+  second.resolve({ commits: [row("C"), row("D")], done: true });
+  await moving;
+  for (let i = 0; i < 30 && !f.flow.abandonTargetReady(); i++) await tickTestFlow();
+  expect(f.applied).toEqual([]);
+  expect(f.flow.getSnapshot().sources.map((source) => source.revisionId)).toEqual(["D"]);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
+});
+
+test("Abandon prepares a row again when the highlight leaves it and comes back in one burst", async () => {
+  const f = await createTestFlow();
+  const first = await confirmAbandonTest(f);
+  const gate = gateAbandonPreparationTest(f);
+  const moves = [f.controller.move(1, 20), f.controller.move(-1, 20)];
+  expect(f.flow.abandonTargetReady()).toBe(false);
+  await Promise.all(moves);
+  await tickTestFlow();
+  expect(f.disposed).toEqual([first.handleId]);
+  expect(gate.requested).toEqual(["A"]);
+  expect(f.flow.abandonTargetReady()).toBe(false);
+  gate.release();
+  for (let i = 0; i < 30 && !f.flow.abandonTargetReady(); i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().prepared?.handleId).not.toBe(first.handleId);
+  f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
+  await tickTestFlow();
+  expect(f.applied).toHaveLength(1);
+});
+
+test("a click on Scope in the same burst as a placement key opens it, and keeps the placement", async () => {
+  const f = await createTestFlow();
+  await f.readyRebase();
+  const { visit, attempt } = f.flow.getSnapshot();
+  f.flow.choosePlacement(visit!, "after", attempt);
+  f.flow.openRebaseScope();
+  for (let i = 0; i < 10 && !f.flow.getSnapshot().rebaseScopeOpen; i++) await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({ rebaseScopeOpen: true, placement: "after" });
+  f.flow.closeRebaseScope(visit!);
+  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
+  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({ placement: "after" });
+});
+
+/** Run a burst of keys on a flow without giving any of them time to settle. */
+async function burstTest(f: Awaited<ReturnType<typeof createTestFlow>>, keys: (() => unknown)[]) {
+  for (const key of keys) void key();
+  for (let i = 0; i < 6; i++) await tickTestFlow();
+}
+
+for (const operation of ["abandon", "rebase"] as const)
+  test(`Esc right after the highlight moves on leaves no ${operation} preview behind`, async () => {
+    const f = await createTestFlow();
+    if (operation === "abandon") await confirmAbandonTest(f);
+    else await f.readyRebase();
+    const { visit, prepared } = f.flow.getSnapshot();
+    void f.controller.move(1, 20);
+    await f.flow.cancelVisit(visit!);
+    expect(f.flow.getSnapshot().phase).toBe("idle");
+    expect(f.disposed.filter((id) => id === prepared!.handleId)).toHaveLength(1);
+  });
+
+test("Abandon offers Retry when the preview it left can't be discarded", async () => {
+  const f = await createTestFlow();
+  await confirmAbandonTest(f);
+  f.runtime.dispose = async () => {
+    throw new Error("Test cleanup failure");
+  };
+  await f.controller.move(1, 20);
+  for (let i = 0; i < 6; i++) await tickTestFlow();
+  expect(f.flow.getSnapshot()).toMatchObject({ refreshFailed: true, prepared: null });
+  expect(abandonDockLayout(f.flow, f.frame()).actions.map((a) => a.id)).toContain("retry");
+  f.runtime.dispose = async () => {};
+  await f.flow.retryRefresh();
+  expect(f.flow.getSnapshot().refreshFailed).toBe(false);
+});
+
+test("a placement and Find pressed in the same burst as an arrow key both count", async () => {
+  const f = await createTestFlow(undefined, {
+    expressions: (text) => ({ names: text }),
+    query: {
+      async open() {
+        throw new Error("This test never searches.");
+      },
+      async accept() {},
+    },
+  });
+  await f.readyRebase();
+  const press = (name: string, shift = false) =>
+    f.flow.handleKey(
+      { name, sequence: shift ? name.toUpperCase() : name, shift } as KeyEvent,
+      f.frame(),
+    );
+  await burstTest(f, [() => f.controller.move(1, 20), () => press("a", true)]);
+  expect(f.flow.getSnapshot()).toMatchObject({ placement: "after", find: null });
+  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+    destination: { revisionId: "C" },
+    placement: "after",
+  });
+  await burstTest(f, [() => f.controller.move(-1, 20), () => press("f", true)]);
+  expect(f.flow.getSnapshot().find).not.toBeNull();
+});
+
+for (const [end, dropped] of [
+  ["can't open", false],
+  ["Esc drops first", true],
+] as const)
+  test(`a Find that ${end} frees the keyboard again`, async () => {
+    const lookup: HistoryDestinationLookup = {
+      expressions: (text) => ({ names: text }),
+      query: {
+        async open() {
+          throw new Error("This test never searches.");
+        },
+        async accept() {},
+      },
+    };
+    const f = await createTestFlow(undefined, dropped ? lookup : undefined);
+    await f.readyRebase();
+    const { visit } = f.flow.getSnapshot();
+    f.flow.openDestinationSearch(visit!);
+    expect(f.flow.isFindOpening()).toBe(true);
+    if (dropped) {
+      f.flow.cancelFindOpening();
+      // At once, not only when the queue gets there.
+      expect(f.flow.isFindOpening()).toBe(false);
+    }
+    await tickTestFlow();
+    expect(f.flow.isFindOpening()).toBe(false);
+    expect(f.flow.getSnapshot()).toMatchObject({ visit, find: null });
+  });
+
+test("cancelling a Squash that is discarding its old preview discards it once", async () => {
+  const f = await createTestFlow();
+  await f.flow.beginSources("squash");
+  await f.controller.select(1, 20);
+  await readySquashTest(f);
+  const gate = deferredTestFlow<void>();
+  const disposed: string[] = [];
+  f.runtime.dispose = async (id) => {
+    disposed.push(id);
+    await gate.promise;
+  };
+  await f.controller.move(1, 20);
+  await tickTestFlow();
+  const cancelled = f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  gate.resolve();
+  await cancelled;
+  expect(disposed.length).toBeGreaterThan(0);
+  expect(new Set(disposed).size).toBe(disposed.length);
+});
