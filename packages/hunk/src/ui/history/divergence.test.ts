@@ -141,3 +141,71 @@ test("HK-43.2 static deep graphs yield to complete markers and qualified IDs", (
       expect([compact, ...medium].every((line) => measureTextWidth(line) <= width)).toBe(true);
     }
 });
+
+test("a narrow window keeps the version number, the gap before the ID, and the node", () => {
+  for (const isEmpty of [false, true]) {
+    const versions = ["kkkkkkkk/0", "kkkkkkkk/1", "kkkkkkkk/10"].map((displayId) => ({
+      ...commit,
+      displayId,
+      displayIdUniqueLength: 8,
+      isEmpty,
+      subject: "Fix something that has a long summary",
+    }));
+    for (let width = 30; width <= 80; width++) {
+      const rows = versions.map((input) =>
+        projectResponsiveLogRow({
+          row: planHistoryPage([input]).rows[0]!,
+          presentation,
+          width,
+        }),
+      );
+      expect(new Set(rows.map((row) => row.displayId)).size).toBe(versions.length);
+      for (const [index, row] of rows.entries()) {
+        expect(row.displayId).toEndWith(versions[index]!.displayId.slice(8));
+        const isClipped = row.displayId !== versions[index]!.displayId;
+        expect(row.displayIdUniqueLength).toBe(isClipped ? row.displayId.indexOf("…") : 8);
+        // Below this the title has fewer than 12 cells, and the gap yields for every revision.
+        if (width - 4 > row.rightWidth + 4 + 12) expect(row.columnGap).toBe(2);
+        expect(row.graphWidth + row.leftWidth + row.columnGap + row.rightWidth).toBeLessThanOrEqual(
+          width - 4,
+        );
+      }
+      const plain = planHistoryPage([versions[0]!]).rows[0]!;
+      const options = { width, ascii: true, color: false };
+      expect(projectHistoryRow(plain, options)).toStartWith("*  kkkkkkkk/0");
+      expect(projectHistoryRecord(plain, options)[0]).toStartWith("*");
+    }
+  }
+});
+
+test("a divergent pair keeps both nodes in a narrow static history", () => {
+  const parent = { ...commit, revisionId: "p".repeat(40), displayId: "pppppppp" };
+  const pair = ["0", "1"].map((version) => ({
+    ...commit,
+    revisionId: version.repeat(40),
+    displayId: `kkkkkkkk/${version}`,
+    parentRevisionIds: [parent.revisionId],
+  }));
+  const rows = planHistoryPage([...pair, { ...parent, isDivergent: false }]).rows.slice(0, 2);
+  // The second lane is drawn beside the first one's, so its node isn't in the first cell.
+  for (const row of rows)
+    for (const ascii of [true, false])
+      for (let width = 25; width <= 60; width++) {
+        const options = { width, ascii, color: false };
+        const node = ascii ? "*" : "●";
+        const compact = projectHistoryRow(row, options);
+        const id = getHistoryCommitIdBounds(row, ascii, width);
+        expect(compact.slice(0, id.start)).toContain(node);
+        expect(compact.slice(id.start)).toStartWith(row.commit.displayId);
+        const medium = projectHistoryRecord(row, options);
+        expect(medium[0]!.split("commit")[0]).toContain(node);
+        for (const line of [compact, ...medium])
+          expect(measureTextWidth(line)).toBeLessThanOrEqual(width);
+      }
+});
+
+test("an ordinary id that ends in a number is clipped as before", () => {
+  const input = { ...commit, displayId: "feature/1234", isDivergent: false, isEmpty: false };
+  const row = planHistoryPage([input]).rows[0]!;
+  expect(projectResponsiveLogRow({ row, presentation, width: 30 }).displayId).toBe("feature/…");
+});

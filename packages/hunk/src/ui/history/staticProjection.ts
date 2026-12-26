@@ -232,10 +232,14 @@ function fitStaticHistoryGraph(
   if (options.width === undefined || row.commit.isDivergent !== true) return text;
   const displayId = sanitizeTerminalLine(row.commit.displayId).replaceAll("\t", " ");
   const fixedWidth = format === "medium" ? 6 : measureTextWidth(displayId) + 4;
-  const width = Math.max(0, options.width - fixedWidth - prefix.minimumTitleWidth);
+  const width = Math.max(1, options.width - fixedWidth - prefix.minimumTitleWidth);
   // Keep a real attested cutoff when its lane lies beyond the fitted gutter.
   if (text.includes("~") && measureTextWidth(text) > width) return "~";
-  return fitText(text, width, "…");
+  const fitted = fitText(text, width, "…");
+  // Whatever lanes yield, the revision's own node stays.
+  const node = options.ascii ? "*" : "●";
+  if (!text.includes(node) || fitted.includes(node)) return fitted;
+  return `${fitText(text, width - 1, "…")}${node}`;
 }
 
 /** Apply a semantic theme color only when styling is enabled. */
