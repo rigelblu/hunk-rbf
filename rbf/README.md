@@ -163,10 +163,13 @@ selected, and keep their **Selected** label while you type. Leave an active revi
 and every remaining character of the description are retained. A failed description read never
 opens a blank writable field. Editing requires macOS and JJ 0.47.1 or 0.48.0.
 
-**Enter Save** becomes available only after the exact draft and its effects have been checked.
-Typing stays quiet, with fixed shortcut positions. Native effects and raw readback are checked
-internally. Resizing below 60×16 keeps the draft and disables Save. Typing or pressing Enter
-during a check never queues a Save.
+Hunk checks the exact text and its effects after every change, and shows **Enter Save** once that
+is done. You don't have to wait for it: press **Enter** right after typing and Hunk shows
+**Saving summary…**, locks the text and saves it when its check passes. **Esc Keep editing** takes
+you back to the text until the save itself starts. If the check fails or the revision changed,
+nothing is saved: your text stays, with the reason. A second or a held Enter does nothing more.
+Typing stays quiet, with fixed shortcut positions. Resizing below 60×16 keeps the draft and
+disables Save, except for one that already waits.
 
 **Ctrl+U Clear** clears only the summary; **Ctrl+Y Recover** restores its last cleared text at the
 caret. Arrow/Home/End, Shift selection and local Undo/Redo edit the draft. A multiline paste is

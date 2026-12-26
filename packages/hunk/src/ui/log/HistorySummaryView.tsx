@@ -67,9 +67,11 @@ export function historySummaryLayout(
   const tooSmall = frame.terminalWidth < 60 || frame.terminalHeight < 16;
   const ready = !tooSmall && flow.summaryReady();
   const width = Math.max(1, frame.terminalWidth - 2);
+  const waiting = Boolean(summary?.saveRequested);
   const editable = Boolean(
     summary?.draft &&
     !summary.discard &&
+    !waiting &&
     !tooSmall &&
     !["applying", "result"].includes(state.phase),
   );
@@ -89,6 +91,7 @@ export function historySummaryLayout(
   let choices: ConfirmDialogAction[];
   if (summary?.discard)
     choices = [action("keep", "Enter", "Keep editing"), action("discard", "d", "Discard")];
+  else if (waiting) choices = [action("keep", "Esc", "Keep editing")];
   else if (state.phase === "applying")
     choices = [action("interrupt", "Ctrl+C", "Interrupt"), action("hide", "Esc", "Hide")];
   else if (state.phase === "result")
@@ -144,7 +147,7 @@ export function historySummaryLayout(
   const rows: string[] = [];
   if (tooSmall)
     rows.push(
-      state.phase === "applying"
+      state.phase === "applying" || waiting
         ? "Saving continues. Resize to see the result."
         : "Resize to at least 60×16. Summary kept; Save unavailable.",
     );
@@ -155,7 +158,7 @@ export function historySummaryLayout(
         ? [state.result.description.reason]
         : []),
     );
-  else if (state.phase === "applying") rows.push("Saving summary…");
+  else if (state.phase === "applying" || waiting) rows.push("Saving summary…");
   else if (state.reason) rows.push(state.reason, state.providerText);
   else if (state.summaryCheckingVisible) rows.push("Preparing…");
   if (summary?.draft?.notice && !summary.draft.notice.startsWith("Summary cleared."))

@@ -140,6 +140,25 @@ type ComparableRevision = Pick<
   "revisionId" | "logicalId" | "isDivergent"
 >;
 
+/** Whether the check of the summary on screen still runs or has just passed, so an Enter can wait for it. */
+function isSummaryCheckPending(s: HistoryOperationSnapshot) {
+  const { summary } = s;
+  return (
+    s.operation === "describe" &&
+    ["destination", "preparing", "confirmation"].includes(s.phase) &&
+    !s.reason &&
+    !s.details &&
+    !s.refreshFailed &&
+    Boolean(summary?.draft && summary.observation) &&
+    !summary?.stale &&
+    !summary?.discard &&
+    !summary?.reading &&
+    !summary?.hidden
+  );
+}
+/** Two Enters closer than this are one held key. Many terminals send its repeats as plain presses. */
+const HELD_ENTER_MS = 500;
+
 function removedSourceIds(
   sources: readonly { revisionId: string }[],
   before: ReadonlySet<string>,
@@ -205,6 +224,8 @@ export class HistoryMutationFlowController
    * recorded the working copy. Rows and captured sources keep the id they were shown with.
    */
   private readonly shownIds = new Map<string, string>();
+  /** When Enter last reached the summary field, or opened it from the menu, with no other key since. */
+  private lastSummaryEnter = Number.NEGATIVE_INFINITY;
   private pendingSelectAfter: { revisionId: string; logicalId?: string } | null = null;
   private pendingSuccessor: Parameters<LogController["refreshAfterMutation"]>[4];
   private snapshot: HistoryOperationSnapshot;
@@ -453,6 +474,8 @@ export class HistoryMutationFlowController
   private publish(update: Partial<HistoryOperationSnapshot>) {
     const previous = this.snapshot;
     const next = { ...previous, ...update };
+    if (next.summary?.saveRequested && !isSummaryCheckPending(next))
+      next.summary = { ...next.summary, saveRequested: false };
     if (next.phase === "idle" || (next.visit !== previous.visit && next.visit !== null))
       next.rebaseResultInline = false;
     const pending = this.isPendingPreparationFeedback(next);
@@ -614,6 +637,7 @@ export class HistoryMutationFlowController
         if (this.work === task) {
           this.work = null;
           if (!this.closed) this.publish({});
+          this.continueRequestedSave();
           this.continueSummaryClose();
         }
       })
@@ -2894,6 +2918,8 @@ export class HistoryMutationFlowController
     const s = this.snapshot,
       summary = s.summary;
     if (s.operation !== "describe" || !summary || !s.modal || summary.hidden) return false;
+    // A save on its way isn't dropped for a click on another row.
+    if (navigation && summary.saveRequested) return true;
     if (!this.summaryCloseIntent) {
       this.summaryCloseIntent = intent;
       this.summaryCloseNavigation = navigation;
@@ -3052,7 +3078,12 @@ export class HistoryMutationFlowController
     this.summaryQueue = this.summaryQueue
       .then(async () => {
         await oldWork?.catch(() => undefined);
-        if (handle && !(await this.disposeHandle(handle))) return;
+        if (handle && !(await this.disposeHandle(handle))) {
+          if (this.isCurrent(visit, attempt)) this.reopen(this.cleanupReason);
+          return;
+        }
+        // F3 comes here too: a cleanup that failed before gets another try.
+        for (const id of Array.from(this.undisposed)) await this.disposeHandle(id);
         if (!this.isCurrent(visit, attempt)) return;
         const current = this.snapshot.summary;
         if (
@@ -3085,6 +3116,7 @@ export class HistoryMutationFlowController
       !state.visit ||
       !summary?.draft ||
       summary.discard ||
+      summary.saveRequested ||
       state.details ||
       state.phase === "applying" ||
       state.phase === "result" ||
@@ -3095,7 +3127,27 @@ export class HistoryMutationFlowController
     this.publish({ summary: { ...summary, draft }, focus: 0 });
     if (draft.text !== summary.draft.text) this.scheduleSummaryPreparation();
   }
-  /** Expose only the currently bound exact composite; Enter during checking is never queued. */
+  /** Save what a remembered Enter asked for, once its check has passed. The text was locked meanwhile. */
+  private continueRequestedSave() {
+    const { visit, attempt, summary } = this.snapshot;
+    if (visit && summary?.saveRequested && this.summaryReady()) this.apply(visit, attempt);
+  }
+  /**
+   * Whether an Enter is the rest of a held one that the summary field got. It must not save a
+   * preview nobody read, nor open a review once the save has closed the field.
+   */
+  isHeldSummaryEnter(key: KeyEvent) {
+    const now = performance.now();
+    const isHeld =
+      ["enter", "return"].includes(key.name) && now - this.lastSummaryEnter < HELD_ENTER_MS;
+    this.lastSummaryEnter = isHeld ? now : Number.NEGATIVE_INFINITY;
+    return isHeld;
+  }
+  /** Count the Enter that opened the field from the menu, so the rest of a held one can't act on it. */
+  noteMenuEnter() {
+    this.lastSummaryEnter = performance.now();
+  }
+  /** Expose only the currently bound exact composite. An earlier Enter waits as `saveRequested`. */
   summaryReady() {
     const s = this.snapshot;
     return (
@@ -3193,7 +3245,10 @@ export class HistoryMutationFlowController
     )
       return;
     if (action === "save") {
-      if (visit && this.summaryReady()) this.apply(visit, attempt);
+      if (!visit) return;
+      if (this.summaryReady()) this.apply(visit, attempt);
+      else if (isSummaryCheckPending(s) && summary.draft!.text !== summary.draft!.original)
+        this.publish({ summary: { ...summary, saveRequested: true }, focus: 0 });
       return;
     }
     if (action === "keep") {
@@ -3203,6 +3258,7 @@ export class HistoryMutationFlowController
         summary: {
           ...summary,
           discard: false,
+          saveRequested: false,
         },
         details: false,
         focus: 0,
@@ -3338,6 +3394,8 @@ export class HistoryMutationFlowController
   /** Decode a complete paste once, atomically refusing invalid encoding or newly multiline text. */
   pasteSummary(bytes: Uint8Array, frame: HistoryMutationModalFrame) {
     const s = this.snapshot;
+    if (s.summary?.saveRequested) return;
+    this.lastSummaryEnter = Number.NEGATIVE_INFINITY;
     if (
       frame.terminalWidth < 60 ||
       frame.terminalHeight < 16 ||
@@ -3367,6 +3425,14 @@ export class HistoryMutationFlowController
     const s = this.snapshot,
       summary = s.summary;
     if (!summary || key.eventType === "release") return true;
+    const isHeldEnter = this.isHeldSummaryEnter(key);
+    if (["enter", "return"].includes(key.name)) this.lastSummaryEnter = performance.now();
+    if (summary.saveRequested) {
+      // The text is on its way. Only taking it back does anything, a second Enter included.
+      if (key.name === "escape" || (key.ctrl && key.name === "c"))
+        this.summaryAction("keep", s.visit, s.attempt);
+      return true;
+    }
     const layout = historySummaryLayout(this, frame);
     const name = key.name;
     const tabFocus = (includeField: boolean) => {
@@ -3450,12 +3516,13 @@ export class HistoryMutationFlowController
         !key.repeated &&
         key.eventType !== "repeat" &&
         (s.focus > 0 || layout.actions[0]?.keyLabel === "Enter")
-      )
-        (s.focus
-          ? layout.actions.find((action) => action.focusIndex === s.focus)
-          : layout.actions[0]
-        )?.run();
-      else
+      ) {
+        if (!isHeldEnter)
+          (s.focus
+            ? layout.actions.find((action) => action.focusIndex === s.focus)
+            : layout.actions[0]
+          )?.run();
+      } else
         layout.actions
           .find((action) => action.keyLabel.toLowerCase() === (name === "escape" ? "esc" : name))
           ?.run();
@@ -3466,10 +3533,9 @@ export class HistoryMutationFlowController
       this.summaryAction(summary.stale ? "retry-current" : "retry-prepare", s.visit, s.attempt);
     else if (name === "tab") tabFocus(true);
     else if (["enter", "return"].includes(name)) {
-      if (!key.repeated && key.eventType !== "repeat") {
+      if (!isHeldEnter && !key.repeated && key.eventType !== "repeat") {
         if (s.focus) layout.actions.find((action) => action.focusIndex === s.focus)?.run();
-        else if (layout.actions.some((action) => action.id === "save"))
-          this.summaryAction("save", s.visit, s.attempt);
+        else this.summaryAction("save", s.visit, s.attempt);
       }
     } else if (key.ctrl && name === "u") this.editSummary({ kind: "clear" });
     else if (key.ctrl && name === "y") this.editSummary({ kind: "recover" });
@@ -3526,6 +3592,15 @@ export class HistoryMutationFlowController
   }
   /** Await abort/readback/disposal before returning to ordinary history or shutting down. */
   cancelVisit(visit: symbol, attempt?: number, discardSummary = false): Promise<void> {
+    if (
+      !this.closed &&
+      !discardSummary &&
+      this.snapshot.visit === visit &&
+      this.snapshot.summary?.saveRequested
+    ) {
+      this.summaryAction("keep", visit, this.snapshot.attempt);
+      return Promise.resolve();
+    }
     if (
       !this.closed &&
       !discardSummary &&

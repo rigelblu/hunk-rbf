@@ -383,8 +383,6 @@ test("review: Retry preserves latest edits, selection, Clear buffer and undo/red
     original: "current",
     suffix: "\r\nNEW BODY\n",
   });
-  f.key("enter");
-  expect(f.applied).toHaveLength(0);
   f.releaseAll();
   await waitTestState(() => f.flow.summaryReady());
   f.key("z", { ctrl: true, shift: true });

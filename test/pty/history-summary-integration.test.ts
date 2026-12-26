@@ -73,6 +73,17 @@ async function waitForClosedSummaryTest(session: Session) {
   );
 }
 
+/** Hold Enter as terminals send it, as plain presses, until the screen gets there and a second more. */
+async function holdEnterTest(session: Session, isReached: (text: string) => boolean) {
+  const deadline = Date.now() + 30_000;
+  for (let left = 20; left > 0; ) {
+    if (Date.now() > deadline) throw new Error("The screen never got there while Enter was held.");
+    session.writeRaw("\r");
+    await Bun.sleep(50);
+    if (left < 20 || isReached(await session.text({ immediate: true }))) left -= 1;
+  }
+}
+
 /** Launch an isolated real history with body text and surrounding revisions. */
 async function openSummaryTest(cols: number, rawDescription = "third\r\n\r\nbody to retain\r\n") {
   const repo = createJjRecoveryTestRepo();
@@ -153,6 +164,48 @@ for (const cols of [80, 120])
       await session.press("q");
     },
   );
+
+nativeTest("Enter right after typing saves the text, and holding it opens no review", async () => {
+  const { repo, session, original } = await openSummaryTest(80);
+  await session.press("e");
+  await session.waitForText("Enter Save", { timeout: 20_000 });
+  await session.press(["ctrl", "u"]);
+  await session.type("typed and sent");
+  // A held key arrives as plain Enters in terminals that don't report repeats.
+  session.writeRaw("\r");
+  await session.waitForText("Saving summary…", { timeout: 5_000 });
+  await saveSummaryTestFrame(session, "waiting-80");
+  const expected = "typed and sent" + original.slice(original.search(/[\r\n]/));
+  await holdEnterTest(session, (text) => !text.includes("Edit summary"));
+  await waitForRawTestDescription(repo, expected);
+  await session.waitForText("ancestor context");
+  const settled = await session.text();
+  expect(settled).toContain("Jujutsu history");
+  expect(settled).toContain("typed and sent");
+  // A new press opens the review as always.
+  await Bun.sleep(700);
+  await session.press("enter");
+  await harness.waitForSnapshot(session, (text) => !text.includes("Jujutsu history"), 20_000);
+  await session.press("q");
+});
+
+nativeTest("holding Enter on Edit summary… opens the editor and leaves it open", async () => {
+  const { repo, session, original } = await openSummaryTest(80);
+  await session.press("f10");
+  await session.click(/(?:^| )Commit(?: |$)/);
+  await session.waitForText("Edit summary…", { timeout: 10_000 });
+  // Undo, Redo, Edit summary…
+  await session.press("down");
+  await session.press("down");
+  session.writeRaw("\r");
+  await Bun.sleep(400);
+  await holdEnterTest(session, (text) => text.includes("Enter Save"));
+  expect(await session.text()).toContain("Enter Save");
+  expect(rawTestDescription(repo)).toBe(original);
+  await session.press("escape");
+  await harness.waitForSnapshot(session, (text) => !text.includes("Esc Cancel"), 10_000);
+  await session.press("q");
+});
 
 nativeTest(
   "summary paste, Unicode caret, Clear/Recover and dirty resize guard leave native state unchanged",

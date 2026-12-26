@@ -300,6 +300,7 @@ export function LogApp({
     operations.getSnapshot().summary?.draft === current.summary?.draft &&
     !current.details &&
     !current.summary?.discard &&
+    !current.summary?.saveRequested &&
     current.phase !== "applying" &&
     current.phase !== "result";
   useEffect(() => {
@@ -935,6 +936,8 @@ export function LogApp({
     editorAbort.current = null;
     updateEditor(endRequest(current));
   };
+  /** Whether the menu command running now was chosen with Enter. */
+  const menuEnter = useRef(false);
   // Raw-mode Ctrl-C reaches the session before any key handler, so an open editor claims it there.
   const cancelEditorRef = useRef(cancelEditor);
   cancelEditorRef.current = cancelEditor;
@@ -1133,6 +1136,7 @@ export function LogApp({
     "hunk.view.openThemeSelector": () => themeSelector.openThemeSelector(),
     "hunk.history.editRevset": () => openEditor(),
     "hunk.history.editSummary": () => {
+      if (menuEnter.current) operations.noteMenuEnter();
       void operations.beginSources("describe");
     },
     "hunk.history.editDescription": () => {
@@ -1615,7 +1619,11 @@ export function LogApp({
       liveSummary.operation === "describe" &&
       liveSummary.modal &&
       !menu.getActiveMenuId() &&
-      !(name === "f10" && liveSummary.modal.presentation === "docked")
+      !(
+        name === "f10" &&
+        liveSummary.modal.presentation === "docked" &&
+        !liveSummary.summary?.saveRequested
+      )
     ) {
       operations.handleKey(key, operationFrame());
       consume();
@@ -1688,8 +1696,11 @@ export function LogApp({
       else if (name === "right" || name === "tab") menu.switchMenu(1);
       else if (name === "up") menu.moveMenuItem(-1);
       else if (name === "down") menu.moveMenuItem(1);
-      else if (name === "return" || name === "enter") menu.activateCurrentMenuItem();
-      else {
+      else if (name === "return" || name === "enter") {
+        menuEnter.current = true;
+        menu.activateCurrentMenuItem();
+        menuEnter.current = false;
+      } else {
         const command = dispatchAppCommand(commands, key);
         if (!command) return;
         menu.closeMenu();
@@ -1731,6 +1742,10 @@ export function LogApp({
     }
     const activeModal = operations.getSnapshot().modal;
     if (activeModal && activeModal.handleKey(key, operationFrame())) {
+      consume();
+      return;
+    }
+    if (operations.isHeldSummaryEnter(key)) {
       consume();
       return;
     }

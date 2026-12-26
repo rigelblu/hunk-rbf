@@ -244,8 +244,10 @@ Ordinary history uses m to select/unselect the focused revision and M to clear s
 
 Commit > Edit summary… (e) edits the highlighted mutable JJ revision, whatever else is selected.
 Leave any review range first. Edit its first physical
-line in place and retain the complete original description suffix. Enter Save requires a fresh
-check of that exact text and its effects; Esc Cancel protects a changed draft with Keep editing
+line in place and retain the complete original description suffix. Enter saves the text on screen:
+at once when Hunk has checked that exact text and its effects, or else as soon as that check
+passes, with Saving summary… and Esc Keep editing meanwhile. A failed check saves nothing and
+keeps the text. Esc Cancel protects a changed draft with Keep editing
 and Discard. Ctrl+U clears the summary and Ctrl+Y recovers cleared text. Typing is quiet; actual
 refusals appear inline. F3 Retry reads a unique current version of the captured change while
 keeping the draft and editing history, then requires another fresh Save.
