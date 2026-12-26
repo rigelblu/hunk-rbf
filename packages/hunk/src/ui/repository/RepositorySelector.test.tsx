@@ -6,6 +6,7 @@ import type {
   RepositoryResult,
   RepositorySelectionController,
 } from "../../core/run/repositorySelection";
+import { resolveTheme } from "../themes";
 import { RepositorySelector } from "./RepositorySelector";
 
 for (const switching of [false, true]) {
@@ -34,6 +35,7 @@ for (const switching of [false, true]) {
       const setup = await testRender(
         <RepositorySelector
           controller={controller}
+          theme={resolveTheme(undefined, null)}
           plan={{
             kind: "repository-selection",
             command: "diff",
@@ -91,6 +93,7 @@ test("a failed search names the folder first and its reason below", async () => 
   const setup = await testRender(
     <RepositorySelector
       controller={controller}
+      theme={resolveTheme(undefined, null)}
       plan={{
         kind: "repository-selection",
         command: "diff",

@@ -16,7 +16,7 @@ import { sanitizeTerminalLine } from "../../lib/terminalText";
 import { DialogActionRow } from "../components/chrome/ConfirmDialog";
 import { layoutDialogActionRows, type ConfirmDialogAction } from "../lib/dialogActions";
 import { fitText, measureTextWidth, sliceTextByWidth, wrapText } from "../lib/text";
-import { resolveTheme, type AppTheme } from "../themes";
+import type { AppTheme } from "../themes";
 
 /** Keep the folder leaf visible when a canonical path exceeds the terminal row. */
 export function repositoryPathLabel(label: string, path: string, width: number) {
@@ -55,7 +55,7 @@ export function RepositorySelector({
   controller,
   plan,
   switching,
-  theme: suppliedTheme,
+  theme,
   initialSelectionState,
   onSelectionStateChange,
 }: {
@@ -67,13 +67,12 @@ export function RepositorySelector({
     currentProvider?: string;
     onChangeFolder(): void;
   };
-  theme?: AppTheme;
+  theme: AppTheme;
   initialSelectionState?: { query: string; selectedKey?: string };
   onSelectionStateChange?: (state: { query: string; selectedKey?: string }) => void;
 }) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const { width, height } = useTerminalDimensions();
-  const theme = suppliedTheme ?? resolveTheme(undefined, null);
   const [query, setQuery] = useState(initialSelectionState?.query ?? "");
   const [selectedKey, setSelectedKey] = useState<string | undefined>(
     initialSelectionState?.selectedKey,
