@@ -85,8 +85,11 @@ import {
   type CreationDraft,
 } from "./creationDraft";
 import { HistoryCreationPicker, creationPickerLayout } from "./HistoryCreationPicker";
+import { editResultNotice, editTargetRefusal, isCleanEditResult } from "./workingCopyEdit";
 
 const CHECKING_DELAY_MS = 400;
+/** A held key's first repeat comes later than the next ones, up to about a second after the press. */
+const FIRST_REPEAT_MS = 1000;
 
 /** Explain why Abandon cannot target this highlighted row, or return null when it can. */
 function abandonTargetRefusal(commit: ExtensionVcsHistoryCommit | null) {
@@ -226,6 +229,11 @@ export class HistoryMutationFlowController
   private readonly shownIds = new Map<string, string>();
   /** When Enter last reached the summary field, or opened it from the menu, with no other key since. */
   private lastSummaryEnter = Number.NEGATIVE_INFINITY;
+  /** The row and time of the last Edit key, to tell a held key from a new press. */
+  private lastEdit: { row: string | null; at: number } = {
+    row: null,
+    at: Number.NEGATIVE_INFINITY,
+  };
   private pendingSelectAfter: { revisionId: string; logicalId?: string } | null = null;
   private pendingSuccessor: Parameters<LogController["refreshAfterMutation"]>[4];
   private snapshot: HistoryOperationSnapshot;
@@ -279,7 +287,7 @@ export class HistoryMutationFlowController
           ? createElement(HistoryEditorView, { flow: this, frame })
           : this.snapshot.operation === "describe"
             ? createElement(HistorySummaryView, { flow: this, frame })
-            : this.isInlineCreation()
+            : this.usesCreationDock()
               ? createElement(HistoryCreationPicker, {
                   state: this.snapshot,
                   frame,
@@ -299,7 +307,7 @@ export class HistoryMutationFlowController
             ? historyEditorLayout(this, frame).rows
             : this.snapshot.operation === "describe"
               ? historySummaryLayout(this, frame).rows
-              : this.isInlineCreation()
+              : this.usesCreationDock()
                 ? creationPickerLayout(this.snapshot, frame, this.creationActions(frame)).rows
                 : this.snapshot.operation === "abandon" || this.snapshot.operation === "split"
                   ? abandonDockLayout(this, frame).rows
@@ -542,13 +550,17 @@ export class HistoryMutationFlowController
     const listeners = Array.from(this.listeners);
     for (const listener of listeners) listener();
   }
-  /** Limit the inline override to bundled Create; private descriptor visits retain their UI. */
-  private isInlineCreation(operation = this.snapshot.operation) {
-    return operation === "create" && !this.customVisit;
+  /** Whether New's dock shows this action. Edit shares it, and private descriptor visits keep theirs. */
+  private usesCreationDock(operation = this.snapshot.operation) {
+    return (operation === "create" || operation === "edit") && !this.customVisit;
   }
-  /** Identify ordinary creation whose original invocation supplies execution authorization. */
-  private isDirectCreation() {
-    return this.isInlineCreation() && this.snapshot.creationEntry === "direct";
+  /** Say how to start over an action that a key press runs at once. */
+  private directActionAdvice() {
+    return `Close, then choose ${this.snapshot.operation === "edit" ? "Change working copy" : "New revision"} again.`;
+  }
+  /** Identify New on top and Edit, which the key press itself authorizes to run once prepared. */
+  private isDirectAction() {
+    return this.usesCreationDock() && this.snapshot.creationEntry === "direct";
   }
   /** Project this session's modal presentation without changing its identity. */
   private show(update: Partial<HistoryOperationSnapshot>) {
@@ -566,7 +578,7 @@ export class HistoryMutationFlowController
           ? Boolean((update.summary ?? this.snapshot.summary)?.discard)
           : !inlineRebase &&
             !isHistoryRecoveryOperation(operation) &&
-            !this.isInlineCreation(operation) &&
+            !this.usesCreationDock(operation) &&
             ((update.details ?? this.snapshot.details) ||
               (phase === "confirmation" && operation !== "abandon" && operation !== "split") ||
               (phase === "result" &&
@@ -653,7 +665,7 @@ export class HistoryMutationFlowController
       return true;
     } catch (error) {
       this.undisposed.add(handleId);
-      this.cleanupReason = `Could not discard ${this.isDirectCreation() ? "the prepared creation" : "the preview"}: ${error instanceof Error ? error.message : String(error)}`;
+      this.cleanupReason = `Could not discard ${this.isDirectAction() && this.snapshot.operation === "create" ? "the prepared creation" : "the preview"}: ${error instanceof Error ? error.message : String(error)}`;
       if (saysFailure) this.controller.setNotice(this.cleanupReason);
       return false;
     }
@@ -724,6 +736,7 @@ export class HistoryMutationFlowController
    * keyboard at once, even if the navigation it waits for never settles. False when nothing opens.
    */
   cancelAdmission() {
+    this.forgetEditKey();
     const admission = this.admission;
     if (!admission) {
       const visit = this.opening && this.snapshot.visit;
@@ -829,7 +842,8 @@ export class HistoryMutationFlowController
       return false;
     }
     const isDescriptionOperation = operation === "describe" || operation === "describe-editor";
-    const usesMarks = !isDescriptionOperation && !isHistoryRecoveryOperation(operation);
+    const usesMarks =
+      !isDescriptionOperation && operation !== "edit" && !isHistoryRecoveryOperation(operation);
     const pendingMarksAtKey = usesMarks && Boolean(this.controller.getSnapshot().pendingMarkEdits);
     const refreshesAtKey = this.controller.acceptedRefreshes();
     const markFailuresAtKey = this.controller.failedMarkEdits();
@@ -843,6 +857,7 @@ export class HistoryMutationFlowController
       (operation === "squash" ||
         operation === "rebase" ||
         operation === "create" ||
+        operation === "edit" ||
         isDescriptionOperation) &&
       this.controller.isRefreshing();
     if (
@@ -905,6 +920,8 @@ export class HistoryMutationFlowController
               ? "History refreshed while the selection was changing. Check it, then try again."
               : "Revision changed; selection unchanged.",
         );
+        // The rest of a held key must not edit the row that the highlight moved to.
+        if (operation === "edit") this.isHeldEdit(this.controller.getSelectedRow()?.commit ?? null);
         return false;
       }
     }
@@ -919,6 +936,18 @@ export class HistoryMutationFlowController
     const resolveDescriptionTarget = isDescriptionOperation
       ? this.controller.captureRevisionTarget(hadNoRows ? { revisionId: null } : undefined)
       : null;
+    // Keys and clicks are held until here, so the highlight is still the row at the key press, the
+    // row a jump landed on, or the new version that a refresh brought, checked above.
+    const live = operation === "edit" ? (this.controller.getSelectedRow()?.commit ?? null) : null;
+    const target = live && Object.freeze({ ...live });
+    if (operation === "edit") {
+      this.isHeldEdit(target);
+      const refusal = editTargetRefusal(target);
+      if (refusal) {
+        this.controller.setNotice(refusal);
+        return false;
+      }
+    }
     this.controller.beginOperationView();
     this.invocation = null;
     this.historyUnchanged = true;
@@ -953,7 +982,8 @@ export class HistoryMutationFlowController
       request: null,
       sources: [],
       creation: null,
-      creationEntry: operation === "create" ? creationEntry : null,
+      creationEntry:
+        operation === "create" ? creationEntry : operation === "edit" ? "direct" : null,
       reviewUnresolved: false,
       reason: "",
       providerText: "",
@@ -969,11 +999,12 @@ export class HistoryMutationFlowController
       selectionNotice: "",
     });
     let entered = false;
-    let launchEditor = false;
+    // The key press that opened the action also runs it, once it is prepared.
+    let runsAtOnce = false;
     this.abandonCandidate = null;
     this.abandonAdmitting = false;
     // The full editor and recovery take their target before any wait, and own their keys from here.
-    // The inline summary opens when its text is read, so what's typed after `e` waits for the field.
+    // The inline summary opens when its text is read, so what's typed after `i` waits for the field.
     if (operation === "describe-editor" || isHistoryRecoveryOperation(operation))
       this.finishOpening(true);
     let abandonFromHighlight = false;
@@ -1267,7 +1298,7 @@ export class HistoryMutationFlowController
             return;
           }
           this.publish({ request, prepared: preparation.prepared });
-          entered = launchEditor = true;
+          entered = runsAtOnce = true;
           return;
         }
         if (operation === "describe") {
@@ -1330,6 +1361,18 @@ export class HistoryMutationFlowController
             reason: "",
           });
           entered = true;
+          return;
+        }
+        if (operation === "edit" && target) {
+          const request: ExtensionVcsMutationRequest = {
+            kind: "edit",
+            source: toHistoryMutationRevisionRef(target),
+          };
+          this.publish({ request });
+          const preparation = await this.runtime!.prepare(request, abort.signal);
+          await this.acceptPreparation(visit, attempt, preparation);
+          entered = runsAtOnce =
+            this.isCurrent(visit, attempt) && this.snapshot.phase === "confirmation";
           return;
         }
         if (operation === "split") {
@@ -1426,7 +1469,7 @@ export class HistoryMutationFlowController
       }
     });
     if (entered && operation === "create") this.scheduleCreationPreview();
-    if (launchEditor && this.isCurrent(visit, attempt)) this.apply(visit, attempt);
+    if (runsAtOnce && this.isCurrent(visit, attempt)) this.apply(visit, attempt);
     // Preparation owns a new tracked settlement only after entry releases its work guard.
     if (operation === "split" && entered && this.isCurrent(visit, attempt))
       this.start({
@@ -1464,6 +1507,41 @@ export class HistoryMutationFlowController
   async createRevision() {
     return this.beginSources("create", "direct");
   }
+  /**
+   * Make the highlighted revision the working copy at once. The row at the key press is the one
+   * that counts, whatever is marked and wherever the highlight goes while the action waits. The
+   * rest of a held key does nothing: it would run again, or talk over what the first press said.
+   */
+  async editRevision() {
+    // A row that is still loading has no revision yet: the action resolves it once it has.
+    if (!this.controller.hasPendingNavigation()) {
+      const commit = this.controller.getSelectedRow()?.commit ?? null;
+      if (this.isHeldEdit(commit)) return false;
+      // A refresh may be about to change the answer, and an open result hides the notice. The action
+      // asks again once those are out of the way.
+      const asksNow =
+        this.canOpen() && !this.controller.isRefreshing() && this.snapshot.phase !== "result";
+      const refusal = asksNow ? editTargetRefusal(commit) : null;
+      if (refusal) {
+        this.controller.setNotice(refusal);
+        return false;
+      }
+    }
+    return this.beginSources("edit", "direct");
+  }
+  /** Take the next Edit key as a new press, also on the same row. */
+  private forgetEditKey() {
+    this.lastEdit = { row: null, at: Number.NEGATIVE_INFINITY };
+  }
+  /** Note an Edit of this row, and say whether it's the rest of a key held on the same one. */
+  private isHeldEdit(commit: ExtensionVcsHistoryCommit | null) {
+    // The shown ID stays through JJ's own rewrites and tells divergent versions apart.
+    const row = commit?.displayId ?? null;
+    const now = performance.now();
+    const isHeld = this.lastEdit.row === row && now - this.lastEdit.at < FIRST_REPEAT_MS;
+    this.lastEdit = { row, at: now };
+    return isHeld;
+  }
   /** Open editable insertion boundaries through the shared retained lifecycle. */
   async beginCreation() {
     return this.beginSources("create");
@@ -1472,7 +1550,7 @@ export class HistoryMutationFlowController
   private creationReady() {
     const s = this.snapshot;
     return (
-      this.isInlineCreation() &&
+      this.usesCreationDock() &&
       s.phase === "confirmation" &&
       s.prepared?.request.kind === "create" &&
       !this.work &&
@@ -1508,7 +1586,7 @@ export class HistoryMutationFlowController
             this.enqueue(s.visit!, () => {
               if (
                 this.isCurrent(s.visit!, attempt) &&
-                this.isDirectCreation() &&
+                this.isDirectAction() &&
                 this.creationReady()
               )
                 this.apply(s.visit!, attempt);
@@ -1553,8 +1631,10 @@ export class HistoryMutationFlowController
         });
       },
       cancel: () => {
-        if (s.phase === "result") this.closeResult(s.attempt);
-        else void this.cancelVisit(visit, s.attempt);
+        if (s.phase === "result") {
+          this.forgetEditKey();
+          this.closeResult(s.attempt);
+        } else void this.cancelVisit(visit, s.attempt);
       },
       retry: () => {
         void this.retryRefresh(s.attempt);
@@ -2232,7 +2312,7 @@ export class HistoryMutationFlowController
       if (preparation.kind === "ready") await this.disposeHandle(preparation.prepared.handleId);
       return;
     }
-    if (this.isDirectCreation() && preparation.kind === "cancelled") {
+    if (this.isDirectAction() && preparation.kind === "cancelled") {
       void this.cancelVisit(visit, attempt);
       return;
     }
@@ -2311,7 +2391,7 @@ export class HistoryMutationFlowController
                   : preparation.reason
           : isHistoryRecoveryOperation(this.snapshot.operation)
             ? `${recoveryLabel(this.snapshot.operation)} was cancelled before it ran. Try again.`
-            : this.isInlineCreation()
+            : this.usesCreationDock()
               ? "Preparation was cancelled. Change the targets to check again."
               : this.hasBuiltInRebasePresentation()
                 ? "Preparation was cancelled. Retry to check again."
@@ -2366,7 +2446,7 @@ export class HistoryMutationFlowController
     }
     if (
       this.snapshot.operation === "abandon" ||
-      this.isDirectCreation() ||
+      this.isDirectAction() ||
       isHistoryRecoveryOperation(this.snapshot.operation)
     ) {
       const visit = this.snapshot.visit;
@@ -2550,7 +2630,7 @@ export class HistoryMutationFlowController
     )
       return;
     const prepared = this.snapshot.prepared!;
-    const inlineCreate = this.isInlineCreation();
+    const inlineCreate = this.usesCreationDock();
     const inlineRebase = this.hasBuiltInRebasePresentation();
     const capturedMark =
       prepared.request.kind === "describe" || prepared.request.kind === "describe-editor"
@@ -2617,7 +2697,7 @@ export class HistoryMutationFlowController
           if (
             prepared.request.kind === "abandon" ||
             isHistoryRecoveryOperation(this.snapshot.operation) ||
-            this.isDirectCreation()
+            this.isDirectAction()
           ) {
             const cleaned =
               result.refreshed.kind !== "ready" ||
@@ -2627,13 +2707,12 @@ export class HistoryMutationFlowController
               this.reopen(
                 isHistoryRecoveryOperation(this.snapshot.operation)
                   ? `History or files changed. ${recoveryLabel(this.snapshot.operation)} did not run.`
-                  : this.isDirectCreation()
-                    ? cleanupReason ||
-                      "History or files changed. Close, then choose New revision again."
+                  : this.isDirectAction()
+                    ? cleanupReason || `History or files changed. ${this.directActionAdvice()}`
                     : result.detail,
                 [
                   result.refreshed.kind === "refused"
-                    ? this.isDirectCreation()
+                    ? this.isDirectAction()
                       ? [result.refreshed.reason, result.refreshed.providerText]
                           .filter(Boolean)
                           .join("\n")
@@ -2658,7 +2737,7 @@ export class HistoryMutationFlowController
           const keepsRefusal = inlineRebase
             ? !this.snapshot.prepared
             : result.refreshed.kind !== "ready" &&
-              (this.snapshot.operation === "squash" || this.isInlineCreation());
+              (this.snapshot.operation === "squash" || this.usesCreationDock());
           if (this.isCurrent(visit, nextAttempt) && !keepsRefusal)
             this.publish({
               reason:
@@ -2677,11 +2756,11 @@ export class HistoryMutationFlowController
             this.reopen(
               isHistoryRecoveryOperation(this.snapshot.operation)
                 ? `${recoveryLabel(this.snapshot.operation)} ${result.reason === "stale-handle" ? "expired" : "was cancelled"} before it ran. Try again.`
-                : this.isDirectCreation()
+                : this.isDirectAction()
                   ? result.reason === "stale-handle"
-                    ? "The prepared creation is no longer valid. Close, then choose New revision again."
-                    : "The command was cancelled before it ran. Close, then choose New revision again."
-                  : this.isInlineCreation()
+                    ? `The prepared ${this.snapshot.operation === "edit" ? "change" : "creation"} is no longer valid. ${this.directActionAdvice()}`
+                    : `The command was cancelled before it ran. ${this.directActionAdvice()}`
+                  : this.usesCreationDock()
                     ? result.reason === "stale-handle"
                       ? "The prepared creation is no longer valid. Change the targets to check again."
                       : "The command was cancelled before it ran. Change the targets to check again."
@@ -2694,7 +2773,9 @@ export class HistoryMutationFlowController
           return;
         }
         this.pendingRemovedIds =
-          (this.snapshot.operation === "squash" || this.snapshot.operation === "abandon") &&
+          (this.snapshot.operation === "squash" ||
+            this.snapshot.operation === "abandon" ||
+            this.snapshot.operation === "edit") &&
           result.kind === "ran" &&
           result.change.kind === "read"
             ? result.change.value.revisions.flatMap((change) => {
@@ -2773,6 +2854,7 @@ export class HistoryMutationFlowController
                 undefined,
                 isHistoryRecoveryOperation(this.snapshot.operation) ||
                   inlineRebase ||
+                  prepared.request.kind === "edit" ||
                   prepared.request.kind === "describe-editor"
                   ? "problems-only"
                   : "all",
@@ -2825,7 +2907,10 @@ export class HistoryMutationFlowController
                           : cleanSquashResultNotice(result, prepared)
               : null;
           const quietCreation =
-            inlineCreate && refreshed && cleaned && isCleanCreationResult(result);
+            inlineCreate &&
+            refreshed &&
+            cleaned &&
+            (isCleanCreationResult(result) || isCleanEditResult(result));
           const update = {
             result,
             prepared: retainsOperationDetails(this.snapshot.operation) ? prepared : null,
@@ -2862,6 +2947,8 @@ export class HistoryMutationFlowController
               sources: [],
               summary: null,
             });
+            const editNotice = quietCreation ? editResultNotice(result) : null;
+            if (editNotice) this.controller.setNotice(editNotice);
           } else this.show({ ...update, phase: "result" });
         }
       } catch (error) {
@@ -3616,6 +3703,7 @@ export class HistoryMutationFlowController
     if (attempt !== undefined && this.snapshot.attempt !== attempt) return Promise.resolve();
     if (this.ending) return this.ending;
     if (this.snapshot.visit !== visit) return Promise.resolve();
+    this.forgetEditKey();
     const prepared = this.snapshot.prepared;
     const work = this.work;
     const searchClosing = this.destinationSearch?.close();
@@ -3636,7 +3724,7 @@ export class HistoryMutationFlowController
         this.snapshot.phase === "applying"
           ? this.snapshot.operation === "abandon" ||
             this.snapshot.operation === "split" ||
-            this.isInlineCreation()
+            this.usesCreationDock()
             ? "Interrupting action…"
             : "Interrupting. Checking what happened..."
           : "Cancelling action…",
@@ -3874,10 +3962,15 @@ export class HistoryMutationFlowController
       ((!this.snapshot.result && !this.unreadOutcome) ||
         (isHistoryRecoveryOperation(this.snapshot.operation) &&
           isCleanRecoveryResult(this.snapshot.result)) ||
-        (this.isInlineCreation() && isCleanCreationResult(this.snapshot.result))) &&
+        (this.usesCreationDock() &&
+          (isCleanCreationResult(this.snapshot.result) ||
+            isCleanEditResult(this.snapshot.result)))) &&
       !this.snapshot.visit
-    )
+    ) {
+      const editNotice = editResultNotice(this.snapshot.result);
       this.closeResult(attempt);
+      if (editNotice) this.controller.setNotice(editNotice);
+    }
   }
   /** Name an endpoint by the id its row shows. */
   private shownId({ revisionId }: { revisionId: string }) {
@@ -4147,6 +4240,10 @@ export class HistoryMutationFlowController
   /** Dispatch phase input; dock navigation passes through, modal input remains modal. */
   handleKey(key: KeyEvent, frame: HistoryMutationModalFrame): boolean {
     const s = this.snapshot;
+    // A key held on Edit keeps arriving here while JJ works, and is still the same press after.
+    // Cancelling the visit forgets it.
+    if (s.operation === "edit" && s.visit)
+      this.lastEdit = { ...this.lastEdit, at: performance.now() };
     if (this.ending) return true;
     if (s.operation === "describe") return this.handleSummaryKey(key, frame);
     if (s.operation === "describe-editor") {
@@ -4214,7 +4311,7 @@ export class HistoryMutationFlowController
       } else return false;
       return true;
     }
-    if (this.isInlineCreation()) {
+    if (this.usesCreationDock()) {
       if (!plain) return s.phase === "applying";
       if (
         key.name === "space" &&
@@ -4242,9 +4339,10 @@ export class HistoryMutationFlowController
       if (s.phase === "applying") return true;
       if (s.phase === "result") {
         if (repeat) return keys.includes(key.name);
-        if (key.name === "escape" || key.name === "enter" || key.name === "return")
+        if (key.name === "escape" || key.name === "enter" || key.name === "return") {
+          this.forgetEditKey();
           this.closeResult(s.attempt);
-        else if (key.name === "r" && s.refreshFailed) void this.retryRefresh(s.attempt);
+        } else if (key.name === "r" && s.refreshFailed) void this.retryRefresh(s.attempt);
         else return false;
         return true;
       }
@@ -4297,8 +4395,9 @@ export class HistoryMutationFlowController
         return true;
       }
       if (["enter", "return"].includes(key.name)) this.previewDestination(s.visit!, s.attempt);
-      // `e` edits a summary in ordinary history; during Rebase it does nothing, with no refusal.
-      else if (key.name === "e" && !key.shift) return true;
+      // `i` edits a summary and `e` changes the working copy in ordinary history; during Rebase
+      // they do nothing, with no refusal.
+      else if ((key.name === "e" || key.name === "i") && !key.shift) return true;
       else if (key.name === "s" && !key.shift) this.toggleDescendants(s.visit!, s.attempt);
       else if (key.sequence === "F" || (key.shift && key.name === "f"))
         this.openDestinationSearch(s.visit!, s.attempt);

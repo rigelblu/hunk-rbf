@@ -90,7 +90,7 @@ for (const cols of [80, 120])
     `E hands off once and returns directly to history after native save at ${cols}`,
     async () => {
       const { repo, session } = await openEditorTest(cols);
-      await session.press(["shift", "e"]);
+      await session.press(["shift", "d"]);
       await session.waitForText("NATIVE_EDITOR_READY", { timeout: 20_000 });
       await session.press("s");
       await waitForEditorReturnTest(session);
@@ -108,7 +108,7 @@ nativeTest(
   async () => {
     const { repo, session } = await openEditorTest();
     const before = repo.operation();
-    await session.press(["shift", "e"]);
+    await session.press(["shift", "d"]);
     await session.waitForText("NATIVE_EDITOR_READY", { timeout: 20_000 });
     await session.press("f");
     await session.waitForText("Editor failed. Description unchanged.", { timeout: 20_000 });
@@ -146,7 +146,7 @@ nativeTest(
     const { repo, session } = await openEditorTest();
     await session.press("m");
     await session.press("down");
-    await session.press(["shift", "e"]);
+    await session.press(["shift", "d"]);
     await session.waitForText("NATIVE_EDITOR_READY", { timeout: 20_000 });
     await session.press("s");
     await waitForEditorReturnTest(session);
@@ -176,7 +176,7 @@ for (const marked of [false, true])
       await session.press("v");
       await session.press("down");
       await session.waitForText("Review range: 2", { timeout: 20_000 });
-      await session.press(["shift", "e"]);
+      await session.press(["shift", "d"]);
       await session.waitForText("Leave the review range to edit a description.", {
         timeout: 20_000,
       });
@@ -195,7 +195,7 @@ nativeTest(
     await session.press("m");
     await session.press("down");
     await session.press("m");
-    await session.press(["shift", "e"]);
+    await session.press(["shift", "d"]);
     await session.waitForText("NATIVE_EDITOR_READY", { timeout: 20_000 });
     await session.press("s");
     await waitForEditorReturnTest(session);
@@ -247,7 +247,7 @@ for (const [program, args] of [
     `actual ${program} configured by JJ edits the full message and returns with no extra Hunk step`,
     async () => {
       const { repo, session } = await openEditorTest(80, undefined, [Bun.which(program)!, ...args]);
-      await session.press(["shift", "e"]);
+      await session.press(["shift", "d"]);
       await session.waitForText("stored body", { timeout: 20_000 });
       session.writeRaw(
         `\x1bggdGiActual ${program} title\r\rActual ${program} body café 界\r\x1b:wq\r`,
@@ -266,7 +266,7 @@ nativeTest(
   "Commit full edit protects the inline draft and discard opens only stored text",
   async () => {
     const { repo, session } = await openEditorTest();
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.type(" unsaved E");
     await session.press("f10");
@@ -318,7 +318,7 @@ nativeTest(
         ])
         .trim();
     const original = description();
-    await session.press(["shift", "e"]);
+    await session.press(["shift", "d"]);
     await session.waitForText("NATIVE_EDITOR_READY_1", { timeout: 20_000 });
     await session.press("s");
     await waitForEditorReturnTest(session);
@@ -354,7 +354,7 @@ nativeTest(
       expect(frame).not.toContain("Redo completed.");
       expect(frame).not.toContain("Details");
     }
-    await session.press(["shift", "e"]);
+    await session.press(["shift", "d"]);
     await session.waitForText("NATIVE_EDITOR_READY_2", { timeout: 20_000 });
     const beforeNoop = repo.operation();
     await session.press("n");
@@ -433,7 +433,7 @@ nativeTest(
     expect(beta.operation()).toBe(betaHead);
     expect(description(beta)).toBe(betaDescription);
     expect(readFileSync(join(beta.dir, "note.txt"), "utf8")).toBe(betaFile);
-    await session.press(["shift", "e"]);
+    await session.press(["shift", "d"]);
     await session.waitForText("NATIVE_EDITOR_READY_1", { timeout: 20_000 });
     await session.press("s");
     await waitForEditorReturnTest(session);
@@ -471,7 +471,7 @@ nativeTest(
       ])
         expect(frame).not.toContain(notice);
     }
-    await session.press(["shift", "e"]);
+    await session.press(["shift", "d"]);
     await session.waitForText("NATIVE_EDITOR_READY_2", { timeout: 20_000 });
     const beforeNoop = alpha.operation();
     await session.press("n");

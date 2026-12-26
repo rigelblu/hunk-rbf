@@ -1949,7 +1949,7 @@ test("a held n asks for one new revision, not one for every repeat", async () =>
   }
 });
 
-for (const key of ["e", "E"])
+for (const key of ["i", "D"])
   test(`${key} on an immutable revision answers in one line and opens nothing`, async () => {
     const f = await createTestOperationHistory(80, 24, 12, true);
     try {
@@ -5235,7 +5235,7 @@ for (const width of [60, 80, 120])
     const raw = "Summary\r\n\r\nbody retained";
     configureTestReadOnlySummary(f, raw);
     try {
-      await f.key("e");
+      await f.key("i");
       for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
       expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summary");
       // Model a peer appearing after the admitted baseline; native divergent entry stays refused.
@@ -5304,7 +5304,7 @@ for (const width of [60, 80, 120])
         const ordinary = background("33333333");
         const marked = background("11111111");
         const marks = f.controller.getSnapshot().marks;
-        await f.key("e");
+        await f.key("i");
         for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
         expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summary");
         f.markSourceDivergent();
@@ -5362,7 +5362,7 @@ test("highlight-only summary focus does not invent a Selected mark", async () =>
   const f = await createTestOperationHistory(80, 24, 3);
   configureTestReadOnlySummary(f, "Summary\n\nbody");
   try {
-    await f.key("e");
+    await f.key("i");
     for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
     expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summary");
     expect((await f.frame()).split("\n").find((line) => line.includes("11111111"))).not.toContain(
@@ -5392,7 +5392,7 @@ test("the edited row keeps the highlight while browsing focus is on another row"
     const focused = background("11111111");
     const ordinary = background("22222222");
     expect(focused).not.toBe(ordinary);
-    await f.key("e");
+    await f.key("i");
     for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
     await act(async () => {
       await f.controller.select(1, 20);
@@ -5429,7 +5429,7 @@ test("summary range refusal preserves the highlighted row, marks and review rang
     const ordinary = background("44444444");
     expect(range).not.toBe(ordinary);
     expect(range).not.toBe(focused);
-    await f.key("e");
+    await f.key("i");
     expect(await f.frame()).toContain("Leave the review range to edit a description.");
     expect(f.flow.getSnapshot().summary?.draft).toBeNull();
     expect(f.flow.getSnapshot().sources).toEqual([]);
@@ -5480,7 +5480,7 @@ test("hiding a running summary releases edit focus to unchanged browsing", async
     await f.key("down");
     const focused = background("22222222");
     const marked = background("11111111");
-    await f.key("e");
+    await f.key("i");
     for (let i = 0; i < 30 && !f.flow.summaryReady(); i++) await f.frame();
     expect(f.flow.summaryReady()).toBe(true);
     expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
@@ -5525,7 +5525,7 @@ for (const width of [60, 80, 120])
         const before = (await f.frame()).split("\n").find((line) => line.includes("11111111"))!;
         expect(before).toContain("Selected");
         const marks = f.controller.getSnapshot().marks;
-        await f.key(kind === "describe" ? "e" : "E");
+        await f.key(kind === "describe" ? "i" : "D");
         expect(f.flow.getSnapshot().operation).toBe(kind);
         expect(f.flow.getSnapshot().phase).toBe("preparing");
         expect(f.flow.getSnapshot().summary?.draft ?? null).toBeNull();
@@ -6093,7 +6093,7 @@ for (const [width, native] of [
     configureTestReadOnlySummary(f, "Summary\r\n\r\nbody retained");
     try {
       await f.key("m");
-      await f.key("e");
+      await f.key("i");
       for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
       expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summary");
       // Typing past the editor's width scrolls it inside its cells: the row neither wraps nor
@@ -6227,7 +6227,7 @@ test("a menu navigation command that closes the inline editor restores nothing a
   try {
     for (let step = 0; step < 7; step++) await f.key("down");
     const opened = f.controller.getSnapshot().top;
-    await f.key("e");
+    await f.key("i");
     for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
     expect(f.flow.getSnapshot().summary?.draft).toBeTruthy();
     // The dock scrolled the list under the highlight, so restoring the opening view would show.
@@ -6302,7 +6302,7 @@ test("closing the inline editor with a click on a row's ID lands that row under 
   try {
     for (let step = 0; step < 5; step++) await f.key("down");
     const before = f.controller.getSnapshot().top;
-    await f.key("e");
+    await f.key("i");
     for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
     expect(f.flow.getSnapshot().summary?.draft).toBeTruthy();
     expect(f.controller.getSnapshot().top).not.toBe(before);
@@ -8002,7 +8002,7 @@ test("Rebase that empties its source offers no keep-or-drop choice, and e does n
     expect(ready).toContain("will become empty and will stay in history.");
     expect(ready).not.toMatch(/leave history|Keep it in history|\be (Let|Keep)/);
     const attempt = f.flow.getSnapshot().attempt;
-    const frame = await f.key("e");
+    const frame = await f.key("i");
     expect(f.flow.getSnapshot().attempt).toBe(attempt);
     expect(frame).toBe(ready);
     // A Cancel click right after `e` shows no summary refusal from ordinary history.
@@ -8166,8 +8166,8 @@ describe("keys pressed while an operation opens", () => {
   });
 
   for (const [name, key, operation] of [
-    ["the summary", "e", "describe"],
-    ["the full description", "E", "describe-editor"],
+    ["the summary", "i", "describe"],
+    ["the full description", "D", "describe-editor"],
   ] as const)
     test(`editing ${name} waits for a jump and takes the row it lands on`, async () => {
       // The row the jump starts from can't be edited, so asking about that one shows.
@@ -8305,9 +8305,9 @@ describe("keys pressed while an operation opens", () => {
 
   test.each([
     ["R on a revision that can't change", "GR", { immutable: true }],
-    ["e, which opens the summary", "Ge", {}],
-    ["E, which opens the editor", "GE", {}],
-    ["E on a revision that can't change", "GE", { immutable: true }],
+    ["i, which opens the summary", "Gi", {}],
+    ["D, which opens the editor", "GD", {}],
+    ["D on a revision that can't change", "GD", { immutable: true }],
     ["u, which asks about the last operation", "Gu", {}],
     ["F, which opens Find", "GRF", {}],
     ["a with a marked revision", "mGa", {}],
@@ -8331,7 +8331,7 @@ describe("keys pressed while an operation opens", () => {
       kinds: ["rebase", "abandon", "describe", "describe-editor", "undo"],
       providerVersion: "test",
     });
-    if (keys === "Ge") configureTestReadOnlySummary(f, "Old summary\n");
+    if (keys === "Gi") configureTestReadOnlySummary(f, "Old summary\n");
     try {
       for (const key of keys) await act(async () => f.setup.mockInput.pressKey(key));
       await f.frame();
@@ -8342,7 +8342,7 @@ describe("keys pressed while an operation opens", () => {
       expect(f.flow.isAdmitting()).toBe(false);
       expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(row(3).revisionId);
       // The summary that just opened stays open.
-      if (keys === "Ge")
+      if (keys === "Gi")
         expect(f.flow.getSnapshot()).toMatchObject({
           operation: "describe",
           summary: { hidden: false, discard: false },
@@ -8807,7 +8807,7 @@ describe("fast mark bursts and Shift+Up while loading (#hk-178)", () => {
     }
   });
 
-  test("letters and paste after e during a refresh enter the summary field without running as history commands, and drop when refused", async () => {
+  test("letters and paste after i during a refresh enter the summary field without running as history commands, and drop when refused", async () => {
     for (const vanishes of [false, true]) {
       const f = await createTestOperationHistory(100, 30, 4);
       configureTestReadOnlySummary(f, "Original");
@@ -8835,7 +8835,7 @@ describe("fast mark bursts and Shift+Up while loading (#hk-178)", () => {
           await Bun.sleep(5);
         });
         await act(async () => {
-          f.setup.mockInput.pressKey("eqRnS");
+          f.setup.mockInput.pressKey("iqRnS");
           f.setup.mockInput.pasteBracketedText("aGq");
         });
         await f.frame();

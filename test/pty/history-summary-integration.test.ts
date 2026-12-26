@@ -109,7 +109,7 @@ for (const cols of [80, 120])
     `inline summary preserves the raw body and literal e/E; Save then native Undo/Redo at ${cols}`,
     async () => {
       const { repo, session, original } = await openSummaryTest(cols);
-      await session.press("e");
+      await session.press("i");
       await session.waitForText("Enter Save", { timeout: 20_000 });
       const beforeTyping = await session.text();
       const cancelPosition = beforeTyping.split("\n").map((line) => line.indexOf("Esc Cancel"));
@@ -167,7 +167,7 @@ for (const cols of [80, 120])
 
 nativeTest("Enter right after typing saves the text, and holding it opens no review", async () => {
   const { repo, session, original } = await openSummaryTest(80);
-  await session.press("e");
+  await session.press("i");
   await session.waitForText("Enter Save", { timeout: 20_000 });
   await session.press(["ctrl", "u"]);
   await session.type("typed and sent");
@@ -212,7 +212,7 @@ nativeTest(
   async () => {
     const { repo, session, original } = await openSummaryTest(80);
     const head = repo.operation();
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.press(["ctrl", "u"]);
     await session.type("界😀é");
@@ -254,7 +254,7 @@ nativeTest(
   "dirty File-menu Quit preserves Keep and executes the stored Quit after Discard",
   async () => {
     const { repo, session, original } = await openSummaryTest(80);
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.type(" unsaved");
     await session.text({
@@ -286,7 +286,7 @@ for (const region of ["subject", "revision-id"] as const)
       const parentId = repo
         .run(["--ignore-working-copy", "log", "--no-graph", "-r", "@-", "-T", "change_id"])
         .slice(0, 8);
-      await session.press("e");
+      await session.press("i");
       await session.waitForText("Enter Save", { timeout: 20_000 });
       await session.type(" kept draft");
       await session.text({
@@ -312,7 +312,7 @@ for (const region of ["subject", "revision-id"] as const)
           (text) => !text.includes("Edit summary") && !text.includes("Keep editing"),
           20_000,
         );
-      await session.press("e");
+      await session.press("i");
       await session.waitForText("Enter Save", { timeout: 20_000 });
       await session.press(["ctrl", "u"]);
       await session.type("parent corrected");
@@ -333,7 +333,7 @@ nativeTest(
   "60 by 16 keeps native pending proof internal and the focused author visible before Save",
   async () => {
     const { repo, session, original } = await openSummaryTest(80);
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     writeFileSync(join(repo.dir, "note.txt"), "pending modified\n");
     writeFileSync(join(repo.dir, "pending-added.txt"), "pending added\n");
@@ -369,7 +369,7 @@ nativeTest(
   async () => {
     const { repo, session, original } = await openSummaryTest(80);
     const head = repo.operation();
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.press(["ctrl", "u"]);
     await session.type("alpha beta");
@@ -437,7 +437,7 @@ nativeTest(
     });
     try {
       await session.waitForText("wheel summary", { timeout: 20_000 });
-      await session.press("e");
+      await session.press("i");
       await session.waitForText("Enter Save", { timeout: 20_000 });
       const rows = (await session.text()).replace(/^\n/u, "").split("\n");
       const y = rows.findIndex((row) => row.includes("wheel filler 8"));
@@ -480,7 +480,7 @@ nativeTest(
   "summary keyboard menus and repository-switch refusal preserve the draft until explicit Discard",
   async () => {
     const { repo, session, original } = await openSummaryTest(80);
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.type(" retained");
     await harness.waitForSnapshot(
@@ -525,7 +525,7 @@ nativeTest(
 nativeTest("native final-newline normalization stays concise inline until Close", async () => {
   const { repo, session, original } = await openSummaryTest(80, "");
   expect(original).toBe("");
-  await session.press("e");
+  await session.press("i");
   await session.waitForText("Enter Save", { timeout: 20_000 });
   await session.type("summary without final newline");
   await harness.waitForSnapshot(
@@ -580,7 +580,7 @@ for (const long of [false, true])
         ? Array.from({ length: 200 }, (_, i) => `original body line ${i}`).join("\n")
         : "original body";
       const { repo, session } = await openSummaryTest(80, summary + "\n\n" + body + "\n");
-      await session.press("e");
+      await session.press("i");
       await session.waitForText("Enter Save", { timeout: 20_000 });
       await session.type(" retained");
       await harness.waitForSnapshot(
@@ -647,7 +647,7 @@ nativeTest(
       rows: 24,
     });
     await session.waitForText("third", { timeout: 20_000 });
-    await session.press("e");
+    await session.press("i");
     expect(await session.text()).not.toContain("Edit summary");
     await session.click("Commit", { first: true });
     expect(await session.text()).toContain("Ctrl+E");
@@ -738,7 +738,7 @@ for (const revision of ["immutable", "immutable-working-copy", "none()"] as cons
         timeout: 20_000,
       });
       const before = repo.operation();
-      await session.press("e");
+      await session.press("i");
       const frame = await harness.waitForSnapshot(
         session,
         (text) =>
@@ -767,7 +767,7 @@ nativeTest(
     const targetId = repo
       .run(["--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "change_id"])
       .slice(0, 8);
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.press(["ctrl", "u"]);
     await session.press(["ctrl", "u"]);
@@ -854,7 +854,7 @@ nativeTest(
   async () => {
     const { repo, session, original } = await openSummaryTest(80);
     const before = repo.operation();
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.press("enter");
     await session.waitForText("Summary unchanged.", { timeout: 20_000 });

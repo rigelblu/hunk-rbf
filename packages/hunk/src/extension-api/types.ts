@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 41;
+export const HUNK_EXTENSION_API_VERSION = 42;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -1322,6 +1322,7 @@ export type ExtensionVcsMutationKind =
   | "create"
   | "describe"
   | "describe-editor"
+  | "edit"
   | "squash"
   | "rebase"
   | "split"
@@ -1351,6 +1352,11 @@ export interface ExtensionVcsMutationRevision extends ExtensionVcsMutationRevisi
   isDivergent: boolean;
   /** It is this workspace's working-copy revision. */
   isWorkingCopy: boolean;
+  /**
+   * Every workspace whose working copy this is, this one included. Empty when there is only one
+   * workspace. Absent when the provider doesn't say.
+   */
+  workspaceNames?: string[];
   /** The provider refuses to rewrite it. True for the root. */
   isImmutable: boolean;
   isRoot: boolean;
@@ -1566,6 +1572,8 @@ export type ExtensionVcsMutationRequest =
       scope?: "descendants";
     }
   | { kind: "split"; source: ExtensionVcsMutationRevisionRef }
+  /** Make this exact revision the working copy, so that edits to files change it. */
+  | { kind: "edit"; source: ExtensionVcsMutationRevisionRef }
   | {
       kind: "create";
       mode: "on-top";

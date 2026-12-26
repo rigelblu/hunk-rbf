@@ -258,7 +258,7 @@ describe("hk-185 minimal history", () => {
       rows: 9,
     });
     try {
-      await session.press("e");
+      await session.press("i");
       // Counting header rows that aren't there would cut this reason's last line off.
       const rows = await until((screen) => screen.join("\n").includes("Save unavailable."));
       expect(rows).toHaveLength(9);

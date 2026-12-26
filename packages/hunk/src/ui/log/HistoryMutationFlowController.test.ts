@@ -1129,10 +1129,11 @@ for (const emptied of [false, true])
     expect(lines()).not.toContain("descendants");
     expect(lines()).not.toMatch(/leave history|Keep it in history|abandon if empty/);
     if (emptied) expect(lines()).toContain("A will become empty and will stay in history.");
-    // `e` is consumed so ordinary history's summary refusal can't fire. This provider can't move
+    // `e` and `i` are consumed so ordinary history's refusals can't fire. This provider can't move
     // descendants, so `s` isn't a Rebase key here.
-    expect(f.flow.handleKey({ name: "e" } as KeyEvent, f.frame())).toBe(true);
-    for (const name of ["e", "s"]) {
+    for (const name of ["e", "i"])
+      expect(f.flow.handleKey({ name } as KeyEvent, f.frame())).toBe(true);
+    for (const name of ["e", "i", "s"]) {
       f.flow.handleKey({ name } as KeyEvent, f.frame());
       await tickTestFlow();
       expect(f.flow.getSnapshot().attempt).toBe(before.attempt);

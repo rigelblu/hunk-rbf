@@ -181,7 +181,7 @@ for (const workingCopyTarget of [false, true])
       async () => {
         const state = await openDivergentEditTest(cols, false, workingCopyTarget);
         const { session, versions } = state;
-        await session.press("e");
+        await session.press("i");
         await session.waitForText("Enter Save", { timeout: 20_000 });
         await session.press(["ctrl", "u"]);
         await session.type("Inline selected");
@@ -226,14 +226,14 @@ for (const workingCopyTarget of [false, true])
       async () => {
         const state = await openDivergentEditTest(cols, false, workingCopyTarget);
         const { session, initial, launches, versions } = state;
-        await session.press(["shift", "e"]);
+        await session.press(["shift", "d"]);
         await session.waitForText("DIVERGENT_EDITOR_READY", { timeout: 20_000 });
         expect(readFileSync(initial, "utf8").startsWith(versions.raw)).toBe(true);
         await session.press("s");
         await waitDivergentEditorReturnTest(session);
         assertDivergentEditTestResult(state, "Editor selected\n\ncomplete editor body\n");
         expect(readFileSync(launches, "utf8")).toBe("start\n");
-        await session.press("e");
+        await session.press("i");
         const next = await harness.waitForSnapshot(
           session,
           (text) => text.includes("Enter Save") || text.includes("could not be resolved"),
@@ -252,7 +252,7 @@ nativeTest(
   async () => {
     const state = await openDivergentEditTest(80, true);
     const { session, repo, jj, versions, peerBefore } = state;
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.type(" retained");
     await harness.waitForSnapshot(
@@ -293,7 +293,7 @@ nativeTest(
   async () => {
     const state = await openDivergentEditTest(80, true);
     const { session, repo, jj, ref, versions, chosenDisplay, peerBefore } = state;
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     await session.type(" retained");
     await harness.waitForSnapshot(
@@ -368,7 +368,7 @@ nativeTest(
     const { session, repo, versions, peerBefore, launches } = state;
     const head = repo.operation();
     const selectedBefore = versions.metadata(versions.chosen);
-    await session.press(["shift", "e"]);
+    await session.press(["shift", "d"]);
     await session.waitForText("DIVERGENT_EDITOR_READY", { timeout: 20_000 });
     await session.press("f");
     await session.waitForText("Editor failed. Description unchanged.", { timeout: 20_000 });
@@ -385,7 +385,7 @@ nativeTest(
   "summary preparation keeps the unedited divergent peer row unchanged in every frame",
   async () => {
     const { session, peerDisplay } = await openDivergentEditTest(80);
-    await session.press("e");
+    await session.press("i");
     await session.waitForText("Enter Save", { timeout: 20_000 });
     const peerLine = () =>
       session
@@ -416,7 +416,7 @@ for (const next of ["summary", "editor"] as const)
     async () => {
       const state = await openDivergentEditTest(80);
       const { session, versions, initial } = state;
-      await session.press("e");
+      await session.press("i");
       await session.waitForText("Enter Save", { timeout: 20_000 });
       await session.type(" repeated edit");
       await harness.waitForSnapshot(
@@ -429,7 +429,7 @@ for (const next of ["summary", "editor"] as const)
       const expected =
         "Shared summary repeated edit" + versions.raw.slice(versions.raw.indexOf("\n"));
       assertDivergentEditTestResult(state, expected);
-      await session.press(next === "summary" ? "e" : ["shift", "e"]);
+      await session.press(next === "summary" ? "i" : ["shift", "d"]);
       const frame = await harness.waitForSnapshot(
         session,
         (text) =>

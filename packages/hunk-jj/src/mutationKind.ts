@@ -88,6 +88,8 @@ export type JjDryRun =
       change: ExtensionVcsMutationChange;
       /** Exact command edge, excluding its preceding working-copy snapshot. Private Abandon proof. */
       abandonCommand?: JjAbandonCommand;
+      /** This workspace's working copy after an Edit, which moves `@` without rewriting anything. */
+      workingCopy?: ExtensionVcsMutationRevision | null;
       /** Independently resolved native recovery target and restored state. */
       recovery?: JjRecoveryProof;
       /**
@@ -137,6 +139,8 @@ export interface JjMutationKind<Kind extends ExtensionVcsMutationKind = Extensio
     change: ExtensionVcsMutationChange | null;
     /** Exact owned command edge for Abandon. Null means it could not be attested. */
     abandonCommand?: JjAbandonCommand | null;
+    /** This workspace's working copy after an Edit. Null when it could not be read. */
+    workingCopy?: ExtensionVcsMutationRevision | null;
     /** Recovery attestation read after dispatch, compared with the confirmed proof. */
     recovery?: { confirmed: JjRecoveryProof; actual: JjRecoveryProof | null };
     /** Same-operation description/content proof, present only for Describe. */

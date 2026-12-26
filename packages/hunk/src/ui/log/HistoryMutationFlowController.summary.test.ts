@@ -99,7 +99,7 @@ async function createSummaryTestFlow(
   const runtime: HistoryMutationRuntime = {
     availability: async () => ({
       kind: "supported",
-      kinds: ["describe", "create", "undo", "redo"],
+      kinds: ["describe", "create", "edit", "undo", "redo"],
       providerVersion: "test",
     }),
     descriptions: {
@@ -607,6 +607,23 @@ test("New on top over an unsaved summary creates one revision after Discard", as
   expect(f.flow.getSnapshot().creationEntry).toBe("direct");
   expect(f.applied).toHaveLength(1);
   expect(f.requests.at(-1)).toMatchObject({ kind: "create", mode: "on-top" });
+});
+
+test("Edit over an unsaved summary runs once after Discard, on the row at the key press", async () => {
+  const f = await createSummaryTestFlow(undefined, true, true);
+  const pressed = f.controller.getSelectedRow()!.commit.revisionId;
+  f.key("x");
+  expect(await f.flow.editRevision()).toBe(false);
+  expect(f.flow.getSnapshot().summary?.discard).toBe(true);
+  expect(f.requests.some((request) => request.kind === "edit")).toBe(false);
+  await f.controller.select(f.controller.getSnapshot().selected === 0 ? 1 : 0, 20);
+  f.action("discard");
+  await waitTestState(() => f.applied.length > 0);
+  expect(f.applied).toHaveLength(1);
+  expect(f.requests.at(-1)).toEqual({
+    kind: "edit",
+    source: { revisionId: pressed, logicalId: "change-A" },
+  });
 });
 
 test("New between over an unsaved summary still opens its placement after Discard", async () => {

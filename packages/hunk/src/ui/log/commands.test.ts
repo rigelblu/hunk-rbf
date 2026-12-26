@@ -228,6 +228,7 @@ describe("history command authority", () => {
       "hunk.history.rebase",
       "hunk.history.create",
       "hunk.history.createBetween",
+      "hunk.history.changeWorkingCopy",
     ] as const) {
       expect(isHistoryCommandEnabled(id, snapshot())).toBe(true);
       expect(isHistoryCommandEnabled(id, { ...snapshot(), stagingGraph: true })).toBe(false);
@@ -490,14 +491,18 @@ test("n and Ctrl+N create directly while Next match remains remappable", () => {
   expect(matchCommand(key("n"), { "hunk.history.nextMatch": "n" })).toBe("hunk.history.nextMatch");
 });
 
-test("both creation commands share transition and active-visit guards", () => {
+test("Edit and both creation commands share transition and active-visit guards", () => {
   const visit = Symbol("insert");
   const commands = buildHistoryCommands({
     getSnapshot: () => snapshot(),
     handlers: noopHandlers,
     getOperation: () => ({ visit, phase: "preparing" }),
   });
-  for (const id of ["hunk.history.create", "hunk.history.createBetween"] as const) {
+  for (const id of [
+    "hunk.history.changeWorkingCopy",
+    "hunk.history.create",
+    "hunk.history.createBetween",
+  ] as const) {
     expect(historyCommand(id).publicToExtensions).toBe(false);
     expect(isHistoryCommandEnabled(id, { ...snapshot(), queryTransitionPending: true })).toBe(
       false,
@@ -505,6 +510,11 @@ test("both creation commands share transition and active-visit guards", () => {
     expect(commands.find((c) => c.id === id)!.isEnabled!()).toBe(false);
   }
   expect(historyCommand("hunk.history.createBetween").defaultKeys).toEqual(["alt+n"]);
+  // `e` moves the working copy, as in jjui. `i` and `D` edit the description.
+  expect(matchCommand(key("e"))).toBe("hunk.history.changeWorkingCopy");
+  expect(matchCommand(key("i"))).toBe("hunk.history.editSummary");
+  expect(matchCommand(key("D"))).toBe("hunk.history.editDescription");
+  expect(matchCommand(key("E"))).toBeUndefined();
 });
 
 test("graph view key: Alt+G is the default for Graph view and help lists it before Ctrl+G", () => {
