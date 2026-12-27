@@ -203,7 +203,9 @@ describe("PTY known-empty JJ history", () => {
         const peerRoot = mkdtempSync(join(tmpdir(), "hunk-empty-peer-"));
         tempDirs.push(peerRoot);
         const peer = join(peerRoot, "agent");
-        runTestJj(cwd, "workspace", "add", "--name", "agent", peer);
+        // Name the parent: jj 0.48 puts a new workspace on the closest immutable revision instead of
+        // beside `@`.
+        runTestJj(cwd, "workspace", "add", "--name", "agent", "-r", "@-", peer);
         writeFileSync(join(peer, "agent-edit.txt"), "edit\n");
         expect(
           runTestJj(
