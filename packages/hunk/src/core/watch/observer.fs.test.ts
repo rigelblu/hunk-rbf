@@ -492,4 +492,149 @@ describe("filesystem watch observer", () => {
     await writeFile(file, "after");
     await expectNoEvent(source.nextEvent());
   });
+
+  test.skipIf(process.platform !== "darwin")(
+    "observes nested writes in a directory-tree overlapping a directory-entries parent",
+    async () => {
+      const repo = await temporaryDirectory();
+      const env = {
+        ...process.env,
+        HOME: repo,
+        GIT_CONFIG_GLOBAL: join(repo, ".absent-gitconfig"),
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "Watch Tester",
+        GIT_AUTHOR_EMAIL: "watch@example.com",
+        GIT_COMMITTER_NAME: "Watch Tester",
+        GIT_COMMITTER_EMAIL: "watch@example.com",
+      };
+      const init = Bun.spawnSync(["git", "init", "-q"], {
+        cwd: repo,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env,
+      });
+      expect(init.exitCode).toBe(0);
+
+      const gitDir = join(repo, ".git");
+      const refsDir = join(gitDir, "refs");
+      const source = await startObserver({
+        coverage: "hybrid",
+        targets: [
+          {
+            kind: "directory-entries",
+            directory: gitDir,
+            entries: [join(gitDir, "HEAD"), join(gitDir, "packed-refs"), join(gitDir, "shallow")],
+            sources: ["vcs-metadata"],
+          },
+          {
+            kind: "directory-tree",
+            directory: refsDir,
+            ignoredRoots: [],
+            sources: ["vcs-metadata"],
+          },
+        ],
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const beforeCommit = source.eventCount;
+      const commit = Bun.spawnSync(["git", "commit", "--allow-empty", "-qm", "first"], {
+        cwd: repo,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env,
+      });
+      expect(commit.exitCode).toBe(0);
+      await bounded(
+        (async () => {
+          while (source.eventCount === beforeCommit) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        })(),
+        1_500,
+      );
+    },
+  );
+
+  test.skipIf(process.platform !== "darwin")(
+    "observes a directory-entries target whose directory is missing at startup",
+    async () => {
+      const root = await temporaryDirectory();
+      const missing = join(root, "nested", "dir");
+      const target = join(missing, "HEAD");
+      const sibling = join(missing, "index");
+      const source = await startObserver(entriesPlan(missing, [target]));
+
+      await mkdir(missing, { recursive: true });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const afterCreate = source.eventCount;
+      await writeFile(sibling, "ignored");
+      await new Promise((resolve) => setTimeout(resolve, ABSENCE_MS));
+      expect(source.eventCount).toBe(afterCreate);
+
+      const beforeWrite = source.eventCount;
+      await writeFile(target, "ref: refs/heads/main\n");
+      await bounded(
+        (async () => {
+          while (source.eventCount === beforeWrite) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        })(),
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const beforeRename = source.eventCount;
+      const temporary = join(missing, "HEAD.lock");
+      await writeFile(temporary, "ref: refs/heads/feature\n");
+      await rename(temporary, target);
+      await bounded(
+        (async () => {
+          while (source.eventCount === beforeRename) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        })(),
+      );
+    },
+  );
+
+  test.skipIf(process.platform !== "darwin")(
+    "observes a directory-entries target after its directory is removed or renamed and recreated",
+    async () => {
+      const root = await temporaryDirectory();
+      const directory = join(root, "watched");
+      const target = join(directory, "HEAD");
+      await mkdir(directory);
+      await writeFile(target, "before");
+      const source = await startObserver(entriesPlan(directory, [target]));
+
+      await rm(directory, { recursive: true, force: true });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await mkdir(directory);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const beforeRecreateWrite = source.eventCount;
+      await writeFile(target, "after-rm");
+      await bounded(
+        (async () => {
+          while (source.eventCount === beforeRecreateWrite) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        })(),
+      );
+
+      await rename(directory, join(root, "watched-old"));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await mkdir(directory);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const beforeRenameWrite = source.eventCount;
+      await writeFile(target, "after-rename");
+      await bounded(
+        (async () => {
+          while (source.eventCount === beforeRenameWrite) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        })(),
+      );
+    },
+  );
 });
