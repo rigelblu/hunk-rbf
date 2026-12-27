@@ -8139,6 +8139,88 @@ describe("keys pressed while an operation opens", () => {
     }
   });
 
+  test.each(["subject", "displayId"] as const)(
+    "a click on a row's %s while Rebase opens chooses the destination, never the source",
+    async (cell) => {
+      const row = (index: number) => nativeTestCommit(index, { nativeGraph: undefined });
+      const release = Promise.withResolvers<void>();
+      const f = await createTestOperationHistory(100, 30, 3, false, 0, {
+        pages: async (call) => {
+          if (call === 1) return { commits: [row(0), row(1), row(2)], done: false };
+          await release.promise;
+          return { commits: [row(3)], done: true };
+        },
+      });
+      try {
+        await act(async () => f.setup.mockInput.pressKey("GR"));
+        await f.frame();
+        await f.click(row(1)[cell]);
+        // It waits: Rebase still has to read the row that G lands on.
+        expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(row(0).revisionId);
+        release.resolve();
+        for (let i = 0; i < 8; i++) await f.frame();
+        const { operation, sources } = f.flow.getSnapshot();
+        expect(operation).toBe("rebase");
+        expect(sources.map((source) => source.revisionId)).toEqual([row(3).revisionId]);
+        expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(row(1).revisionId);
+        expect(f.outcomes).toHaveLength(0);
+      } finally {
+        release.resolve();
+        await f.close();
+      }
+    },
+  );
+
+  test.each([
+    ["R on a revision that can't change", "GR", { immutable: true }],
+    ["e, which opens the summary", "Ge", {}],
+    ["E, which opens the editor", "GE", {}],
+    ["E on a revision that can't change", "GE", { immutable: true }],
+    ["u, which asks about the last operation", "Gu", {}],
+    ["F, which opens Find", "GRF", {}],
+    ["a with a marked revision", "mGa", {}],
+  ] as const)("a click right after %s never moves the highlight late", async (_, keys, options) => {
+    const row = (index: number) =>
+      nativeTestCommit(index, {
+        nativeGraph: undefined,
+        isImmutable: index === 3 && "immutable" in options,
+      });
+    const release = Promise.withResolvers<void>();
+    const f = await createTestOperationHistory(100, 30, 3, false, 0, {
+      pages: async (call) => {
+        if (call === 1) return { commits: [row(0), row(1), row(2)], done: false };
+        await release.promise;
+        return { commits: [row(3)], done: true };
+      },
+      destinationLookup: createTestOffViewLookup(),
+    });
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["rebase", "abandon", "describe", "describe-editor", "undo"],
+      providerVersion: "test",
+    });
+    if (keys === "Ge") configureTestReadOnlySummary(f, "Old summary\n");
+    try {
+      for (const key of keys) await act(async () => f.setup.mockInput.pressKey(key));
+      await f.frame();
+      expect(f.flow.isAdmitting()).toBe(true);
+      await f.click(row(1).subject);
+      release.resolve();
+      for (let i = 0; i < 8; i++) await f.frame();
+      expect(f.flow.isAdmitting()).toBe(false);
+      expect(f.controller.getSelectedRow()?.commit.revisionId).toBe(row(3).revisionId);
+      // The summary that just opened stays open.
+      if (keys === "Ge")
+        expect(f.flow.getSnapshot()).toMatchObject({
+          operation: "describe",
+          summary: { hidden: false, discard: false },
+        });
+    } finally {
+      release.resolve();
+      await f.close();
+    }
+  });
+
   test("keys held for an operation that refuses never reach ordinary history", async () => {
     const t = await burstTest(`R\ra`, async (f) => {
       f.controller.getSnapshot().rows[0]!.commit.isImmutable = true;
