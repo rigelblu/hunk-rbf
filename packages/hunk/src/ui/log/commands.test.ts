@@ -566,3 +566,46 @@ for (const phase of ["creation", "preparing", "confirmation"] as const)
         .find((row) => row.description === "page down")?.keys,
     ).toContain("Space");
   });
+
+test("toggleRevisionSelection stays enabled while pendingMarkEdits drain, and extendPrevious while navigating", () => {
+  expect(
+    isHistoryCommandEnabled("hunk.history.toggleRevisionSelection", {
+      ...snapshot(),
+      pendingMarkEdits: 2,
+    }),
+  ).toBe(true);
+  expect(
+    isHistoryCommandEnabled("hunk.history.toggleRevisionSelection", {
+      ...snapshot(),
+      markStatus: "checking",
+      pendingMarkEdits: 1,
+    }),
+  ).toBe(false);
+  expect(
+    isHistoryCommandEnabled("hunk.history.toggleRevisionSelection", {
+      ...snapshot(),
+      marks: [
+        {
+          kind: "unresolved",
+          mark: { revisionId: "gone", subject: "gone", seenUnder: "default" },
+          reason: "missing",
+        },
+      ],
+    }),
+  ).toBe(false);
+  expect(
+    isHistoryCommandEnabled("hunk.history.extendPrevious", {
+      ...snapshot(),
+      selected: 0,
+      navigating: true,
+    }),
+  ).toBe(true);
+  // Plain previousCommit stays disabled at row 0 (#hk-175).
+  expect(
+    isHistoryCommandEnabled("hunk.history.previousCommit", {
+      ...snapshot(),
+      selected: 0,
+      navigating: true,
+    }),
+  ).toBe(false);
+});

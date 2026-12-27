@@ -112,6 +112,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-27 - fix (ux) | mark several revisions fast with `m`, and extend upward with Shift+↑ right after `End` while history is still loading, without dropping keys (#hk-178)
+
 - 2026-12-26 - fix (ux) | move, squash or build on the revision I pressed `R`, `S` or `n` on, also when I press an arrow key right after it: Hunk could take the row I moved to (#hk-46)
 
 - 2026-12-26 - fix (ux) | keep After, Before and Find when I press `A`, `B` or `F` fast, and never run what I type for Find as a history key (#hk-46)

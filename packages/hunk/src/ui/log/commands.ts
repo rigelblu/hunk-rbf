@@ -54,7 +54,6 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
     return (
       Boolean(selected) &&
       snapshot.markStatus === "ready" &&
-      !snapshot.pendingMarkEdits &&
       !snapshot.marks.some((mark) => mark.kind === "unresolved")
     );
   if (id === "hunk.history.editSummary" || id === "hunk.history.editDescription")
@@ -89,8 +88,9 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
     );
   // At the first or last row a key still brings a view the wheel scrolled away back to it.
   const isScrolledAway = Boolean(snapshot.detachedView);
-  if (id === "hunk.history.previousCommit" || id === "hunk.history.extendPrevious")
-    return snapshot.selected > 0 || isScrolledAway;
+  if (id === "hunk.history.previousCommit") return snapshot.selected > 0 || isScrolledAway;
+  if (id === "hunk.history.extendPrevious")
+    return snapshot.selected > 0 || isScrolledAway || Boolean(snapshot.navigating);
   if (
     id === "hunk.history.pageUp" ||
     id === "hunk.history.halfPageUp" ||
