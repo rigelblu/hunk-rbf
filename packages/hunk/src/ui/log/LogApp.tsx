@@ -1582,7 +1582,7 @@ export function LogApp({
     // it has read which rows it acts on, so none of them can change that or reach ordinary history.
     if (operations.isAdmitting()) {
       if (name === "escape" || (key.ctrl && name === "c")) operations.cancelAdmission();
-      else operations.holdKey(() => handleKeyRef.current(key));
+      else operations.holdInput(() => handleKeyRef.current(key));
       consume();
       return;
     }
@@ -2139,14 +2139,30 @@ export function LogApp({
               if (!operations.requestSummaryClose(navigate, true)) navigate();
             };
             /**
+             * Hold a plain click made while an operation opens: like a key, it chooses this row once
+             * the operation has read what it acts on. Where a click chooses nothing by then, as in
+             * the summary, it's dropped. Returns whether an operation is opening.
+             */
+            const holdClickWhileOpening = (plain: boolean) => {
+              if (!operations.isAdmitting()) return false;
+              if (plain)
+                operations.holdInput(() => {
+                  if (operations.clickChoosesTarget()) selectCapturedRow();
+                });
+              return true;
+            };
+            const isPlainClick = ({ button, modifiers }: TuiMouseEvent) =>
+              button === MouseButton.LEFT && !modifiers.ctrl && !modifiers.shift;
+            /**
              * Select the clicked row, and open it outside an operation visit, for clicks on row
              * cells around the revision control. Copying belongs to `RevisionIdControl`, which
              * covers its whole box and stops propagation.
              */
             const handleRevisionMouseUp = (event: TuiMouseEvent) => {
               event.stopPropagation();
-              if (!activity.active || operations.isAdmitting() || operations.getSnapshot().find)
+              if (!activity.active || operations.getSnapshot().find || operations.isFindOpening())
                 return;
+              if (holdClickWhileOpening(isPlainClick(event))) return;
               if (event.button !== MouseButton.LEFT) return;
               clearTransientNotice();
               if (event.modifiers.ctrl) {
@@ -2302,8 +2318,14 @@ export function LogApp({
                 copyColor={rowColors.palette.copyAction}
                 copyIcon={projected.copyIcon}
                 onRevisionClick={() => {
-                  if (!activity.active || operations.isAdmitting() || operations.getSnapshot().find)
+                  if (
+                    !activity.active ||
+                    operations.getSnapshot().find ||
+                    operations.isFindOpening()
+                  )
                     return;
+                  // The control reports only plain left clicks here.
+                  if (holdClickWhileOpening(true)) return;
                   clearTransientNotice();
                   selectCapturedRow(() => {
                     if (!operations.getSnapshot().visit) void openSelected();
@@ -2401,10 +2423,11 @@ export function LogApp({
                         clearTransientNotice();
                         if (
                           !activity.active ||
-                          operations.isAdmitting() ||
                           event.button !== MouseButton.LEFT ||
                           operations.getSnapshot().find ||
-                          operation.modal?.presentation === "overlay"
+                          operations.isFindOpening() ||
+                          operation.modal?.presentation === "overlay" ||
+                          holdClickWhileOpening(isPlainClick(event))
                         )
                           return;
                         if (

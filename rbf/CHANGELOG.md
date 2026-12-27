@@ -88,6 +88,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-26 - fix (ux) | keep what I type right after `e`, while Hunk is still reading the summary (#hk-46)
 
+- 2026-12-27 - fix (ux) | choose the revision I click right after `R`, `S` or `a`, while Hunk is still opening the operation, instead of ignoring the click (#hk-46)
+
 - 2026-12-26 - fix (ux) | edit the revision I jump to when I press `e` or `E` before a long history has loaded: Hunk opened the one I came from (#hk-46)
 
 - 2026-12-26 - fix (ux) | abandon only the row I'm on: Enter is ignored while the highlight is still on its way to a row that's loading (#hk-118)

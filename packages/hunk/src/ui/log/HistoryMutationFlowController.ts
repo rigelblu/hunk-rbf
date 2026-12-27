@@ -185,8 +185,8 @@ export class HistoryMutationFlowController
   private rebaseCandidate: string | null = null;
   /** The operation that is opening and hasn't read yet what it acts on. */
   private opening: symbol | null = null;
-  /** Keys pressed since then, in order. */
-  private heldKeys: (() => void)[] = [];
+  /** Keys pressed and rows clicked since then, in order. */
+  private heldInputs: (() => void)[] = [];
   /** The visit whose Find was asked for and hasn't opened yet. */
   private findOpening: symbol | null = null;
   private rebaseFrame: HistoryMutationModalFrame | null = null;
@@ -657,21 +657,21 @@ export class HistoryMutationFlowController
     return this.admission !== null || this.opening !== null;
   }
   /**
-   * Hold a key pressed while an operation opens. It takes effect once the operation has read what
-   * it acts on, in the order it was pressed. When nothing opens after all, held keys are dropped:
-   * they were meant for the operation, and ordinary history may give them another meaning.
+   * Hold a key pressed or a row clicked while an operation opens. It takes effect once the operation
+   * has read what it acts on, in the order it came. When nothing opens after all, held input is
+   * dropped: it was meant for the operation, and ordinary history may give it another meaning.
    */
-  holdKey(deliver: () => void) {
-    this.heldKeys.push(deliver);
+  holdInput(deliver: () => void) {
+    this.heldInputs.push(deliver);
   }
   /** Finish opening and hand over the held keys, unless one of them opens another operation. */
   private finishOpening(opened: boolean) {
     this.opening = null;
-    const held = this.heldKeys.splice(0);
+    const held = this.heldInputs.splice(0);
     if (!opened || this.closed) return;
     for (const [index, deliver] of held.entries()) {
       if (this.isAdmitting()) {
-        this.heldKeys.unshift(...held.slice(index));
+        this.heldInputs.unshift(...held.slice(index));
         return;
       }
       deliver();
@@ -1751,6 +1751,23 @@ export class HistoryMutationFlowController
    */
   copyLeavesHighlight() {
     return this.snapshot.visit !== null && !this.customVisit && !this.customModal;
+  }
+  /**
+   * Whether clicking a row chooses what the open operation acts on: a Rebase destination, a Squash
+   * Into or the highlighted Abandon target. Elsewhere a click only moves the highlight or closes the
+   * summary, so one made while the operation was opening must not run late.
+   */
+  clickChoosesTarget() {
+    const { visit, operation, phase, modal, find, rebaseScopeOpen } = this.snapshot;
+    if (!visit || this.customVisit || this.customModal || modal?.presentation === "overlay")
+      return false;
+    if (find || rebaseScopeOpen || this.isFindOpening()) return false;
+    if (!["destination", "preparing", "confirmation"].includes(phase)) return false;
+    return (
+      operation === "rebase" ||
+      operation === "squash" ||
+      (operation === "abandon" && this.abandonCandidate !== null)
+    );
   }
   /** Offer lookup only when app composition supplies both provider syntax and a query reader. */
   canFindDestination() {

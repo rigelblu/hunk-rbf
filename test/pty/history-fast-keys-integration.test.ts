@@ -14,6 +14,7 @@ const harness = createPtyHarness();
 const roots: string[] = [];
 const jjTest = Bun.which("jj") ? test : test.skip;
 const DOWN = "\x1b[B";
+const UP = "\x1b[A";
 /** One wheel notch down over the rows. It only scrolls, so it must never change an outcome. */
 const WHEEL = "\x1b[<65;20;12M";
 const NAMES = ["one", "two", "three", "four", "five"] as const;
@@ -132,10 +133,24 @@ function createFastKeysTestRepo(kind: RepositoryKind) {
   return { cwd, env, jj, shape, operation };
 }
 
+/** Turn each `<click NAME>` into a left click on the subject of the row that shows it now. */
+function withClicksTest(keys: string, text: string) {
+  return keys.replace(/<click (\w+)>/gu, (_, name: string) => {
+    const lines = text.split("\n");
+    // A pushed bookmark is named after its revision, so its hyphen must not count as a word's end.
+    const subject = new RegExp(`(?<![\\w-])${name}(?![\\w-])`, "u");
+    const y = lines.findIndex((line) => subject.test(line));
+    if (y < 0) throw new Error(`No row shows ${name}:\n${text}`);
+    const at = `${lines[y]!.search(subject) + 1};${y + 1}`;
+    return `\x1b[<0;${at}M\x1b[<0;${at}m`;
+  });
+}
+
 /** The other version of a divergent "five" keeps its own parent unless its parent goes. */
 const BASE = { one: "root", two: "one", three: "two", four: "three", five: "four", "@": "five" };
 const CASES: {
   name: string;
+  /** What to send at once. `<click NAME>` clicks the row of that revision. */
   keys: string;
   /** The dock's own words once the preview may run. New runs at once and has none. */
   ready?: string;
@@ -185,6 +200,26 @@ const CASES: {
     expected: { one: "root", two: "one", three: "two", four: "three", "@": "four" },
   },
   {
+    name: "Rebase onto a clicked revision",
+    // The arrow goes on from the row the click chose.
+    keys: `${DOWN}R<click two>${UP}\r`,
+    ready: "Enter Rebase",
+    expected: { ...BASE, five: "three", "@": "four" },
+  },
+  {
+    name: "Squash into a clicked revision",
+    keys: `${DOWN}S<click four>\r`,
+    ready: "Enter Squash",
+    expected: { one: "root", two: "one", three: "two", four: "three", "@": "four" },
+  },
+  {
+    name: "Abandon of a clicked revision",
+    keys: `${DOWN}a<click four>\r`,
+    ready: "Enter Abandon",
+    expected: { one: "root", two: "one", three: "two", five: "three", "@": "five" },
+    other: "three",
+  },
+  {
     name: "Rebase with wheel turns between the keys",
     keys: `${DOWN}${WHEEL}R${WHEEL}${DOWN}${WHEEL}${DOWN}${WHEEL}\r`,
     ready: "Enter Rebase",
@@ -225,7 +260,8 @@ describe.each(["fresh", "cloned", "operations abandoned", "pushed", "divergent"]
         });
         try {
           await session.waitForText(/one\b/, { timeout: 15_000 });
-          session.writeRaw(keys);
+          await session.waitIdle();
+          session.writeRaw(withClicksTest(keys, await session.text({ trimEnd: true })));
           if (kind === "divergent" && refusesDivergent) {
             await session.waitForText(/could not recognize the source and destination/, {
               timeout: 15_000,
