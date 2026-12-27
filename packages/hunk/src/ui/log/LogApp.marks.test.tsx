@@ -8599,3 +8599,93 @@ test("Split reveals its offscreen marked source and Cancel restores the invocati
     await f.close();
   }
 });
+
+describe("fast mark bursts and Shift+Up while loading (#hk-178)", () => {
+  const DOWN = "\x1b[B";
+  const SHIFT_UP = "\x1b[1;2A";
+
+  test("marks three rows in one burst, toggles a double mark off, and honours M clear between marks", async () => {
+    const f = await createTestOperationHistory(100, 30, 6);
+    try {
+      await act(async () => f.setup.mockInput.pressKey(`${DOWN}m${DOWN}m${DOWN}m`));
+      for (let i = 0; i < 6; i++) await f.frame();
+      expect(f.controller.getSnapshot().marks.map((entry) => entry.mark.revisionId)).toEqual([
+        f.originalIds[1]!,
+        f.originalIds[2]!,
+        f.originalIds[3]!,
+      ]);
+
+      // Clear, then mark row 3 twice in one burst -> toggles on then off.
+      await f.key("M");
+      await act(async () => f.setup.mockInput.pressKey("mm"));
+      for (let i = 0; i < 6; i++) await f.frame();
+      expect(f.controller.getSnapshot().marks).toEqual([]);
+
+      // Clear between two marks drops the earlier queued mark and keeps only the later one.
+      await act(async () => f.setup.mockInput.pressKey(`mM${DOWN}m`));
+      for (let i = 0; i < 6; i++) await f.frame();
+      expect(f.controller.getSnapshot().marks.map((entry) => entry.mark.revisionId)).toEqual([
+        f.originalIds[4]!,
+      ]);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("fast mark bursts still respect a refresh starting in the middle and unresolved marks", async () => {
+    const f = await createTestOperationHistory(100, 30, 6);
+    try {
+      let releaseRefresh!: () => void;
+      const refreshGate = new Promise<void>((resolve) => (releaseRefresh = resolve));
+      const reopen = f.runtime.reopenSource;
+      f.runtime.reopenSource = async (signal) => {
+        await refreshGate;
+        return reopen(signal);
+      };
+      let refreshing!: Promise<boolean>;
+      await act(async () => {
+        refreshing = f.controller.refresh();
+      });
+      await act(async () => f.setup.mockInput.pressKey(`${DOWN}m${DOWN}m`));
+      for (let i = 0; i < 4; i++) await f.frame();
+      expect(f.controller.getSnapshot().marks).toEqual([]);
+      await act(async () => {
+        releaseRefresh();
+        await refreshing;
+      });
+      expect(f.controller.getSnapshot().marks).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("End + Shift+Up + R while page 2 is still loading keeps the 2-row range", async () => {
+    const chain = Array.from({ length: 5 }, (_, index) =>
+      nativeTestCommit(index, {
+        nativeGraph: undefined,
+        parentRevisionIds: index < 4 ? [nativeTestCommit(index + 1).revisionId] : [],
+      }),
+    );
+    let release!: (page: { commits: ExtensionVcsHistoryCommit[]; done: boolean }) => void;
+    const second = new Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>(
+      (resolve) => (release = resolve),
+    );
+    const f = await createTestOperationHistory(100, 30, 3, false, 0, {
+      pages: async (call) =>
+        call === 1 ? { commits: [chain[0]!, chain[1]!, chain[2]!], done: false } : second,
+    });
+    try {
+      await act(async () => f.setup.mockInput.pressKey(`G${SHIFT_UP}R`));
+      await f.frame();
+      expect(f.flow.isAdmitting()).toBe(true);
+      expect(f.controller.getSnapshot().rangeWaiting).toBe(true);
+      release({ commits: [chain[3]!, chain[4]!], done: true });
+      for (let i = 0; i < 8; i++) await f.frame();
+      expect(f.controller.getSelection()?.count).toBe(2);
+      expect(f.flow.getSnapshot().phase).toBe("result");
+      expect(f.flow.getSnapshot().reason).toContain("range");
+    } finally {
+      await f.close();
+    }
+  });
+});

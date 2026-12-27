@@ -156,6 +156,8 @@ export interface LogSnapshot {
   pendingMarkEdits?: number;
   /** Range keys wait for rows to load, so Esc has something to clear before a range shows. */
   rangeWaiting?: boolean;
+  /** A jump or range key is still loading its target row. */
+  navigating?: boolean;
   markStatus: RevisionMarkStatus;
   rows: readonly HistoryGraphRow[];
   selected: number;
@@ -471,6 +473,7 @@ export class LogController {
       sourceTransitionPending,
       queryTransitionPending,
       rangeWaiting: this.waitingRange !== null,
+      navigating: this.isNavigating(),
     };
     this.operationGeneration += 1;
     for (const listener of this.listeners) {
@@ -923,6 +926,7 @@ export class LogController {
         return;
       }
       // The wheel may have scrolled the old row while this one was loading.
+      if (this.navigationTarget === target) this.navigationTarget = null;
       this.publish({
         selected,
         entryScroll: 0,
@@ -931,7 +935,6 @@ export class LogController {
           anchor === selected && !this.snapshot.visualSelectionActive ? null : anchor,
       });
       this.clampViewport(this.viewportBodyHeight);
-      if (this.navigationTarget === target) this.navigationTarget = null;
       const visibleCount = planLogViewportGeometry({
         ...this.entryDimensions(),
         rows: this.snapshot.rows,
@@ -1418,6 +1421,7 @@ export class LogController {
       })(),
     );
     this.publishDroppedRange();
+    if (!this.snapshot.navigating && this.isNavigating()) this.publish({});
     return jump;
   }
 
@@ -1476,6 +1480,7 @@ export class LogController {
             // Finding a match is the user moving the highlight, like any other navigation.
             this.userNavigationListener?.();
             this.notices = NO_NOTICES;
+            this.navigationTarget = null;
             this.publish({
               selected: index,
               entryScroll: 0,
@@ -1484,7 +1489,6 @@ export class LogController {
               visualSelectionActive: false,
             });
             this.clampViewport(this.viewportBodyHeight);
-            this.navigationTarget = null;
             return;
           }
         }
@@ -1494,6 +1498,7 @@ export class LogController {
       })(),
     );
     this.publishDroppedRange();
+    if (!this.snapshot.navigating && this.isNavigating()) this.publish({});
     return jump;
   }
 

@@ -15,6 +15,8 @@ const roots: string[] = [];
 const jjTest = Bun.which("jj") ? test : test.skip;
 const DOWN = "\x1b[B";
 const UP = "\x1b[A";
+const END = "\x1b[F";
+const SHIFT_UP = "\x1b[1;2A";
 /** One wheel notch down over the rows. It only scrolls, so it must never change an outcome. */
 const WHEEL = "\x1b[<65;20;12M";
 const NAMES = ["one", "two", "three", "four", "five"] as const;
@@ -533,3 +535,181 @@ jjTest(
     }
   },
 );
+
+/** Build a 265-commit JJ repository quickly so End must load a second page. */
+function createMultiPageTestRepo() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-fast-keys-pages-")));
+  roots.push(root);
+  const config = join(root, "jj.toml");
+  writeFileSync(
+    config,
+    '[user]\nname="Fast Tester"\nemail="fast@example.invalid"\n[signing]\nbehavior="drop"\n[revset-aliases]\n"immutable_heads()"="none()"\n',
+  );
+  const profile = join(root, "profile");
+  mkdirSync(join(profile, "hunk"), { recursive: true });
+  writeFileSync(
+    join(profile, "hunk", "config.toml"),
+    'history_view="jj"\nhistory_auto_refresh=false\nprompt_save_view_preferences=false\n',
+  );
+  const env = {
+    JJ_CONFIG: config,
+    JJ_CONFIG_TOML: undefined,
+    XDG_CONFIG_HOME: profile,
+  };
+  const cwd = join(root, "repo");
+  mkdirSync(cwd);
+  const gitEnv = {
+    ...process.env,
+    HOME: root,
+    GIT_CONFIG_GLOBAL: join(root, ".absent-gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  const init = Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd, env: gitEnv });
+  if (init.exitCode) throw new Error(init.stderr.toString());
+  const chunks: string[] = [];
+  for (let i = 1; i <= 600; i++) {
+    const name = `c${String(i).padStart(3, "0")}`;
+    const body = `${name}\n`;
+    chunks.push(
+      `commit refs/heads/main\nmark :${i}\nauthor Fast Tester <fast@example.invalid> ${1700000000 + i} +0000\ncommitter Fast Tester <fast@example.invalid> ${1700000000 + i} +0000\ndata ${name.length}\n${name}\n` +
+        (i > 1 ? `from :${i - 1}\n` : "") +
+        `M 100644 inline ${name}.txt\ndata ${body.length}\n${body}\n`,
+    );
+  }
+  const imported = Bun.spawnSync(["git", "fast-import", "--quiet"], {
+    cwd,
+    env: gitEnv,
+    stdin: Buffer.from(chunks.join("")),
+  });
+  if (imported.exitCode) throw new Error(imported.stderr.toString());
+  const jj = (...args: string[]) => {
+    const result = Bun.spawnSync(["jj", "--no-pager", "--color", "never", ...args], {
+      cwd,
+      env: { ...process.env, ...env },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (result.exitCode) throw new Error(`${args.join(" ")}: ${result.stderr.toString()}`);
+    return result.stdout.toString().trim();
+  };
+  jj("git", "init", "--colocate");
+  return { cwd, env, jj };
+}
+
+jjTest(
+  "three marks in one burst count for Abandon, Squash and Rebase, and marking a row twice toggles it off",
+  async () => {
+    const repo = createFastKeysTestRepo("fresh");
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--no-extensions"],
+      cwd: repo.cwd,
+      env: repo.env,
+      cols: 120,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/one/, { timeout: 15_000 });
+      await session.waitIdle();
+
+      // Same row marked twice in one burst toggles on then off.
+      session.writeRaw(`${DOWN}mm`);
+      await session.waitIdle();
+      const afterToggle = await session.text({ trimEnd: true });
+      expect(afterToggle).toContain("No explicit selection");
+
+      // Three marks + Abandon in one burst names all 3.
+      session.writeRaw(`m${DOWN}m${DOWN}ma`);
+      const abandonRefusal = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("3 are marked"),
+        10_000,
+      );
+      expect(abandonRefusal).toContain("3 are marked");
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !/Esc (Dismiss|Close)/.test(text), 10_000);
+      session.writeRaw("M");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("No explicit selection"),
+        10_000,
+      );
+
+      // Three marks + Rebase in one burst sees all 3 (base refuses multi-source Rebase).
+      session.writeRaw(`${UP}${UP}m${DOWN}m${DOWN}mR`);
+      const rebaseRefusal = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Rebase moves one revision"),
+        10_000,
+      );
+      expect(rebaseRefusal).toContain("Rebase moves one revision");
+      await session.press("escape");
+      await harness.waitForSnapshot(session, (text) => !/Esc (Dismiss|Close)/.test(text), 10_000);
+      session.writeRaw("M");
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("No explicit selection"),
+        10_000,
+      );
+
+      // Three marks + Squash + click one in one burst squashes all 3 into one.
+      const beforeSquash = repo.operation();
+      session.writeRaw(
+        withClicksTest(
+          `${UP}${UP}m${DOWN}m${DOWN}mS<click one>`,
+          await session.text({ trimEnd: true }),
+        ),
+      );
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("3 revisions will be squashed.") && text.includes("Enter Squash"),
+        15_000,
+      );
+      session.writeRaw("\r");
+      await harness.waitForSnapshot(
+        session,
+        (text) => repo.operation() !== beforeSquash && text.includes("3 revisions"),
+        15_000,
+      );
+      expect(repo.shape()).toEqual({
+        one: "root [five.txt,four.txt,one.txt,three.txt]",
+        two: "one [two.txt]",
+        "@": "two []",
+      });
+    } finally {
+      session.close();
+    }
+  },
+);
+
+jjTest("End, Shift+Up and R in one burst across a page load keeps the range", async () => {
+  const repo = createMultiPageTestRepo();
+  const session = await harness.launchHunk({
+    args: ["log", "--vcs", "jj", "--no-extensions"],
+    cwd: repo.cwd,
+    env: repo.env,
+    cols: 120,
+    rows: 36,
+  });
+  try {
+    await session.waitForText(/\d+\+ commits/, { timeout: 15_000 });
+    await session.waitIdle();
+    session.writeRaw(`${END}${SHIFT_UP}R`);
+    const text = await harness.waitForSnapshot(
+      session,
+      (snapshot) =>
+        snapshot.includes("Rebase moves one revision") || snapshot.includes("Rebase · 1 source"),
+      20_000,
+    );
+    expect(text).toContain("Rebase moves one revision");
+    await session.press("escape");
+    const restored = await harness.waitForSnapshot(
+      session,
+      (snapshot) => snapshot.includes("Review range: 2") && snapshot.includes("c001"),
+      10_000,
+    );
+    expect(restored).toContain("Review range: 2");
+  } finally {
+    session.close();
+  }
+});
