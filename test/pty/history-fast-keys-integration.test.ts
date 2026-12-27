@@ -627,7 +627,11 @@ jjTest(
       );
       expect(abandonRefusal).toContain("3 are marked");
       await session.press("escape");
-      await harness.waitForSnapshot(session, (text) => !/Esc (Dismiss|Close)/.test(text), 10_000);
+      await harness.waitForSnapshot(
+        session,
+        (text) => !/Esc (Dismiss|Close|Cancel)/.test(text),
+        10_000,
+      );
       session.writeRaw("M");
       await harness.waitForSnapshot(
         session,
@@ -644,7 +648,11 @@ jjTest(
       );
       expect(rebaseRefusal).toContain("Rebase moves one revision");
       await session.press("escape");
-      await harness.waitForSnapshot(session, (text) => !/Esc (Dismiss|Close)/.test(text), 10_000);
+      await harness.waitForSnapshot(
+        session,
+        (text) => !/Esc (Dismiss|Close|Cancel)/.test(text),
+        10_000,
+      );
       session.writeRaw("M");
       await harness.waitForSnapshot(
         session,
