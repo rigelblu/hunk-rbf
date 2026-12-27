@@ -390,10 +390,11 @@ nativeTest(
     const bin = join(repo.root, "held-jj-bin");
     const hold = join(repo.root, "hold-jj");
     const seen = join(repo.root, "held-calls");
+    const calls = join(repo.root, "jj-calls");
     mkdirSync(bin);
     writeFileSync(
       join(bin, "jj"),
-      `#!/bin/sh\nif [ -f ${JSON.stringify(hold)} ]; then\n  printf '%s\\n' "$*" >> ${JSON.stringify(seen)}\n  while [ -f ${JSON.stringify(hold)} ]; do sleep 0.02; done\nfi\nexec ${JSON.stringify(Bun.which("jj")!)} "$@"\n`,
+      `#!/bin/sh\nif [ -f ${JSON.stringify(hold)} ]; then\n  printf '%s\\n' "$*" >> ${JSON.stringify(seen)}\n  while [ -f ${JSON.stringify(hold)} ]; do sleep 0.02; done\nfi\necho start >> ${JSON.stringify(calls)}\n${JSON.stringify(Bun.which("jj")!)} "$@"\ncode=$?\necho end >> ${JSON.stringify(calls)}\nexit $code\n`,
     );
     chmodSync(join(bin, "jj"), 0o755);
     const session = await harness.launchHunk({
@@ -409,6 +410,16 @@ nativeTest(
     });
     try {
       await session.waitForText(/third/, { timeout: 15_000 });
+      // Automatic refresh starts with a refresh of its own. While the question holds that one back,
+      // no further check starts, so let it finish: every call ended, and no new one for a while.
+      let settled = "";
+      for (let quiet = 0, i = 0; quiet < 10 && i < 300; i++) {
+        await Bun.sleep(50);
+        const log = readFileSync(calls, "utf8");
+        const isIdle = log.split("start").length === log.split("end").length;
+        quiet = isIdle && log === settled ? quiet + 1 : 0;
+        settled = log;
+      }
       await session.press("u");
       await session.waitForText(recoveryKeys("Undo"), { timeout: 15_000 });
       const head = repo.operation();
