@@ -6,12 +6,14 @@ import { FSWatcher, type ChokidarOptions } from "chokidar";
 import { createWatchTestClock } from "../../../../../test/helpers/watchTest";
 import { createWatchController, WATCH_EVENT_SOURCE_STARTUP_TIMEOUT_CODE } from "./controller";
 import {
+  createNativeDirectoryEntriesWatcher,
   createNativeTreeWatcher,
   createWatchObserver,
   type NativeRecursiveWatchFactory,
+  type WatchEntriesBackend,
   type WatchTreeBackend,
 } from "./observer";
-import type { DirectoryTreeWatchTarget, WatchPlan } from "./plan";
+import type { DirectoryEntriesWatchTarget, DirectoryTreeWatchTarget, WatchPlan } from "./plan";
 import {
   createChunkedTreeWatcher,
   PORTABLE_TREE_BATCH_SIZE,
@@ -708,5 +710,285 @@ describe("portable tree batches", () => {
     expect(ready).toBe(1);
     await source.close();
     expect(fixture.batches[0]!.closes).toBe(1);
+  });
+});
+
+/** Build one exact-entry target for backend and native-entry tests. */
+function entriesTarget(
+  directory = resolve("watch-test-root", ".git"),
+): DirectoryEntriesWatchTarget {
+  return {
+    kind: "directory-entries",
+    directory,
+    entries: [join(directory, "HEAD"), join(directory, "packed-refs")],
+    sources: ["vcs-metadata"],
+  };
+}
+
+/** Build a controllable entries backend that records construction and closes. */
+function fakeEntriesBackend(calls: string[], name: string): WatchEntriesBackend {
+  return () => {
+    calls.push(name);
+    return {
+      close() {
+        calls.push(`${name}:close`);
+      },
+      onError() {},
+      whenReady(callback) {
+        queueMicrotask(callback);
+      },
+    };
+  };
+}
+
+/** Start a directory-entries observer with synthetic platform and injected backends. */
+async function selectedEntriesBackend(platform: NodeJS.Platform) {
+  const calls: string[] = [];
+  const plan: WatchPlan = { coverage: "hybrid", targets: [entriesTarget()] };
+  const observer = createWatchObserver(
+    plan,
+    { onEvent() {}, onError() {} },
+    {
+      platform,
+      entriesBackends: {
+        native: fakeEntriesBackend(calls, "native"),
+        portable: fakeEntriesBackend(calls, "portable"),
+      },
+    },
+  );
+  await observer.ready;
+  observer.close();
+  await observer.closed;
+  return calls;
+}
+
+describe("watch directory-entries backend selection", () => {
+  test("uses native non-recursive watch on darwin", async () => {
+    expect(await selectedEntriesBackend("darwin")).toEqual(["native", "native:close"]);
+  });
+
+  test.each(["linux", "win32", "android", "freebsd"] as const)(
+    "keeps Chokidar directory-entries watch on %s",
+    async (platform) => {
+      expect(await selectedEntriesBackend(platform)).toEqual(["portable", "portable:close"]);
+    },
+  );
+});
+
+describe("native directory-entries watcher", () => {
+  test("emits for matching entries, ignores siblings, and emits conservatively on missing filenames", () => {
+    let emit!: (filename: string | Buffer | null) => void;
+    let events = 0;
+    const watcher = createNativeDirectoryEntriesWatcher(
+      entriesTarget(),
+      () => events++,
+      (_directory, onChange) => {
+        emit = onChange;
+        return { close() {}, onError() {} };
+      },
+    );
+
+    emit("index");
+    emit("COMMIT_EDITMSG");
+    emit("HEAD");
+    emit(Buffer.from("packed-refs"));
+    emit(null);
+    emit("");
+
+    expect(events).toBe(4);
+    watcher.close();
+  });
+
+  test("falls back to the nearest existing ancestor when missing at startup and promotes on creation", () => {
+    const root = resolve("watch-test-root");
+    const parent = join(root, "a");
+    const targetDir = join(parent, "b");
+    const targetFile = join(targetDir, "HEAD");
+    const existing = new Set<string>([root]);
+    const watchers = new Map<
+      string,
+      {
+        emit: (filename: string | Buffer | null) => void;
+        reportError: (error: unknown) => void;
+        closes: number;
+      }
+    >();
+    const opened: string[] = [];
+    const factory: NativeRecursiveWatchFactory = (directory, onChange) => {
+      if (!existing.has(directory)) {
+        throw Object.assign(new Error(`missing ${directory}`), { code: "ENOENT" });
+      }
+      opened.push(directory);
+      const record = {
+        emit: onChange,
+        reportError: (_error: unknown) => {},
+        closes: 0,
+      };
+      watchers.set(directory, record);
+      return {
+        close() {
+          record.closes++;
+        },
+        onError(callback) {
+          record.reportError = callback;
+        },
+      };
+    };
+
+    let events = 0;
+    const errors: unknown[] = [];
+    const watcher = createNativeDirectoryEntriesWatcher(
+      entriesTarget(targetDir),
+      () => events++,
+      factory,
+      {
+        pathExists: (path) => existing.has(path),
+        readEntrySignature: (path) => (existing.has(path) ? "present" : "missing"),
+        startupRecheckDelaysMs: [],
+      },
+    );
+    watcher.onError((error) => errors.push(error));
+
+    expect(opened).toEqual([root]);
+
+    // Unrelated sibling in the ancestor does not re-attach or emit.
+    watchers.get(root)!.emit("unrelated");
+    expect(opened).toEqual([root]);
+    expect(events).toBe(0);
+
+    // Null filename when child is still absent does not thrash the active ancestor handle.
+    watchers.get(root)!.emit(null);
+    expect(opened).toEqual([root]);
+    expect(watchers.get(root)!.closes).toBe(0);
+
+    // Creating the full path plus the watched entry promotes directly and emits once.
+    existing.add(parent);
+    existing.add(targetDir);
+    existing.add(targetFile);
+    watchers.get(root)!.emit("a");
+    expect(opened).toEqual([root, targetDir]);
+    expect(watchers.get(root)!.closes).toBe(1);
+    expect(events).toBe(1);
+
+    // Subsequent events on the promoted handle filter normally and forward errors.
+    watchers.get(targetDir)!.emit("index");
+    watchers.get(targetDir)!.emit("HEAD");
+    expect(events).toBe(2);
+
+    const error = new Error("promoted watcher error");
+    watchers.get(targetDir)!.reportError(error);
+    expect(errors).toEqual([error]);
+
+    watcher.close();
+    expect(watchers.get(targetDir)!.closes).toBe(1);
+    watchers.get(targetDir)!.emit("HEAD");
+    expect(events).toBe(2);
+  });
+
+  test("propagates non-ENOENT construction errors without walking ancestors", () => {
+    const opened: string[] = [];
+    expect(() =>
+      createNativeDirectoryEntriesWatcher(
+        entriesTarget(),
+        () => {},
+        (directory) => {
+          opened.push(directory);
+          throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+        },
+      ),
+    ).toThrow("permission denied");
+    expect(opened).toHaveLength(1);
+  });
+
+  test("promotes a missing directory via the ancestor timer even if the ancestor drops mkdir", async () => {
+    const root = resolve("watch-test-root");
+    const targetDir = join(root, "late");
+    const targetFile = join(targetDir, "HEAD");
+    const existing = new Set<string>([root]);
+    const opened: string[] = [];
+    let closes = 0;
+    const factory: NativeRecursiveWatchFactory = (directory) => {
+      if (!existing.has(directory)) {
+        throw Object.assign(new Error(`missing ${directory}`), { code: "ENOENT" });
+      }
+      opened.push(directory);
+      return {
+        close() {
+          closes++;
+        },
+        onError() {},
+      };
+    };
+
+    let events = 0;
+    const watcher = createNativeDirectoryEntriesWatcher(
+      entriesTarget(targetDir),
+      () => events++,
+      factory,
+      {
+        pathExists: (path) => existing.has(path),
+        readEntrySignature: (path) => (existing.has(path) ? "present" : "missing"),
+        ancestorCheckIntervalMs: 10,
+        startupRecheckDelaysMs: [],
+      },
+    );
+    try {
+      expect(opened).toEqual([root]);
+      existing.add(targetDir);
+      existing.add(targetFile);
+      // Do not emit any ancestor fs.watch event; the fallback timer must promote anyway.
+      const deadline = performance.now() + 500;
+      while (opened.length < 2 && performance.now() < deadline) {
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 5));
+      }
+      expect(opened).toEqual([root, targetDir]);
+      expect(events).toBe(1);
+    } finally {
+      watcher.close();
+    }
+    expect(closes).toBe(2);
+  });
+
+  test("catches an entry changed right after attach via startup re-check and stops after close", async () => {
+    const target = entriesTarget();
+    let headSig = "v1";
+    let events = 0;
+    const watcher = createNativeDirectoryEntriesWatcher(
+      target,
+      () => events++,
+      () => ({ close() {}, onError() {} }),
+      {
+        readEntrySignature: (path) => (path.endsWith("HEAD") ? headSig : "missing"),
+        startupRecheckDelaysMs: [15, 45],
+      },
+    );
+    try {
+      // Entry changes immediately after attach without native fs.watch emitting.
+      headSig = "v2";
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 30));
+      expect(events).toBe(1);
+      // Unchanged on second startup check emits nothing more.
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 40));
+      expect(events).toBe(1);
+    } finally {
+      watcher.close();
+    }
+
+    // Closing before a startup re-check cancels it and suppresses late events.
+    let closedEvents = 0;
+    let closedSig = "v1";
+    const closedWatcher = createNativeDirectoryEntriesWatcher(
+      target,
+      () => closedEvents++,
+      () => ({ close() {}, onError() {} }),
+      {
+        readEntrySignature: (path) => (path.endsWith("HEAD") ? closedSig : "missing"),
+        startupRecheckDelaysMs: [15],
+      },
+    );
+    closedSig = "v2";
+    closedWatcher.close();
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 35));
+    expect(closedEvents).toBe(0);
   });
 });
