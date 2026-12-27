@@ -305,7 +305,10 @@ describe("live review opened from history", () => {
   /** Mount a review the way history opens one it keeps current, over a change held in memory. */
   async function openLiveTestReview(
     files: Record<string, string[]>,
-    { returnToHistory = true } = {},
+    {
+      returnToHistory = true,
+      watchPlan,
+    }: { returnToHistory?: boolean; watchPlan?: () => never } = {},
   ) {
     let failure: Error | undefined;
     let gate: ReturnType<typeof createTestDeferred<void>> | undefined;
@@ -362,6 +365,7 @@ describe("live review opened from history", () => {
                 };
               },
               watchSignature: signature,
+              ...(watchPlan ? { watchPlan } : {}),
             },
           },
         });
@@ -381,6 +385,7 @@ describe("live review opened from history", () => {
     bootstrap.extensions = extensions;
     const watch = createWatchTestRuntime();
     delete watch.runtime.getSignature;
+    if (watchPlan) delete watch.runtime.resolvePlan;
     const setup = await testRender(
       <AppHost
         bootstrap={bootstrap}
@@ -534,6 +539,29 @@ describe("live review opened from history", () => {
         await live.check();
         expect(live.status(), cause).toEndWith("● live");
       }
+      expect(logged.mock.calls.filter(([text]) => String(text).startsWith("Failed to"))).toEqual(
+        [],
+      );
+    } finally {
+      logged.mockRestore();
+      await live.close();
+    }
+  });
+
+  test("a throwing extension watchPlan reports can't update instead of leaving live on screen", async () => {
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    const live = await openLiveTestReview(
+      { "a.ts": ["first"] },
+      {
+        watchPlan: () => {
+          throw new Error("Watch plan unavailable.\nCheck extension config.");
+        },
+      },
+    );
+    try {
+      await flushUntil(live.setup, () => live.frame().includes("○ live"), "the watchPlan failure");
+      expect(live.status()).toEndWith("○ live · can't update: Watch plan unavailable");
+      expect(live.frame()).not.toContain("● live");
       expect(logged.mock.calls.filter(([text]) => String(text).startsWith("Failed to"))).toEqual(
         [],
       );
