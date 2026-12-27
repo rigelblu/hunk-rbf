@@ -172,9 +172,11 @@ describe("JjVcsAdapter", () => {
         const externalTarget = plan.targets[2];
         expect(externalTarget?.kind).toBe("directory-entries");
         if (externalTarget?.kind === "directory-entries") {
+          // On Windows JJ keeps its config under APPDATA, whatever XDG_CONFIG_HOME says.
+          const configHome = process.platform === "win32" ? process.env.APPDATA! : xdg;
           expect(
             normalizeComparablePath(externalTarget.directory).startsWith(
-              normalizeComparablePath(join(xdg, "jj", "repos")),
+              normalizeComparablePath(join(configHome, "jj", "repos")),
             ),
           ).toBe(true);
           expect(externalTarget.entries).toEqual([join(externalTarget.directory, "config.toml")]);
