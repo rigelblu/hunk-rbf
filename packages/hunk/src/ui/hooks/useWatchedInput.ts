@@ -100,7 +100,8 @@ export function useWatchedInput({
       plan = (runtime.resolvePlan ?? resolveWatchPlan)(input, reloadContext);
       if (!plan) return;
     } catch (error) {
-      console.error("Failed to initialize watch mode.", error);
+      if (observerRef.current) observerRef.current.failed(error);
+      else console.error("Failed to initialize watch mode.", error);
       return;
     }
 
