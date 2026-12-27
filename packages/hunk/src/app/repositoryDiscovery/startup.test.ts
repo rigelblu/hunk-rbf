@@ -84,7 +84,8 @@ for (const command of ["log", "diff", "show"] as const) {
       if (command === "log") {
         expect(selected.kind).toBe("history-interactive");
         if (selected.kind !== "history-interactive") throw new Error("No history");
-        expect(selected.bootstrap.repoRoot).toBe(repo);
+        // Git prints forward slashes on Windows too.
+        expect(resolve(selected.bootstrap.repoRoot)).toBe(repo);
         const page = await selected.bootstrap.source.read({ limit: 10 });
         expect(JSON.stringify(page)).toContain("selected history proof");
       } else {
