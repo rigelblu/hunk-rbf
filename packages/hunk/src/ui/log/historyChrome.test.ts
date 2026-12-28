@@ -33,12 +33,11 @@ describe("planHistoryChrome", () => {
           }
   });
 
-  test("minimal draws one row above the list, with or without a context line", () => {
+  test("minimal draws nothing above the list, with or without a context line", () => {
     for (const menuBar of [true, false])
       for (const contextRows of [0, 1]) {
         const plan = planHistoryChrome({ menuBar, minimal: true, query: NO_QUERY, contextRows });
-        expect(plan.hasMenuRow).toBe(false);
-        expect((plan.hasSpacer ? 1 : 0) + contextRows).toBe(1);
+        expect([plan.hasMenuRow, plan.hasSpacer, plan.top]).toEqual([false, false, []]);
       }
   });
 

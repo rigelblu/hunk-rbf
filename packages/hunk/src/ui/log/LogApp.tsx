@@ -143,7 +143,7 @@ function hasModifier(key: KeyEvent) {
 /**
  * Render graph cells in their lane colors, and the words JJ writes on a graph line as text.
  * With `workingCopyBlock`, JJ's `@` stands on a filled block that takes the blank cell on each side.
- * When `@` comes first in the graph, its caller fills the cell before it.
+ * When `@` comes first in the graph, its caller fills the cell before it, if there is one.
  */
 function HistoryGraphLine({
   text,
@@ -389,6 +389,14 @@ export function LogApp({
     snapshot.graphStyle,
   );
   const minimal = snapshot.presentation.minimal ?? false;
+  // Minimal starts the graph in the first column, as jjui does. Color and labels (`<< move >>`, the
+  // range's background) already say what the mark cells say; without color those cells stay.
+  const listPaddingLeft = minimal ? 0 : 1;
+  const markColumnWidth = minimal && useColor ? 0 : LOG_FOCUS_CELLS_WIDTH;
+  /** The width rows are planned for: the cells given up on the left go to their text. */
+  const rowWidthFor = (terminalWidth: number) =>
+    terminalWidth + (1 - listPaddingLeft) + (LOG_FOCUS_CELLS_WIDTH - markColumnWidth);
+  const rowProjectionWidth = rowWidthFor(terminal.width);
   // A custom revset can leave commits out between two rows, so no screen hint offers a range there.
   const canReviewRange = snapshot.query?.mode !== "custom";
   const queryView = planHistoryQueryView(snapshot.query, terminal, snapshot.graphStyle, {
@@ -438,7 +446,7 @@ export function LogApp({
           ? projectResponsiveLogRow({
               row,
               presentation: controller.getSnapshot().presentation,
-              width: renderer.width,
+              width: rowWidthFor(renderer.width),
               rebase: desiredRebasePresentation,
             }).commitHeight
           : 2;
@@ -472,11 +480,11 @@ export function LogApp({
           projectResponsiveLogRow({
             row: controller.getSnapshot().rows[index]!,
             presentation: controller.getSnapshot().presentation,
-            width: terminal.width,
+            width: rowProjectionWidth,
             rebase: controller.getRebasePresentation(),
           }).rebase?.annotationBefore.length ?? 0;
         return viewportShowsFirstLine(
-          controller.planViewport(bodyHeight, terminal.width),
+          controller.planViewport(bodyHeight, rowProjectionWidth),
           index,
           leadRows,
           index === controller.getSnapshot().selected ? controller.getSnapshot().entryScroll : 0,
@@ -700,8 +708,6 @@ export function LogApp({
       );
     scopeLines = visibleScope;
   }
-  const markColumnWidth = LOG_FOCUS_CELLS_WIDTH;
-  const rowProjectionWidth = terminal.width;
   const viewportBodyHeight = resolveLogViewportBodyHeight(
     terminal.height -
       scopeLines.length -
@@ -1864,6 +1870,69 @@ export function LogApp({
     const delta = direction === "up" ? -3 : direction === "down" ? 3 : 0;
     if (delta) controller.scrollView(delta, viewportBodyHeight);
   };
+  const contextBlock = historyContextLines.length ? (
+    <box
+      style={{
+        width: "100%",
+        height: historyContextLines.length,
+        paddingLeft: 1,
+        paddingRight: 1,
+        flexDirection: "column",
+      }}
+    >
+      {historyContextLines.map((line, index) => {
+        const copyWords = index === 0 ? rebaseCopySuffix : "";
+        return (
+          <box key={index} style={{ height: 1, flexDirection: "row" }}>
+            <text
+              onMouseUp={(event: TuiMouseEvent) => {
+                if (desiredRebasePresentation && event.button === MouseButton.LEFT) {
+                  event.stopPropagation();
+                  executeCommand("hunk.history.rebaseScope");
+                }
+              }}
+              fg={actionContext && index === 0 ? theme.text : theme.muted}
+              style={{ height: 1, flexGrow: copyWords ? 0 : 1, flexShrink: 0 }}
+            >
+              {actionContext && index === 0 ? (
+                abandonRuns ? (
+                  abandonRuns.map((run, at) =>
+                    run.role ? (
+                      <span
+                        key={at}
+                        fg={captionIdColors[run.role === "idUnique" ? "unique" : "rest"]}
+                        attributes={
+                          run.role === "idUnique" ? TextAttributes.BOLD : TextAttributes.NONE
+                        }
+                      >
+                        {run.text}
+                      </span>
+                    ) : (
+                      <b key={at}>{run.text}</b>
+                    ),
+                  )
+                ) : (
+                  <b>{line}</b>
+                )
+              ) : (
+                line
+              )}
+            </text>
+            {copyWords ? (
+              // The copy words sit beside the Scope target, never inside it.
+              <text
+                fg={theme.muted}
+                style={{ height: 1, flexGrow: 1 }}
+                onMouseUp={(event: TuiMouseEvent) => event.stopPropagation()}
+              >
+                {copyWords}
+              </text>
+            ) : null}
+          </box>
+        );
+      })}
+    </box>
+  ) : null;
   const menuBar = (
     <MenuBar
       activeMenuId={menu.activeMenuId}
@@ -1913,69 +1982,7 @@ export function LogApp({
           )}
         </box>
       ) : null}
-      {historyContextLines.length ? (
-        <box
-          style={{
-            width: "100%",
-            height: historyContextLines.length,
-            paddingLeft: 1,
-            paddingRight: 1,
-            flexDirection: "column",
-          }}
-        >
-          {historyContextLines.map((line, index) => {
-            const copyWords = index === 0 ? rebaseCopySuffix : "";
-            return (
-              <box key={index} style={{ height: 1, flexDirection: "row" }}>
-                <text
-                  onMouseUp={(event: TuiMouseEvent) => {
-                    if (desiredRebasePresentation && event.button === MouseButton.LEFT) {
-                      event.stopPropagation();
-                      executeCommand("hunk.history.rebaseScope");
-                    }
-                  }}
-                  fg={actionContext && index === 0 ? theme.text : theme.muted}
-                  style={{ height: 1, flexGrow: copyWords ? 0 : 1, flexShrink: 0 }}
-                >
-                  {actionContext && index === 0 ? (
-                    abandonRuns ? (
-                      abandonRuns.map((run, at) =>
-                        run.role ? (
-                          <span
-                            key={at}
-                            fg={captionIdColors[run.role === "idUnique" ? "unique" : "rest"]}
-                            attributes={
-                              run.role === "idUnique" ? TextAttributes.BOLD : TextAttributes.NONE
-                            }
-                          >
-                            {run.text}
-                          </span>
-                        ) : (
-                          <b key={at}>{run.text}</b>
-                        ),
-                      )
-                    ) : (
-                      <b>{line}</b>
-                    )
-                  ) : (
-                    line
-                  )}
-                </text>
-                {copyWords ? (
-                  // The copy words sit beside the Scope target, never inside it.
-                  <text
-                    fg={theme.muted}
-                    style={{ height: 1, flexGrow: 1 }}
-                    onMouseUp={(event: TuiMouseEvent) => event.stopPropagation()}
-                  >
-                    {copyWords}
-                  </text>
-                ) : null}
-              </box>
-            );
-          })}
-        </box>
-      ) : null}
+      {minimal ? null : contextBlock}
       {chrome.hasSpacer ? (
         <box style={{ width: "100%", height: 1 }} onMouseScroll={scrollHistory} />
       ) : null}
@@ -1984,7 +1991,7 @@ export function LogApp({
           width: "100%",
           height: viewportBodyHeight,
           flexDirection: "column",
-          paddingLeft: 1,
+          paddingLeft: listPaddingLeft,
           paddingRight: 1,
         }}
         onMouseUp={() => menu.closeMenu()}
@@ -2156,6 +2163,10 @@ export function LogApp({
             const outdent = projected.metadataHeader?.outdent ?? 0;
             const sourceSelected =
               operationMark?.tags.includes("from") || Boolean(projected.rebase?.role);
+            const rangeRail =
+              selected && (snapshot.selectionAnchor !== null || snapshot.visualSelectionActive);
+            // Without the rail only the background shows a range; a marked row still says `Selected`.
+            const showsRangeByBand = rangeRail && !markColumnWidth;
             const rowColors = planHistoryRowColors({
               theme,
               palette: logPalette,
@@ -2166,7 +2177,7 @@ export function LogApp({
                   : index === snapshot.selected
               )
                 ? "highlighted"
-                : useColor && (persistentSelected || sourceSelected)
+                : useColor && !showsRangeByBand && (persistentSelected || sourceSelected)
                   ? "marked"
                   : selected &&
                       (inlineSummaryRevisionId === undefined ||
@@ -2183,8 +2194,6 @@ export function LogApp({
             const blockBeforeGraph = projected.graph.startsWith(JJ_WORKING_COPY_NODE)
               ? workingCopyBlock?.fill
               : undefined;
-            const rangeRail =
-              selected && (snapshot.selectionAnchor !== null || snapshot.visualSelectionActive);
             const rolePalette = squashRole
               ? resolveOperationRolePalette(theme, squashRole, rowBackground, useColor)
               : projected.rebase?.role
@@ -2458,47 +2467,49 @@ export function LogApp({
                         lastClick.current = { at: now, revisionId: row.commit.revisionId };
                       }}
                     >
-                      <box
-                        style={{
-                          width: LOG_FOCUS_CELLS_WIDTH,
-                          height: projected.textRowCount,
-                          flexShrink: 0,
-                          flexDirection: "row",
-                        }}
-                      >
+                      {markColumnWidth ? (
                         <box
-                          style={{ width: 1, height: projected.textRowCount }}
-                          onMouseUp={(event: TuiMouseEvent) => {
-                            const current = operations.getSnapshot();
-                            if (
-                              !activity.active ||
-                              current.operation !== "rebase" ||
-                              !current.visit
-                            )
-                              return;
-                            event.stopPropagation();
-                            lastClick.current = { revisionId: null, at: 0 };
+                          style={{
+                            width: LOG_FOCUS_CELLS_WIDTH,
+                            height: projected.textRowCount,
+                            flexShrink: 0,
+                            flexDirection: "row",
                           }}
                         >
-                          <text fg={rowColors.accent}>
-                            {operation.operation === "rebase" &&
-                            operation.visit &&
-                            operations.indicator(row.commit.revisionId) === "✓"
-                              ? "✓"
-                              : // Built-in Rebase marks its destination with the caption alone;
-                                // an extension's own Rebase keeps the `>` focus mark.
-                                operation.operation === "rebase" &&
-                                  operation.visit &&
-                                  !isBuiltInRebase &&
-                                  index === snapshot.selected
-                                ? ">"
-                                : " "}
+                          <box
+                            style={{ width: 1, height: projected.textRowCount }}
+                            onMouseUp={(event: TuiMouseEvent) => {
+                              const current = operations.getSnapshot();
+                              if (
+                                !activity.active ||
+                                current.operation !== "rebase" ||
+                                !current.visit
+                              )
+                                return;
+                              event.stopPropagation();
+                              lastClick.current = { revisionId: null, at: 0 };
+                            }}
+                          >
+                            <text fg={rowColors.accent}>
+                              {operation.operation === "rebase" &&
+                              operation.visit &&
+                              operations.indicator(row.commit.revisionId) === "✓"
+                                ? "✓"
+                                : // Built-in Rebase marks its destination with the caption alone;
+                                  // an extension's own Rebase keeps the `>` focus mark.
+                                  operation.operation === "rebase" &&
+                                    operation.visit &&
+                                    !isBuiltInRebase &&
+                                    index === snapshot.selected
+                                  ? ">"
+                                  : " "}
+                            </text>
+                          </box>
+                          <text fg={rowColors.accent} bg={rangeRail ? undefined : blockBeforeGraph}>
+                            {rangeRail ? "|" : " "}
                           </text>
                         </box>
-                        <text fg={rowColors.accent} bg={rangeRail ? undefined : blockBeforeGraph}>
-                          {rangeRail ? "|" : " "}
-                        </text>
-                      </box>
+                      ) : null}
                       {projected.graphWidth ? (
                         <box
                           style={{
@@ -2651,7 +2662,7 @@ export function LogApp({
                       </box>
                     </box>
                     {/* Cutoff markers are not revisions: they carry no checkbox and continue the
-                      graph lanes, which start after the focus and mark cells. */}
+                      graph lanes, which start after the mark cells when those are drawn. */}
                     <box
                       style={{
                         width: "100%",
@@ -2725,6 +2736,7 @@ export function LogApp({
           ))}
         </box>
       ) : null}
+      {minimal ? contextBlock : null}
       {operationDocked ? (
         operation.modal!.render(operationFrame())
       ) : operation.rebaseScopeOpen ? (

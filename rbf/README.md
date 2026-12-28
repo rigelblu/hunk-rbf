@@ -430,9 +430,11 @@ There's no setting for it. The timeline and Hunk's Graph view keep their own spa
 
 # 🔵⋯ See only your revisions in history
 
-Press `Alt+M`, or choose **View → Minimal**, to hide the menu, the revset and status lines above the list, and the standing lines below it. You see about two more revisions. The keys at the bottom stay. Press it again to bring everything back.
+Press `Alt+M`, or choose **View → Minimal**, to hide the menu, the revset and status lines above the list, and the standing lines below it. Your revisions start in the top left corner of the screen, as in jjui, and about two more fit. The keys at the bottom stay. Press it again to bring everything back.
 
-One row stays above the list. It is blank until it has something to say: `2 selected` when you mark revisions, `Squash` or `Rebase · 1 source` while a step is open. So the list doesn't move when you start one.
+`2 selected`, `Squash` or `Rebase · 1 source` show below the list, above the keys. So your revisions stay where they are when you mark one or start a step. Only when you're on the last one on screen does the list scroll, to keep it in view.
+
+Minimal also leaves out the two cells beside the graph, where a review range draws `|` and Rebase draws `✓`. The range's background and `<< move >>` say the same. With `--color never` those cells stay.
 
 `F10` opens the menus as before. The menu row shows over the first row while a menu is open. In minimal mode the header no longer says which revset filters the list; press `L` to see it.
 
