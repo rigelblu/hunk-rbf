@@ -423,6 +423,36 @@ describe("empty working copies", () => {
     expect(await readEmptyTestSubjects(adapter, repo)).toEqual(["mine", "theirs"]);
   });
 
+  unixJjTest("waits for the automatic check it cancels", async () => {
+    const { root, repo, peer } = createEmptinessTestRepo();
+    const slow = join(root, "slow");
+    const asked = join(root, "asked");
+    writeFileSync(slow, "");
+    const jjExecutable = createWrappedTestJj(
+      root,
+      `case "$*" in *"-R ${peer} "*) if [ -e ${slow} ]; then echo $$ > ${asked}; exec sleep 60; fi;; esac`,
+    );
+    const adapter = createJjVcsAdapter({ jjExecutable });
+    const abort = new AbortController();
+    const watch = Promise.resolve(
+      adapter.history.watchSignature({ all: true }, { cwd: repo, signal: abort.signal }),
+    ).catch((error: unknown) => error);
+    while (!existsSync(asked) || !readFileSync(asked, "utf8").trim()) await Bun.sleep(5);
+    abort.abort(new Error("stopped"));
+    expect(await watch).toEqual(new Error("stopped"));
+    const pid = Number(readFileSync(asked, "utf8"));
+    const isAlive = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    expect(isAlive()).toBe(false);
+    rmSync(slow);
+    expect(await readEmptyTestSubjects(adapter, repo)).toEqual(["mine", "theirs"]);
+  });
+
   jjTest("lets jj commands work in a folder while checks run there", async () => {
     const { repo, peer, jj } = createEmptinessTestRepo();
     const { history } = createJjVcsAdapter();
