@@ -557,6 +557,14 @@ removedContentBg = "#78081acc"
 
 Hunk composites partial alpha over the actual ordinary or moved diff row, then applies selection and readable foreground contrast. Existing six-digit colors remain exact, and opaque eight-digit colors are accepted anywhere a custom-theme color is valid. Partial alpha is intentionally limited to `addedContentBg` and `removedContentBg`; validation errors name any unsupported key.
 
+# 🔵⋯ See your terminal's background behind history
+
+`transparent_background = true` at the top level of `~/.config/hunk/config.toml` covers history as well as reviews. Your terminal's own background then shows behind the header, the revisions and the key row.
+
+- **What keeps its color:** the highlighted revision, marked revisions and a range
+- **What stays solid:** menus, dialogs, and the panels at the bottom, so they read on any background
+- **Text colors don't change.** Hunk picks them for the theme's own background, so choose a light theme on a light terminal and a dark one on a dark terminal
+
 # 🔵⋯ Empty JJ revisions
 
 Since Hunk RBF 0.10.0, Hunk shows `(empty)` before a JJ revision's description in interactive, compact, and medium history. JJ reports whether the whole revision contributes changes against its auto-merged parents. A described revision can be empty; an undescribed revision can contain changes. Ref, graph, and ASCII controls leave the empty label visible.

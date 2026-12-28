@@ -66,6 +66,7 @@ export function StatusLine({
   snapshot,
   terminalWidth,
   theme,
+  backgroundColor = theme.panelAlt,
   onCloseMenu,
   onExitMode,
   onItemClick,
@@ -78,6 +79,8 @@ export function StatusLine({
   snapshot: StatusLineSnapshot;
   terminalWidth: number;
   theme: AppTheme;
+  /** The fill behind the line, when it differs from the one the theme's colors are made for. */
+  backgroundColor?: string;
   onCloseMenu?: () => void;
   onExitMode?: () => void;
   onItemClick?: (id: string) => void;
@@ -99,7 +102,7 @@ export function StatusLine({
     <box
       style={{
         height: 1,
-        backgroundColor: theme.panelAlt,
+        backgroundColor,
         paddingLeft: STATUS_LINE_PADDING,
         paddingRight: STATUS_LINE_PADDING,
         alignItems: "center",

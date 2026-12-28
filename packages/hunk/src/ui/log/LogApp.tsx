@@ -17,6 +17,7 @@ import {
   useTerminalDimensions,
 } from "@opentui/react";
 import { basename } from "node:path";
+import { withTransparentSurfaces, type AppTheme } from "../themes";
 import {
   useCallback,
   useEffect,
@@ -113,7 +114,7 @@ import {
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistorySummaryField } from "./HistorySummaryView";
-import { planHistoryRowColors } from "./rowPalette";
+import { planHistoryRowColors, type HistoryRowBand } from "./rowPalette";
 import { historyScopeText } from "../history/staticProjection";
 import { startHistoryAutoRefresh, type HistoryAutoRefresh } from "./historyAutoRefresh";
 import { historyNoticeLifetimeMs } from "./noticeLifetime";
@@ -368,6 +369,9 @@ export function LogApp({
   const chromeTheme = useColor
     ? themeSelector.baseTheme
     : monochromeLogTheme(themeSelector.baseTheme, terminalThemeMode);
+  // Paints what the terminal's own background may show behind. No color is computed from this
+  // theme: it has no background to choose one against.
+  const surfaceTheme = runtime.transparentBackground ? withTransparentSurfaces(theme) : theme;
   const logPalette = resolveInteractiveLogPalette(theme);
   const graphColors =
     snapshot.presentation.graph && snapshot.graphStyle !== "native"
@@ -1933,13 +1937,13 @@ export function LogApp({
       })}
     </box>
   ) : null;
-  const menuBar = (
+  const renderMenuBar = (barTheme: AppTheme) => (
     <MenuBar
       activeMenuId={menu.activeMenuId}
       menuSpecs={historyMenuSpecs}
       compact={terminal.width < 42}
       terminalWidth={terminal.width}
-      theme={theme}
+      theme={barTheme}
       topTitle={`${sanitizeTerminalLine(basename(runtime.repoRoot))} · ${sanitizeTerminalLine(runtime.providerName)} history`}
       onHoverMenu={(id) => {
         if (operations.isAdmitting()) return;
@@ -1956,10 +1960,10 @@ export function LogApp({
         width: "100%",
         height: "100%",
         flexDirection: "column",
-        backgroundColor: theme.background,
+        backgroundColor: surfaceTheme.background,
       }}
     >
-      {chrome.hasMenuRow ? menuBar : null}
+      {chrome.hasMenuRow ? renderMenuBar(surfaceTheme) : null}
 
       {chrome.top.length ? (
         <box
@@ -2167,24 +2171,23 @@ export function LogApp({
               selected && (snapshot.selectionAnchor !== null || snapshot.visualSelectionActive);
             // Without the rail only the background shows a range; a marked row still says `Selected`.
             const showsRangeByBand = rangeRail && !markColumnWidth;
+            const band: HistoryRowBand = (
+              inlineSummaryRevisionId !== undefined ? inlineSummaryRow : index === snapshot.selected
+            )
+              ? "highlighted"
+              : useColor && !showsRangeByBand && (persistentSelected || sourceSelected)
+                ? "marked"
+                : selected &&
+                    (inlineSummaryRevisionId === undefined ||
+                      snapshot.selectionAnchor !== null ||
+                      snapshot.visualSelectionActive)
+                  ? "range"
+                  : "none";
             const rowColors = planHistoryRowColors({
               theme,
               palette: logPalette,
               graphColors,
-              band: (
-                inlineSummaryRevisionId !== undefined
-                  ? inlineSummaryRow
-                  : index === snapshot.selected
-              )
-                ? "highlighted"
-                : useColor && !showsRangeByBand && (persistentSelected || sourceSelected)
-                  ? "marked"
-                  : selected &&
-                      (inlineSummaryRevisionId === undefined ||
-                        snapshot.selectionAnchor !== null ||
-                        snapshot.visualSelectionActive)
-                    ? "range"
-                    : "none",
+              band,
               color: useColor,
             });
             const rowBackground = rowColors.background;
@@ -2412,7 +2415,7 @@ export function LogApp({
                         height: projected.textRowCount,
                         width: "100%",
                         flexDirection: "row",
-                        backgroundColor: rowBackground,
+                        backgroundColor: band === "none" ? surfaceTheme.background : rowBackground,
                       }}
                       onMouseUp={(event: TuiMouseEvent) => {
                         clearTransientNotice();
@@ -2796,6 +2799,7 @@ export function LogApp({
           }}
           terminalWidth={terminal.width}
           theme={theme}
+          backgroundColor={surfaceTheme.panelAlt}
           onCloseMenu={menu.closeMenu}
           onItemClick={(id) => {
             menu.closeMenu();
@@ -2816,7 +2820,7 @@ export function LogApp({
         <box
           style={{ position: "absolute", top: 0, left: 0, width: "100%", height: 1, zIndex: 40 }}
         >
-          {menuBar}
+          {renderMenuBar(theme)}
         </box>
       ) : null}
       {menu.activeMenuId && menu.activeMenuSpec ? (
