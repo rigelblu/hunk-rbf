@@ -112,6 +112,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-27 - fix (ux) | tell one revision from the next at a glance in the jj-style graph: its description sits indented under its first line, as in jjui, and the first line has room for two more characters (#hk-110.2)
+
 - 2026-12-27 - fix (ux) | mark several revisions fast with `m`, and extend upward with Shift+↑ right after `End` while history is still loading, without dropping keys (#hk-178)
 
 - 2026-12-26 - fix (ux) | move, squash or build on the revision I pressed `R`, `S` or `n` on, also when I press an arrow key right after it: Hunk could take the row I moved to (#hk-46)

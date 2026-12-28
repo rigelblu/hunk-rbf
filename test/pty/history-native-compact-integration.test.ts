@@ -138,6 +138,16 @@ describe("HK-110 jj-style rows match jj's own two-line graph", () => {
         });
         // The fixture's bookmarks are short, so no revision spills at 120 columns.
         expect(projected.metadataHeader!.spillSummary).toBe("");
+        // Line 1 starts right after the revision's widest graph line, with no gap of Hunk's own.
+        expect(projected.graphWidth - projected.metadataHeader!.outdent).toBe(
+          Math.max(
+            ...[
+              ...row.commit.nativeGraph!.body,
+              // A line below the revision can be wider than its own three.
+              ...row.commit.nativeGraph!.after,
+            ].map((line) => line.length),
+          ),
+        );
         projectedPrefixes.push(trimmed(projected.graph), trimmed(projected.continuation));
         if (projected.textRowCount === 3) projectedPrefixes.push(trimmed(projected.convergence));
         projectedPrefixes.push(...projected.nativeAfter.map(trimmed));

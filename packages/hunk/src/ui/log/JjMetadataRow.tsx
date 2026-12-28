@@ -74,7 +74,8 @@ function DecorationGroups({
 /**
  * Draw line 1 (label, change ID with copy icon, author · time, bookmarks), line 2 (description)
  * and optional line 3 (spilled bookmarks) of one JJ-view row, in ordinary history and in every
- * operation. Cell widths come from the responsive projection; this component only paints them.
+ * operation. Line 1 starts left of the other two, so a title reads as indented under its revision.
+ * Cell widths come from the responsive projection; this component only paints them.
  */
 export function JjMetadataRow({
   projected: p,
@@ -106,9 +107,17 @@ export function JjMetadataRow({
   onBookmarkMouseUp: (event: TuiMouseEvent) => void;
 }) {
   const header = p.metadataHeader!;
+  const headerWidth = p.textWidth + header.outdent;
+  /** Lines 2 and 3 start at the text column, past the cells only line 1 uses. */
+  const indented = {
+    width: headerWidth,
+    height: 1,
+    paddingLeft: header.outdent,
+    flexDirection: "row",
+  } as const;
   return (
     <>
-      <box style={{ width: p.textWidth, height: 1, flexDirection: "row" }}>
+      <box style={{ width: headerWidth, height: 1, flexDirection: "row" }}>
         {header.roleText ? (
           <text fg={roleColor}>
             <b>{header.roleText}</b>
@@ -126,7 +135,7 @@ export function JjMetadataRow({
         </box>
         <box
           style={{
-            width: Math.max(0, p.textWidth - header.identityWidth),
+            width: Math.max(0, headerWidth - header.identityWidth),
             height: 1,
             flexDirection: "row",
           }}
@@ -161,9 +170,9 @@ export function JjMetadataRow({
           ) : null}
         </box>
       </box>
-      <box style={{ width: p.textWidth, height: 1, flexDirection: "row" }}>{title}</box>
+      <box style={indented}>{title}</box>
       {p.textRowCount === 3 ? (
-        <box style={{ width: p.textWidth, height: 1, flexDirection: "row" }}>
+        <box style={indented}>
           {header.spillSummary || header.spillRefs ? (
             <DecorationGroups
               summary={header.spillSummary}
