@@ -417,7 +417,7 @@ describe("empty working copies", () => {
         return false;
       }
     };
-    for (let wait = 0; isAlive() && wait < 200; wait += 1) await Bun.sleep(25);
+    // Closing ends the check and waits for it, so nothing holds the folder afterwards.
     expect(isAlive()).toBe(false);
     rmSync(slow);
     expect(await readEmptyTestSubjects(adapter, repo)).toEqual(["mine", "theirs"]);
