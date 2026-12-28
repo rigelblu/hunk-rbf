@@ -168,6 +168,16 @@ const HISTORY_COMMANDS = [
     group: "view",
   },
   {
+    id: "hunk.history.toggleMinimal",
+    title: "Minimal",
+    category: "history",
+    defaultKeys: ["alt+m"],
+    locus: "client-local",
+    publicToExtensions: false,
+    group: "view",
+    helpSection: "Application",
+  },
+  {
     id: "hunk.history.toggleRevisionSelection",
     title: "Select/unselect revision",
     category: "history",

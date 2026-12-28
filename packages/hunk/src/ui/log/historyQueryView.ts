@@ -7,6 +7,7 @@ import {
   CUSTOM_RESTRICTION,
   CUSTOM_RESTRICTION_NATIVE,
   EXPRESSION_UNAVAILABLE,
+  OMITTED_PARENT_LEGEND,
   REVSET_FIELD_PREFIX,
   modeLine,
   wrapNoticeText,
@@ -16,7 +17,7 @@ import {
 export interface HistoryQueryView {
   /** Rows between the menu's spacer and the list. */
   top: Array<{ kind: "revset" | "mode" | "custom"; text: string } | { kind: "blank" }>;
-  /** Standing restriction lines directly above the status line. */
+  /** The range-review message while it shows, and the `~` legend, directly above the status line. */
   bottom: string[];
   /** A custom query has no mainline scope line: the restriction line takes its place. */
   replacesScopeLine: boolean;
@@ -44,23 +45,36 @@ const EMPTY_VIEW: HistoryQueryView = { top: [], bottom: [], replacesScopeLine: f
  * nothing. From 15 rows up the complete revset (two rows at most, clipped with an ellipsis) and
  * the mode and limit sit above the list, and a custom query adds its restriction below it. Under
  * 15 rows launch policy adds nothing and a custom query adds one `Custom revset: {expression}` row.
+ * Once the restriction has been read, only the legend for a `~` in Hunk's own graph stays. Minimal
+ * adds nothing but the restriction until it's read.
  */
 export function planHistoryQueryView(
   query: LogQueryState | undefined,
   terminal: { width: number; height: number },
   graphStyle: ExtensionVcsHistoryGraphStyle = "default",
+  { minimal = false, restrictionRead = false } = {},
 ): HistoryQueryView {
   if (!query?.editable) return EMPTY_VIEW;
   const custom = query.mode === "custom";
   const width = Math.max(1, terminal.width - 2);
   if (terminal.height < COMPACT_EDITOR_BELOW_HEIGHT) {
-    if (!custom) return EMPTY_VIEW;
+    if (!custom || minimal) return { ...EMPTY_VIEW, replacesScopeLine: custom };
     const text =
       query.expression === undefined
         ? CUSTOM_REVSET_LABEL
         : fitText(`${CUSTOM_REVSET_LABEL}: ${query.expression}`, width, "…");
     return { top: [{ kind: "custom", text }], bottom: [], replacesScopeLine: true };
   }
+  const hasLegend = graphStyle !== "native" && !minimal;
+  const restriction = restrictionRead
+    ? hasLegend
+      ? OMITTED_PARENT_LEGEND
+      : ""
+    : hasLegend
+      ? CUSTOM_RESTRICTION
+      : CUSTOM_RESTRICTION_NATIVE;
+  const bottom = custom && restriction ? wrapNoticeText(restriction, width) : [];
+  if (minimal) return { top: [], bottom, replacesScopeLine: custom };
   const top: HistoryQueryView["top"] = [];
   if (query.expression !== undefined) {
     // Fill the first row to the box width, continue on a second row indented one cell, and clip
@@ -75,15 +89,5 @@ export function planHistoryQueryView(
     { kind: "mode", text: fitText(modeLine(query.mode, query.limit), width, "…") },
     { kind: "blank" },
   );
-  const restriction = graphStyle === "native" ? CUSTOM_RESTRICTION_NATIVE : CUSTOM_RESTRICTION;
-  return {
-    top,
-    bottom: custom ? wrapNoticeText(restriction, width) : [],
-    replacesScopeLine: custom,
-  };
-}
-
-/** How many rows the view takes from the list. */
-export function historyQueryViewRows(view: HistoryQueryView) {
-  return view.top.length + view.bottom.length;
+  return { top, bottom, replacesScopeLine: custom };
 }

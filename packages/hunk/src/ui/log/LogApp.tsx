@@ -91,7 +91,8 @@ import { formatHistoryDay } from "./formatting";
 import { changeIdCaptionRoles, questionRuns } from "./questionStyle";
 import { LOG_DAY_HEADER_HEIGHT, viewportShowsFirstLine } from "./geometry";
 import { projectResponsiveLogRow, resolveLogViewportBodyHeight } from "./responsiveLayout";
-import { historyQueryViewRows, planHistoryQueryView } from "./historyQueryView";
+import { planHistoryChrome } from "./historyChrome";
+import { planHistoryQueryView } from "./historyQueryView";
 import { RevsetEditorDialog, type FieldHandle } from "./RevsetEditorDialog";
 import {
   beginRequest,
@@ -387,9 +388,21 @@ export function LogApp({
     snapshot.rows.some((row) => Boolean(row.cutoffLanes?.length)),
     snapshot.graphStyle,
   );
-  const queryView = planHistoryQueryView(snapshot.query, terminal, snapshot.graphStyle);
+  const minimal = snapshot.presentation.minimal ?? false;
+  // A custom revset can leave commits out between two rows, so no screen hint offers a range there.
+  const canReviewRange = snapshot.query?.mode !== "custom";
+  const queryView = planHistoryQueryView(snapshot.query, terminal, snapshot.graphStyle, {
+    minimal,
+    restrictionRead:
+      snapshot.query !== undefined && snapshot.restrictionReadFor === snapshot.query.generation,
+  });
+  // The message starts its time once its query is on screen.
+  useEffect(
+    () => controller.startQueryRestrictionTimer(),
+    [controller, snapshot.query?.mode, snapshot.query?.generation],
+  );
   let scopeLines =
-    scopeText && !queryView.replacesScopeLine
+    scopeText && !minimal && !queryView.replacesScopeLine
       ? wrapText(scopeText, Math.max(1, terminal.width - 2))
       : [];
   const inactiveHistoryCommandNames = useMemo(() => {
@@ -418,7 +431,7 @@ export function LogApp({
       get terminalHeight() {
         return renderer.height;
       },
-      historyHeaderRows: queryRows + historyContextLines.length,
+      historyHeaderRows: chrome.headerRows,
       get historyEntryRows() {
         const row = controller.getSelectedRow();
         return row
@@ -432,11 +445,7 @@ export function LogApp({
       },
       get historyBodyRows() {
         return resolveLogViewportBodyHeight(
-          renderer.height -
-            scopeLines.length -
-            queryRows -
-            historyContextLines.length +
-            (replacesStatus ? 1 : 0),
+          renderer.height - scopeLines.length - chrome.headerRows + (replacesStatus ? 1 : 0),
         );
       },
       highlighted: controller.getSelectedRow()?.commit ?? null,
@@ -452,11 +461,10 @@ export function LogApp({
         const bodyHeight = resolveLogViewportBodyHeight(
           terminal.height -
             scopeLines.length -
-            queryRows -
+            chrome.headerRows -
             dockRows -
             resultNoticeRows -
-            (selectionFooter?.actionRows.length ?? 0) -
-            historyContextLines.length +
+            (selectionFooter?.actionRows.length ?? 0) +
             (replacesStatus || selectionFooter ? 1 : 0),
         );
         // A Rebase caption above the row is not its first line; the commit's own line is.
@@ -537,6 +545,7 @@ export function LogApp({
           {
             provider: runtime.providerName,
             editableQuery: Boolean(snapshot.query?.editable),
+            canReviewRange,
           },
         )
       : null;
@@ -610,7 +619,11 @@ export function LogApp({
             : operationDocked && operation.operation === "describe"
               ? ["Edit summary"]
               : selectionFooter
-                ? wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
+                ? minimal
+                  ? selectionFooter.selection
+                    ? [fitText(selectionFooter.selection, Math.max(1, terminal.width - 2), "…")]
+                    : []
+                  : wrapText(selectionFooter.status, Math.max(1, terminal.width - 2))
                 : []),
     ...(["abandon", "split"].includes(operation.operation ?? "") && operation.refreshFailed
       ? ["History out of date"]
@@ -622,12 +635,12 @@ export function LogApp({
         ]
       : []),
   ];
-  // Reuse the query's trailing breathing row for context instead of adding another blank row.
-  const queryTop = queryView.top.filter(
-    (row, index) =>
-      !(historyContextLines.length && row.kind === "blank" && index === queryView.top.length - 1),
-  );
-  const queryRows = historyQueryViewRows(queryView) - (queryView.top.length - queryTop.length);
+  const chrome = planHistoryChrome({
+    menuBar: sessionViewPreferences.showMenuBar,
+    minimal,
+    query: queryView,
+    contextRows: historyContextLines.length,
+  });
   const operationRows = reservesOperationRows
     ? (operation.modal?.rows?.(operationFrame()) ?? 0)
     : 0;
@@ -636,10 +649,9 @@ export function LogApp({
     const room = Math.max(
       0,
       terminal.height -
-        queryRows -
+        chrome.headerRows -
         selectionFooter.actionRows.length -
         resultNoticeRows -
-        historyContextLines.length -
         2 -
         5,
     );
@@ -672,12 +684,11 @@ export function LogApp({
     const scopeBudget = Math.max(
       0,
       terminal.height -
-        queryRows -
+        chrome.headerRows -
         operationRows -
         resultNoticeRows -
         (selectionFooter?.actionRows.length ?? 0) -
         selectionStatusLines.length -
-        historyContextLines.length -
         reservedRows,
     );
     const visibleScope = scopeLines.slice(0, scopeBudget);
@@ -694,12 +705,11 @@ export function LogApp({
   const viewportBodyHeight = resolveLogViewportBodyHeight(
     terminal.height -
       scopeLines.length -
-      queryRows -
+      chrome.headerRows -
       operationRows -
       resultNoticeRows -
       (selectionFooter?.actionRows.length ?? 0) -
-      selectionStatusLines.length -
-      historyContextLines.length +
+      selectionStatusLines.length +
       (replacesStatus || selectionFooter ? 1 : 0),
   );
   const currentViewPreferences = useMemo(
@@ -1113,6 +1123,7 @@ export function LogApp({
     "hunk.history.toggleAuthor": () => controller.togglePresentation("author"),
     "hunk.history.toggleDate": () => controller.togglePresentation("date"),
     "hunk.history.toggleDecorations": () => controller.togglePresentation("decorations"),
+    "hunk.history.toggleMinimal": () => controller.togglePresentation("minimal"),
     "hunk.history.toggleWorkspaceNames": () => {
       // Commit the preference before a following quit key reads the dirty-state hook.
       flushSync(() => controller.togglePresentation("workspaceNames"));
@@ -1294,6 +1305,7 @@ export function LogApp({
       commandItem("hunk.history.toggleNativeGraph", {
         checked: snapshot.presentation.graph && snapshot.graphStyle === "native",
       }),
+      commandItem("hunk.history.toggleMinimal", { checked: minimal }),
       commandItem("hunk.history.toggleUnicode", { checked: snapshot.presentation.unicode }),
       commandItem("hunk.history.toggleAuthor", { checked: snapshot.presentation.author }),
       commandItem("hunk.history.toggleDate", { checked: snapshot.presentation.date }),
@@ -1771,11 +1783,12 @@ export function LogApp({
       : undefined;
   const viewportGeometry = controller.planViewport(viewportBodyHeight, rowProjectionWidth);
   const visible = viewportGeometry.entries;
-  const visualSelectionKey = findAppCommandById(commands, "hunk.history.startVisualSelection")
-    ?.keyLabels[0];
+  const visualSelectionKey = canReviewRange
+    ? findAppCommandById(commands, "hunk.history.startVisualSelection")?.keyLabels[0]
+    : undefined;
   const statusHint =
     terminal.width >= 120
-      ? `↑↓ move · ${visualSelectionKey ? `${visualSelectionKey} or ` : ""}Shift-↑↓ select · Enter open · / search · F10 menu`
+      ? `↑↓ move · ${canReviewRange ? `${visualSelectionKey ? `${visualSelectionKey} or ` : ""}Shift-↑↓ select · ` : ""}Enter open · / search · F10 menu`
       : terminal.width >= 60
         ? `${visualSelectionKey ? `${visualSelectionKey} select · ` : ""}Enter open · F10 menu`
         : "";
@@ -1851,6 +1864,23 @@ export function LogApp({
     const delta = direction === "up" ? -3 : direction === "down" ? 3 : 0;
     if (delta) controller.scrollView(delta, viewportBodyHeight);
   };
+  const menuBar = (
+    <MenuBar
+      activeMenuId={menu.activeMenuId}
+      menuSpecs={historyMenuSpecs}
+      compact={terminal.width < 42}
+      terminalWidth={terminal.width}
+      theme={theme}
+      topTitle={`${sanitizeTerminalLine(basename(runtime.repoRoot))} · ${sanitizeTerminalLine(runtime.providerName)} history`}
+      onHoverMenu={(id) => {
+        if (operations.isAdmitting()) return;
+        if (menu.activeMenuId && !operations.hasCustomModal()) menu.openMenu(id);
+      }}
+      onToggleMenu={(id) => {
+        if (!operations.hasCustomModal() && !operations.isAdmitting()) menu.toggleMenu(id);
+      }}
+    />
+  );
   return (
     <box
       style={{
@@ -1860,33 +1890,19 @@ export function LogApp({
         backgroundColor: theme.background,
       }}
     >
-      <MenuBar
-        activeMenuId={menu.activeMenuId}
-        menuSpecs={historyMenuSpecs}
-        compact={terminal.width < 42}
-        terminalWidth={terminal.width}
-        theme={theme}
-        topTitle={`${sanitizeTerminalLine(basename(runtime.repoRoot))} · ${sanitizeTerminalLine(runtime.providerName)} history`}
-        onHoverMenu={(id) => {
-          if (operations.isAdmitting()) return;
-          if (menu.activeMenuId && !operations.hasCustomModal()) menu.openMenu(id);
-        }}
-        onToggleMenu={(id) => {
-          if (!operations.hasCustomModal() && !operations.isAdmitting()) menu.toggleMenu(id);
-        }}
-      />
+      {chrome.hasMenuRow ? menuBar : null}
 
-      {queryTop.length ? (
+      {chrome.top.length ? (
         <box
           style={{
-            height: queryTop.length,
+            height: chrome.top.length,
             width: "100%",
             flexDirection: "column",
             paddingLeft: 1,
             paddingRight: 1,
           }}
         >
-          {queryTop.map((row, index) =>
+          {chrome.top.map((row, index) =>
             row.kind === "blank" ? (
               <box key={index} style={{ width: "100%", height: 1 }} />
             ) : (
@@ -1960,7 +1976,9 @@ export function LogApp({
           })}
         </box>
       ) : null}
-      <box style={{ width: "100%", height: 1 }} onMouseScroll={scrollHistory} />
+      {chrome.hasSpacer ? (
+        <box style={{ width: "100%", height: 1 }} onMouseScroll={scrollHistory} />
+      ) : null}
       <box
         style={{
           width: "100%",
@@ -2781,6 +2799,14 @@ export function LogApp({
       {operation.modal?.presentation === "overlay"
         ? operation.modal.render(operationFrame())
         : null}
+      {/* A hidden menu row shows over the first row while a menu is open, so the list stays put. */}
+      {!chrome.hasMenuRow && menu.activeMenuId ? (
+        <box
+          style={{ position: "absolute", top: 0, left: 0, width: "100%", height: 1, zIndex: 40 }}
+        >
+          {menuBar}
+        </box>
+      ) : null}
       {menu.activeMenuId && menu.activeMenuSpec ? (
         <MenuDropdown
           activeMenuId={menu.activeMenuId}

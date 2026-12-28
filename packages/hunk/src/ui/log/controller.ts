@@ -177,6 +177,8 @@ export interface LogSnapshot {
   scope?: HistoryRuntime["source"]["scope"];
   /** Always set by the controller; optional so hand-built snapshots stay valid. */
   query?: LogQueryState;
+  /** Generation of the query whose range-review message has had its time on screen. */
+  restrictionReadFor?: number;
   graphPreference?: ExtensionVcsHistoryGraphStyle;
   graphStyle?: ExtensionVcsHistoryGraphStyle;
   supportsNativeGraph?: boolean;
@@ -320,6 +322,11 @@ export class LogController {
   /** Told whenever the user moves the highlight, so an operation can let go of the history. */
   userNavigationListener: (() => void) | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The range-review message's timer, kept with its query so one query starts only one. */
+  private restrictionTimer: {
+    generation: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   /** Every startup notice ever added, so that none shows twice. */
   private readonly startupNotices: Set<string>;
   /** What the snapshot's `notice` is made from; `publish` derives it. */
@@ -378,6 +385,7 @@ export class LogController {
         date: runtime.initialShowDate ?? true,
         decorations: runtime.initialShowDecorations ?? true,
         workspaceNames: runtime.initialViewPreferences.historyWorkspaceNames ?? true,
+        minimal: runtime.initialMinimal ?? false,
       },
     };
   }
@@ -1537,6 +1545,25 @@ export class LogController {
     }
   }
 
+  /**
+   * Give the custom query's range-review message its one time on screen, counted from the first
+   * call for that query. The controller owns the timer, because a review replaces the history
+   * screen: the message neither starts over nor waits while a review is open.
+   */
+  startQueryRestrictionTimer() {
+    const query = this.snapshot.query;
+    if (this.closed || query?.mode !== "custom") return;
+    const { generation } = query;
+    if (this.restrictionTimer?.generation === generation) return;
+    if (this.restrictionTimer) clearTimeout(this.restrictionTimer.timer);
+    const timer = setTimeout(() => {
+      if (this.snapshot.query?.generation === generation)
+        this.publish({ restrictionReadFor: generation });
+    }, historyNoticeLifetimeMs());
+    timer.unref?.();
+    this.restrictionTimer = { generation, timer };
+  }
+
   /** Toggle detail fields immediately, or select Hunk graph and toggle it off when already visible. */
   togglePresentation(key: keyof LogPresentation) {
     if (!this.admissionOpen) return;
@@ -2502,6 +2529,7 @@ export class LogController {
     this.abort.abort();
     this.graphCandidate?.abort.abort();
     this.setNavigationPromise(null);
+    if (this.restrictionTimer) clearTimeout(this.restrictionTimer.timer);
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
     const activeCleanup = [

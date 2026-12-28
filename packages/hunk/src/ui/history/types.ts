@@ -91,6 +91,8 @@ export interface HistoryRuntime {
   initialShowAuthor?: boolean;
   initialShowDate?: boolean;
   initialShowDecorations?: boolean;
+  /** Whether history opens without its menu and header. */
+  initialMinimal?: boolean;
   /** Effective configured launch expression, also used by Reset and traversal guards. */
   initialHistoryInput?: HistoryExpressionInput;
   /** Command-owned extension authority borrowed by embedded reviews. */

@@ -525,6 +525,16 @@ export const CONFIG_REFERENCE_OPTIONS: readonly ConfigReferenceOption[] = [
     topLevelOnly: true,
   },
   {
+    key: "history_minimal",
+    property: "historyMinimal",
+    type: "boolean",
+    accepted: "`true` or `false`",
+    runtimeDefault: false,
+    description:
+      "Open interactive history without the menu, the revset and status lines above the list and the standing lines below it. F10 still opens the menus. The View menu overrides it for this session without saving config. This does not change static and piped output.",
+    topLevelOnly: true,
+  },
+  {
     key: "history_revset",
     property: "historyRevset",
     type: "string",
@@ -606,7 +616,8 @@ export const CONFIG_REFERENCE_OPTIONS: readonly ConfigReferenceOption[] = [
     type: "boolean",
     accepted: "`true` or `false`",
     runtimeDefault: DEFAULT_VIEW_PREFERENCES.showMenuBar,
-    description: "Show the top application menu bar.",
+    description:
+      "Show the top menu bar, in reviews and in interactive history. F10 opens the menus either way.",
   },
   {
     key: "animations",
@@ -1277,6 +1288,7 @@ function mergeOptions(
     historyShowAuthor: overrides.historyShowAuthor ?? base.historyShowAuthor,
     historyShowDate: overrides.historyShowDate ?? base.historyShowDate,
     historyShowDecorations: overrides.historyShowDecorations ?? base.historyShowDecorations,
+    historyMinimal: overrides.historyMinimal ?? base.historyMinimal,
     historyRevset: overrides.historyRevset ?? base.historyRevset,
     experimental: overrides.experimental ?? base.experimental,
     fast: overrides.fast ?? base.fast,
@@ -1689,6 +1701,7 @@ export function resolveConfiguredCliInput(
       ["history_show_author", "historyShowAuthor"],
       ["history_show_date", "historyShowDate"],
       ["history_show_decorations", "historyShowDecorations"],
+      ["history_minimal", "historyMinimal"],
     ] as const
   ).filter(([key, property]) =>
     [sources.userConfig, sources.repoConfig].some(

@@ -57,6 +57,8 @@ export interface CommonOptions {
   historyShowDate?: boolean;
   /** Initial visibility of bookmarks, tags and other refs on history rows. */
   historyShowDecorations?: boolean;
+  /** Open interactive history without its menu and header. */
+  historyMinimal?: boolean;
   /** Exact initial query for an interactive history provider that accepts expressions. */
   historyRevset?: string;
   /** Enable launch-scoped experimental review features. */

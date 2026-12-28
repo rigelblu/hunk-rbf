@@ -502,6 +502,7 @@ test("graph view key: Alt+G is the default for Graph view and help lists it befo
   expect(historyCommand("hunk.history.toggleGraph").defaultKeys).toEqual(["alt+g"]);
   expect(matchCommand(Object.assign(key("g"), { meta: true }))).toBe("hunk.history.toggleGraph");
   expect(matchCommand(key("g", "\x07", true))).toBe("hunk.history.toggleNativeGraph");
+  expect(matchCommand(Object.assign(key("m"), { meta: true }))).toBe("hunk.history.toggleMinimal");
   expect(
     matchCommand(Object.assign(key("g"), { meta: true }), { "hunk.history.toggleGraph": false }),
   ).toBeUndefined();

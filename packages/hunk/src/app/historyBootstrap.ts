@@ -84,6 +84,7 @@ export interface HistoryBootstrap {
   initialShowAuthor?: boolean;
   initialShowDate?: boolean;
   initialShowDecorations?: boolean;
+  initialMinimal?: boolean;
   /** Effective configured launch expression, also used by Reset and traversal guards. */
   initialHistoryInput?: HistoryExpressionInput;
   planReview(
@@ -411,6 +412,7 @@ export async function loadHistoryBootstrap({
           initialShowAuthor: configuredOptions.historyShowAuthor,
           initialShowDate: configuredOptions.historyShowDate,
           initialShowDecorations: configuredOptions.historyShowDecorations,
+          initialMinimal: configuredOptions.historyMinimal,
         }
       : {}),
     ...(initialHistoryInput ? { initialHistoryInput } : {}),
