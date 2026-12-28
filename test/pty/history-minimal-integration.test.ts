@@ -17,7 +17,7 @@ afterEach(async () => {
 const RESTRICTION = "Custom revset: range review unavailable.";
 
 /** Create a line of `count` JJ revisions, `Revision 01` newest, and a config home of its own. */
-function createMinimalPtyTestRepo(count: number, config: string) {
+function createMinimalPtyTestRepo(count: number, config: string, bookmarkWidth = 0) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-minimal-pty-")));
   roots.push(root);
   const jjConfig = join(root, "jj.toml");
@@ -36,6 +36,7 @@ function createMinimalPtyTestRepo(count: number, config: string) {
   for (let index = count; index >= 1; index -= 1) {
     writeFileSync(join(cwd, "notes.ts"), `export const note = ${index};\n`);
     jj("describe", "-m", `Revision ${String(index).padStart(2, "0")}`);
+    if (bookmarkWidth) jj("bookmark", "create", "-r", "@", `b${index}-`.padEnd(bookmarkWidth, "x"));
     if (index > 1) jj("new");
   }
   const configHome = join(root, "config");
@@ -51,11 +52,20 @@ function createMinimalPtyTestRepo(count: number, config: string) {
 async function launchMinimalPtyTest(
   count: number,
   config: string,
-  size: { cols: number; rows: number; noticeMs?: number } = { cols: 110, rows: 30 },
+  size: {
+    cols: number;
+    rows: number;
+    noticeMs?: number;
+    color?: "always" | "never";
+    bookmarkWidth?: number;
+  } = {
+    cols: 110,
+    rows: 30,
+  },
 ) {
-  const { cwd, env } = createMinimalPtyTestRepo(count, config);
+  const { cwd, env } = createMinimalPtyTestRepo(count, config, size.bookmarkWidth);
   const session = await harness.launchHunk({
-    args: ["log", "--vcs", "jj", "--color", "never", "--no-extensions"],
+    args: ["log", "--vcs", "jj", "--color", size.color ?? "always", "--no-extensions"],
     cwd,
     env: { ...env, HUNK_TEST_HISTORY_NOTICE_MS: String(size.noticeMs ?? 50) },
     cols: size.cols,
@@ -86,12 +96,11 @@ const isMenuRow = (row: string | undefined) =>
 
 describe("hk-185 minimal history", () => {
   jjTest(
-    "opens from config with one blank row above the list, and Alt+M brings the rest back",
+    "opens from config with the list on the first row, and Alt+M brings the rest back",
     async () => {
       const { session, until, first } = await launchMinimalPtyTest(30, "history_minimal = true\n");
       try {
-        expect(first[0]!.trim()).toBe("");
-        expect(listTop(first)).toBe(1);
+        expect(listTop(first)).toBe(0);
         expect(first.join("\n")).not.toMatch(/Revset:|Limit:|commits ·|~ omitted parent/u);
         expect(first.at(-1)).toContain("F10 Menu");
         await session.press(["alt", "m"]);
@@ -101,23 +110,28 @@ describe("hk-185 minimal history", () => {
         expect(full[3]).toMatch(/Jujutsu · \d+\+? commits · No explicit selection/u);
         // Range review is refused with a custom revset, so the header doesn't offer it.
         expect(full[3]).not.toContain("Review range");
-        // Four more rows are two more revisions.
-        expect(revisions(first) - revisions(full)).toBe(2);
+        // Five more rows are at least two more revisions, and the list starts five rows higher.
+        expect(listTop(full)).toBe(5);
+        expect(revisions(first) - revisions(full)).toBeGreaterThanOrEqual(2);
         await session.press(["alt", "m"]);
-        expect(await until((rows) => listTop(rows) === 1)).toEqual(first);
+        expect(await until((rows) => listTop(rows) === 0)).toEqual(first);
       } finally {
         session.close();
       }
     },
   );
 
-  jjTest("marks and operations use the row above the list, so the list never moves", async () => {
+  jjTest("marks and operations say so below the list, and its top stays put", async () => {
     const { session, until, first } = await launchMinimalPtyTest(4, "history_minimal = true\n");
     try {
       await session.press("m");
-      expect(listTop(await until((rows) => rows[0]!.trim() === "1 selected"))).toBe(1);
+      const marked = await until((rows) => rows.some((row) => row.trim() === "1 selected"));
+      expect(listTop(marked)).toBe(0);
+      expect(marked.at(-2)!.trim()).toBe("1 selected");
       await session.press(["shift", "m"]);
-      expect(await until((rows) => rows[0]!.trim() === "")).toEqual(first);
+      const isPlain = (rows: string[]) =>
+        !rows.some((row) => /1 selected|^\s*(?:Squash|Rebase|Abandon)\b/u.test(row));
+      expect(await until(isPlain)).toEqual(first);
       await session.press("down");
       for (const [key, line] of [
         [["shift", "s"], /^\s*Squash/u],
@@ -125,16 +139,93 @@ describe("hk-185 minimal history", () => {
         [["a"], /^\s*Abandon · /u],
       ] as const) {
         await session.press([...key]);
-        expect(listTop(await until((rows) => line.test(rows[0]!))), String(line)).toBe(1);
+        expect(
+          listTop(await until((rows) => rows.some((row) => line.test(row)))),
+          String(line),
+        ).toBe(0);
         // The view keeps its layout while a step is open.
         await session.press(["alt", "m"]);
         await session.press("esc");
-        expect(listTop(await until((rows) => rows[0]!.trim() === "")), String(line)).toBe(1);
+        expect(listTop(await until(isPlain)), String(line)).toBe(0);
       }
       // A click lands on the revision it shows.
       await session.click(/Revision 03/u);
       await session.press("enter");
       await session.waitForText(/export const note = 3/u, { timeout: 15_000 });
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest(
+    "the graph starts in the first column, and without color its mark cells stay",
+    async () => {
+      for (const [color, column] of [
+        ["always", 0],
+        ["never", 2],
+      ] as const) {
+        const { session, until, first } = await launchMinimalPtyTest(
+          4,
+          "history_minimal = true\n",
+          {
+            cols: 80,
+            rows: 20,
+            color,
+          },
+        );
+        try {
+          expect(first[0]!.indexOf("@"), color).toBe(column);
+          expect(first[1]!.indexOf("│"), color).toBe(column);
+          await session.press(["shift", "r"]);
+          await session.press("down");
+          // The caption and the rows below it stay in the graph's own columns.
+          const rows = await until((screen) => screen.some((row) => row.includes("<< onto >>")));
+          expect(rows.find((row) => row.includes("<< onto >>"))!.indexOf("│"), color).toBe(column);
+          expect(rows.find((row) => row.includes("<< move >>"))!.indexOf("@"), color).toBe(column);
+          expect(rows[0]!.includes("✓"), color).toBe(color === "never");
+        } finally {
+          session.close();
+        }
+      }
+    },
+  );
+
+  jjTest("marking the last revision on screen keeps it in view", async () => {
+    const { session, until, first } = await launchMinimalPtyTest(30, "history_minimal = true\n", {
+      cols: 80,
+      rows: 21,
+    });
+    try {
+      // Ten two-row revisions fill the 20 rows above the keys.
+      expect(revisions(first)).toBe(10);
+      for (let press = 0; press < 9; press += 1) await session.press("down");
+      await session.press("m");
+      const marked = await until((rows) => rows.some((row) => row.trim() === "1 selected"));
+      const last = marked.findIndex((row) => row.includes("Revision 10"));
+      expect(marked[last - 1]).toContain("Selected");
+      expect(last).toBeLessThan(marked.length - 2);
+    } finally {
+      session.close();
+    }
+  });
+
+  jjTest("Rebase knows a destination the wheel left on screen is in view", async () => {
+    // These bookmarks fit on a revision's first line only at the width minimal gives its rows.
+    const { session, until } = await launchMinimalPtyTest(30, "history_minimal = true\n", {
+      cols: 80,
+      rows: 30,
+      bookmarkWidth: 37,
+    });
+    try {
+      await session.press(["shift", "r"]);
+      await until((rows) => rows.some((row) => /^\s*Rebase · 1 source/u.test(row)));
+      for (let press = 0; press < 10; press += 1) await session.press("down");
+      await until((rows) => rows.some((row) => row.includes("Enter Rebase")));
+      const before = await until((rows) => rows.some((row) => row.includes("Revision 11")));
+      await session.scrollDown(1);
+      const after = await until((rows) => rows[0] !== before[0]);
+      expect(after.some((row) => row.includes("Revision 11"))).toBe(true);
+      expect(after.join("\n")).not.toContain("not in view");
     } finally {
       session.close();
     }
@@ -150,7 +241,8 @@ describe("hk-185 minimal history", () => {
       await session.press("a");
       const rows = await until(
         (screen) =>
-          /^\s*Abandon · /u.test(screen[0]!) && screen.some((row) => row.includes("Enter Abandon")),
+          screen.some((row) => /^\s*Abandon · /u.test(row)) &&
+          screen.some((row) => row.includes("Enter Abandon")),
       );
       expect(rows).toHaveLength(14);
       expect(rows.join("\n")).toContain("Revision 02");
@@ -170,7 +262,7 @@ describe("hk-185 minimal history", () => {
       // Counting header rows that aren't there would cut this reason's last line off.
       const rows = await until((screen) => screen.join("\n").includes("Save unavailable."));
       expect(rows).toHaveLength(9);
-      expect(rows[0]).toContain("Edit summary");
+      expect(rows.join("\n")).toContain("Edit summary");
     } finally {
       session.close();
     }
@@ -189,7 +281,7 @@ describe("hk-185 minimal history", () => {
       // Only that menu names it: the key row below the list says `Squash` too.
       await until((rows) => rows.join("\n").includes("Abandon revision…"));
       await session.press("esc");
-      expect(await until((rows) => rows[0]!.trim() === "")).toEqual(first);
+      expect(await until((rows) => !isMenuRow(rows[0]))).toEqual(first);
     } finally {
       session.close();
     }

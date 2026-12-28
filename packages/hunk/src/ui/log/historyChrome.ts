@@ -20,9 +20,10 @@ export interface HistoryChrome {
  * (the open operation, or the selection). The screen paints this plan and every body height is
  * counted from it, so a click always lands on the row it shows.
  *
- * Minimal keeps one row above the list. A context line takes that row, so opening an operation or
- * marking a revision never moves the list. The full view reuses the query's trailing blank row for
- * the same reason.
+ * Minimal starts the list on the first row and draws the context lines below it, so the rows on
+ * screen stay where they are. The lines take their rows from the list's end; the list scrolls only
+ * when the highlighted revision is there, to keep it in view. The full view reuses the query's
+ * trailing blank row, so it never scrolls for a context line.
  */
 export function planHistoryChrome({
   menuBar,
@@ -36,7 +37,7 @@ export function planHistoryChrome({
   contextRows: number;
 }): HistoryChrome {
   const hasMenuRow = menuBar && !minimal;
-  const hasSpacer = !(minimal && contextRows > 0);
+  const hasSpacer = !minimal;
   const top = query.top.filter(
     (row, index) => !(contextRows && row.kind === "blank" && index === query.top.length - 1),
   );
