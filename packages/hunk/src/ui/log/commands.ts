@@ -53,11 +53,16 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
   if (id === "hunk.history.toggleRevisionSelection")
     return (
       Boolean(selected) &&
-      snapshot.markStatus === "ready" &&
+      snapshot.markStatus !== "refresh-failed" &&
+      !snapshot.queryTransitionPending &&
       !snapshot.marks.some((mark) => mark.kind === "unresolved")
     );
   if (id === "hunk.history.editSummary" || id === "hunk.history.editDescription")
-    return Boolean(selected && !selected.commit.isImmutable) && !snapshot.sourceTransitionPending;
+    return (
+      Boolean(selected && !selected.commit.isImmutable) &&
+      !snapshot.stagingGraph &&
+      !snapshot.queryTransitionPending
+    );
   // A graph switch waits for a running refresh by itself, so a refresh doesn't turn its key away.
   if (id === "hunk.history.toggleGraph")
     return !snapshot.stagingGraph && !snapshot.queryTransitionPending;

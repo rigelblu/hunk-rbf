@@ -5695,3 +5695,210 @@ describe("HK-93.2 range-chain refusal and partial-candidate viewport fill", () =
     }
   });
 });
+
+describe("queueRevisionSelection during refresh (#hk-194)", () => {
+  const entry = (revisionId: string, logicalId = `change-${revisionId}`, isDivergent = false) => ({
+    revisionId,
+    logicalId,
+    isDivergent,
+  });
+
+  test("waits out refresh and handRefresh, follows non-divergent rewrites, and refuses gone or divergent targets", async () => {
+    for (const scenario of [
+      "unchanged",
+      "rewritten",
+      "gone",
+      "divergent",
+      "sibling-divergent",
+      "double-toggle",
+      "cleared",
+      "hand-behind-auto",
+    ] as const) {
+      const initial =
+        scenario === "sibling-divergent"
+          ? [entry("A"), entry("C2", "change-C", true), entry("C1", "change-C", true)]
+          : [entry("A"), entry("B"), entry("C")];
+      const f = createTestRuntime(initial);
+      let releaseFirst!: () => void;
+      let releaseSecond!: () => void;
+      const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve));
+      const secondGate = new Promise<void>((resolve) => (releaseSecond = resolve));
+      let reopenCount = 0;
+      const reopen = f.runtime.reopenSource.bind(f.runtime);
+      f.runtime.reopenSource = async (signal) => {
+        reopenCount += 1;
+        await (reopenCount === 1 ? firstGate : secondGate);
+        return reopen(signal);
+      };
+      const controller = new LogController(f.runtime);
+      try {
+        await controller.loadMore();
+        await controller.select(2, 10);
+        const firstRefresh = controller.refresh();
+        const handRefresh =
+          scenario === "hand-behind-auto" ? controller.refreshByHand() : undefined;
+        if (scenario !== "hand-behind-auto") releaseSecond();
+        const firstMark = controller.queueRevisionSelection();
+        const secondMark =
+          scenario === "double-toggle" ? controller.queueRevisionSelection() : undefined;
+        if (scenario === "cleared") controller.clearRevisionMarks();
+        if (scenario === "rewritten")
+          f.setHistory([entry("A"), entry("B"), entry("C1", "change-C")]);
+        else if (scenario === "gone") f.setHistory([entry("A"), entry("B")]);
+        else if (scenario === "divergent")
+          f.setHistory([entry("A"), entry("C1", "change-C", true), entry("C2", "change-C", true)]);
+        else if (scenario === "sibling-divergent")
+          f.setHistory([entry("A"), entry("C2", "change-C", false)]);
+        releaseFirst();
+        await firstRefresh;
+        if (handRefresh) {
+          expect(controller.isRefreshing()).toBeTrue();
+          expect(controller.getSnapshot().marks).toEqual([]);
+          f.setHistory([entry("A"), entry("B"), entry("C1", "change-C")]);
+          releaseSecond();
+          await handRefresh;
+        }
+        const outcome = await firstMark;
+        const secondOutcome = secondMark ? await secondMark : undefined;
+        const markedIds = controller
+          .getSnapshot()
+          .marks.map((mark) => (mark.kind === "resolved" ? mark.revisionId : mark.mark.revisionId));
+        if (scenario === "unchanged") {
+          expect(outcome).toBe("changed");
+          expect(markedIds).toEqual(["C"]);
+        } else if (scenario === "rewritten" || scenario === "hand-behind-auto") {
+          expect(outcome).toBe("changed");
+          expect(markedIds).toEqual(["C1"]);
+        } else if (scenario === "double-toggle") {
+          expect([outcome, secondOutcome]).toEqual(["changed", "changed"]);
+          expect(markedIds).toEqual([]);
+        } else if (scenario === "cleared") {
+          expect(outcome).toBe("cancelled");
+          expect(markedIds).toEqual([]);
+        } else {
+          expect(outcome).toBe("unavailable");
+          expect(markedIds).toEqual([]);
+        }
+      } finally {
+        releaseFirst();
+        releaseSecond();
+        await controller.close();
+      }
+    }
+  });
+
+  test("m and a graph switch pressed while a refresh is held both finish without deadlock", async () => {
+    const { runtime, makeSource } = createTestGraphRuntime(["c1", "c2"]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    runtime.reopenSource = async () => {
+      await gate;
+      return makeSource("default");
+    };
+    const controller = new LogController(runtime);
+    try {
+      await controller.loadMore();
+      const refreshing = controller.refresh();
+      const marking = controller.queueRevisionSelection();
+      const switching = controller.stageGraph("native");
+      await Bun.sleep(10);
+      release();
+      expect(await refreshing).toBeTrue();
+      expect(await marking).toBe("changed");
+      expect(await switching).toBeTrue();
+      expect(controller.getSnapshot().graphStyle).toBe("native");
+      expect(controller.getSnapshot().marks).toMatchObject([
+        { kind: "resolved", revisionId: "c1" },
+      ]);
+    } finally {
+      release();
+      await controller.close();
+    }
+  });
+
+  test("m pressed while last() or findMatch() is still loading marks the row the jump lands on, with and without a refresh", async () => {
+    const all = ["A", "B", "C", "D", "E", "F"].map((id) => entry(id));
+    for (const jumpKind of ["last", "findMatch"] as const) {
+      for (const withRefresh of [false, true]) {
+        const f = createTestRuntime(all, [], 2);
+        let releaseJump!: () => void;
+        const jumpGate = new Promise<void>((resolve) => (releaseJump = resolve));
+        let pageReads = 0;
+        const originalRead = f.runtime.source.read.bind(f.runtime.source);
+        f.runtime.source.read = async (options) => {
+          pageReads += 1;
+          if (pageReads > 1) await jumpGate;
+          return originalRead(options);
+        };
+        let releaseRefresh!: () => void;
+        const refreshGate = new Promise<void>((resolve) => (releaseRefresh = resolve));
+        const reopen = f.runtime.reopenSource.bind(f.runtime.reopenSource);
+        f.runtime.reopenSource = async (signal) => {
+          const source = await reopen(signal);
+          let reads = 0;
+          const read = source.read.bind(source);
+          return {
+            ...source,
+            read: async (options) => {
+              reads += 1;
+              if (reads === 1) await refreshGate;
+              return read(options);
+            },
+          };
+        };
+        const controller = new LogController(f.runtime);
+        try {
+          await controller.loadMore();
+          const refresh = withRefresh ? controller.refreshByHand() : null;
+          if (withRefresh) await Bun.sleep(5);
+          const jumping = jumpKind === "last" ? controller.last(20) : controller.search("F", 1, 20);
+          const marking = controller.queueRevisionSelection();
+          releaseJump();
+          await jumping;
+          releaseRefresh();
+          await refresh;
+          expect(await marking).toBe("changed");
+          expect(controller.getSelectedRow()?.commit.revisionId).toBe("F");
+          expect(controller.getSnapshot().marks).toMatchObject([
+            { kind: "resolved", revisionId: "F" },
+          ]);
+        } finally {
+          releaseJump();
+          releaseRefresh();
+          await controller.close();
+        }
+      }
+    }
+  });
+
+  test("refreshAfterMutation returns false without spinning when closed with a pending mark", async () => {
+    const f = createTestRuntime([entry("A"), entry("B"), entry("C")]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const reopen = f.runtime.reopenSource.bind(f.runtime);
+    f.runtime.reopenSource = async (signal) => {
+      await gate;
+      return reopen(signal);
+    };
+    const controller = new LogController(f.runtime);
+    try {
+      await controller.loadMore();
+      const refreshing = controller.refresh();
+      void controller.queueRevisionSelection();
+      let checks = 0;
+      const after = controller.refreshAfterMutation(() => {
+        if (++checks > 100) throw new Error("spinning");
+        return true;
+      });
+      const closing = controller.close();
+      release();
+      await refreshing;
+      expect(await after).toBeFalse();
+      expect(checks).toBeLessThan(10);
+      await closing;
+    } finally {
+      release();
+      await controller.close();
+    }
+  });
+});

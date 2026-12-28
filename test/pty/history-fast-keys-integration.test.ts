@@ -721,3 +721,45 @@ jjTest("End, Shift+Up and R in one burst across a page load keeps the range", as
     session.close();
   }
 });
+
+const nativeTest = Bun.which("jj") && process.platform === "darwin" ? test : test.skip;
+
+nativeTest(
+  "Ctrl+R, m and e with command letters in one burst mark and edit only the chosen revisions",
+  async () => {
+    const repo = createFastKeysTestRepo("fresh");
+    const before = repo.operation();
+    const session = await harness.launchHunk({
+      args: ["log", "::@", "--vcs", "jj", "--no-extensions"],
+      cwd: repo.cwd,
+      env: repo.env,
+      cols: 120,
+      rows: 40,
+    });
+    try {
+      await session.waitForText(/one\b/, { timeout: 15_000 });
+      await session.waitIdle();
+      // Move onto "five", refresh, mark "five", step to "four", open e and type command letters qRnS.
+      session.writeRaw(`${DOWN}\x12m${DOWN}e\x15four qRnS`);
+      const screen = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("four qRnS") && text.includes("Enter Save"),
+        15_000,
+      );
+      expect(screen).toContain("Selected");
+      expect(repo.operation()).toBe(before);
+      await session.press("enter");
+      for (let i = 0; i < 300 && repo.operation() === before; i++) await sleep(100);
+      expect(repo.shape()).toEqual({
+        one: BASE.one,
+        two: BASE.two,
+        three: BASE.three,
+        "four qRnS": "three [four.txt]",
+        five: "four qRnS [five.txt]",
+        "@": "five []",
+      });
+    } finally {
+      session.close();
+    }
+  },
+);

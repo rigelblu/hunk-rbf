@@ -741,12 +741,12 @@ export class HistoryMutationFlowController
     );
   }
   /**
-   * Whether an operation without marks still acts on the revision its key was pressed on, or on the
-   * new version of it. A refresh by hand moves the highlight elsewhere when that revision is gone.
+   * Tell whether an operation still acts on the revision its key was pressed on, or on the new
+   * version of it. A refresh by hand moves the highlight elsewhere when that revision is gone.
    */
-  private stillOnRevision(before: ExtensionVcsHistoryCommit | null) {
+  private stillOnRevision(before: ExtensionVcsHistoryCommit | null, usesMarks = true) {
     const { marks, rows } = this.controller.getSnapshot();
-    if (marks.length) return true;
+    if (usesMarks && marks.length) return true;
     const now = this.controller.getSelectedRow()?.commit;
     if (!now || !before) return !now && !rows.length;
     if (now.revisionId === before.revisionId) return true;
@@ -780,15 +780,28 @@ export class HistoryMutationFlowController
       return false;
     }
     const isDescriptionOperation = operation === "describe" || operation === "describe-editor";
+    const usesMarks = !isDescriptionOperation && !isHistoryRecoveryOperation(operation);
+    const pendingMarksAtKey = usesMarks && Boolean(this.controller.getSnapshot().pendingMarkEdits);
+    const refreshesAtKey = this.controller.acceptedRefreshes();
+    const markFailuresAtKey = this.controller.failedMarkEdits();
+    let rangeBeforeRefresh = false;
+    let multiRangeBeforeRefresh = false;
     // The opening view is the ordinary one: queued navigation has settled and no result dock
     // still covers the list. These operations read the rows and marks, so they also wait out a
     // refresh, which leaves the rows alone once it sees that an operation is opening.
     const resultOpen = this.snapshot.phase === "result" && !this.snapshot.visit;
     const waitsForRefresh =
-      (operation === "squash" || operation === "rebase" || operation === "create") &&
+      (operation === "squash" ||
+        operation === "rebase" ||
+        operation === "create" ||
+        isDescriptionOperation) &&
       this.controller.isRefreshing();
-    if (this.controller.hasPendingNavigation() || resultOpen || waitsForRefresh) {
-      const refreshesAtKey = this.controller.acceptedRefreshes();
+    if (
+      this.controller.hasPendingNavigation() ||
+      resultOpen ||
+      waitsForRefresh ||
+      (pendingMarksAtKey && this.controller.isRefreshing())
+    ) {
       // The revision the key was pressed on, or the one that a jump still on its way lands on.
       let highlighted = this.controller.hasPendingNavigation()
         ? null
@@ -798,11 +811,15 @@ export class HistoryMutationFlowController
       this.admission = admission;
       try {
         await Promise.race([this.controller.settleNavigation(), cancelled]);
-        if (waitsForRefresh && !admission.cancelled) {
+        if ((waitsForRefresh || pendingMarksAtKey) && !admission.cancelled) {
+          const settled = this.controller.getSnapshot();
+          rangeBeforeRefresh = settled.selectionAnchor !== null || settled.visualSelectionActive;
+          multiRangeBeforeRefresh =
+            rangeBeforeRefresh && (this.controller.getSelection()?.count ?? 0) > 1;
           // Rows that changed before the jump landed can't tell which revision it was meant for.
           if (this.controller.acceptedRefreshes() === refreshesAtKey)
             highlighted ??= this.controller.getSelectedRow()?.commit ?? null;
-          await Promise.race([this.controller.settleRefresh(), cancelled]);
+          if (waitsForRefresh) await Promise.race([this.controller.settleRefresh(), cancelled]);
           // Marks still being set decide whether the highlight counts at all.
           if (!admission.cancelled)
             await Promise.race([this.controller.settleRevisionSelection(), cancelled]);
@@ -820,9 +837,23 @@ export class HistoryMutationFlowController
       if (admission.cancelled) return false;
       if (!this.canInteract() || this.closed || this.ending || this.snapshot.visit || this.work)
         return false;
-      if (waitsForRefresh && !this.stillOnRevision(highlighted)) {
+      const marksShifted =
+        pendingMarksAtKey &&
+        (this.controller.acceptedRefreshes() !== refreshesAtKey ||
+          this.controller.failedMarkEdits() !== markFailuresAtKey);
+      if (
+        !(isDescriptionOperation && rangeBeforeRefresh) &&
+        (marksShifted || (waitsForRefresh && !this.stillOnRevision(highlighted, usesMarks)))
+      ) {
+        const refreshed = this.controller.acceptedRefreshes() !== refreshesAtKey;
+        const highlightChanged =
+          (waitsForRefresh || refreshed) && !this.stillOnRevision(highlighted, false);
         this.controller.setNotice(
-          "The highlighted revision changed while history refreshed. Choose a revision, then try again.",
+          highlightChanged
+            ? "The highlighted revision changed while history refreshed. Choose a revision, then try again."
+            : marksShifted && refreshed
+              ? "History refreshed while the selection was changing. Check it, then try again."
+              : "Revision changed; selection unchanged.",
         );
         return false;
       }
@@ -831,7 +862,9 @@ export class HistoryMutationFlowController
     // rows before the edit opens.
     const stateAtGesture = this.controller.getSnapshot();
     const rangeAtGesture =
-      stateAtGesture.selectionAnchor !== null || stateAtGesture.visualSelectionActive;
+      rangeBeforeRefresh ||
+      stateAtGesture.selectionAnchor !== null ||
+      stateAtGesture.visualSelectionActive;
     const hadNoRows = stateAtGesture.rows.length === 0;
     const resolveDescriptionTarget = isDescriptionOperation
       ? this.controller.captureRevisionTarget(hadNoRows ? { revisionId: null } : undefined)
@@ -961,9 +994,10 @@ export class HistoryMutationFlowController
           const state = this.controller.getSnapshot();
           const range = this.controller.getSelection();
           const hasRange =
-            (state.selectionAnchor !== null || state.visualSelectionActive) &&
-            range !== undefined &&
-            range.count > 1;
+            multiRangeBeforeRefresh ||
+            ((state.selectionAnchor !== null || state.visualSelectionActive) &&
+              range !== undefined &&
+              range.count > 1);
           const marksCount = state.marks.length;
           let refusal: string | null = null;
           if (targets.kind === "blocked") {
@@ -1028,7 +1062,9 @@ export class HistoryMutationFlowController
                   ? "No revisions to abandon in this view."
                   : "No revision is highlighted."
                 : targets.source === "highlight" &&
-                    (range.selectionAnchor !== null || range.visualSelectionActive)
+                    (rangeBeforeRefresh ||
+                      range.selectionAnchor !== null ||
+                      range.visualSelectionActive)
                   ? "A review range is not an operation source. Clear the review range first."
                   : operation === "abandon" && targets.revisionIds.length !== 1
                     ? `This action takes one revision. ${targets.revisionIds.length} are marked.`

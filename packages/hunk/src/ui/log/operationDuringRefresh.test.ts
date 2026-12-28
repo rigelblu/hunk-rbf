@@ -3,7 +3,7 @@ import { createTestRevisionSourcePanelController } from "../../../../../test/hel
 import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 
-type Operation = "create" | "rebase" | "squash";
+type Operation = "create" | "rebase" | "squash" | "describe" | "describe-editor";
 
 /** Name a revision by its version, and by the change it is a version of. */
 const revision = (id: string, change = id, isDivergent = false): ExtensionVcsHistoryCommit => ({
@@ -24,6 +24,7 @@ async function pressDuringRefresh(
   after: ExtensionVcsHistoryCommit[],
   {
     marked = false,
+    markedElsewhere = false,
     automatic = false,
     cancelled = false,
     before = [revision("A"), revision("B"), revision("C")],
@@ -37,14 +38,58 @@ async function pressDuringRefresh(
     return rows;
   });
   const requests: unknown[] = [];
+  const reads: string[] = [];
   const flow = new HistoryMutationFlowController(
     controller,
     {
       availability: async () => ({
         kind: "supported",
-        kinds: ["squash", "rebase", "create"],
+        kinds: ["squash", "rebase", "create", "describe", "describe-editor", "undo"],
         providerVersion: "test",
       }),
+      descriptions: {
+        read: async (source: { revisionId: string; logicalId?: string; isDivergent?: boolean }) => {
+          reads.push(source.revisionId);
+          return {
+            kind: "read",
+            observation: {
+              observationId: `obs-${reads.length}`,
+              profileId: "test",
+              providerVersion: "test",
+              operationId: "op-1",
+              revision: {
+                revisionId: source.revisionId,
+                logicalId: source.logicalId ?? `change-${source.revisionId}`,
+                description: `${source.revisionId}\n`,
+                parents: [],
+                bookmarks: [],
+                isEmpty: false,
+                isDivergent: Boolean(source.isDivergent),
+                hasConflict: false,
+                isImmutable: false,
+                isWorkingCopy: false,
+                isRoot: false,
+              },
+            },
+            completion: {
+              readId: `read-${reads.length}`,
+              commandStarted: true,
+              wasInterrupted: false,
+              settlement: {
+                kind: "settled",
+                readId: `read-${reads.length}`,
+                proof: { kind: "not-started" },
+              },
+            },
+          };
+        },
+        settle: async (readId: string) => ({
+          kind: "settled",
+          readId,
+          proof: { kind: "not-started" },
+        }),
+        dispose: async () => {},
+      },
       prepare: async (request: unknown) => {
         requests.push(request);
         return { kind: "refused", reason: "recorded" };
@@ -58,6 +103,10 @@ async function pressDuringRefresh(
     undefined,
   );
   try {
+    if (markedElsewhere) {
+      await controller.select(0, 20);
+      await controller.queueRevisionSelection();
+    }
     await controller.select(2, 20);
     if (marked) await controller.queueRevisionSelection();
     gate = new Promise((resolve) => (release = resolve));
@@ -76,6 +125,7 @@ async function pressDuringRefresh(
     await Bun.sleep(10);
     return {
       opened,
+      reads,
       sources: flow.getSnapshot().sources.map((source) => source.revisionId),
       requests: JSON.stringify(requests),
       notice: controller.getSnapshot().notice,
@@ -103,11 +153,14 @@ const SIBLINGS = [
 ];
 const REWRITTEN = [revision("A"), revision("B"), revision("C1", "C")];
 
-for (const operation of ["create", "rebase", "squash"] as const) {
+for (const operation of ["create", "rebase", "squash", "describe", "describe-editor"] as const) {
+  const isDescription = operation === "describe" || operation === "describe-editor";
+
   test(`${operation} never moves to another revision when a refresh takes its own away`, async () => {
     for (const after of [GONE, DIVERGENT]) {
       const result = await pressDuringRefresh(operation, after);
       expect(result.opened).toBe(false);
+      expect(result.reads).toEqual([]);
       expect(result.requests).toBe("[]");
       expect(result.notice).toContain("The highlighted revision changed");
       expect(result.isAdmitting).toBe(false);
@@ -118,33 +171,224 @@ for (const operation of ["create", "rebase", "squash"] as const) {
     for (const { before, after } of SIBLINGS) {
       const result = await pressDuringRefresh(operation, after, { before });
       expect(result.opened).toBe(false);
+      expect(result.reads).toEqual([]);
       expect(result.requests).toBe("[]");
     }
   });
 
   test(`${operation} acts on the newest version of its revision after a refresh`, async () => {
     const result = await pressDuringRefresh(operation, REWRITTEN);
-    if (operation === "create") expect(result.requests).toContain('"C1"');
-    else expect(result.sources).toEqual(["C1"]);
+    if (operation === "create" || isDescription) expect(result.requests).toContain('"C1"');
+    if (isDescription) expect(result.reads).toEqual(["C1"]);
+    else if (operation !== "create") expect(result.sources).toEqual(["C1"]);
     expect(result.requests).not.toContain('"A"');
+    expect(result.requests).not.toContain('"B"');
   });
 
   test(`${operation} keeps the rows it was pressed on when an automatic refresh waits`, async () => {
     const result = await pressDuringRefresh(operation, GONE, { automatic: true });
-    if (operation === "create") expect(result.requests).toContain('"C"');
-    else expect(result.sources).toEqual(["C"]);
+    if (operation === "create" || isDescription) expect(result.requests).toContain('"C"');
+    if (isDescription) expect(result.reads).toEqual(["C"]);
+    else if (operation !== "create") expect(result.sources).toEqual(["C"]);
     expect(result.markStatus).toBe("ready");
   });
 
   test(`${operation} refuses a marked revision that is gone, and Esc takes the key back`, async () => {
-    const marked = await pressDuringRefresh(operation, GONE, { marked: true });
-    expect(marked.requests).toBe("[]");
+    if (!isDescription) {
+      const marked = await pressDuringRefresh(operation, GONE, { marked: true });
+      expect(marked.requests).toBe("[]");
+    } else {
+      const markedElsewhere = await pressDuringRefresh(operation, GONE, { markedElsewhere: true });
+      expect(markedElsewhere.opened).toBe(false);
+      expect(markedElsewhere.reads).toEqual([]);
+      expect(markedElsewhere.requests).toBe("[]");
+      expect(markedElsewhere.notice).toContain("The highlighted revision changed");
+    }
     const cancelled = await pressDuringRefresh(operation, REWRITTEN, { cancelled: true });
     expect(cancelled).toMatchObject({
       opened: false,
+      reads: [],
       sources: [],
       requests: "[]",
       isAdmitting: false,
     });
   });
 }
+
+test("Esc and shutdown return promptly for Abandon and Split queued after m while a refresh hangs", async () => {
+  for (const operation of ["abandon", "split"] as const) {
+    for (const action of ["esc", "shutdown"] as const) {
+      let release = () => {};
+      let gate: Promise<void> | null = null;
+      const controller = await createTestRevisionSourcePanelController(async () => {
+        if (gate) await gate;
+        return [revision("A"), revision("B"), revision("C")];
+      });
+      const flow = new HistoryMutationFlowController(
+        controller,
+        {
+          availability: async () => ({
+            kind: "supported",
+            kinds: ["abandon", "split", "undo"],
+            providerVersion: "test",
+          }),
+          prepare: async () => ({ kind: "refused", reason: "recorded" }),
+          apply: async () => {
+            throw new Error("Nothing may run here.");
+          },
+          dispose: async () => {},
+        } as never,
+        () => true,
+        undefined,
+      );
+      try {
+        gate = new Promise((resolve) => (release = resolve));
+        const refresh = controller.refreshByHand(() => flow.getSnapshot().visit === null);
+        await Bun.sleep(5);
+        void controller.queueRevisionSelection();
+        const pressed = flow.beginSources(operation);
+        await Bun.sleep(5);
+        if (action === "esc") {
+          expect(flow.cancelAdmission()).toBe(true);
+          const opened = await Promise.race([pressed, Bun.sleep(200).then(() => "hung" as const)]);
+          expect(opened).toBe(false);
+          expect(flow.getSnapshot()).toMatchObject({ phase: "idle", visit: null });
+          const undo = await Promise.race([
+            flow.beginSources("undo"),
+            Bun.sleep(200).then(() => "hung" as const),
+          ]);
+          expect(undo).toBe(false);
+          expect(controller.getSnapshot().notice).not.toContain("Finish or cancel");
+        } else {
+          const stopped = await Promise.race([
+            flow.shutdown().then(() => "done" as const),
+            Bun.sleep(200).then(() => "hung" as const),
+          ]);
+          expect(stopped).toBe("done");
+        }
+        release();
+        await refresh.catch(() => undefined);
+      } finally {
+        release();
+        await flow.shutdown();
+        await controller.close();
+      }
+    }
+  }
+});
+
+test("Ctrl+R with pending m and an operation on unchanged rows says history refreshed while selection was changing", async () => {
+  for (const operation of ["create", "rebase", "squash", "abandon", "split"] as const) {
+    let release = () => {};
+    let gate: Promise<void> | null = null;
+    const rows = [revision("A"), revision("B"), revision("C")];
+    const controller = await createTestRevisionSourcePanelController(async () => {
+      if (gate) await gate;
+      return rows;
+    });
+    const requests: unknown[] = [];
+    const flow = new HistoryMutationFlowController(
+      controller,
+      {
+        availability: async () => ({
+          kind: "supported",
+          kinds: ["create", "rebase", "squash", "abandon", "split"],
+          providerVersion: "test",
+        }),
+        prepare: async (request: unknown) => {
+          requests.push(request);
+          return { kind: "refused", reason: "recorded" };
+        },
+        apply: async () => {
+          throw new Error("Nothing may run here.");
+        },
+        dispose: async () => {},
+      } as never,
+      () => true,
+      undefined,
+    );
+    try {
+      await controller.select(2, 20);
+      gate = new Promise((resolve) => (release = resolve));
+      const refresh = controller.refreshByHand(() => flow.getSnapshot().visit === null);
+      await Bun.sleep(5);
+      const marking = controller.queueRevisionSelection();
+      const pressed = operation === "create" ? flow.createRevision() : flow.beginSources(operation);
+      await Bun.sleep(5);
+      release();
+      await refresh;
+      expect(await marking).toBe("changed");
+      expect(await pressed).toBe(false);
+      expect(requests).toEqual([]);
+      expect(controller.getSnapshot().marks.map((mark) => mark.mark.revisionId)).toEqual(["C"]);
+      expect(controller.getSnapshot().notice).toBe(
+        "History refreshed while the selection was changing. Check it, then try again.",
+      );
+    } finally {
+      release();
+      await flow.shutdown();
+      await controller.close();
+    }
+  }
+});
+
+test("create, squash, rebase and describe refuse a review range broken by a refresh instead of opening on the highlight", async () => {
+  const chained = (id: string, parents: string[] = []): ExtensionVcsHistoryCommit => ({
+    ...revision(id),
+    parentRevisionIds: parents,
+  });
+  const before = [chained("A", ["B"]), chained("B", ["C"]), chained("C", ["D"]), chained("D")];
+  const after = [chained("A", ["D"]), chained("B", ["C"]), chained("C", ["D"]), chained("D")];
+  for (const operation of ["create", "squash", "rebase", "describe"] as const) {
+    let release = () => {};
+    let gate: Promise<void> | null = null;
+    let rows = before;
+    const controller = await createTestRevisionSourcePanelController(async () => {
+      if (gate) await gate;
+      return rows;
+    });
+    const requests: unknown[] = [];
+    const flow = new HistoryMutationFlowController(
+      controller,
+      {
+        availability: async () => ({
+          kind: "supported",
+          kinds: ["create", "squash", "rebase", "describe", "undo"],
+          providerVersion: "test",
+        }),
+        prepare: async (request: unknown) => {
+          requests.push(request);
+          return { kind: "refused", reason: "recorded" };
+        },
+        apply: async () => {
+          throw new Error("Nothing may run here.");
+        },
+        dispose: async () => {},
+      } as never,
+      () => true,
+      undefined,
+    );
+    try {
+      await controller.select(2, 20);
+      await controller.select(0, 20, { extend: true });
+      expect(controller.getSnapshot().selectionAnchor).toBe(2);
+      gate = new Promise((resolve) => (release = resolve));
+      const refresh = controller.refreshByHand(() => flow.getSnapshot().visit === null);
+      await Bun.sleep(5);
+      const pressed = operation === "create" ? flow.createRevision() : flow.beginSources(operation);
+      await Bun.sleep(5);
+      rows = after;
+      release();
+      await refresh;
+      expect(await pressed).toBe(false);
+      await Bun.sleep(10);
+      expect(requests).toEqual([]);
+      expect(flow.getSnapshot().phase).toBe("result");
+      expect(flow.getSnapshot().reason).toContain("range");
+    } finally {
+      release();
+      await flow.shutdown();
+      await controller.close();
+    }
+  }
+});
