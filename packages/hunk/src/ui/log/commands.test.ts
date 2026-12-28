@@ -221,21 +221,22 @@ describe("history command authority", () => {
     }
   });
 
-  test("holds Abandon during a graph switch or query replacement but lets it join a refresh, unlike Squash and Rebase", () => {
+  test("holds operations during a graph switch or query replacement but not a refresh", () => {
     for (const id of [
       "hunk.history.abandon",
       "hunk.history.squash",
       "hunk.history.rebase",
+      "hunk.history.create",
+      "hunk.history.createBetween",
     ] as const) {
       expect(isHistoryCommandEnabled(id, snapshot())).toBe(true);
       expect(isHistoryCommandEnabled(id, { ...snapshot(), stagingGraph: true })).toBe(false);
+      const refreshing = { ...snapshot(), sourceTransitionPending: true };
+      expect(isHistoryCommandEnabled(id, refreshing)).toBe(true);
+      expect(isHistoryCommandEnabled(id, { ...refreshing, queryTransitionPending: true })).toBe(
+        false,
+      );
     }
-    const querying = { ...snapshot(), sourceTransitionPending: true, queryTransitionPending: true };
-    expect(isHistoryCommandEnabled("hunk.history.abandon", querying)).toBe(false);
-    const refreshing = { ...snapshot(), sourceTransitionPending: true };
-    expect(isHistoryCommandEnabled("hunk.history.abandon", refreshing)).toBe(true);
-    expect(isHistoryCommandEnabled("hunk.history.squash", refreshing)).toBe(false);
-    expect(isHistoryCommandEnabled("hunk.history.rebase", refreshing)).toBe(false);
   });
 
   test("enables in-entry paging and jump-to-first on boundary oversized rows", () => {
@@ -490,7 +491,7 @@ test("both creation commands share transition and active-visit guards", () => {
   });
   for (const id of ["hunk.history.create", "hunk.history.createBetween"] as const) {
     expect(historyCommand(id).publicToExtensions).toBe(false);
-    expect(isHistoryCommandEnabled(id, { ...snapshot(), sourceTransitionPending: true })).toBe(
+    expect(isHistoryCommandEnabled(id, { ...snapshot(), queryTransitionPending: true })).toBe(
       false,
     );
     expect(commands.find((c) => c.id === id)!.isEnabled!()).toBe(false);
