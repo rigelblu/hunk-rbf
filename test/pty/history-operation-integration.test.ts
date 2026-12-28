@@ -3481,8 +3481,12 @@ for (const { cols, rows, native } of [
         await session.press("escape");
         await session.waitForText(/o \[Onto\]/);
         session.writeRaw("B");
-        text = await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
-        expect(text).toContain("<< before >>");
+        // `Enter Rebase` is on screen before the key too, so wait for the new placement itself.
+        text = await harness.waitForSnapshot(
+          session,
+          (text) => text.includes("<< before >>") && text.includes("Enter Rebase"),
+          20_000,
+        );
         lines = text.split("\n");
         expect(lines.findIndex((line) => line.includes("<< before >>"))).toBeGreaterThan(
           lines.findIndex((line) => line.includes("B destination")),
