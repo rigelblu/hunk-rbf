@@ -46,9 +46,9 @@ afterEach(async () => {
 });
 
 /**
- * A bookmark whose name is long enough that `@default, @peer` no longer fit beside the summary at
- * 120 columns, so they wrap to the third line in the timeline, the Hunk graph and the jj-style
- * graph. In-sync `@git` copies are hidden, so the name alone carries that width.
+ * A bookmark whose name is long enough that it and `@default, @peer` don't share a line at 120
+ * columns. The timeline and the Hunk graph wrap the workspace names to the third line; the jj-style
+ * graph keeps those and wraps the bookmark. In-sync `@git` copies are hidden, so the name alone carries that width.
  */
 const WORKSPACE_ROW_BOOKMARK = "current-bookmark-long-enough-to-push-ws-names-to-the-third-line";
 
@@ -137,7 +137,7 @@ function createOperationPtyTestRepo(
   jj("new", "-r", base, "-m", "W current");
   if (workspaceRefs) {
     // The current revision carries a long bookmark and two workspace names (`@default`, `@peer`),
-    // so its third line holds the names the second line cannot.
+    // so its third line holds the names that don't fit above it.
     const current = identity("@")[0];
     jj("bookmark", "create", WORKSPACE_ROW_BOOKMARK, "-r", "@");
     jj("workspace", "add", "--name", "peer", join(root, "peer"), "-r", base);
@@ -3714,13 +3714,13 @@ async function startHoldsTest(
   await session.waitForText(/A source/, { timeout: 15_000 });
   const ordinary = await read();
   expect(Object.keys(ordinary).sort()).toEqual(["base", "current", "destination", "source"]);
-  // The fixture row really carries a long bookmark and both workspace names: the bookmark on the
-  // ID line (JJ view) or the metadata line, the names alone on the third line.
+  // The fixture row really carries a long bookmark and both workspace names, on two lines. The JJ
+  // view keeps the names on the ID line and moves the bookmark to the third; the other views keep
+  // the bookmark on the metadata line and move the names.
   const current = ordinary.current!.lines;
-  expect(current[view === "jj" ? 0 : 1], `${view}: the bookmark row`).toContain(
-    WORKSPACE_ROW_BOOKMARK,
-  );
-  expect(current[2], `${view}: the workspace names`).toContain("@default, @peer");
+  const [bookmarkLine, namesLine] = view === "jj" ? [2, 0] : [1, 2];
+  expect(current[bookmarkLine], `${view}: the bookmark row`).toContain(WORKSPACE_ROW_BOOKMARK);
+  expect(current[namesLine], `${view}: the workspace names`).toContain("@default, @peer");
 
   /**
    * Rows keep their text lines. They move only for operation chrome: a caption row adds one line

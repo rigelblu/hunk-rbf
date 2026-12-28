@@ -424,6 +424,8 @@ To choose the initial revisions too, add the optional `history_revset` described
 
 The description sits two columns right of the change ID, as in jjui, so you can tell where each revision starts. During a rebase the `<< onto >>` line starts level with the change IDs. On a window so narrow that the graph is cut with `…`, both lines start at the same column. JJ's `~  (elided revisions)` line doesn't move the revision above it: its change ID stays right beside the graph.
 
+When the names don't all fit on the first line, the bookmarks and tags move to the third row and `(@)` and the workspace names stay, so you still see which workspace is on a revision. When the workspace names are too long for the first line themselves, they move down too, and a bookmark that still fits there stays.
+
 There's no setting for it. The timeline and Hunk's Graph view keep their own spacing, and `hunk log --static` and piped output are unchanged.
 
 # 🔵⋯ Start history with an exact revset

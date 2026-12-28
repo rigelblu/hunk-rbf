@@ -83,43 +83,46 @@ describe("jj summary fitting", () => {
   const headOnly = createTestRow([head]);
 
   test("cuts a run without a head at the last whole cell", () => {
-    expect(fitJjSummary(conflictOrigin, 34)).toEqual({
+    expect(fitJjSummary(formatJjRefRun(conflictOrigin), 34)).toEqual({
       head: "",
       run: "feat-conflict?? feat-conflict@ori…",
     });
-    expect(fitJjSummary(conflictGit, 32)).toEqual({
+    expect(fitJjSummary(formatJjRefRun(conflictGit), 32)).toEqual({
       head: "",
       run: "feat-conflict?? feat-conflict@g…",
     });
-    expect(fitJjSummary(conflictOrigin, 1)).toEqual({ head: "", run: "…" });
+    expect(fitJjSummary(formatJjRefRun(conflictOrigin), 1)).toEqual({ head: "", run: "…" });
   });
 
   test("keeps the head whole while any run text shows", () => {
-    expect(fitJjSummary(onWorkingCopy, 100)).toEqual({ head: "(@)", run: "on-wc*" });
-    expect(fitJjSummary(onWorkingCopy, 10)).toEqual({ head: "(@)", run: "on-wc*" });
-    expect(fitJjSummary(onWorkingCopy, 9)).toEqual({ head: "(@)", run: "on-w…" });
-    expect(fitJjSummary(onWorkingCopy, 5)).toEqual({ head: "(@)", run: "…" });
-    expect(fitJjSummary(onWorkingCopy, 4)).toEqual({ head: "", run: "…" });
-    expect(fitJjSummary(onWorkingCopy, 1)).toEqual({ head: "", run: "…" });
+    expect(fitJjSummary(formatJjRefRun(onWorkingCopy), 100)).toEqual({
+      head: "(@)",
+      run: "on-wc*",
+    });
+    expect(fitJjSummary(formatJjRefRun(onWorkingCopy), 10)).toEqual({ head: "(@)", run: "on-wc*" });
+    expect(fitJjSummary(formatJjRefRun(onWorkingCopy), 9)).toEqual({ head: "(@)", run: "on-w…" });
+    expect(fitJjSummary(formatJjRefRun(onWorkingCopy), 5)).toEqual({ head: "(@)", run: "…" });
+    expect(fitJjSummary(formatJjRefRun(onWorkingCopy), 4)).toEqual({ head: "", run: "…" });
+    expect(fitJjSummary(formatJjRefRun(onWorkingCopy), 1)).toEqual({ head: "", run: "…" });
   });
 
   test("cuts a head-only row to one ellipsis and empties at zero cells", () => {
-    expect(fitJjSummary(headOnly, 3)).toEqual({ head: "(@)", run: "" });
-    expect(fitJjSummary(headOnly, 1)).toEqual({ head: "…", run: "" });
+    expect(fitJjSummary(formatJjRefRun(headOnly), 3)).toEqual({ head: "(@)", run: "" });
+    expect(fitJjSummary(formatJjRefRun(headOnly), 1)).toEqual({ head: "…", run: "" });
     for (const row of [onWorkingCopy, headOnly, conflictOrigin]) {
-      expect(fitJjSummary(row, 0)).toEqual({ head: "", run: "" });
+      expect(fitJjSummary(formatJjRefRun(row), 0)).toEqual({ head: "", run: "" });
     }
   });
 
   test("never paints wider than its room, and never cuts the head to `(…`", () => {
     for (let width = 0; width <= 100; width += 1) {
       for (const row of [onWorkingCopy, headOnly, conflictOrigin]) {
-        const fitted = fitJjSummary(row, width);
+        const fitted = fitJjSummary(formatJjRefRun(row), width);
         expect(measureTextWidth(jjSummaryText(fitted)), `${width}`).toBeLessThanOrEqual(width);
         expect(["(@)", "…", ""], `${width}`).toContain(fitted.head);
       }
     }
-    expect(fitJjSummary(headOnly, 2)).toEqual({ head: "…", run: "" });
+    expect(fitJjSummary(formatJjRefRun(headOnly), 2)).toEqual({ head: "…", run: "" });
   });
 
   test("reports the smallest width that keeps the head", () => {
