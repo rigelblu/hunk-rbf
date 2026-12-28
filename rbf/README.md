@@ -422,7 +422,7 @@ To choose the initial revisions too, add the optional `history_revset` described
 
 **Graph view (jj style)** draws two rows for most revisions, as `jj log` does: the change ID line and the description. A third row comes only when it holds something: bookmarks or workspace names that don't fit on the first line, a graph connector, or the `~` that marks an elided parent. So nothing is hidden, and the graph lines match `jj log`'s default drawing. With `ui.log-synthetic-elided-nodes = false` in your jj config, jj draws `╷` spacer lines that Hunk keeps, so those rows stay one row taller than `jj log`'s.
 
-The description sits two columns right of the change ID, as in jjui, so you can tell where each revision starts. During a rebase the `<< onto >>` line starts level with the change IDs. On a window so narrow that the graph is cut with `…`, both lines start at the same column.
+The description sits two columns right of the change ID, as in jjui, so you can tell where each revision starts. During a rebase the `<< onto >>` line starts level with the change IDs. On a window so narrow that the graph is cut with `…`, both lines start at the same column. JJ's `~  (elided revisions)` line doesn't move the revision above it: its change ID stays right beside the graph.
 
 There's no setting for it. The timeline and Hunk's Graph view keep their own spacing, and `hunk log --static` and piped output are unchanged.
 

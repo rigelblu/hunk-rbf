@@ -1080,6 +1080,36 @@ describe("JJ view metadata header", () => {
     expect(sawBothSpill).toBe(true);
   });
 
+  test("hk-176: words on the line below a revision never push its text right", () => {
+    const withAfter = (after: string[], width: number) =>
+      projectResponsiveLogRow({
+        row: {
+          ...shortBookmarks,
+          commit: {
+            ...shortBookmarks.commit,
+            nativeGraph: { body: ["│ ○  ", "│ │  ", "│ │  "] as [string, string, string], after },
+          },
+        },
+        presentation,
+        width,
+        now,
+      });
+    for (let width = 24; width <= 120; width += 1) {
+      const plain = withAfter(["│ ~"], width);
+      const words = withAfter(["│ ~  (elided revisions)"], width);
+      expect([words.graphWidth, words.textWidth], `${width}`).toEqual([
+        plain.graphWidth,
+        plain.textWidth,
+      ]);
+      expect(firstLine(words), `${width}`).toBe(firstLine(plain));
+    }
+    expect(withAfter(["│ ~  (elided revisions)"], 80).nativeAfter).toEqual([
+      "│ ~  (elided revisions)",
+    ]);
+    // Real lanes below still count, so a line that continues them is never cut.
+    expect(withAfter(["├─┼─┬─╮"], 120).graphWidth).toBe(9);
+  });
+
   test("hk-92: the relative-time text never moves the decorations to another line", () => {
     const ages = [5_000, 59 * 60_000, 3 * 7 * 86_400_000];
     for (const input of [workspaceRow, longBookmarks, intoRow, workingCopyWithBookmark])
