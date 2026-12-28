@@ -136,6 +136,12 @@ function planFirstLineOutdent(graphLine: string, graphWidth: number) {
   return measureTextWidth(graphLine.trimEnd()) < graphWidth - 2 ? 2 : 0;
 }
 
+/** The graph part of a jj line below a revision, without words such as `(elided revisions)`. */
+function graphCells(line: string) {
+  const wordsAt = line.indexOf("(");
+  return wordsAt < 0 ? line : line.slice(0, wordsAt).trimEnd();
+}
+
 /** Drop a `…` cut's dangling separator, so `hk46 ·…` reads `hk46…`. */
 function trimCutSeparator(fitted: string) {
   return fitted.replace(/(?: ·)?\s*…$/u, "…");
@@ -310,7 +316,8 @@ export function projectResponsiveLogRow({
           measureTextWidth(graph),
           measureTextWidth(continuation),
           measureTextWidth(convergence),
-          ...nativeAfter.map((line) => measureTextWidth(line)),
+          // Words on a line below the revision sit beside no text, so they never push it right.
+          ...rawNativeAfter.map((line) => measureTextWidth(graphCells(line))),
         ) + 2,
       )
     : 0;
