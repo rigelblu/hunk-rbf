@@ -18,7 +18,7 @@ import { runAbortableCommand } from "@hunk/vcs/async-process";
 import { normalizePathForOS } from "@hunk/vcs/path";
 import { firstJjErrorLine } from "./commands";
 import { NativeHistoryParser } from "./nativeHistoryParser";
-import type { WorkingCopyEmptiness } from "./workingCopyEmptiness";
+import { joinStoppedChecks, type WorkingCopyEmptiness } from "./workingCopyEmptiness";
 
 const HISTORY_FIELDS_PER_COMMIT = 18;
 const REF_SEPARATOR = "\x1f";
@@ -899,9 +899,10 @@ export async function openJjHistory(
 
   // Ask beside the log, so that a page waits only for what is still open when it has its rows.
   const closing = new AbortController();
+  const running = new Set<Promise<unknown>>();
   const emptyWorkingCopies: Promise<ReadonlySet<string>> = options.emptiness
     ? options.emptiness
-        .readEmpty(prepared.operationId, { cwd: repoRoot, signal: closing.signal })
+        .readEmpty(prepared.operationId, { cwd: repoRoot, signal: closing.signal, running })
         .catch(() => new Set<string>())
     : Promise.resolve(new Set<string>());
 
@@ -953,7 +954,7 @@ export async function openJjHistory(
       child.stdout!.resume();
       wake();
     }
-    return reaped;
+    return Promise.all([reaped, joinStoppedChecks(running)]).then(() => undefined);
   };
 
   const consume = (text: string) => {

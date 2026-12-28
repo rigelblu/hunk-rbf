@@ -29,6 +29,8 @@ const WORKSPACES_TEMPLATE =
 interface CheckOptions {
   cwd: string;
   signal?: AbortSignal;
+  /** Holds the JJ commands still running, for a caller that must see them end. */
+  running?: Set<Promise<unknown>>;
 }
 
 export type WorkingCopyEmptiness = ReturnType<typeof createWorkingCopyEmptiness>;
@@ -46,6 +48,13 @@ async function waitUntil<Value>(work: Promise<Value>, signal: AbortSignal) {
   } finally {
     signal.removeEventListener("abort", stop);
   }
+}
+
+/** Wait for stopped commands to be gone, because Windows keeps a folder while one runs in it. */
+export async function joinStoppedChecks(running: ReadonlySet<Promise<unknown>>) {
+  await waitUntil(Promise.allSettled(running), AbortSignal.timeout(ROWS_LIMIT_MS)).catch(
+    () => undefined,
+  );
 }
 
 /** Find the store behind a workspace without blocking the screen if its drive doesn't answer. */
@@ -80,11 +89,14 @@ export function createWorkingCopyEmptiness({
   };
 
   /** Run one JJ command, and reject when it fails. */
-  const run = async (args: string[], { cwd, signal }: CheckOptions) => {
-    const result = await runAbortableCommand(
-      [jjExecutable, "--no-pager", "--color", "never", ...args],
-      { cwd, signal, env: { ...process.env } },
-    );
+  const run = async (args: string[], { cwd, signal, running }: CheckOptions) => {
+    const command = runAbortableCommand([jjExecutable, "--no-pager", "--color", "never", ...args], {
+      cwd,
+      signal,
+      env: { ...process.env },
+    });
+    running?.add(command);
+    const result = await command.finally(() => running?.delete(command));
     if (result.exitCode !== 0) throw new Error(result.stderr);
     return result;
   };
@@ -124,14 +136,14 @@ export function createWorkingCopyEmptiness({
    */
   const check = async (
     operationId: string,
-    { cwd, signal }: CheckOptions,
+    { signal, ...rest }: CheckOptions,
     limit: AbortSignal,
     rememberLate: boolean,
   ) => {
     if (memory.operationId !== operationId) startMemory(operationId);
     // Another check can start a new memory meanwhile, which this one's answers don't belong to.
     const own = memory;
-    const options = { cwd, signal: signal ? AbortSignal.any([signal, limit]) : limit };
+    const options = { ...rest, signal: signal ? AbortSignal.any([signal, limit]) : limit };
     const listing = await waitUntil(
       run(
         [

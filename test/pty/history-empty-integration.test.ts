@@ -308,7 +308,12 @@ describe("PTY known-empty JJ history", () => {
       writeFileSync(join(peer, "agent-edit.txt"), "edit\n");
       await count(3);
       runTestJj(peer, "commit", "-m", "Agent work");
-      const back = await count(4);
+      // Four labels alone could still be the rows from before Hunk noticed the edit.
+      const back = await harness.waitForSnapshot(
+        session,
+        (text) => text.includes("Agent work") && countTestLines(text, "(empty)") === 4,
+        15_000,
+      );
       expect(back.split("\n").find((line) => line.includes("Agent work"))).not.toContain("(empty)");
       await session.press("q");
     } finally {
