@@ -292,6 +292,8 @@ export class LogController {
   private readonly beforeClose = new Set<() => void>();
   private refreshCandidate: HistoryRefreshCandidate | null = null;
   private navigationTarget: number | null = null;
+  /** True while `last()` or `findMatch()` is still loading pages to find its target row. */
+  private navigationSeeking = false;
   /** Range keys that wait for rows, and whether one of them is loading its own row now. */
   private waitingRange: { keys: number; loading: boolean } | null = null;
   private navigationPromise: Promise<void> | null = null;
@@ -305,6 +307,7 @@ export class LogController {
   private pendingCleanup = new Set<Promise<void>>();
   private markGeneration = 0;
   private markEditGeneration = 0;
+  private markEditFailures = 0;
   private markEditQueue: Promise<void> = Promise.resolve();
   private operationGeneration = 0;
   /** Traversal input the rows on screen were read under; a new mark records it with the scope. */
@@ -817,6 +820,7 @@ export class LogController {
    */
   private beginRequest() {
     this.waitingRange = null;
+    this.navigationSeeking = false;
     return ++this.selectionGeneration;
   }
 
@@ -1133,7 +1137,7 @@ export class LogController {
     const navigation = this.selectionGeneration;
     const revisionId = expected
       ? expected.revisionId
-      : this.waitingRange
+      : this.waitingRange || this.navigationSeeking
         ? undefined
         : this.snapshot.rows[this.navigationTarget ?? this.snapshot.selected]?.commit.revisionId;
     return () => {
@@ -1146,24 +1150,65 @@ export class LogController {
     };
   }
 
+  /**
+   * Find the row a queued mark edit belongs to. Before a refresh only its exact revision ID
+   * counts; after a refresh one non-divergent new version of the same change counts too.
+   */
+  private resolveMarkTargetIndex(target: HistoryCommit, refreshed: boolean) {
+    const rows = this.snapshot.rows;
+    const exact = rows.findIndex((row) => row.commit.revisionId === target.revisionId);
+    if (exact >= 0 || !refreshed || !target.logicalId || target.isDivergent) return exact;
+    const index = findHistoryRowIndex(rows, target);
+    return index >= 0 && !rows[index]!.commit.isDivergent ? index : -1;
+  }
+
+  /** Count queued mark edits that could not resolve their target revision. */
+  failedMarkEdits() {
+    return this.markEditFailures;
+  }
+
   /** Queue ordinary selection against the accepted identity, with Clear invalidating late edits. */
   queueRevisionSelection(expected?: { revisionId: string | null }) {
     if (!this.admissionOpen) return Promise.resolve("cancelled" as const);
     const epoch = this.markEditGeneration;
+    const refreshesAtKey = this.acceptedRefreshCount;
     const resolveTarget = this.captureRevisionTarget(expected);
+    const targetLoaded =
+      Boolean(expected) ||
+      (!this.waitingRange &&
+        !this.navigationSeeking &&
+        (this.navigationTarget ?? this.snapshot.selected) < this.snapshot.rows.length);
+    let captured = targetLoaded ? resolveTarget() : null;
+    if (!targetLoaded && this.navigationPromise) {
+      // Lock the landed row when the jump pending at this key ends, before a later range or refresh moves it.
+      const capture = () => {
+        if (this.acceptedRefreshCount === refreshesAtKey) captured ??= resolveTarget();
+      };
+      void this.navigationPromise.then(capture, capture);
+    }
     this.publish({ pendingMarkEdits: (this.snapshot.pendingMarkEdits ?? 0) + 1 });
     const task = this.markEditQueue
       .then(async (): Promise<"changed" | "cancelled" | "unavailable"> => {
         await this.settleNavigation();
+        if (this.acceptedRefreshCount === refreshesAtKey) captured ??= resolveTarget();
+        if (this.closed || epoch !== this.markEditGeneration) return "cancelled";
+        await this.settleRefresh();
         if (this.closed || epoch !== this.markEditGeneration) return "cancelled";
         if (
+          !captured ||
           this.snapshot.markStatus !== "ready" ||
           this.snapshot.marks.some((mark) => mark.kind === "unresolved")
-        )
+        ) {
+          this.markEditFailures += 1;
           return "unavailable";
-        const identity = resolveTarget()?.revisionId;
-        const index = this.snapshot.rows.findIndex((row) => row.commit.revisionId === identity);
-        return index >= 0 && this.toggleMark(index) ? "changed" : "unavailable";
+        }
+        const index = this.resolveMarkTargetIndex(
+          captured,
+          this.acceptedRefreshCount !== refreshesAtKey,
+        );
+        if (index >= 0 && this.toggleMark(index)) return "changed";
+        this.markEditFailures += 1;
+        return "unavailable";
       })
       .finally(() => {
         if (!this.closed && epoch === this.markEditGeneration)
@@ -1300,14 +1345,15 @@ export class LogController {
     return this.navigationPromise !== null;
   }
 
-  /** Tell whether a refresh is still reading, or applying what it read. */
+  /** Tell whether a refresh is still reading, waiting its turn by hand, or applying what it read. */
   isRefreshing() {
-    return this.refreshPromise !== null;
+    return this.refreshPromise !== null || this.handRefresh !== null;
   }
 
-  /** Wait until no refresh runs, whatever came of it. */
+  /** Wait until no refresh runs, including a refresh by hand queued behind an earlier read. */
   async settleRefresh() {
-    while (this.refreshPromise) await this.refreshPromise.catch(() => undefined);
+    while (this.refreshPromise || this.handRefresh)
+      await (this.handRefresh ?? this.refreshPromise)?.catch(() => undefined);
   }
 
   /** Wait for the latest selection, rechecking immediately when an older request is canceled. */
@@ -1420,22 +1466,28 @@ export class LogController {
     const requestGeneration = this.beginRequest();
     this.viewportBodyHeight = Math.max(1, viewportBodyHeight);
     this.navigationTarget = this.snapshot.selected;
+    this.navigationSeeking = true;
     this.clearNotice();
     const jump = this.trackNavigation(
       (async () => {
-        while (
-          !this.snapshot.historyDone &&
-          !this.closed &&
-          requestGeneration === this.selectionGeneration
-        )
-          await this.loadMore();
-        if (this.closed || requestGeneration !== this.selectionGeneration) return;
-        await this.performSelect(
-          this.snapshot.rows.length - 1,
-          this.viewportBodyHeight,
-          false,
-          true,
-        );
+        try {
+          while (
+            !this.snapshot.historyDone &&
+            !this.closed &&
+            requestGeneration === this.selectionGeneration
+          )
+            await this.loadMore();
+          if (this.closed || requestGeneration !== this.selectionGeneration) return;
+          this.navigationSeeking = false;
+          await this.performSelect(
+            this.snapshot.rows.length - 1,
+            this.viewportBodyHeight,
+            false,
+            true,
+          );
+        } finally {
+          if (requestGeneration === this.selectionGeneration) this.navigationSeeking = false;
+        }
       })(),
     );
     this.publishDroppedRange();
@@ -1470,49 +1522,55 @@ export class LogController {
     }
     this.viewportBodyHeight = Math.max(1, viewportHeight);
     this.navigationTarget = this.snapshot.selected;
+    this.navigationSeeking = true;
     const jump = this.trackNavigation(
       (async () => {
-        while (
-          !this.snapshot.historyDone &&
-          !this.closed &&
-          requestGeneration === this.selectionGeneration
-        )
-          await this.loadMore();
-        if (this.closed || requestGeneration !== this.selectionGeneration) return;
-        const rows = this.snapshot.rows;
-        for (let step = 1; step <= rows.length; step += 1) {
-          const index = (this.snapshot.selected + direction * step + rows.length) % rows.length;
-          const commit = rows[index]!.commit;
-          const haystack = [
-            commit.revisionId,
-            commit.displayId,
-            commit.subject,
-            commit.body ?? "",
-            commit.authorName,
-            commit.authorEmail ?? "",
-            ...commit.decorations.map((entry) => entry.label),
-          ]
-            .join(" ")
-            .toLocaleLowerCase();
-          if (haystack.includes(needle)) {
-            // Finding a match is the user moving the highlight, like any other navigation.
-            this.userNavigationListener?.();
-            this.notices = NO_NOTICES;
-            this.navigationTarget = null;
-            this.publish({
-              selected: index,
-              entryScroll: 0,
-              detachedView: null,
-              selectionAnchor: null,
-              visualSelectionActive: false,
-            });
-            this.clampViewport(this.viewportBodyHeight);
-            return;
+        try {
+          while (
+            !this.snapshot.historyDone &&
+            !this.closed &&
+            requestGeneration === this.selectionGeneration
+          )
+            await this.loadMore();
+          if (this.closed || requestGeneration !== this.selectionGeneration) return;
+          this.navigationSeeking = false;
+          const rows = this.snapshot.rows;
+          for (let step = 1; step <= rows.length; step += 1) {
+            const index = (this.snapshot.selected + direction * step + rows.length) % rows.length;
+            const commit = rows[index]!.commit;
+            const haystack = [
+              commit.revisionId,
+              commit.displayId,
+              commit.subject,
+              commit.body ?? "",
+              commit.authorName,
+              commit.authorEmail ?? "",
+              ...commit.decorations.map((entry) => entry.label),
+            ]
+              .join(" ")
+              .toLocaleLowerCase();
+            if (haystack.includes(needle)) {
+              // Finding a match is the user moving the highlight, like any other navigation.
+              this.userNavigationListener?.();
+              this.notices = NO_NOTICES;
+              this.navigationTarget = null;
+              this.publish({
+                selected: index,
+                entryScroll: 0,
+                detachedView: null,
+                selectionAnchor: null,
+                visualSelectionActive: false,
+              });
+              this.clampViewport(this.viewportBodyHeight);
+              return;
+            }
           }
+          this.navigationTarget = null;
+          this.waitingRange = null;
+          this.setNotice(`No match for ${this.snapshot.search}`);
+        } finally {
+          if (requestGeneration === this.selectionGeneration) this.navigationSeeking = false;
         }
-        this.navigationTarget = null;
-        this.waitingRange = null;
-        this.setNotice(`No match for ${this.snapshot.search}`);
       })(),
     );
     this.publishDroppedRange();
@@ -1937,13 +1995,15 @@ export class LogController {
     successor?: HistoryMutationSuccessor,
     onFailure?: (error: unknown) => void,
   ) {
-    // Another waiter may start a read as the previous one settles. Wait through it so
-    // this call cannot join a refresh that lacks its completed mutation's mark evidence.
-    while (this.refreshPromise) {
-      if (signal?.aborted || !shouldApply()) return false;
-      await this.refreshPromise.catch(() => undefined);
+    // Another waiter may start a read as the previous one settles, and queued mark edits wait
+    // for the current refresh to end before applying. Let both drain before opening the next read.
+    while (this.refreshPromise || this.handRefresh || this.snapshot.pendingMarkEdits) {
+      if (this.closed || signal?.aborted || !shouldApply()) return false;
+      if (this.refreshPromise || this.handRefresh)
+        await (this.handRefresh ?? this.refreshPromise)!.catch(() => undefined);
+      else await this.settleRevisionSelection();
     }
-    if (signal?.aborted || !shouldApply()) return false;
+    if (this.closed || signal?.aborted || !shouldApply()) return false;
     return this.refresh(shouldApply, removedRevisionIds, noticePolicy, successor, { onFailure });
   }
 

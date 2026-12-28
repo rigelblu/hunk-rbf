@@ -1065,6 +1065,17 @@ export function LogApp({
       event.preventDefault();
       return;
     }
+    if (operations.isAdmitting()) {
+      event.preventDefault();
+      event.stopPropagation();
+      const bytes = new Uint8Array(event.bytes);
+      operations.holdInput(() => {
+        const current = operations.getSnapshot();
+        if (current.operation === "describe" && current.modal)
+          operations.pasteSummary(bytes, operationFrame());
+      });
+      return;
+    }
     const summary = operations.getSnapshot();
     if (summary.operation === "describe" && summary.modal) {
       event.preventDefault();
@@ -1753,7 +1764,13 @@ export function LogApp({
     ].find((command) => command?.match(key));
     // During a jump the highlight isn't the row to edit yet. Opening the edit waits for it and says
     // the same about the row it lands on.
-    if (editCommand && controller.hasPendingNavigation() && !operations.getSnapshot().visit) {
+    if (
+      editCommand &&
+      controller.hasPendingNavigation() &&
+      !operations.getSnapshot().visit &&
+      !snapshot.stagingGraph &&
+      !snapshot.queryTransitionPending
+    ) {
       void operations.beginSources(
         editCommand.id === "hunk.history.editSummary" ? "describe" : "describe-editor",
       );

@@ -425,7 +425,7 @@ test("ordinary revision selection commands have distinct remappable keys and lif
   expect(
     isHistoryCommandEnabled("hunk.history.toggleRevisionSelection", {
       ...snapshot(),
-      markStatus: "checking",
+      markStatus: "refresh-failed",
     }),
   ).toBe(false);
   for (const phase of ["destination", "preparing", "applying"] as const) {
@@ -579,7 +579,7 @@ test("toggleRevisionSelection stays enabled while pendingMarkEdits drain, and ex
   expect(
     isHistoryCommandEnabled("hunk.history.toggleRevisionSelection", {
       ...snapshot(),
-      markStatus: "checking",
+      markStatus: "refresh-failed",
       pendingMarkEdits: 1,
     }),
   ).toBe(false);
@@ -608,6 +608,41 @@ test("toggleRevisionSelection stays enabled while pendingMarkEdits drain, and ex
       ...snapshot(),
       selected: 0,
       navigating: true,
+    }),
+  ).toBe(false);
+});
+
+test("editSummary, editDescription, and toggleRevisionSelection stay enabled during a refresh", () => {
+  for (const id of ["hunk.history.editSummary", "hunk.history.editDescription"] as const) {
+    expect(isHistoryCommandEnabled(id, { ...snapshot(), sourceTransitionPending: true })).toBe(
+      true,
+    );
+    expect(isHistoryCommandEnabled(id, { ...snapshot(), stagingGraph: true })).toBe(false);
+    expect(
+      isHistoryCommandEnabled(id, {
+        ...snapshot(),
+        sourceTransitionPending: true,
+        queryTransitionPending: true,
+      }),
+    ).toBe(false);
+  }
+  expect(
+    isHistoryCommandEnabled("hunk.history.toggleRevisionSelection", {
+      ...snapshot(),
+      markStatus: "checking",
+      sourceTransitionPending: true,
+    }),
+  ).toBe(true);
+  expect(
+    isHistoryCommandEnabled("hunk.history.toggleRevisionSelection", {
+      ...snapshot(),
+      markStatus: "refresh-failed",
+    }),
+  ).toBe(false);
+  expect(
+    isHistoryCommandEnabled("hunk.history.toggleRevisionSelection", {
+      ...snapshot(),
+      queryTransitionPending: true,
     }),
   ).toBe(false);
 });

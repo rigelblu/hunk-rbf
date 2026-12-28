@@ -8684,7 +8684,7 @@ describe("fast mark bursts and Shift+Up while loading (#hk-178)", () => {
     }
   });
 
-  test("fast mark bursts still respect a refresh starting in the middle and unresolved marks", async () => {
+  test("fast mark bursts wait out a refresh in the middle and still respect unresolved marks", async () => {
     const f = await createTestOperationHistory(100, 30, 6);
     try {
       let releaseRefresh!: () => void;
@@ -8704,8 +8704,12 @@ describe("fast mark bursts and Shift+Up while loading (#hk-178)", () => {
       await act(async () => {
         releaseRefresh();
         await refreshing;
+        await f.controller.settleRevisionSelection();
       });
-      expect(f.controller.getSnapshot().marks).toEqual([]);
+      expect(f.controller.getSnapshot().marks.map((entry) => entry.mark.revisionId)).toEqual([
+        f.originalIds[1]!,
+        f.originalIds[2]!,
+      ]);
     } finally {
       await f.close();
     }
@@ -8740,4 +8744,269 @@ describe("fast mark bursts and Shift+Up while loading (#hk-178)", () => {
       await f.close();
     }
   });
+
+  test("letters and paste after e during a refresh enter the summary field without running as history commands, and drop when refused", async () => {
+    for (const vanishes of [false, true]) {
+      const f = await createTestOperationHistory(100, 30, 4);
+      configureTestReadOnlySummary(f, "Original");
+      let releaseRefresh!: () => void;
+      const refreshGate = new Promise<void>((resolve) => (releaseRefresh = resolve));
+      const reopen = f.runtime.reopenSource;
+      f.runtime.reopenSource = async (signal) => {
+        await refreshGate;
+        if (vanishes) {
+          const remaining = f.controller
+            .getSnapshot()
+            .rows.slice(1)
+            .map((row) => row.commit);
+          return {
+            read: async () => ({ commits: remaining, done: true }),
+            close: async () => {},
+          };
+        }
+        return reopen(signal);
+      };
+      try {
+        let refreshing!: Promise<boolean>;
+        await act(async () => {
+          refreshing = f.controller.refreshByHand(() => f.flow.getSnapshot().visit === null);
+          await Bun.sleep(5);
+        });
+        await act(async () => {
+          f.setup.mockInput.pressKey("eqRnS");
+          f.setup.mockInput.pasteBracketedText("aGq");
+        });
+        await f.frame();
+        await act(async () => {
+          releaseRefresh();
+          await refreshing;
+        });
+        for (let i = 0; i < 8; i++) await f.frame();
+        expect(f.outcomes).toHaveLength(0);
+        if (!vanishes) {
+          expect(f.flow.getSnapshot().operation).toBe("describe");
+          expect(f.flow.getSnapshot().summary?.draft?.text).toBe("OriginalqRnSaGq");
+        } else {
+          expect(f.flow.getSnapshot().visit).toBeNull();
+          expect(f.flow.getSnapshot().phase).toBe("idle");
+          expect(f.controller.getSnapshot().notice).toContain("The highlighted revision changed");
+        }
+      } finally {
+        releaseRefresh();
+        await f.close();
+      }
+    }
+  });
+
+  test("a jump with several m, Ctrl+R and New refuses instead of marking row 0 and creating on it", async () => {
+    for (const keys of ["Gmm\x12n", "Gmmm\x12n"]) {
+      const row = (index: number) => nativeTestCommit(index, { nativeGraph: undefined });
+      let releasePage!: (page: { commits: ExtensionVcsHistoryCommit[]; done: boolean }) => void;
+      const secondPage = new Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>(
+        (resolve) => (releasePage = resolve),
+      );
+      const f1 = await createTestOperationHistory(100, 30, 3, false, 0, {
+        pages: async (call) =>
+          call === 1 ? { commits: [row(0), row(1), row(2)], done: false } : secondPage,
+      });
+      const requests1: ExtensionVcsMutationRequest[] = [];
+      f1.runtime.mutations!.availability = async () => ({
+        kind: "supported",
+        kinds: ["create", "squash", "rebase"],
+        providerVersion: "test",
+      });
+      const prepare1 = f1.runtime.mutations!.prepare;
+      f1.runtime.mutations!.prepare = async (request, signal) => {
+        requests1.push(request);
+        return prepare1(request, signal);
+      };
+      f1.runtime.reopenSource = async () => ({
+        read: async () => {
+          await Promise.resolve();
+          return { commits: [row(0), row(1), row(2), row(3), row(4)], done: true };
+        },
+        close: async () => {},
+      });
+      try {
+        await act(async () => f1.setup.mockInput.pressKey(keys));
+        await f1.frame();
+        releasePage({ commits: [row(3), row(4)], done: true });
+        for (let i = 0; i < 12; i++) await f1.frame();
+        expect(requests1).toEqual([]);
+        expect(f1.applied).toEqual([]);
+        expect(f1.controller.getSnapshot().marks.map((entry) => entry.mark.revisionId)).toEqual(
+          keys === "Gmm\x12n" ? [] : [row(4).revisionId],
+        );
+      } finally {
+        releasePage({ commits: [], done: true });
+        await f1.close();
+      }
+    }
+  });
+
+  test("G, m, Shift+Up and New while a page loads marks the last row and creates on it", async () => {
+    const chain = Array.from({ length: 5 }, (_, index) =>
+      nativeTestCommit(index, {
+        nativeGraph: undefined,
+        parentRevisionIds: index < 4 ? [nativeTestCommit(index + 1).revisionId] : [],
+      }),
+    );
+    let releasePage!: (page: { commits: ExtensionVcsHistoryCommit[]; done: boolean }) => void;
+    const secondPage = new Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>(
+      (resolve) => (releasePage = resolve),
+    );
+    const f = await createTestOperationHistory(100, 30, 3, false, 0, {
+      pages: async (call) =>
+        call === 1 ? { commits: [chain[0]!, chain[1]!, chain[2]!], done: false } : secondPage,
+    });
+    const requests: ExtensionVcsMutationRequest[] = [];
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["create", "squash", "rebase"],
+      providerVersion: "test",
+    });
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      requests.push(request);
+      return prepare(request, signal);
+    };
+    try {
+      await act(async () => f.setup.mockInput.pressKey(`Gm${SHIFT_UP}n`));
+      await f.frame();
+      releasePage({ commits: [chain[3]!, chain[4]!], done: true });
+      for (let i = 0; i < 12; i++) await f.frame();
+      expect(f.controller.getSnapshot().marks.map((entry) => entry.mark.revisionId)).toEqual([
+        chain[4]!.revisionId,
+      ]);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        kind: "create",
+        mode: "on-top",
+        parents: [{ revisionId: chain[4]!.revisionId }],
+      });
+    } finally {
+      releasePage({ commits: [], done: true });
+      await f.close();
+    }
+  });
+
+  test("G, m, G and New while a page loads refuses because the superseded mark failed", async () => {
+    const chain = Array.from({ length: 5 }, (_, index) =>
+      nativeTestCommit(index, {
+        nativeGraph: undefined,
+        parentRevisionIds: index < 4 ? [nativeTestCommit(index + 1).revisionId] : [],
+      }),
+    );
+    let releasePage!: (page: { commits: ExtensionVcsHistoryCommit[]; done: boolean }) => void;
+    const secondPage = new Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>(
+      (resolve) => (releasePage = resolve),
+    );
+    const f = await createTestOperationHistory(100, 30, 3, false, 0, {
+      pages: async (call) =>
+        call === 1 ? { commits: [chain[0]!, chain[1]!, chain[2]!], done: false } : secondPage,
+    });
+    const requests: ExtensionVcsMutationRequest[] = [];
+    f.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["create", "squash", "rebase"],
+      providerVersion: "test",
+    });
+    const prepare = f.runtime.mutations!.prepare;
+    f.runtime.mutations!.prepare = async (request, signal) => {
+      requests.push(request);
+      return prepare(request, signal);
+    };
+    try {
+      await act(async () => f.setup.mockInput.pressKey("GmGn"));
+      await f.frame();
+      releasePage({ commits: [chain[3]!, chain[4]!], done: true });
+      for (let i = 0; i < 12; i++) await f.frame();
+      expect(f.controller.getSnapshot().marks).toEqual([]);
+      expect(requests).toEqual([]);
+      expect(f.applied).toEqual([]);
+      expect(f.flow.getSnapshot().visit).toBeNull();
+      expect(f.controller.getSnapshot().notice).toBe("Revision changed; selection unchanged.");
+    } finally {
+      releasePage({ commits: [], done: true });
+      await f.close();
+    }
+  });
+
+  test("an operation pressed after a queued m whose target vanishes during refresh refuses instead of falling back to the highlight", async () => {
+    const f2 = await createTestOperationHistory(100, 30, 4);
+    const requests2: ExtensionVcsMutationRequest[] = [];
+    f2.runtime.mutations!.availability = async () => ({
+      kind: "supported",
+      kinds: ["create", "squash", "rebase"],
+      providerVersion: "test",
+    });
+    const prepare2 = f2.runtime.mutations!.prepare;
+    f2.runtime.mutations!.prepare = async (request, signal) => {
+      requests2.push(request);
+      return prepare2(request, signal);
+    };
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => (releaseRefresh = resolve));
+    f2.runtime.reopenSource = async () => {
+      await refreshGate;
+      const kept = f2.controller
+        .getSnapshot()
+        .rows.filter((_, idx) => idx !== 1)
+        .map((entry) => entry.commit);
+      return {
+        read: async () => ({ commits: kept, done: true }),
+        close: async () => {},
+      };
+    };
+    try {
+      await act(async () => {
+        f2.setup.mockInput.pressKey(`\x12${DOWN}m${DOWN}n`);
+        await Bun.sleep(10);
+      });
+      await f2.frame();
+      await act(async () => releaseRefresh());
+      for (let i = 0; i < 12; i++) await f2.frame();
+      expect(requests2).toEqual([]);
+      expect(f2.applied).toEqual([]);
+      expect(await f2.frame()).toContain("Revision changed; selection unchanged.");
+    } finally {
+      releaseRefresh();
+      await f2.close();
+    }
+  });
 });
+
+test("m during an automatic refresh that keeps re-running finishes instead of waiting forever", async () => {
+  const previousPoll = process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS;
+  process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS = "15";
+  const f = await createTestWatchedAbandonHistory();
+  let tick = 0;
+  f.runtime.historyWatchSignature = async () => `always-changing-${++tick}`;
+  try {
+    await f.holdNextWatcherRead();
+    let result: string | undefined;
+    await act(async () => {
+      f.setup.mockInput.pressKey("m");
+      void f.controller.settleRevisionSelection().then(() => {
+        result = "settled";
+      });
+    });
+    await act(async () => f.release());
+    await f.waitFor(
+      () => result === "settled" && f.controller.getSnapshot().marks.length === 1,
+      "m to finish while auto-refresh keeps re-running",
+    );
+    const refreshesAtMark = f.controller.acceptedRefreshes();
+    await f.waitFor(
+      () => f.controller.acceptedRefreshes() >= refreshesAtMark + 2,
+      "auto-refresh to keep running afterwards",
+    );
+    expect(f.controller.getSnapshot().marks).toMatchObject([
+      { kind: "resolved", revisionId: f.originalIds[0] },
+    ]);
+  } finally {
+    if (previousPoll === undefined) delete process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS;
+    else process.env.HUNK_TEST_HISTORY_WATCH_POLL_MS = previousPoll;
+    await f.close();
+  }
+}, 30_000);

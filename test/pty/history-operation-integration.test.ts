@@ -5172,6 +5172,65 @@ describe("a Before rebase result keeps every row in view", () => {
     }
   });
 
+  describeTest("e, E and m pressed while history refreshes take effect afterwards", async () => {
+    const f = createOperationPtyTestRepo(0, true);
+    const bin = join(f.cwd, "..", "slow-jj-describe-bin");
+    mkdirSync(bin);
+    const hold = join(f.cwd, "..", "hold-describe-refresh");
+    const held = `${hold}.held`;
+    writeFileSync(
+      join(bin, "jj"),
+      `#!/bin/sh\nif [ -f ${JSON.stringify(hold)} ]; then\n  touch ${JSON.stringify(held)}\n  while [ -f ${JSON.stringify(hold)} ]; do sleep 0.02; done\nfi\nexec ${JSON.stringify(Bun.which("jj")!)} "$@"\n`,
+    );
+    chmodSync(join(bin, "jj"), 0o755);
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+      cwd: f.cwd,
+      env: { ...f.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
+      cols: 80,
+      rows: 18,
+    });
+    const pressDuringRefresh = async (keys: string) => {
+      rmSync(held, { force: true });
+      writeFileSync(hold, "");
+      await session.press(["ctrl", "r"]);
+      for (let i = 0; i < 200 && !existsSync(held); i++) await Bun.sleep(25);
+      expect(existsSync(held)).toBe(true);
+      session.writeRaw(keys);
+      await Bun.sleep(300);
+      rmSync(hold);
+    };
+    try {
+      await session.waitForText(/A source/, { timeout: 15_000 });
+      await session.click("A source");
+
+      await pressDuringRefresh("m");
+      await session.waitForText(/1 selected/, { timeout: 10_000 });
+      await pressDuringRefresh("m");
+      await session.waitForText(/No explicit selection/, { timeout: 10_000 });
+
+      await pressDuringRefresh("eq\x1b");
+      for (let i = 0; i < 15; i++, await Bun.sleep(40))
+        expect(await session.text()).not.toContain("Edit summary");
+
+      await pressDuringRefresh("e\x15Summary after refresh");
+      await session.waitForText(/Summary after refresh/, { timeout: 10_000 });
+      await session.waitForText(/Enter Save/, { timeout: 10_000 });
+      await session.press("escape");
+      await session.waitForText(/Discard the unsaved summary\?/, { timeout: 10_000 });
+      await session.press("d");
+      await session.waitForText(/F10 Menu/, { timeout: 10_000 });
+
+      await pressDuringRefresh("E");
+      await session.waitForText(/HK27_EDITOR_READY/, { timeout: 15_000 });
+      session.writeRaw("s");
+      await session.waitForText(/PTY chosen description/, { timeout: 15_000 });
+    } finally {
+      rmSync(hold, { force: true });
+      session.close();
+    }
+  });
+
   jjTest(
     "real Rebase Enter during an auto-refresh signature check runs once after the check settles",
     async () => {

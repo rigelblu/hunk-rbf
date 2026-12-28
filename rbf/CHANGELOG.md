@@ -14,6 +14,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-28 - fix (ux) | edit a summary or description, or mark a revision, while history refreshes: `e`, `E` and `m` wait for the refresh and refuse if that revision is gone or divergent, where they used to do nothing (#hk-194)
+
 - 2026-12-28 - fix (ux) | start Rebase, Squash or New, or switch the graph, while history refreshes: the key waits for the refresh, where it used to do nothing (#hk-193)
 
 # 🔵⋯ v0.25.0 (2026-12-28)
