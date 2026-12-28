@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.24.1 (2026-12-28)
+
+Two fixes to where names and change IDs sit in the jj-style graph.
+
 ## 🟠⋯ Fixed for End Users
 
 - 2026-12-28 - fix (ux) | see which workspace is on a revision on its first line in the jj-style graph, also when its bookmarks are too long to fit there: they move to the third row alone, and `(@)` and the workspace name stay (#hk-184)
