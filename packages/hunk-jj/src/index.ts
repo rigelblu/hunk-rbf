@@ -21,6 +21,7 @@ import {
 export { buildJjFindDestinationExpressions } from "./findDestinationExpression";
 import { readJjHistoryWatchSignature } from "./historyWatchSignature";
 import { resolveJjRepoStoreDirectory } from "./repoStore";
+import { createWorkingCopyEmptiness } from "./workingCopyEmptiness";
 import { createJjMutationCapability } from "./mutationRunner";
 import {
   getJjFollowSignature,
@@ -209,6 +210,7 @@ export interface JjVcsAdapterOptions {
 
 /** Create a Jujutsu adapter, optionally using a caller-supplied `jj` executable. */
 export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapterOptions> = {}) {
+  const emptiness = createWorkingCopyEmptiness({ jjExecutable });
   return {
     id: "jj",
     name: "Jujutsu",
@@ -220,13 +222,19 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
     history: {
       acceptsExpression: true,
       open(input, { cwd, signal }) {
-        return openJjHistory(input, { cwd, jjExecutable, signal });
+        return openJjHistory(input, { cwd, jjExecutable, signal, emptiness });
       },
       recordWorkingCopy({ cwd, signal }) {
+        emptiness.forget();
         return recordJjWorkingCopy({ cwd, jjExecutable, signal });
       },
-      watchSignature(_input, { cwd, signal }) {
-        return readJjHistoryWatchSignature({ cwd, jjExecutable, signal });
+      async watchSignature(_input, { cwd, signal }) {
+        const [recorded, workingCopies] = await Promise.all([
+          readJjHistoryWatchSignature({ cwd, jjExecutable, signal }),
+          // An edit JJ hasn't recorded gives no hint, so this is where history notices one.
+          emptiness.readFingerprint({ cwd, signal }),
+        ]);
+        return `${recorded}\n${workingCopies}`;
       },
       watchPlan(_input, { cwd }) {
         const repoStoreDirectory = resolveJjRepoStoreDirectory(cwd);
