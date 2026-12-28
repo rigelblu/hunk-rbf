@@ -44,7 +44,7 @@ export function planHistorySelectionFooter(
   openMenu: () => void,
   reviewUnresolved: () => void,
   reviewRangeCount: number | null = null,
-  context?: { provider: string; editableQuery: boolean },
+  context?: { provider: string; editableQuery: boolean; canReviewRange: boolean },
 ) {
   const selected = snapshot.marks.some(
     (mark) =>
@@ -91,15 +91,18 @@ export function planHistorySelectionFooter(
     : !snapshot.marks.length
       ? "No explicit selection"
       : `${snapshot.marks.length} selected${snapshot.markStatus === "checking" ? " · checking" : snapshot.markStatus === "refresh-failed" ? " · refresh failed" : unresolved ? ` · ${unresolved} unresolved` : ""}`;
-  const fixedStatus =
-    selectionStatus + (reviewRangeCount === null ? "" : ` · Review range: ${reviewRangeCount}`);
+  const rangeStatus = reviewRangeCount === null ? "" : `Review range: ${reviewRangeCount}`;
+  const fixedStatus = [selectionStatus, rangeStatus].filter(Boolean).join(" · ");
+  const hasMarks = Boolean(snapshot.marks.length || snapshot.pendingMarkEdits);
   const queryKey = context?.editableQuery ? keys.get("hunk.history.editRevset")?.[0] : undefined;
   const rangeKey = keys.get("hunk.history.startVisualSelection")?.[0];
   const contextHint =
     width >= 80
       ? [
           ...(queryKey ? [`${formatKeyChord(queryKey)} edit revset`] : []),
-          ...(rangeKey ? [`${formatKeyChord(rangeKey)} Review range`] : []),
+          ...(rangeKey && context?.canReviewRange !== false
+            ? [`${formatKeyChord(rangeKey)} Review range`]
+            : []),
         ]
           .map((hint) => ` · ${hint}`)
           .join("")
@@ -112,6 +115,8 @@ export function planHistorySelectionFooter(
     contextHint;
   return {
     status,
+    /** Only what the user selected; empty when that is nothing. Minimal shows this alone. */
+    selection: [hasMarks ? selectionStatus : "", rangeStatus].filter(Boolean).join(" · "),
     actionRows: historyFooterActionRows(actions, Math.max(1, width - 2)),
   };
 }

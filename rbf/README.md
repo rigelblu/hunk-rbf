@@ -428,6 +428,24 @@ When the names don't all fit on the first line, the bookmarks and tags move to t
 
 There's no setting for it. The timeline and Hunk's Graph view keep their own spacing, and `hunk log --static` and piped output are unchanged.
 
+# 🔵⋯ See only your revisions in history
+
+Press `Alt+M`, or choose **View → Minimal**, to hide the menu, the revset and status lines above the list, and the standing lines below it. You see about two more revisions. The keys at the bottom stay. Press it again to bring everything back.
+
+One row stays above the list. It is blank until it has something to say: `2 selected` when you mark revisions, `Squash` or `Rebase · 1 source` while a step is open. So the list doesn't move when you start one.
+
+`F10` opens the menus as before. The menu row shows over the first row while a menu is open. In minimal mode the header no longer says which revset filters the list; press `L` to see it.
+
+To open history this way every time, add this above the first `[table]` in `~/.config/hunk/config.toml` or your repository's `.hunk/config.toml`:
+
+```toml
+history_minimal = true
+```
+
+If `Alt+M` types a character in your terminal instead, use the View menu, or set another key: `"hunk.history.toggleMinimal" = "<chord>"` under `[keybindings]`.
+
+`menu_bar = false` hides the menu row in history too, as it does in reviews, whether minimal is on or off. In a review `M` shows or hides the menu; in history `M` clears your selected revisions.
+
 # 🔵⋯ Start history with an exact revset
 
 Add `history_revset` above the first `[table]` header in your user or repository config:
@@ -588,7 +606,7 @@ Revsets you applied earlier in this session are listed under **Previous inputs**
 
 If JJ rejects a revset, the editor stays open with your draft and shows JJ's reason as `Revset not applied: …`, without the source-diagram rows; `PgUp`/`PgDn` scroll a long reason. History behind the editor does not change.
 
-After a successful apply, focus stays on the revision you had selected if it is among the first rows of the new result; otherwise the newest row is selected and the status line says `Selected newest; previous not loaded.` In **Graph view**, custom revsets retain connections between selected direct parents. A `~` ends an edge whose parent the revset omits; Hunk never connects across that gap. The regular view keeps its day-group rails and shows the same omission marker. Range selection and range review stay unavailable because a custom set can leave out commits between two rows (`Custom revset: range review unavailable. ~ omitted parent`). Single-revision review and Squash still use real revision and parent identities. **Reset** restores launch policy and its range eligibility. On terminals shorter than 15 rows, launch policy adds nothing to the history screen, and a custom revset adds one `Custom revset: …` row.
+After a successful apply, focus stays on the revision you had selected if it is among the first rows of the new result; otherwise the newest row is selected and the status line says `Selected newest; previous not loaded.` In **Graph view**, custom revsets retain connections between selected direct parents. A `~` ends an edge whose parent the revset omits; Hunk never connects across that gap. The regular view keeps its day-group rails and shows the same omission marker. Range selection and range review stay unavailable because a custom set can leave out commits between two rows. History says so for 2.5 seconds (`Custom revset: range review unavailable.`), and `~ omitted parent` stays below the list to explain the mark. Single-revision review and Squash still use real revision and parent identities. **Reset** restores launch policy and its range eligibility. On terminals shorter than 15 rows, launch policy adds nothing to the history screen, and a custom revset adds one `Custom revset: …` row.
 
 Other providers do not offer the editor. Completion of revset functions, aliases and names is not part of this change.
 
@@ -651,7 +669,7 @@ Press `Alt+G` (**View → Graph view**) to switch between the timeline and Hunk'
 
 When active, Hunk presents JJ's exact graph prefixes, node glyphs, and connector lines alongside Hunk's two-line commit entries, which take a third line only when they need it. JJ configuration controls native graph characters and node symbols. The View menu command **Unicode lines** is disabled while native graph is active (`Unicode lines (JJ config)`), and Hunk's prior Unicode preference is retained for default mode.
 
-Graph view (jj style) is session-local and applies to the active log view. If a custom revset is active, native graph continues to draw JJ's connectors, while range review remains unavailable (`Custom revset: range review unavailable.`). Bounded scope notes (`Older mainline history hidden.`) remain visible above the status line.
+Graph view (jj style) is session-local and applies to the active log view. If a custom revset is active, native graph continues to draw JJ's connectors, while range review remains unavailable. History says so for 2.5 seconds when it opens and when you apply another revset (`Custom revset: range review unavailable.`). Press `v` to read why. Bounded scope notes (`Older mainline history hidden.`) remain visible above the status line.
 
 The View menu checks only the visible graph style: **Graph view** for Hunk's graph, **Graph view (jj style)** for JJ's graph, and neither in grouped history. Choosing **Graph view** from grouped or JJ history selects Hunk's graph; choosing it again returns to grouped history. **Graph view (jj style)** or `Ctrl+G` selects JJ's graph from grouped or Hunk history, and returns to Hunk's graph when JJ's graph is already visible. Switching graph requires the currently selected revision, anchor, and marks to remain within the loaded history limit; if excluded, Hunk explains the refusal and keeps the accepted view. If JJ configuration changes while a session is running, Hunk requests a normal refresh (`Ctrl+R`) before switching graph styles.
 

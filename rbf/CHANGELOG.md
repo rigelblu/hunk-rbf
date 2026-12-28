@@ -6,6 +6,16 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Added for End Users
+
+- 2026-12-28 - feat (ux) | see only my revisions in history: `Alt+M`, View → Minimal or `history_minimal = true` hides the menu and the lines around the list, and `F10` still opens the menus (#hk-185)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-28 - fix (ux) | get back the row under history: "Custom revset: range review unavailable." leaves after 2.5 seconds, and the header no longer offers `v Review range` where it can't work (#hk-185)
+
+- 2026-12-28 - fix (ux) | hide the menu in history too with `menu_bar = false`; before, only reviews followed it (#hk-185)
+
 # 🔵⋯ v0.24.1 (2026-12-28)
 
 Two fixes to where names and change IDs sit in the jj-style graph.

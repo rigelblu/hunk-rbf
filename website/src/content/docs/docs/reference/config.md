@@ -147,6 +147,17 @@ Show bookmarks, branches, tags and the `(@)` mark beside revisions when interact
 
 ---
 
+**`history_minimal`**
+
+Open interactive history without the menu, the revset and status lines above the list and the standing lines below it. F10 still opens the menus. The View menu overrides it for this session without saving config. This does not change static and piped output.
+
+- **Type:** boolean
+- **Accepted:** `true` or `false`
+- **Built-in default:** `false`
+- **Scope:** top-level user or repository config only
+
+---
+
 **`history_revset`**
 
 Open interactive history with these exact results when the provider supports expressions. Explicit CLI query selectors override it; -n remains a separate limit. Static and piped history ignore it. Reset restores this launch query. No expression is supplied by default.
@@ -241,7 +252,7 @@ Show hunk metadata rows in the review stream.
 
 **`menu_bar`**
 
-Show the top application menu bar.
+Show the top menu bar, in reviews and in interactive history. F10 opens the menus either way.
 
 - **Type:** boolean
 - **Accepted:** `true` or `false`

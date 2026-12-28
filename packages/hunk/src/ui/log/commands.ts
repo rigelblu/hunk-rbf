@@ -139,6 +139,7 @@ export function historyOperationCommandAllowed(
       "hunk.history.editDescription",
       "hunk.history.toggleGraph",
       "hunk.history.toggleNativeGraph",
+      "hunk.history.toggleMinimal",
       "hunk.history.openSelection",
       "hunk.history.openFirstParent",
       "hunk.history.openParent",

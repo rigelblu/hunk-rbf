@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LogQueryState } from "./controller";
 import { measureTextWidth } from "../lib/text";
-import { historyQueryViewRows, planHistoryQueryView } from "./historyQueryView";
+import { planHistoryQueryView, type HistoryQueryView } from "./historyQueryView";
 
 const launch: LogQueryState = {
   editable: true,
@@ -11,6 +11,9 @@ const launch: LogQueryState = {
   generation: 0,
 };
 const custom: LogQueryState = { ...launch, mode: "custom", expression: "@", generation: 1 };
+
+/** How many rows the view adds around the list. */
+const testViewRows = (view: HistoryQueryView) => view.top.length + view.bottom.length;
 
 describe("planHistoryQueryView", () => {
   test("adds nothing for a provider that cannot edit its query", () => {
@@ -38,7 +41,7 @@ describe("planHistoryQueryView", () => {
     expect(view.bottom).toEqual([]);
     expect(view.replacesScopeLine).toBeFalse();
     // 28 list rows today become 25: the three added rows come out of the list.
-    expect(historyQueryViewRows(view)).toBe(3);
+    expect(testViewRows(view)).toBe(3);
   });
 
   test("fills the first row to the box width, indents the second one cell, and clips it with an ellipsis", () => {
@@ -154,7 +157,7 @@ describe("planHistoryQueryView", () => {
       { kind: "mode", text: "Launch policy · Limit: 100" },
       { kind: "blank" },
     ]);
-    expect(historyQueryViewRows(view)).toBe(3);
+    expect(testViewRows(view)).toBe(3);
     // Under 15 rows nothing is added in launch mode, as today.
     expect(
       planHistoryQueryView(
@@ -168,5 +171,29 @@ describe("planHistoryQueryView", () => {
     const view = planHistoryQueryView(custom, { width: 80, height: 32 }, "native");
     expect(view.bottom).toEqual(["Custom revset: range review unavailable."]);
     expect(view.replacesScopeLine).toBeTrue();
+  });
+
+  test("hk-185: the restriction leaves once read, and only the legend for a ~ on screen stays", () => {
+    const terminal = { width: 110, height: 30 };
+    const bottom = (graphStyle: "default" | "native", minimal: boolean, restrictionRead: boolean) =>
+      planHistoryQueryView(custom, terminal, graphStyle, { minimal, restrictionRead }).bottom;
+    const message = "Custom revset: range review unavailable.";
+    expect(bottom("default", false, false)).toEqual([`${message} ~ omitted parent`]);
+    expect(bottom("default", false, true)).toEqual(["~ omitted parent"]);
+    expect(bottom("native", false, false)).toEqual([message]);
+    expect(bottom("native", false, true)).toEqual([]);
+    expect(bottom("default", true, false)).toEqual([message]);
+    expect(bottom("default", true, true)).toEqual([]);
+  });
+
+  test("hk-185: minimal adds nothing above the list at any height", () => {
+    for (const query of [launch, custom])
+      for (const height of [8, 14, 15, 30]) {
+        const view = planHistoryQueryView(query, { width: 80, height }, "native", {
+          minimal: true,
+          restrictionRead: true,
+        });
+        expect([view.top, view.bottom]).toEqual([[], []]);
+      }
   });
 });

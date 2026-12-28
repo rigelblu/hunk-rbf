@@ -174,6 +174,24 @@ describe("HK-94.4 startup appearance", () => {
     ).toEqual(persistedViewPreferencesFromOptions({}));
   });
 
+  test("hk-185 layers history_minimal, ignores a wrong value with a notice, and never saves it", () => {
+    const fixture = createAppearanceConfigTest();
+    const read = () => {
+      const { input, startupNotices } = fixture.resolve();
+      return [input.options.historyMinimal, startupNotices?.map((notice) => notice.message) ?? []];
+    };
+    expect(read()).toEqual([false, []]);
+    writeFileSync(fixture.userPath, "history_minimal = true\n");
+    expect(read()).toEqual([true, []]);
+    writeFileSync(fixture.repoPath, "history_minimal = false\n");
+    expect(read()).toEqual([false, []]);
+    writeFileSync(fixture.repoPath, 'history_minimal = "yes"\n');
+    expect(read()).toEqual([true, ["Ignored history_minimal: use a boolean."]]);
+    expect(persistedViewPreferencesFromOptions({ historyMinimal: true })).toEqual(
+      persistedViewPreferencesFromOptions({}),
+    );
+  });
+
   test("HK-94.4 command and pager tables cannot override root appearance or persist it", () => {
     const fixture = createAppearanceConfigTest();
     const original =
