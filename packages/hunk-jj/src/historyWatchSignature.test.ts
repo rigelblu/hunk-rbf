@@ -7,7 +7,9 @@ import { readJjHistoryWatchSignature } from "./historyWatchSignature";
 const jjTest = Bun.which("jj") ? test : test.skip;
 const roots: string[] = [];
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  // A jj that lost a race or was stopped can still be closing, and Windows keeps its folder until then.
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 /** Make a clone of a small remote, so that its bookmark has a tracked copy. */
