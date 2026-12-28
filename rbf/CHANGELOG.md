@@ -8,6 +8,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Fixed for End Users
 
+- 2026-12-28 - fix (ux) | see which workspace is on a revision on its first line in the jj-style graph, also when its bookmarks are too long to fit there: they move to the third row alone, and `(@)` and the workspace name stay (#hk-184)
+
 - 2026-12-28 - fix (ux) | read a revision right beside its graph line in the jj-style graph, as in jjui, also above `~  (elided revisions)`, where it started about 18 columns too far right (#hk-176)
 
 # 🔵⋯ v0.24.0 (2026-12-28)

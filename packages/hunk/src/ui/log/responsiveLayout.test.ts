@@ -814,9 +814,10 @@ describe("JJ view metadata header", () => {
       ),
       60,
     ).metadataHeader!;
-    expect(spilled.summary).toBe("");
-    expect(spilled.spillSummaryHead).toBe("(@)");
-    expect(spilled.spillSummary).toBe("(@) a-long-bookmark-name-that-needs-the-third-line");
+    // The mark stays on line 1; only the run that doesn't fit there moves down.
+    expect([spilled.summary, spilled.summaryHead]).toEqual(["(@)", "(@)"]);
+    expect(spilled.spillSummaryHead).toBe("");
+    expect(spilled.spillSummary).toBe("a-long-bookmark-name-that-needs-the-third-line");
   });
 
   test("A3: draws the header for every native row, with the label first on line 1", () => {
@@ -1062,22 +1063,56 @@ describe("JJ view metadata header", () => {
     expect(wide.summaryHead).toBe("(@)");
     expect(wide.refs).toBe("@default, @peer");
     expect(firstLine(project(workspaceRow, 120))).toEndWith("(@) main @default, @peer");
-    // Too narrow for both on line 1: the refs spill alone, and the summary stays.
+    // Too narrow for all of them on line 1: the bookmark spills first, then the workspace names.
     let sawRefsSpill = false;
-    let sawBothSpill = false;
+    let sawRunSpill = false;
     for (let width = 24; width <= 120; width += 1) {
       const h = project(workspaceRow, width).metadataHeader!;
-      expect(h.summary + h.spillSummary, `${width}`).toBe("(@) main");
+      const summary = [h.summary, h.spillSummary].filter(Boolean).join(" ");
+      expect(summary, `${width}`).toBe("(@) main");
       // Only a pane too narrow for the whole group may cut it, with the ellipsis.
       if (width >= 40) expect(h.refs + h.spillRefs, `${width}`).toBe("@default, @peer");
       else expect(h.refs + h.spillRefs, `${width}`).toStartWith("@default");
       if (h.summary && h.spillRefs) sawRefsSpill = true;
-      if (h.spillSummary && h.spillRefs) sawBothSpill = true;
+      if (h.refs && h.spillSummary === "main") sawRunSpill = true;
       // Neither group borrows the other's punctuation.
       expect(h.refs + h.spillRefs).not.toMatch(/[()]/u);
     }
     expect(sawRefsSpill).toBe(true);
-    expect(sawBothSpill).toBe(true);
+    expect(sawRunSpill).toBe(true);
+  });
+
+  test("hk-184: a long bookmark moves to line 3 alone, and the workspace name stays on line 1", () => {
+    const bookmark = "feature/workspace-summary-in-narrow-windows";
+    const input = nativeCommit(
+      [
+        { kind: "head", label: "@" },
+        { kind: "ref", label: "@default", workspaceName: "default" },
+        { kind: "local-branch", label: bookmark },
+      ],
+      "mtyonlvs",
+    );
+    const at = Date.parse(commitDate) + 5_000;
+    const narrow = projectResponsiveLogRow({
+      row: input,
+      presentation: { ...presentation, author: false },
+      width: 70,
+      now: at,
+    });
+    expect(firstLine(narrow)).toBe("mtyonlvs ⧉ just now (@) @default");
+    expect(narrow.metadataHeader!.spillSummary).toBe(bookmark);
+    expect(narrow.metadataHeader!.spillRefs).toBe("");
+    // Once the name fits on line 1 it stays there: a wider window never moves it back down.
+    let reached = false;
+    for (let width = 24; width <= 140; width += 1) {
+      const h = project(input, width).metadataHeader!;
+      if (reached) expect(h.refs, `${width}`).toBe("@default");
+      reached ||= h.refs === "@default";
+      // Every name shows once, on one line or the other.
+      expect(Boolean(h.refs) !== Boolean(h.spillRefs), `${width}`).toBe(true);
+    }
+    expect(reached).toBe(true);
+    expect(firstLine(project(input, 140))).toEndWith(`(@) ${bookmark} @default`);
   });
 
   test("hk-176: words on the line below a revision never push its text right", () => {

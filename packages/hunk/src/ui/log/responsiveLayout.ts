@@ -15,6 +15,7 @@ import {
   formatJjRefRun,
   jjSummaryText,
   minimumJjSummaryWidth,
+  type JjSummaryParts,
 } from "./jjRefPresentation";
 import { drawsNativeThirdLine, PLAIN_LANE_LINE } from "./nativeRowSpacing";
 import { planRebaseCaption } from "./rebasePresentation";
@@ -43,13 +44,16 @@ export interface JjMetadataHeader {
   /** Width-fitted author and relative time; either may be cut to empty. */
   author: string;
   relativeTime: string;
-  /** Head, bookmarks and tags as `(@) main` on line 1; one click opens the review. */
+  /**
+   * Head, bookmarks and tags as `(@) main` on line 1; one click opens the review. The head stays
+   * here alone when the bookmark run spills to line 3.
+   */
   summary: string;
   /** The head part `summary` starts with (`(@)`, a lone `…`, or empty); the rest is the bookmark run. */
   summaryHead: string;
   /** Workspace and other generic refs as the bare group `@default, @peer` on line 1. */
   refs: string;
-  /** The summary when it did not fit on line 1; drawn on line 3. */
+  /** The part of the summary that did not fit on line 1, usually the bookmark run; drawn on line 3. */
   spillSummary: string;
   /** The head part `spillSummary` starts with. */
   spillSummaryHead: string;
@@ -106,17 +110,9 @@ export interface LogResponsiveRow {
  * from 24 columns up (below that a row has no room to promise it): the summary gives up cells
  * before the refs vanish, and the refs are cut before the summary is otherwise shortened.
  */
-function fitDecorationGroups(
-  summaryRow: HistoryGraphRow,
-  summaryWanted: boolean,
-  refs: string,
-  room: number,
-  gap: number,
-) {
-  const separator = summaryWanted && refs ? gap : 0;
-  const fitted = summaryWanted
-    ? fitJjSummary(summaryRow, Math.max(0, room - separator - (refs ? 1 : 0)))
-    : { head: "", run: "" };
+function fitDecorationGroups(parts: JjSummaryParts, refs: string, room: number, gap: number) {
+  const separator = jjSummaryText(parts) && refs ? gap : 0;
+  const fitted = fitJjSummary(parts, Math.max(0, room - separator - (refs ? 1 : 0)));
   const summary = jjSummaryText(fitted);
   const used = measureTextWidth(summary) + (summary && refs ? gap : 0);
   return {
@@ -134,6 +130,25 @@ function fitDecorationGroups(
  */
 function planFirstLineOutdent(graphLine: string, graphWidth: number) {
   return measureTextWidth(graphLine.trimEnd()) < graphWidth - 2 ? 2 : 0;
+}
+
+/**
+ * Choose which names of a jj-style row share line 1's `budget`; the rest go to line 3. The
+ * working-copy mark comes first, then the workspace names, then the bookmarks, so a long bookmark
+ * never takes the name of the workspace on a revision down with it. A short bookmark stays when only
+ * the workspace names are too long.
+ */
+function placeJjNames({ head, run }: JjSummaryParts, refs: string, budget: number) {
+  const fits = (...names: string[]) => measureTextWidth(names.filter(Boolean).join(" ")) <= budget;
+  const headInline = fits(head) ? head : "";
+  const refsInline = fits(head, refs) ? refs : "";
+  const runInline = fits(head, run, refsInline) ? run : "";
+  return {
+    inline: { head: headInline, run: runInline },
+    inlineRefs: refsInline,
+    spill: { head: headInline ? "" : head, run: runInline ? "" : run },
+    spillRefs: refsInline ? "" : refs,
+  };
 }
 
 /** The graph part of a jj line below a revision, without words such as `(elided revisions)`. */
@@ -442,7 +457,6 @@ export function projectResponsiveLogRow({
     const summaryParts = presentation.decorations
       ? formatJjRefRun(summaryRow)
       : { head: "", run: "" };
-    const summaryFull = jjSummaryText(summaryParts);
     const authorTime = [author, relativeTime].filter(Boolean).join(" · ");
     // Place the decorations from the width without the label and from hk-92's clock-independent
     // metadata reserve: starting an operation or a clock tick never moves a field to another line.
@@ -450,18 +464,14 @@ export function projectResponsiveLogRow({
     const unlabeledRoom = Math.max(0, lineWidth - idActionWidth - 1);
     const reserve = Math.min(desiredMetadataWidth, unlabeledRoom);
     const budget = Math.max(0, unlabeledRoom - reserve - (reserve ? 1 : 0));
-    const summaryWidth = measureTextWidth(summaryFull);
-    const summaryOnLine1 = Boolean(summaryFull) && summaryWidth <= budget;
-    const refsOnLine1 =
-      Boolean(refs) &&
-      (!summaryFull || summaryOnLine1) &&
-      measureTextWidth(refs) + (summaryOnLine1 ? summaryWidth + 1 : 0) <= budget;
+    const names = placeJjNames(summaryParts, refs, budget);
+    const inlineSummary = jjSummaryText(names.inline);
     // The label gives up its own tail before the summary's leading marker disappears: `(@)`, or
     // `(@) …` once the run is shortened. It keeps its first letter, `…` and the trailing space.
     const available = Math.max(0, lineWidth - idActionWidth);
     const groupsMinimum =
-      (summaryOnLine1 ? Math.min(summaryWidth, minimumJjSummaryWidth(summaryParts)) : 0) +
-      (refsOnLine1 ? 1 + (summaryOnLine1 ? 1 : 0) : 0);
+      Math.min(measureTextWidth(inlineSummary), minimumJjSummaryWidth(names.inline)) +
+      (names.inlineRefs ? 1 + (inlineSummary ? 1 : 0) : 0);
     const markerRoom = groupsMinimum ? groupsMinimum + 1 : 0;
     const labelWidth = label ? measureTextWidth(label) + 1 : 0;
     const labelRoom = Math.min(
@@ -478,13 +488,7 @@ export function projectResponsiveLogRow({
           : fitText(label, labelRoom, "…");
     const identityWidth = measureTextWidth(roleText) + idActionWidth;
     const metadataRoom = Math.max(0, lineWidth - identityWidth - 1);
-    const inline = fitDecorationGroups(
-      summaryRow,
-      summaryOnLine1,
-      refsOnLine1 ? refs : "",
-      metadataRoom,
-      1,
-    );
+    const inline = fitDecorationGroups(names.inline, names.inlineRefs, metadataRoom, 1);
     const afterGroups = Math.max(
       0,
       metadataRoom -
@@ -494,13 +498,7 @@ export function projectResponsiveLogRow({
         (inline.summary || inline.refs ? 1 : 0),
     );
     const headerMetadata = trimCutSeparator(fitText(authorTime, afterGroups, "…"));
-    const spill = fitDecorationGroups(
-      summaryRow,
-      Boolean(summaryFull) && !summaryOnLine1,
-      refs && !refsOnLine1 ? refs : "",
-      textWidth,
-      2,
-    );
+    const spill = fitDecorationGroups(names.spill, names.spillRefs, textWidth, 2);
     metadataHeader = {
       outdent,
       roleText,

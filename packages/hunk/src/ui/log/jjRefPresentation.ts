@@ -50,12 +50,12 @@ export function minimumJjSummaryWidth({ head, run }: JjSummaryParts) {
 }
 
 /**
- * Fits a row's summary into `width` cells, cutting the run before the head: with room for the head,
- * a space and a `…` the head stays whole and the run ends in `…` at the last whole cell. With less
- * room the two collapse to one `…`, so the head is never cut while any run text shows. Pure.
+ * Fits a summary, or the part of it one line holds, into `width` cells, cutting the run before the
+ * head: with room for the head, a space and a `…` the head stays whole and the run ends in `…` at
+ * the last whole cell. With less room the two collapse to one `…`, so the head is never cut while
+ * any run text shows. Pure.
  */
-export function fitJjSummary(row: HistoryGraphRow, width: number): JjSummaryParts {
-  const parts = formatJjRefRun(row);
+export function fitJjSummary(parts: JjSummaryParts, width: number): JjSummaryParts {
   const { head, run } = parts;
   if (width <= 0 || (!head && !run)) return { head: "", run: "" };
   if (measureTextWidth(jjSummaryText(parts)) <= width) return parts;
