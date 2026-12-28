@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.25.0 (2026-12-28)
+
+History has a minimal mode: your revisions start in the top left corner of the screen, with the menu and header one key away.
+
 ## 🟠⋯ Added for End Users
 
 - 2026-12-28 - feat (ux) | see only my revisions in history: `Alt+M`, View → Minimal or `history_minimal = true` hides the menu and the lines around the list, and `F10` still opens the menus (#hk-185)
