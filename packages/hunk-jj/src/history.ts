@@ -18,6 +18,7 @@ import { runAbortableCommand } from "@hunk/vcs/async-process";
 import { normalizePathForOS } from "@hunk/vcs/path";
 import { firstJjErrorLine } from "./commands";
 import { NativeHistoryParser } from "./nativeHistoryParser";
+import type { WorkingCopyEmptiness } from "./workingCopyEmptiness";
 
 const HISTORY_FIELDS_PER_COMMIT = 18;
 const REF_SEPARATOR = "\x1f";
@@ -31,9 +32,9 @@ const DISPLAY_ID_PATTERN = /^[a-z0-9]{4,64}(?:\/[0-9]+)?$/;
 const ROOT_COMMIT_ID_PATTERN = /^0+$/;
 
 /**
- * Answers `unknown` for the emptiness of every workspace's `@`. History reads with
- * --ignore-working-copy, and no command here can record another workspace's edits, so jj's answer
- * can be stale there. Ask the revset: `working_copies` names nothing once one workspace is left,
+ * Answers `unknown` for the emptiness of every workspace's `@`. This query reads with
+ * --ignore-working-copy, so jj's answer misses edits it hasn't recorded; `WorkingCopyEmptiness`
+ * finds those out beside it. Ask the revset: `working_copies` names nothing once one workspace is left,
  * even when that workspace isn't the one Hunk runs in.
  */
 const WORKING_COPY_SAFE_EMPTY_FIELD =
@@ -807,10 +808,17 @@ export async function recordJjWorkingCopy({ cwd, jjExecutable = "jj", signal }: 
   if (result.exitCode !== 0) throw new HunkExtensionUserError(firstJjErrorLine(result.stderr));
 }
 
+/** Tell whether JJ's log left a commit's emptiness open, which it does for working copies alone. */
+const isUnknownWorkingCopy = (commit: ExtensionVcsHistoryCommit) => commit.isEmpty === undefined;
+
 /** Open a bounded, cancellable cursor over one long-lived `jj log` process. */
 export async function openJjHistory(
   input: ExtensionVcsHistoryInput,
-  options: JjHistoryOptions & { graphStyle?: ExtensionVcsHistoryGraphStyle },
+  options: JjHistoryOptions & {
+    graphStyle?: ExtensionVcsHistoryGraphStyle;
+    /** Finds out which working copies are empty; without it none is called so. */
+    emptiness?: WorkingCopyEmptiness;
+  },
   existingPrepared?: PreparedJjHistory,
   requestedGraphStyle?: ExtensionVcsHistoryGraphStyle,
 ): Promise<ExtensionVcsHistorySource & { repoRoot: string }> {
@@ -889,6 +897,14 @@ export async function openJjHistory(
   const omitGraphParents = jjHistoryUsesBoundaryTopology(input);
   const isNative = graphStyle === "native";
 
+  // Ask beside the log, so that a page waits only for what is still open when it has its rows.
+  const closing = new AbortController();
+  const emptyWorkingCopies: Promise<ReadonlySet<string>> = options.emptiness
+    ? options.emptiness
+        .readEmpty(prepared.operationId, { cwd: repoRoot, signal: closing.signal })
+        .catch(() => new Set<string>())
+    : Promise.resolve(new Set<string>());
+
   // Use the same explicit environment as preparation and configuration attestation.
   const child = spawn(jjExecutable, buildJjHistoryArgs(input, prepared, graphStyle), {
     cwd: repoRoot,
@@ -932,6 +948,7 @@ export async function openJjHistory(
   const stop = () => {
     if (!closed) {
       closed = true;
+      closing.abort();
       if (!completed) child.kill();
       child.stdout!.resume();
       wake();
@@ -1076,8 +1093,13 @@ export async function openJjHistory(
         const commits = nativeParser ? nativeParser.read(target) : queue.splice(0, target);
         if (!completed && !closed && (nativeParser ? !nativeParser.pressured : queue.length < 256))
           child.stdout!.resume();
+        const empty = commits.some(isUnknownWorkingCopy) ? await emptyWorkingCopies : undefined;
         return {
-          commits,
+          commits: empty
+            ? commits.map((commit) =>
+                empty.has(commit.revisionId) ? { ...commit, isEmpty: true } : commit,
+              )
+            : commits,
           done:
             (completed || closed) && (nativeParser ? nativeParser.exhausted : queue.length === 0),
         };

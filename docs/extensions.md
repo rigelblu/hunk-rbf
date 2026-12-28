@@ -729,8 +729,8 @@ label can end with `??`, never `*`.
 API version 30 adds optional `isEmpty?: boolean` history metadata. Detect the field by presence,
 not by API version: `true` means the provider knows the revision contributes no changes; `false`
 means known nonempty; `undefined` means unknown. The provider owns comparison semantics, and omits
-the field for a working copy whose edits it can't know. The bundled JJ provider omits it for every
-workspace's `@`, because history reads without recording working-copy edits. Hunk validates Boolean
+the field for a working copy whose edits it can't know. The bundled JJ provider sets `true` on
+a workspace's `@` only after it checked that workspace's files, and omits the field there otherwise. Hunk validates Boolean
 values and uses the fact only for display titles; semantic subjects, bodies, and identifiers stay
 unchanged. JJ reports whole-revision emptiness against auto-merged parents, independently of
 first-parent or path-filtered review views. Git leaves the field omitted.

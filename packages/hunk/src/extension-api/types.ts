@@ -846,8 +846,8 @@ export interface ExtensionVcsHistoryCommit {
    * Detect it by presence, not by API version: `true` indicates a known-empty
    * revision, `false` a known-nonempty revision, and `undefined` unknown
    * emptiness. Providers omit it for a working copy whose edits they can't
-   * know; the bundled JJ provider omits it for every workspace's `@`. The
-   * provider owns the comparison semantics; this fact never changes the
+   * know; the bundled JJ provider reports only `true` there, once it has checked
+   * that workspace's files, and otherwise omits it. The provider owns the comparison semantics; this fact never changes the
    * semantic subject or body. Added in API 30.
    */
   isEmpty?: boolean;

@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Added for End Users
+
+- 2026-12-28 - feat (ux) | see `(empty)` on a working copy too, in every workspace, and only while its folder holds no edits, recorded or not (#hk-192)
+
 # 🔵⋯ v0.25.0 (2026-12-28)
 
 History has a minimal mode: your revisions start in the top left corner of the screen, with the menu and header one key away.

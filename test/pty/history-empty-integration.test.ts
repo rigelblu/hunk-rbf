@@ -10,6 +10,8 @@ const harness = createPtyHarness();
 const tempDirs: string[] = [];
 const jjTest = Bun.which("jj") ? test : test.skip;
 setDefaultTimeout(45_000);
+// These tests are about the label, so a busy machine must not make it come too late.
+process.env.HUNK_TEST_EMPTINESS_LIMIT_MS = "10000";
 
 /** Run a JJ command only in a disposable test repository. */
 function runTestJj(cwd: string, ...args: string[]) {
@@ -30,7 +32,7 @@ function runTestJj(cwd: string, ...args: string[]) {
 
 /**
  * Create an undescribed empty ancestor, a changed revision, and a described empty revision under a
- * fresh undescribed `@`. Keep `Empty revision` off `@`: Hunk never labels a working copy.
+ * fresh undescribed `@`. Keep `Empty revision` off `@`, whose label depends on the files in its folder.
  */
 function createEmptyHistoryTestRepo() {
   const cwd = mkdtempSync(join(tmpdir(), "hunk-empty-history-"));
@@ -153,7 +155,7 @@ describe("PTY known-empty JJ history", () => {
               text.includes("Changed revision"),
             5_000,
           );
-          expect(countTestLines(screen, "(empty)")).toBe(2);
+          expect(countTestLines(screen, "(empty)")).toBe(3);
           expect(
             screen.split("\n").find((line) => line.includes("Changed revision")),
           ).not.toContain("(empty)");
@@ -166,7 +168,7 @@ describe("PTY known-empty JJ history", () => {
   );
 
   jjTest(
-    "never labels a working copy with unrecorded edits, in any workspace or graph style",
+    "labels a working copy only while its folder has no edits, in any workspace or graph style",
     async () => {
       const cwd = createEmptyHistoryTestRepo();
       const session = await harness.launchHunk({
@@ -176,29 +178,23 @@ describe("PTY known-empty JJ history", () => {
         rows: 32,
       });
       try {
-        // Two `(empty)` lines: `Empty revision` and the undescribed ancestor. A labelled working
-        // copy would add a third `(empty) (no description set)` line.
-        const assertNoWorkingCopyLabel = (screen: string, undescribedRows: number) => {
-          expect(countTestLines(screen, "(no description set)")).toBe(undescribedRows);
-          expect(countTestLines(screen, "(empty) (no description set)")).toBe(1);
+        // Every undescribed row here is empty but for unrecorded edits: `@`, `agent@`, and the
+        // undescribed ancestor, which always has its label.
+        const assertLabels = (screen: string, undescribed: number, labelled: number) => {
+          expect(countTestLines(screen, "(no description set)")).toBe(undescribed);
+          expect(countTestLines(screen, "(empty) (no description set)")).toBe(labelled);
           expect(countTestLines(screen, "(empty) Empty revision")).toBe(1);
-          expect(countTestLines(screen, "(empty)")).toBe(2);
+          expect(countTestLines(screen, "(empty)")).toBe(labelled + 1);
         };
-        assertNoWorkingCopyLabel(
+        assertLabels(
           await harness.waitForSnapshot(
             session,
             (text) => text.includes("(empty) Empty revision"),
             15_000,
           ),
           2,
+          2,
         );
-
-        // Leave the edit unrecorded: any jj command here would snapshot it and hide the defect.
-        writeFileSync(join(cwd, "default-edit.txt"), "edit\n");
-        await harness.pressAndWaitForText(session, ["ctrl", "r"], /History refreshed/, {
-          timeout: 15_000,
-        });
-        assertNoWorkingCopyLabel(await session.text(), 2);
 
         const peerRoot = mkdtempSync(join(tmpdir(), "hunk-empty-peer-"));
         tempDirs.push(peerRoot);
@@ -206,7 +202,31 @@ describe("PTY known-empty JJ history", () => {
         // Name the parent: jj 0.48 puts a new workspace on the closest immutable revision instead of
         // beside `@`.
         runTestJj(cwd, "workspace", "add", "--name", "agent", "-r", "@-", peer);
+        await harness.pressAndWaitForText(session, ["ctrl", "r"], /5 commits/, {
+          timeout: 15_000,
+        });
+        // The refresh keeps the selected row in place; scroll up to the new `@agent` row above it.
+        await session.press("home");
+        assertLabels(
+          await harness.waitForSnapshot(session, (text) => text.includes("@agent"), 15_000),
+          3,
+          3,
+        );
+
+        // Leave the edits unrecorded: any jj command there would record them and prove nothing.
         writeFileSync(join(peer, "agent-edit.txt"), "edit\n");
+        const onlyAgentLost = await harness.pressAndWaitForSnapshot(
+          session,
+          ["ctrl", "r"],
+          (text) => countTestLines(text, "(empty)") === 3,
+          15_000,
+        );
+        assertLabels(onlyAgentLost, 3, 2);
+        const lines = onlyAgentLost.split("\n");
+        // This view puts a revision's title above the line that names its workspace.
+        expect(lines[lines.findIndex((line) => line.includes("@agent")) - 1]).not.toContain(
+          "(empty)",
+        );
         expect(
           runTestJj(
             cwd,
@@ -219,14 +239,17 @@ describe("PTY known-empty JJ history", () => {
             'if(empty, "true", "false")',
           ),
         ).toBe("true");
-        await harness.pressAndWaitForText(session, ["ctrl", "r"], /5 commits/, {
-          timeout: 15_000,
-        });
-        // The refresh keeps the selected row in place; scroll up to the new `@agent` row above it.
-        await session.press("home");
-        assertNoWorkingCopyLabel(
-          await harness.waitForSnapshot(session, (text) => text.includes("@agent"), 15_000),
+
+        writeFileSync(join(cwd, "default-edit.txt"), "edit\n");
+        assertLabels(
+          await harness.pressAndWaitForSnapshot(
+            session,
+            ["ctrl", "r"],
+            (text) => countTestLines(text, "(empty)") === 2,
+            15_000,
+          ),
           3,
+          1,
         );
 
         session.sendKey(["ctrl", "g"]);
@@ -234,7 +257,7 @@ describe("PTY known-empty JJ history", () => {
         await session.waitForText(/\[x\] Graph view \(jj style\)/, { timeout: 15_000 });
         await session.press("escape");
         await session.press("home");
-        assertNoWorkingCopyLabel(
+        assertLabels(
           await harness.waitForSnapshot(
             session,
             // Only the jj-style graph joins the two working copies with `├─╯` and drops the
@@ -248,6 +271,7 @@ describe("PTY known-empty JJ history", () => {
             15_000,
           ),
           3,
+          1,
         );
         await session.press("q");
       } finally {
@@ -255,6 +279,42 @@ describe("PTY known-empty JJ history", () => {
       }
     },
   );
+
+  jjTest("drops the label by itself when a file appears, and brings it back", async () => {
+    const cwd = createEmptyHistoryTestRepo();
+    const peerRoot = mkdtempSync(join(tmpdir(), "hunk-empty-peer-"));
+    tempDirs.push(peerRoot);
+    const peer = join(peerRoot, "agent");
+    runTestJj(cwd, "workspace", "add", "--name", "agent", "-r", "@-", peer);
+    const configHome = mkdtempSync(join(tmpdir(), "hunk-empty-watch-"));
+    tempDirs.push(configHome);
+    mkdirSync(join(configHome, "hunk"));
+    writeFileSync(join(configHome, "hunk", "config.toml"), "history_auto_refresh = true\n");
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--all", "--no-extensions"],
+      cwd,
+      cols: 80,
+      rows: 32,
+      env: { XDG_CONFIG_HOME: configHome, HUNK_TEST_HISTORY_WATCH_POLL_MS: "500" },
+    });
+    try {
+      const count = (wanted: number) =>
+        harness.waitForSnapshot(
+          session,
+          (text) => text.includes("@agent") && countTestLines(text, "(empty)") === wanted,
+          15_000,
+        );
+      await count(4);
+      writeFileSync(join(peer, "agent-edit.txt"), "edit\n");
+      await count(3);
+      runTestJj(peer, "commit", "-m", "Agent work");
+      const back = await count(4);
+      expect(back.split("\n").find((line) => line.includes("Agent work"))).not.toContain("(empty)");
+      await session.press("q");
+    } finally {
+      session.close();
+    }
+  });
 
   jjTest(
     "updates emptiness on manual and opted-in refresh after jj operations while preserving ID copying",
