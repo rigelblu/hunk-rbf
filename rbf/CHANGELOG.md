@@ -6,6 +6,12 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.24.0 (2026-12-28)
+
+Local release of everything on `main`, the first one cut from it since 0.17.0. History refreshes by itself and keeps your place, a revision's diff updates while an agent changes it, and you can rebase, squash, split, create and describe revisions from history. The jj-style graph draws two rows per revision, each title indented under its change ID, as in jjui.
+
+Versions 0.18.0 to 0.23.0 were local releases that never reached `main`. This section holds their changes too, so an entry may already be in your installed Hunk.
+
 ## 🟠⋯ 🔒 Security Fixes for End Users
 
 - 2026-12-06 - fix (SECURITY ux) | show a failed history_revset's error as plain text, so control sequences in the revset can't reach my terminal or clipboard (#hk-94)

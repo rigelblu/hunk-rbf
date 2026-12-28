@@ -54,12 +54,18 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.17.0)
+hunk 0.23.0 (Hunk RBF 0.24.0)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
 
 If one source is malformed, only that value reads `0.0.0-unknown`. The other still shows its real version, and neither ever substitutes for the other.
+
+## 🟠⋯ Local release 0.24.0
+
+Hunk RBF `0.24.0` holds everything on `main`. It is the first release cut from `main` since `0.17.0`; `0.18.0` to `0.23.0` were local releases. `rbf/CHANGELOG.md` lists what changed.
+
+Hunk windows that are open during the install keep the version they started with. Close and reopen them to get this one.
 
 ## 🟠⋯ HK-50 local release
 
