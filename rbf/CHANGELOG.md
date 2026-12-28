@@ -8,6 +8,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-12-28 - feat (ux) | see my terminal's own background behind history too with `transparent_background = true`; before, only reviews followed it (#hk-191)
+
 - 2026-12-28 - feat (ux) | see `(empty)` on a working copy too, in every workspace, and only while its folder holds no edits, recorded or not (#hk-192)
 
 ## 🟠⋯ Fixed for End Users

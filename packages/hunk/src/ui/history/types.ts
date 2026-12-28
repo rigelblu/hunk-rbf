@@ -93,6 +93,8 @@ export interface HistoryRuntime {
   initialShowDecorations?: boolean;
   /** Whether history opens without its menu and header. */
   initialMinimal?: boolean;
+  /** Whether the terminal's own background shows behind ordinary rows, as it does in a review. */
+  transparentBackground?: boolean;
   /** Effective configured launch expression, also used by Reset and traversal guards. */
   initialHistoryInput?: HistoryExpressionInput;
   /** Command-owned extension authority borrowed by embedded reviews. */
