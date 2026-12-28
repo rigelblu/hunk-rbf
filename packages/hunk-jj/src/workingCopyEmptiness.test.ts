@@ -27,7 +27,9 @@ afterEach(() => {
   delete process.env.HUNK_TEST_EMPTINESS_LIMIT_MS;
   if (initialJjConfig === undefined) delete process.env.JJ_CONFIG;
   else process.env.JJ_CONFIG = initialJjConfig;
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  // A jj that lost a race or was stopped can still be closing, and Windows keeps its folder until then.
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 /** Run a command and return its output, or throw with what it said. */
