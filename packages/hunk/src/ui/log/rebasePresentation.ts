@@ -27,6 +27,8 @@ export interface RebaseLogRow {
   annotationBefore: readonly RebaseCaptionLine[];
   annotationAfter: readonly RebaseCaptionLine[];
   annotationPrefix: string;
+  /** Cells the caption starts left of the text column, level with a jj-style row's first line. */
+  annotationOutdent: number;
 }
 
 /** Collapse whitespace the way `wrapText` does, so offsets index the text it wraps. */

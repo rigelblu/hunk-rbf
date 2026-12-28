@@ -32,6 +32,11 @@ import {
  * groups). Every cell is measured here so the renderer only paints.
  */
 export interface JjMetadataHeader {
+  /**
+   * Cells line 1 starts left of the text column, and so is wider by. The description on line 2 and
+   * spilled names on line 3 start at the text column itself.
+   */
+  outdent: number;
   /** Operation label (`Selected`, `From`, `<< move >>`, …) with its trailing space; empty when none. */
   roleText: string;
   identityWidth: number;
@@ -119,6 +124,16 @@ function fitDecorationGroups(
     summaryHead: fitted.head,
     refs: refs ? fitText(refs, Math.max(0, room - used), "…") : "",
   };
+}
+
+/**
+ * Count the cells a jj-style row's first line may start left of its text column, so the title below
+ * reads as indented under it, as in jjui. jj ends a graph line with its own two spaces and Hunk adds
+ * two more; the first line gives Hunk's two back. A graph line cut to the terminal's width has no
+ * blank cell of its own left, and keeps Hunk's two so the text never touches the graph.
+ */
+function planFirstLineOutdent(graphLine: string, graphWidth: number) {
+  return measureTextWidth(graphLine.trimEnd()) < graphWidth - 2 ? 2 : 0;
 }
 
 /** Drop a `…` cut's dangling separator, so `hk46 ·…` reads `hk46…`. */
@@ -389,14 +404,17 @@ export function projectResponsiveLogRow({
     rebase?.placement === "before"
       ? (rawNativeAfter.at(-1) ?? rawConvergence ?? rawContinuation)
       : (rebase?.annotationPrefix ?? (presentation.graph ? "" : rawContinuation));
+  const annotationPrefix = PLAIN_LANE_LINE.test(prefix)
+    ? fitText(prefix, graphContentWidth, "…")
+    : "";
+  const outdent = nativeGraph ? planFirstLineOutdent(graph, graphWidth) : 0;
   const rebaseRow: RebaseLogRow | undefined = rebase
     ? {
         role: rebase.sourceRevisionIds.includes(row.commit.revisionId) ? "<< move >>" : "",
         annotationBefore: rebase.placement === "before" ? [] : annotation,
         annotationAfter: rebase.placement === "before" ? annotation : [],
-        annotationPrefix: PLAIN_LANE_LINE.test(prefix)
-          ? fitText(prefix, graphContentWidth, "…")
-          : "",
+        annotationPrefix,
+        annotationOutdent: Math.min(outdent, planFirstLineOutdent(annotationPrefix, graphWidth)),
       }
     : undefined;
   // One label rule for every view: the Rebase role (`<< move >>` on the source) wins, else the
@@ -413,6 +431,7 @@ export function projectResponsiveLogRow({
       : leftWidth;
   let metadataHeader: JjMetadataHeader | undefined;
   if (nativeGraph) {
+    const lineWidth = textWidth + outdent;
     const summaryParts = presentation.decorations
       ? formatJjRefRun(summaryRow)
       : { head: "", run: "" };
@@ -421,7 +440,7 @@ export function projectResponsiveLogRow({
     // Place the decorations from the width without the label and from hk-92's clock-independent
     // metadata reserve: starting an operation or a clock tick never moves a field to another line.
     // While a label shows, author and time give way first, then the refs, then the summary.
-    const unlabeledRoom = Math.max(0, textWidth - idActionWidth - 1);
+    const unlabeledRoom = Math.max(0, lineWidth - idActionWidth - 1);
     const reserve = Math.min(desiredMetadataWidth, unlabeledRoom);
     const budget = Math.max(0, unlabeledRoom - reserve - (reserve ? 1 : 0));
     const summaryWidth = measureTextWidth(summaryFull);
@@ -432,7 +451,7 @@ export function projectResponsiveLogRow({
       measureTextWidth(refs) + (summaryOnLine1 ? summaryWidth + 1 : 0) <= budget;
     // The label gives up its own tail before the summary's leading marker disappears: `(@)`, or
     // `(@) …` once the run is shortened. It keeps its first letter, `…` and the trailing space.
-    const available = Math.max(0, textWidth - idActionWidth);
+    const available = Math.max(0, lineWidth - idActionWidth);
     const groupsMinimum =
       (summaryOnLine1 ? Math.min(summaryWidth, minimumJjSummaryWidth(summaryParts)) : 0) +
       (refsOnLine1 ? 1 + (summaryOnLine1 ? 1 : 0) : 0);
@@ -451,7 +470,7 @@ export function projectResponsiveLogRow({
           ? `${fitText(label, labelRoom - 1, "…")} `
           : fitText(label, labelRoom, "…");
     const identityWidth = measureTextWidth(roleText) + idActionWidth;
-    const metadataRoom = Math.max(0, textWidth - identityWidth - 1);
+    const metadataRoom = Math.max(0, lineWidth - identityWidth - 1);
     const inline = fitDecorationGroups(
       summaryRow,
       summaryOnLine1,
@@ -476,6 +495,7 @@ export function projectResponsiveLogRow({
       2,
     );
     metadataHeader = {
+      outdent,
       roleText,
       identityWidth,
       ...splitFittedMetadata(headerMetadata, author, relativeTime),

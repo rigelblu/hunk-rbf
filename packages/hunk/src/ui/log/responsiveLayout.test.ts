@@ -575,6 +575,9 @@ describe("JJ view metadata header", () => {
       .join(" ");
   };
 
+  /** The cells line 1 may fill: the text column, and the ones it starts left of it. */
+  const lineOneWidth = (p: Projected) => p.textWidth + p.metadataHeader!.outdent;
+
   /** Project a native row with the given third body line and operation label. */
   const spaced = (
     input: typeof shortBookmarks,
@@ -595,6 +598,73 @@ describe("JJ view metadata header", () => {
       now,
       ...(operationLabel ? { operationLabel } : {}),
     });
+
+  test("hk-110.2: line 1 starts two cells left of the title, and never touches the graph", () => {
+    const withGraph = (body: [string, string, string], width: number, native = true) =>
+      projectResponsiveLogRow({
+        row: {
+          ...shortBookmarks,
+          commit: {
+            ...shortBookmarks.commit,
+            nativeGraph: native ? { body, after: [] } : undefined,
+          },
+        },
+        presentation,
+        width,
+        now,
+      });
+    // jj draws `○  `, so the ID starts two blanks after the node, as in `jj log` and jjui.
+    const plain = withGraph(["○  ", "│  ", "│  "], 120);
+    expect(plain.graphWidth).toBe(5);
+    expect(plain.metadataHeader!.outdent).toBe(2);
+    expect(plain.titleWidth).toBe(plain.textWidth);
+    const merge = withGraph(["○    ", "├─╮  ", "│ │  "], 120);
+    expect([merge.graphWidth, merge.metadataHeader!.outdent]).toEqual([7, 2]);
+    // A graph without jj's own blanks has none to give.
+    expect(withGraph(["○", "│", "│"], 120).metadataHeader!.outdent).toBe(0);
+    expect(withGraph(["○  ", "│  ", "│  "], 120, false).metadataHeader).toBeUndefined();
+    // Cut or whole, at every width: a blank cell always stands between the graph and line 1.
+    const lanes = "│ ".repeat(20);
+    let cut = 0;
+    for (let width = 24; width <= 120; width += 1) {
+      const p = withGraph([`${lanes}○  `, `${lanes}│  `, `${lanes}│  `], width);
+      if (p.graph.endsWith("…")) cut += 1;
+      if (p.graph)
+        expect(measureTextWidth(p.graph.trimEnd()), `${width}`).toBeLessThan(
+          p.graphWidth - p.metadataHeader!.outdent,
+        );
+    }
+    expect(cut).toBeGreaterThan(0);
+  });
+
+  test("hk-110.2: Rebase's caption never starts left of the change ID it names", () => {
+    const lanes = "│ ".repeat(20);
+    const outdents = (width: number, prefix: string, graph = true) => {
+      const p = projectResponsiveLogRow({
+        row: {
+          ...shortBookmarks,
+          commit: {
+            ...shortBookmarks.commit,
+            nativeGraph: { body: [`${lanes}○  `, `${lanes}│  `, `${lanes}│  `], after: [] },
+          },
+        },
+        presentation: { ...presentation, graph },
+        width,
+        now,
+        rebase: {
+          ...rebaseMove(shortBookmarks),
+          destinationRevisionId: shortBookmarks.commit.revisionId,
+          annotationPrefix: prefix,
+        },
+      });
+      return [p.metadataHeader?.outdent ?? 0, p.rebase!.annotationOutdent];
+    };
+    // A connector line above the caption leaves its own prefix blank, also where the graph is cut.
+    expect(outdents(40, "├─╯ │ │ ")).toEqual([0, 0]);
+    expect(outdents(120, "├─╯ │ │ ")).toEqual([2, 2]);
+    expect(outdents(120, "│  ")).toEqual([2, 2]);
+    expect(outdents(120, "│  ", false)).toEqual([0, 0]);
+  });
 
   test("hk-110: a jj-style row drops a plain third line and keeps one with a connector or a spill", () => {
     const plain = spaced(shortBookmarks, "│  ", 120);
@@ -844,18 +914,18 @@ describe("JJ view metadata header", () => {
 
   test("A4: when the bookmarks fit on line 1, a label cuts author and time with an ellipsis first", () => {
     // hk-92's clock-independent reserve (author + separator + 16 cells) decides the line: the
-    // 31-cell bookmark run sits on line 1 from a 67-cell text area, whatever the age says.
+    // 31-cell bookmark run sits on line 1 once that line has 67 cells, whatever the age says.
     const at = Date.parse(commitDate) + 5_000;
-    const width = 79;
+    const width = 77;
     const ordinary = project(intoRow, width, { at });
-    expect(ordinary.textWidth).toBe(70);
+    expect(lineOneWidth(ordinary)).toBe(70);
     expect(firstLine(ordinary)).toBe("vxqnospw ⧉ hk46 · just now tests/primary tests/primary@git");
     const cut = project(intoRow, width, { operationLabel: "Selected [A]", at });
     expect(firstLine(cut)).toBe(
       "Selected [A] vxqnospw ⧉ hk46 · just n… tests/primary tests/primary@git",
     );
     expect(cut.metadataHeader!.spillSummary).toBe("");
-    // The run reaches line 1 at 76 columns and no later: the edge is at `width - 3`.
+    // The run reaches line 1 at 74 columns and no later: the edge is at `width - 3`.
     const edge = project(intoRow, width - 3, { at });
     expect(firstLine(edge)).toBe("vxqnospw ⧉ hk46 · just now tests/primary tests/primary@git");
     expect(edge.metadataHeader!.spillSummary).toBe("");
@@ -898,7 +968,7 @@ describe("JJ view metadata header", () => {
           const h = p.metadataHeader!;
           // The label and `<id> ⧉` stay, and the line never overflows.
           if (width >= 40) expect(h.roleText.startsWith(operationLabel), where).toBe(true);
-          expect(measureTextWidth(firstLine(p)), where).toBeLessThanOrEqual(p.textWidth);
+          expect(measureTextWidth(firstLine(p)), where).toBeLessThanOrEqual(lineOneWidth(p));
           // Author and time only shrink; bookmarks shrink only once they have nothing left to take.
           expect(measureTextWidth(h.author + h.relativeTime), where).toBeLessThanOrEqual(
             measureTextWidth(o.author + o.relativeTime),
@@ -1054,7 +1124,7 @@ describe("JJ view metadata header", () => {
             expect(operationLabel.startsWith(h.roleText[0]!), where).toBe(true);
             // The label is cut before `(@` is: the marker is always there.
             expect(h.summary || h.spillSummary, where).toStartWith("(@)");
-            expect(measureTextWidth(firstLine(p)), where).toBeLessThanOrEqual(p.textWidth);
+            expect(measureTextWidth(firstLine(p)), where).toBeLessThanOrEqual(lineOneWidth(p));
           }
         }
   });
@@ -1140,7 +1210,7 @@ describe("JJ view metadata header", () => {
                   expect(h.summary || h.spillSummary, `marker ${where}`).toStartWith("(@)");
                 // (b) Nothing is wider than the text area.
                 expect(measureTextWidth(firstLine(p)), `line 1 ${where}`).toBeLessThanOrEqual(
-                  p.textWidth,
+                  lineOneWidth(p),
                 );
                 expect(
                   measureTextWidth([h.spillSummary, h.spillRefs].filter(Boolean).join("  ")),

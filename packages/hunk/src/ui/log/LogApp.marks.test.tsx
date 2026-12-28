@@ -4979,7 +4979,7 @@ for (const theme of [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME])
       const boldRows = () =>
         f.controller.getSnapshot().rows.flatMap(({ commit }) => {
           const entry = readTestEntry(f.setup, commit.displayId);
-          const { bold, plain } = readTestWeights(entry, 8);
+          const { bold, plain } = readTestWeights(entry, 6);
           if (plain === "") return [commit.displayId];
           expect(bold).toBe(commit.displayId.slice(0, 2));
           return [];
@@ -4987,7 +4987,7 @@ for (const theme of [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME])
       try {
         expect(boldRows()).toEqual(["22222222"]);
         const entry = readTestEntry(f.setup, "22222222");
-        expect(readTestWeights(entry, 8).bold).toContain("Test·");
+        expect(readTestWeights(entry, 6).bold).toContain("Test·");
         expect(entry.map((line) => line.text).join("")).toContain(names[1] ?? "ws-1@");
         expect(entry[0]!.cells.find((cell) => cell.char === "⧉")!.bold).toBeFalse();
 
@@ -5101,7 +5101,7 @@ test("working copy keeps its unique letters apart with color off", async () => {
     const node = entry[0]!.cells[entry[0]!.text.indexOf("@")]!;
     const title = entry[1]!.cells[entry[1]!.text.indexOf("History subject 1")]!;
     expect([node.fg, node.bg]).toEqual([title.bg, title.fg]);
-    expect(readTestWeights(entry, 8).plain).toBe("222222");
+    expect(readTestWeights(entry, 6).plain).toBe("222222");
   } finally {
     await f.close();
   }
@@ -5990,7 +5990,7 @@ for (const width of [100, 56])
     }
   });
 
-for (const width of [100, 56])
+for (const width of [100, 54])
   test(`JJ view header keeps the ordinary palette through Rebase at ${width} columns`, async () => {
     const f = await createTestOperationHistory(width, 24, 3, false, 0, {
       color: true,
@@ -7047,6 +7047,58 @@ function testCopyCell(frame: string, displayId: string) {
   if (y < 0) throw new Error(`Missing ${displayId} ⧉:\n${frame}`);
   return { x: lines[y]!.indexOf(`${displayId} ⧉`) + displayId.length + 1, y };
 }
+
+test("HK-110.2 a full first line and a full title both paint up to the row's last cell", async () => {
+  for (const width of [36, 40, 60]) {
+    const f = await createTestOperationHistory(width, 24, 1, false, 0, {
+      sourceGraph: "○  ",
+      commits: [nativeTestCommit(0, { subject: "t".repeat(90), authorName: `${"a".repeat(90)}` })],
+    });
+    try {
+      const lines = (await f.frame()).split("\n");
+      const first = lines.findIndex((line) => line.includes("11111111 ⧉"));
+      // Both lines end at the same cell: the title keeps its width, and line 1 fills its two more.
+      const ends = lines.slice(first, first + 2).map((line) => line.trimEnd().length);
+      expect(ends, lines.join("\n")).toEqual([width - 1, width - 1]);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test("HK-110.2 a jj-style title sits indented under its revision, through Rebase and on narrow windows", async () => {
+  // Focus and mark cells, then jj's `○  `: the ID starts two blanks after the node.
+  const idColumn = 1 + 2 + 3;
+  for (const width of [100, 40]) {
+    const f = await createTestOperationHistory(width, 24, 3, false, 0, {
+      sourceGraph: "○  ",
+      commits: [0, 1, 2].map((index) => nativeTestCommit(index, { subject: `Title ${index}` })),
+    });
+    const column = (frame: string, text: string) => {
+      const line = frame.split("\n").find((entry) => entry.includes(text));
+      if (!line) throw new Error(`Missing ${text}:\n${frame}`);
+      return line.indexOf(text);
+    };
+    try {
+      const ordinary = await f.frame();
+      for (const index of [0, 1, 2]) {
+        expect(column(ordinary, `${String(index + 1).repeat(8)} ⧉`)).toBe(idColumn);
+        expect(column(ordinary, `Title ${index}`)).toBe(idColumn + 2);
+      }
+      // The label and Rebase's caption start level with the IDs, and no title moves.
+      const rebase = await startTestRebaseDestination(f);
+      expect(column(rebase, "<< move >> 11111111 ⧉")).toBe(idColumn);
+      expect(column(rebase, "<< onto >>")).toBe(idColumn);
+      for (const index of [0, 1, 2]) expect(column(rebase, `Title ${index}`)).toBe(idColumn + 2);
+      // The first letter of an ID is a click target at its new place.
+      expect(f.controller.getSnapshot().selected).toBe(1);
+      await f.click("33333333 ⧉", idColumn);
+      expect(f.controller.getSnapshot().selected).toBe(2);
+    } finally {
+      await f.close();
+    }
+  }
+});
 
 for (const mode of ["timeline", "default", "native"] as const)
   test(`Rebase ${mode} row ⧉ copies without moving the destination and names the change ID`, async () => {

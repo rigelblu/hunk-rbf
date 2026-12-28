@@ -2134,6 +2134,8 @@ export function LogApp({
                 if (!operations.getSnapshot().visit) void openSelected();
               });
             };
+            // Only a jj-style row's first line uses these cells; its other lines paint them blank.
+            const outdent = projected.metadataHeader?.outdent ?? 0;
             const sourceSelected =
               operationMark?.tags.includes("from") || Boolean(projected.rebase?.role);
             const rowColors = planHistoryRowColors({
@@ -2191,7 +2193,13 @@ export function LogApp({
                     flexDirection: "row",
                   }}
                 >
-                  <box style={{ width: projected.graphWidth, height: 1, flexShrink: 0 }}>
+                  <box
+                    style={{
+                      width: projected.graphWidth - projected.rebase!.annotationOutdent,
+                      height: 1,
+                      flexShrink: 0,
+                    }}
+                  >
                     <HistoryGraphLine
                       text={projected.rebase!.annotationPrefix}
                       colors={betweenRows.graphColors}
@@ -2476,7 +2484,7 @@ export function LogApp({
                       {projected.graphWidth ? (
                         <box
                           style={{
-                            width: projected.graphWidth,
+                            width: projected.graphWidth - outdent,
                             height: projected.textRowCount,
                             flexDirection: "column",
                           }}
@@ -2503,7 +2511,7 @@ export function LogApp({
                       ) : null}
                       <box
                         style={{
-                          width: projected.textWidth,
+                          width: projected.textWidth + outdent,
                           height: projected.textRowCount,
                           flexDirection: "column",
                         }}
