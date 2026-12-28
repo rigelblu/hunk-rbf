@@ -4161,7 +4161,7 @@ describe("graph cleanup survives transaction completion", () => {
   });
 });
 
-test("graph controls are disabled throughout a pending refresh or query replacement", async () => {
+test("graph controls stay on during a refresh, and are disabled throughout a query replacement", async () => {
   for (const replacing of ["refresh", "query"] as const) {
     const { runtime, makeSource } = createTestGraphRuntime(["c1"]);
     const controller = new LogController(runtime);
@@ -4184,10 +4184,10 @@ test("graph controls are disabled throughout a pending refresh or query replacem
     expect(controller.getSnapshot().sourceTransitionPending).toBeTrue();
     expect(
       isHistoryCommandEnabled("hunk.history.toggleNativeGraph", controller.getSnapshot()),
-    ).toBeFalse();
-    expect(
-      isHistoryCommandEnabled("hunk.history.toggleGraph", controller.getSnapshot()),
-    ).toBeFalse();
+    ).toBe(replacing === "refresh");
+    expect(isHistoryCommandEnabled("hunk.history.toggleGraph", controller.getSnapshot())).toBe(
+      replacing === "refresh",
+    );
     release();
     await pending;
     expect(controller.getSnapshot().sourceTransitionPending).toBeFalse();

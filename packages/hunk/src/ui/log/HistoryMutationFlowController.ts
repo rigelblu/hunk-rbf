@@ -740,6 +740,24 @@ export class HistoryMutationFlowController
       !this.undisposed.size
     );
   }
+  /**
+   * Whether an operation without marks still acts on the revision its key was pressed on, or on the
+   * new version of it. A refresh by hand moves the highlight elsewhere when that revision is gone.
+   */
+  private stillOnRevision(before: ExtensionVcsHistoryCommit | null) {
+    const { marks, rows } = this.controller.getSnapshot();
+    if (marks.length) return true;
+    const now = this.controller.getSelectedRow()?.commit;
+    if (!now || !before) return !now && !rows.length;
+    if (now.revisionId === before.revisionId) return true;
+    // Divergent versions share a change id, so there it can't tell a new version from another one.
+    return (
+      now.logicalId !== undefined &&
+      now.logicalId === before.logicalId &&
+      !now.isDivergent &&
+      !before.isDivergent
+    );
+  }
   /** Open one operation for `beginSources`, which holds the keyboard around it. */
   private async openSources(
     operation: HistoryOperationKind,
@@ -763,14 +781,32 @@ export class HistoryMutationFlowController
     }
     const isDescriptionOperation = operation === "describe" || operation === "describe-editor";
     // The opening view is the ordinary one: queued navigation has settled and no result dock
-    // still covers the list. Only an in-flight selection or an open result makes this wait.
+    // still covers the list. These operations read the rows and marks, so they also wait out a
+    // refresh, which leaves the rows alone once it sees that an operation is opening.
     const resultOpen = this.snapshot.phase === "result" && !this.snapshot.visit;
-    if (this.controller.hasPendingNavigation() || resultOpen) {
+    const waitsForRefresh =
+      (operation === "squash" || operation === "rebase" || operation === "create") &&
+      this.controller.isRefreshing();
+    if (this.controller.hasPendingNavigation() || resultOpen || waitsForRefresh) {
+      const refreshesAtKey = this.controller.acceptedRefreshes();
+      // The revision the key was pressed on, or the one that a jump still on its way lands on.
+      let highlighted = this.controller.hasPendingNavigation()
+        ? null
+        : (this.controller.getSelectedRow()?.commit ?? null);
       const admission = { cancelled: false, cancel: () => {} };
       const cancelled = new Promise<void>((resolve) => (admission.cancel = resolve));
       this.admission = admission;
       try {
         await Promise.race([this.controller.settleNavigation(), cancelled]);
+        if (waitsForRefresh && !admission.cancelled) {
+          // Rows that changed before the jump landed can't tell which revision it was meant for.
+          if (this.controller.acceptedRefreshes() === refreshesAtKey)
+            highlighted ??= this.controller.getSelectedRow()?.commit ?? null;
+          await Promise.race([this.controller.settleRefresh(), cancelled]);
+          // Marks still being set decide whether the highlight counts at all.
+          if (!admission.cancelled)
+            await Promise.race([this.controller.settleRevisionSelection(), cancelled]);
+        }
         if (!admission.cancelled && resultOpen) {
           // The operation key moves on from the open result: it is the user's own navigation, so
           // the result's opening view is dropped rather than restored over whatever they did since.
@@ -784,6 +820,12 @@ export class HistoryMutationFlowController
       if (admission.cancelled) return false;
       if (!this.canInteract() || this.closed || this.ending || this.snapshot.visit || this.work)
         return false;
+      if (waitsForRefresh && !this.stillOnRevision(highlighted)) {
+        this.controller.setNotice(
+          "The highlighted revision changed while history refreshed. Choose a revision, then try again.",
+        );
+        return false;
+      }
     }
     // A jump has landed by now, and later keys are held. Keep its row even if a refresh changes the
     // rows before the edit opens.

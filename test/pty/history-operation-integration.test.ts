@@ -5116,6 +5116,62 @@ describe("a Before rebase result keeps every row in view", () => {
       90_000,
     );
 
+  jjTest("a key pressed while history refreshes takes effect afterwards", async () => {
+    const f = createOperationPtyTestRepo();
+    const bin = join(f.cwd, "..", "slow-jj-bin");
+    mkdirSync(bin);
+    const hold = join(f.cwd, "..", "hold-refresh");
+    const held = `${hold}.held`;
+    writeFileSync(
+      join(bin, "jj"),
+      `#!/bin/sh\nif [ -f ${JSON.stringify(hold)} ]; then\n  touch ${JSON.stringify(held)}\n  while [ -f ${JSON.stringify(hold)} ]; do sleep 0.02; done\nfi\nexec ${JSON.stringify(Bun.which("jj")!)} "$@"\n`,
+    );
+    chmodSync(join(bin, "jj"), 0o755);
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--all", "--color", "never", "--no-extensions"],
+      cwd: f.cwd,
+      env: { ...f.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
+      cols: 80,
+      rows: 18,
+    });
+    /** Press a key while the refresh that Ctrl+R started can't end, then let it end. */
+    const pressDuringRefresh = async (keys: string) => {
+      rmSync(held, { force: true });
+      writeFileSync(hold, "");
+      await session.press(["ctrl", "r"]);
+      for (let i = 0; i < 200 && !existsSync(held); i++) await Bun.sleep(25);
+      expect(existsSync(held)).toBe(true);
+      session.writeRaw(keys);
+      await Bun.sleep(300);
+      rmSync(hold);
+    };
+    try {
+      await session.waitForText(/A source/, { timeout: 15_000 });
+      await session.click("A source");
+      for (const [key, opened] of [
+        ["R", / o \[?Onto\]? · A/],
+        ["S", / From /],
+      ] as const) {
+        await pressDuringRefresh(key);
+        await session.waitForText(opened, { timeout: 10_000 });
+        await session.press("escape");
+        await session.waitForText(/F10 Menu/, { timeout: 10_000 });
+      }
+      // Esc takes the key back while it waits, and Rebase never opens.
+      await pressDuringRefresh("R\x1b");
+      for (let i = 0; i < 20; i++, await Bun.sleep(50))
+        expect(await session.text()).not.toContain("Esc Cancel");
+      expect(await session.text()).toMatch(/S Squash · Enter Open · F10 Menu/);
+      // The graph key waits too. Only the timeline groups revisions under a day.
+      expect(await session.text()).toContain("Commits on");
+      await pressDuringRefresh("\x07");
+      await harness.waitForSnapshot(session, (text) => !text.includes("Commits on"), 10_000);
+    } finally {
+      rmSync(hold, { force: true });
+      session.close();
+    }
+  });
+
   jjTest(
     "real Rebase Enter during an auto-refresh signature check runs once after the check settles",
     async () => {
@@ -5127,9 +5183,10 @@ describe("a Before rebase result keeps every row in view", () => {
       mkdirSync(bin);
       const hold = join(f.cwd, "..", "hold-jj");
       const seen = `${hold}.seen`;
+      const calls = `${hold}.calls`;
       writeFileSync(
         join(bin, "jj"),
-        `#!/bin/sh\nif [ -f ${JSON.stringify(hold)} ]; then\n  printf '%s\\n' "$*" >> ${JSON.stringify(seen)}\n  while [ -f ${JSON.stringify(hold)} ]; do sleep 0.02; done\nfi\nexec ${JSON.stringify(realJj)} "$@"\n`,
+        `#!/bin/sh\necho >> ${JSON.stringify(calls)}\nif [ -f ${JSON.stringify(hold)} ]; then\n  printf '%s\\n' "$*" >> ${JSON.stringify(seen)}\n  while [ -f ${JSON.stringify(hold)} ]; do sleep 0.02; done\nfi\nexec ${JSON.stringify(realJj)} "$@"\n`,
       );
       chmodSync(join(bin, "jj"), 0o755);
       const operations = () =>
@@ -5147,6 +5204,12 @@ describe("a Before rebase result keeps every row in view", () => {
       });
       try {
         await session.waitForText(/A source/, { timeout: 15_000 });
+        // History refreshes once after it opens. An operation holds that refresh, and no check runs
+        // while one is held, so let it finish first.
+        for (let last = -1, size = 0; size !== last; await Bun.sleep(700)) {
+          last = size;
+          size = readFileSync(calls, "utf8").length;
+        }
         await beginOperationPtyTest(session, "rebase");
         await session.click("B destination");
         await waitForReadyRebaseTest(session, "onto");
@@ -5156,8 +5219,10 @@ describe("a Before rebase result keeps every row in view", () => {
         const poke = join(f.cwd, ".jj", "repo", "op_heads", "hunk-test-poke");
         writeFileSync(poke, "");
         rmSync(poke);
-        for (let i = 0; i < 300 && !existsSync(seen); i++) await Bun.sleep(50);
-        expect(readFileSync(seen, "utf8")).toContain("log --no-graph");
+        const seenCalls = () => (existsSync(seen) ? readFileSync(seen, "utf8") : "");
+        for (let i = 0; i < 300 && !seenCalls().includes("log --no-graph"); i++)
+          await Bun.sleep(50);
+        expect(seenCalls()).toContain("log --no-graph");
         await session.press("enter");
         await Bun.sleep(400);
         let text = await session.text();

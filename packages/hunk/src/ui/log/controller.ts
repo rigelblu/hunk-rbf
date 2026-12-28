@@ -1300,6 +1300,16 @@ export class LogController {
     return this.navigationPromise !== null;
   }
 
+  /** Tell whether a refresh is still reading, or applying what it read. */
+  isRefreshing() {
+    return this.refreshPromise !== null;
+  }
+
+  /** Wait until no refresh runs, whatever came of it. */
+  async settleRefresh() {
+    while (this.refreshPromise) await this.refreshPromise.catch(() => undefined);
+  }
+
   /** Wait for the latest selection, rechecking immediately when an older request is canceled. */
   async settleNavigation() {
     while (this.navigationPromise) {

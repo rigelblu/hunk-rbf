@@ -58,25 +58,27 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
     );
   if (id === "hunk.history.editSummary" || id === "hunk.history.editDescription")
     return Boolean(selected && !selected.commit.isImmutable) && !snapshot.sourceTransitionPending;
+  // A graph switch waits for a running refresh by itself, so a refresh doesn't turn its key away.
   if (id === "hunk.history.toggleGraph")
-    return !snapshot.stagingGraph && !snapshot.sourceTransitionPending;
+    return !snapshot.stagingGraph && !snapshot.queryTransitionPending;
   if (id === "hunk.history.toggleNativeGraph")
     return (
       !snapshot.stagingGraph &&
-      !snapshot.sourceTransitionPending &&
+      !snapshot.queryTransitionPending &&
       snapshot.supportsNativeGraph !== false
     );
+  // A refresh turns none of these away. Abandon waits while it checks the marks, Undo and Redo use
+  // no marks, and the others open once it has ended. A staging graph switch holds them all because
+  // Esc belongs to that switch, and a revset query holds them while it replaces the view.
   if (
     id === "hunk.history.squash" ||
     id === "hunk.history.rebase" ||
     id === "hunk.history.create" ||
-    id === "hunk.history.createBetween"
+    id === "hunk.history.createBetween" ||
+    id === "hunk.history.abandon" ||
+    id === "hunk.history.undo" ||
+    id === "hunk.history.redo"
   )
-    return !snapshot.stagingGraph && !snapshot.sourceTransitionPending;
-  // Abandon waits for a refresh that is still checking its marks; Undo and Redo use no marks. A
-  // staging graph switch holds all three because Esc belongs to that switch, and a revset query
-  // holds them while it replaces the view.
-  if (id === "hunk.history.abandon" || id === "hunk.history.undo" || id === "hunk.history.redo")
     return !snapshot.stagingGraph && !snapshot.queryTransitionPending;
   if (id === "hunk.history.toggleUnicode") return snapshot.graphStyle !== "native";
   if (id === "hunk.history.editRevset") return snapshot.query?.editable === true;

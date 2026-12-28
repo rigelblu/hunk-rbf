@@ -10,6 +10,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 - 2026-12-28 - feat (ux) | see `(empty)` on a working copy too, in every workspace, and only while its folder holds no edits, recorded or not (#hk-192)
 
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-28 - fix (ux) | start Rebase, Squash or New, or switch the graph, while history refreshes: the key waits for the refresh, where it used to do nothing (#hk-193)
+
 # 🔵⋯ v0.25.0 (2026-12-28)
 
 History has a minimal mode: your revisions start in the top left corner of the screen, with the menu and header one key away.
