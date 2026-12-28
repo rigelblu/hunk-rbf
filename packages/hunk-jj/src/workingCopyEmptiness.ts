@@ -207,6 +207,7 @@ export function createWorkingCopyEmptiness({
      * no label either.
      */
     async readFingerprint({ cwd, signal }: CheckOptions) {
+      const running = new Set<Promise<unknown>>();
       const limit = limitSignal(CHECK_LIMIT_MS);
       const asking = signal ? AbortSignal.any([signal, limit]) : limit;
       try {
@@ -222,17 +223,25 @@ export function createWorkingCopyEmptiness({
               "--template",
               "id",
             ],
-            { cwd, signal: asking },
+            { cwd, signal: asking, running },
           ),
           asking,
         );
-        const { own, commits } = await check(operation.stdout.trim(), { cwd, signal }, limit, true);
+        const { own, commits } = await check(
+          operation.stdout.trim(),
+          { cwd, signal, running },
+          limit,
+          true,
+        );
         own.isUnanswered = false;
         return commits
           .map((id) => (own.notEmpty.has(id) ? `${id} not empty in ${own.number}` : `${id} empty`))
           .join("\n");
       } catch (error) {
-        if (signal?.aborted) throw error;
+        if (signal?.aborted) {
+          await joinStoppedChecks(running);
+          throw error;
+        }
         memory.isUnanswered = true;
         return `no answer in ${memory.number}`;
       }

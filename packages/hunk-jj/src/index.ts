@@ -229,12 +229,15 @@ export function createJjVcsAdapter({ jjExecutable = "jj" }: Readonly<JjVcsAdapte
         return recordJjWorkingCopy({ cwd, jjExecutable, signal });
       },
       async watchSignature(_input, { cwd, signal }) {
-        const [recorded, workingCopies] = await Promise.all([
+        const [recorded, workingCopies] = await Promise.allSettled([
           readJjHistoryWatchSignature({ cwd, jjExecutable, signal }),
           // An edit JJ hasn't recorded gives no hint, so this is where history notices one.
           emptiness.readFingerprint({ cwd, signal }),
         ]);
-        return `${recorded}\n${workingCopies}`;
+        // Both have ended by now, so a cancelled read leaves no jj running in the repository.
+        if (recorded.status === "rejected") throw recorded.reason;
+        if (workingCopies.status === "rejected") throw workingCopies.reason;
+        return `${recorded.value}\n${workingCopies.value}`;
       },
       watchPlan(_input, { cwd }) {
         const repoStoreDirectory = resolveJjRepoStoreDirectory(cwd);
