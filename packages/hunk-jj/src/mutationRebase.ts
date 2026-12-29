@@ -1,5 +1,6 @@
 /**
- * Plan and judge moving one or more revisions onto, before or after a chosen destination.
+ * Plan and judge moving one or more revisions, alone or with everything on top of them, onto,
+ * before or after a chosen destination.
  * The runner observes exact versions and owns JJ processes, dry runs and readback.
  * This pure kind recognizes where every source ended and whether the group is in place, including
  * a source that stayed while surrounding revisions moved; another writer cannot complete our rebase.
@@ -203,9 +204,12 @@ function describeEffects(
         )));
   if (addDestination) descendants.push(destinationEntry);
   const count = descendants.length;
+  // Onto rewrites nothing but the move and what sat on it, so the others are what stays behind.
   if (count)
     notes.push(
-      `${countOf(count, "other revision")} ${tense === "will" ? "will be rebased" : "rebased"}.`,
+      placement === "onto"
+        ? `${countOf(count, "revision")} above ${tense === "did" ? "stayed" : count === 1 ? "stays" : "stay"} behind.`
+        : `${countOf(count, "other revision")} ${tense === "will" ? "will be rebased" : "rebased"}.`,
     );
   // Attribute prose to the sources and revisions this move rewrites. The shared
   // readback still displays snapshot-only and competing-writer entries as facts.
@@ -288,7 +292,41 @@ function describeEffects(
   return { notes, warnings };
 }
 
-/** Read the captured sources, topmost first, and the destination; null when one is missing. */
+/**
+ * Word each parent outside the stack that a revision on top of it loses. JJ drops one that ends up
+ * above the stack, where keeping it would make the graph loop. The lowest ones change parents by
+ * intent, so they get no warning.
+ */
+function describeLostParents(
+  moved: readonly MovedSource[],
+  change: ExtensionVcsMutationChange,
+  tense: "will" | "did",
+) {
+  const movedIds = new Set(moved.map(({ before }) => before.revisionId));
+  const isMoved = (parent: ExtensionVcsMutationRevisionRef) => movedIds.has(parent.revisionId);
+  const rewritten = new Map(
+    change.revisions
+      .flatMap((entry) => entry.before)
+      .map((revision) => [revision.revisionId, revision]),
+  );
+  return moved.flatMap(({ before, end }) => {
+    if (!("revision" in end) || !before.parents.some(isMoved)) return [];
+    return before.parents
+      .filter(
+        (parent) =>
+          !isMoved(parent) && !end.revision.parents.some((kept) => sameRevision(parent, kept)),
+      )
+      .map((parent) => {
+        const lost = rewritten.get(parent.revisionId);
+        return `${describeRevision(before)} ${tense === "will" ? "will no longer merge" : "no longer merges"} ${lost ? describeRevision(lost) : (parent.logicalId ?? parent.revisionId).slice(0, 8)}.`;
+      });
+  });
+}
+
+/**
+ * Read the captured sources, topmost first, everything that moves, and the destination; null when
+ * one is missing. Without descendants, what moves is the sources.
+ */
 function readEndpoints(
   request: Extract<ExtensionVcsMutationRequest, { kind: "rebase" }>,
   facts: ExtensionVcsMutationFacts,
@@ -298,7 +336,8 @@ function readEndpoints(
   const sources = request.sources.map(read);
   const destination = read(request.destination);
   if (!destination || !sources.every((source) => source !== undefined)) return null;
-  return { sources, destination };
+  if (request.scope !== "descendants") return { sources, moved: sources, destination };
+  return facts.moved ? { sources, moved: facts.moved, destination } : null;
 }
 
 /** Pair every source with its end in one change. */
@@ -328,24 +367,31 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
     if (!request.sources.length) return { refused: "Choose a revision to rebase." };
     if (new Set(request.sources.map((source) => source.revisionId)).size < request.sources.length)
       return { refused: "Choose each revision to rebase only once." };
-    if (!readEndpoints(request, facts))
+    const endpoints = readEndpoints(request, facts);
+    if (!endpoints)
       return {
         refused:
           request.sources.length === 1
             ? "Hunk could not read both revisions for this rebase."
             : "Hunk could not read all revisions for this rebase.",
       };
-    if (request.sources.some((source) => source.revisionId === request.destination.revisionId))
+    // JJ refuses one that comes along for Onto alone. For After and Before it moves only a part.
+    if (endpoints.moved.some(({ revisionId }) => revisionId === request.destination.revisionId))
       return {
         refused:
-          request.sources.length === 1
-            ? "Choose a destination other than the source revision."
-            : "Choose a destination that isn't one of the moved revisions.",
+          request.scope === "descendants"
+            ? "This revision moves too. Pick another one as the destination."
+            : request.sources.length === 1
+              ? "Choose a destination other than the source revision."
+              : "Choose a destination that isn't one of the moved revisions.",
       };
     return {
       args: [
         "rebase",
-        ...request.sources.flatMap((source) => ["-r", { revision: source }]),
+        // JJ puts every `--source` straight on the destination, so only the roots keep a stack whole.
+        ...(request.scope === "descendants"
+          ? ["--source", { rootsOf: request.sources }]
+          : request.sources.flatMap((source) => ["-r", { revision: source }])),
         request.placement === "onto" ? "-o" : request.placement === "after" ? "-A" : "-B",
         { revision: request.destination },
       ],
@@ -356,7 +402,7 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
   project({ request, facts, dryRun }) {
     const endpoints = readEndpoints(request, facts);
     if (!endpoints || !dryRun) return { refused: "Hunk could not read this rebase preview." };
-    const { sources, destination } = endpoints;
+    const { sources, moved, destination } = endpoints;
     if (dryRun.kind === "failed")
       return {
         refused: "JJ refused this rebase. Read its message under Details.",
@@ -369,22 +415,27 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
         );
       return {
         refused: isInPlace
-          ? `${inPlace(sources)} Nothing would change.`
+          ? `${inPlace(moved)} Nothing would change.`
           : "Hunk could not recognize the rebase preview.",
         providerText: dryRun.text,
       };
     }
-    const ends = sourceEnds(sources, dryRun.change);
+    const ends = sourceEnds(moved, dryRun.change);
+    const isUnmatched = ({ before, end }: MovedSource) =>
+      end.kind === "unrecognized" && before.isDivergent;
+    const isMarked = ({ before }: MovedSource) =>
+      sources.some((source) => source.revisionId === before.revisionId);
     if (
       ends.some(({ end }) => end.kind === "unrecognized") ||
       (ends.some(({ end }) => end.kind !== "left") &&
         !placed(ends, revisionEnd(dryRun.change, destination), request.placement, dryRun.change))
     )
       return {
-        refused:
-          sources.length === 1
+        refused: ends.some((entry) => isUnmatched(entry) && !isMarked(entry))
+          ? "A revision on top is divergent, and Hunk can't tell its versions apart in the preview. Nothing was moved."
+          : sources.length === 1
             ? "Hunk could not recognize the source and destination in this rebase preview."
-            : ends.some(({ before, end }) => end.kind === "unrecognized" && before.isDivergent)
+            : ends.some(isUnmatched)
               ? "One of these revisions is divergent, and Hunk can't tell its versions apart in the preview. Move them one at a time."
               : "Hunk could not recognize the sources and destination in this rebase preview.",
         providerText: dryRun.text,
@@ -395,9 +446,12 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
         .filter(({ end }) => end.kind === "left")
         .map(({ before }) => `${describeRevision(before)} will leave history in this rebase.`),
     );
-    for (const source of sources) {
-      const isOnly = sources.length === 1;
-      if (source.isDivergent)
+    if (request.scope === "descendants")
+      effects.warnings.push(...describeLostParents(ends, dryRun.change, "will"));
+    for (const source of moved) {
+      const isOnly = moved.length === 1;
+      const movesAlone = !moved.some((other) => other !== source && sameRevision(other, source));
+      if (source.isDivergent && movesAlone)
         effects.notes.push(
           `${isOnly ? "Only" : `${describeRevision(source)}: only`} this version is moved. Another version of the change stays unless the preview says otherwise.`,
         );
@@ -407,7 +461,7 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
         );
     }
     return {
-      headline: `Move ${describeSources(sources)} ${request.placement} ${describeRevision(destination)}`,
+      headline: `Move ${describeSources(moved)} ${request.placement} ${describeRevision(destination)}`,
       ...effects,
       named: nameEndpoints(endpoints),
     };
@@ -426,8 +480,8 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
     });
     if (!endpoints || !change)
       return verdict("unexpected", "Hunk could not read back the result of this rebase.");
-    const { sources, destination } = endpoints;
-    const isOnly = sources.length === 1;
+    const { moved, destination } = endpoints;
+    const isOnly = moved.length === 1;
     if (!process.started || process.exitCode !== 0 || process.signal !== null)
       return verdict(
         "failed",
@@ -437,17 +491,17 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
       const noOp = verdict("no-op", "No operation was recognized as this rebase.");
       const changed = change.revisions.some((entry) =>
         entry.before.some((r) =>
-          [...sources, destination].some((endpoint) => endpoint.revisionId === r.revisionId),
+          [...moved, destination].some((endpoint) => endpoint.revisionId === r.revisionId),
         ),
       );
       if (changed)
         noOp.warnings.push(
           `${isOnly ? "The source" : "A source"} or destination changed under an operation Hunk does not recognize as its own rebase.`,
         );
-      else noOp.headline = `${inPlace(sources)} Nothing changed.`;
+      else noOp.headline = `${inPlace(moved)} Nothing changed.`;
       return noOp;
     }
-    const ends = sourceEnds(sources, change);
+    const ends = sourceEnds(moved, change);
     const destinationEnd = revisionEnd(change, destination);
     if (ends.some(({ end }) => end.kind === "unrecognized"))
       return verdict(
@@ -462,7 +516,7 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
       );
     // A merge can keep parents that didn't move, so the preview knows best where each one sits.
     const sitsAsPreviewed = ends.every(({ before, end }) => {
-      const previewed = preview && sources.length > 1 ? revisionEnd(preview, before) : null;
+      const previewed = preview && moved.length > 1 ? revisionEnd(preview, before) : null;
       return (
         !previewed ||
         !("revision" in previewed) ||
@@ -481,12 +535,14 @@ export const rebaseKind: JjMutationKind<"rebase"> = {
     const completed = verdict(
       "completed",
       left.length === ends.length
-        ? `${isOnly ? describeRevision(sources[0]!) : "The moved revisions"} left history as previewed.`
-        : `Moved ${describeSources(sources)} ${request.placement} ${describeRevision(destination)}`,
+        ? `${isOnly ? describeRevision(moved[0]!) : "The moved revisions"} left history as previewed.`
+        : `Moved ${describeSources(moved)} ${request.placement} ${describeRevision(destination)}`,
     );
     const effects = describeEffects(change, ends, destination, request.placement, "did");
     completed.notes.push(...effects.notes);
     completed.warnings.push(...effects.warnings);
+    if (request.scope === "descendants")
+      completed.warnings.push(...describeLostParents(ends, change, "did"));
     const topmost = ends.find(({ end }) => "revision" in end)?.end;
     if (topmost && "revision" in topmost) completed.selectAfter = refOf(topmost.revision);
     else if ("revision" in destinationEnd)

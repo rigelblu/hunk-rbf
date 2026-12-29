@@ -22,7 +22,6 @@ export type HistoryCommandHandlers = Record<
 
 export interface BuildHistoryCommandsOptions {
   getSnapshot: () => LogSnapshot;
-  canRebaseScope?: () => boolean;
   handlers: HistoryCommandHandlers;
   resolvedKeys?: ResolvedCommandKeys;
   getOperation?: () => Pick<HistoryOperationSnapshot, "visit" | "phase"> &
@@ -172,7 +171,6 @@ export function buildHistoryCommands({
   resolvedKeys,
   getOperation,
   canSwitchRepository = false,
-  canRebaseScope,
 }: BuildHistoryCommandsOptions): AppCommand[] {
   return HISTORY_COMMAND_CATALOG.map((entry) => {
     const keys = resolvedKeys?.get(entry.id) ?? entry.defaultKeys;
@@ -202,7 +200,6 @@ export function buildHistoryCommands({
       defaultKeys: entry.defaultKeys,
       isEnabled: () =>
         (entry.id !== "hunk.app.switchRepository" || canSwitchRepository) &&
-        (entry.id !== "hunk.history.rebaseScope" || canRebaseScope?.() === true) &&
         isHistoryCommandEnabled(entry.id as HistoryCommandId, getSnapshot()) &&
         historyOperationCommandAllowed(entry.id as HistoryCommandId, getOperation?.()),
       publicToExtensions: entry.publicToExtensions,
@@ -223,7 +220,7 @@ export function historyCommand(id: HistoryCommandId) {
 export function buildHistoryHelpSections(
   commands: readonly AppCommand[],
   operation?: Pick<HistoryOperationSnapshot, "phase" | "operation"> &
-    Partial<Pick<HistoryOperationSnapshot, "creationEntry">>,
+    Partial<Pick<HistoryOperationSnapshot, "creationEntry" | "canMoveDescendants">>,
 ): readonly HelpSection[] {
   const order: readonly HistoryCommandHelpSection[] = ["Navigation", "Commit", "Application"];
   const byId = new Map(commands.map((command) => [command.id, command]));
@@ -294,6 +291,9 @@ export function buildHistoryHelpSections(
         ...(operation?.operation === "rebase"
           ? [
               { keys: "o / A / B", description: "choose onto, after or before" },
+              ...(operation.canMoveDescendants
+                ? [{ keys: "s", description: "move with or without descendants" }]
+                : []),
               { keys: "F", description: "find a destination" },
             ]
           : []),

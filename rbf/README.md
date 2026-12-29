@@ -432,7 +432,7 @@ There's no setting for it. The timeline and Hunk's Graph view keep their own spa
 
 Press `Alt+M`, or choose **View → Minimal**, to hide the menu, the revset and status lines above the list, and the standing lines below it. Your revisions start in the top left corner of the screen, as in jjui, and about two more fit. The keys at the bottom stay. Press it again to bring everything back.
 
-`2 selected`, `Squash` or `Rebase · 1 source` show below the list, above the keys. So your revisions stay where they are when you mark one or start a step. Only when you're on the last one on screen does the list scroll, to keep it in view.
+`2 selected`, `Squash` or `Rebase · 1 revision` show below the list, above the keys. So your revisions stay where they are when you mark one or start a step. Only when you're on the last one on screen does the list scroll, to keep it in view.
 
 Minimal also leaves out the two cells beside the graph, where a review range draws `|` and Rebase draws `✓`. The range's background and `<< move >>` say the same. With `--color never` those cells stay.
 
@@ -648,6 +648,8 @@ Warnings, failures, unread outcomes and refresh trouble show the actual outcome 
 Press **R**, or choose **Commit → Rebase revision…**. Hunk takes every revision you selected with **m** or with a **Shift-↑↓** range, or the highlighted one. With marks and a range at once it moves nothing and says which key clears which. It also moves nothing when history refreshes just as you press **R** and your range no longer holds the same revisions.
 
 Several revisions move in one step. They keep their order, and what sat between them closes up. One **u** takes them all back.
+
+What sits on top of them stays behind, and Hunk says how many: `2 revisions above stay behind.` Press **s** to take everything on top along, in the same shape. Marked revisions that sit on each other then move as one stack. **s** again turns it off, and each new Rebase starts without it. When your view leaves out some of what moves, a line says so: `6 revisions will move, 2 of them not in this view.`
 
 - **Choose where it goes** with the arrows. **o** puts it on top of the destination, **A** between the destination and its children, **B** between the destination and its parents
 - **Scroll with the mouse wheel** and the destination stays put. When it leaves the screen, **Destination (not in view)** shows it under history with its own `⧉`, and Enter still uses it. Squash does the same with **Into**

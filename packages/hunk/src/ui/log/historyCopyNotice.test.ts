@@ -50,7 +50,7 @@ test("copy words name a tabbed ID the way its row paints it", () => {
 });
 
 test("the Rebase suffix shows only whole after the whole base", () => {
-  const base = "Rebase · 1 source · Scope: Revisions";
+  const base = "Rebase · 1 revision";
   const suffix = " · Copied kxqnzwvp";
   expect(fitRebaseCopyNoticeSuffix(base, suffix, base.length + suffix.length)).toBe(suffix);
   expect(fitRebaseCopyNoticeSuffix(base, suffix, base.length + suffix.length - 1)).toBe("");

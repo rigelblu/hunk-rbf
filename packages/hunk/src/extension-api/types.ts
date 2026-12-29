@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 40;
+export const HUNK_EXTENSION_API_VERSION = 41;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -1496,6 +1496,11 @@ export interface ExtensionVcsMutationFacts {
   operationId: string;
   /** One entry per revision the request names, in the order the kind declares. */
   revisions: ExtensionVcsMutationRevision[];
+  /**
+   * For a `rebase` with a `scope`: every revision that moves, the sources and those in place already
+   * included, topmost first. A provider that answers `rebaseScopes` must fill it. Added in API 41.
+   */
+  moved?: ExtensionVcsMutationRevision[];
   files: ExtensionVcsMutationFileState;
 }
 
@@ -1553,6 +1558,12 @@ export type ExtensionVcsMutationRequest =
       sources: readonly [ExtensionVcsMutationRevisionRef, ...ExtensionVcsMutationRevisionRef[]];
       destination: ExtensionVcsMutationRevisionRef;
       placement: "onto" | "before" | "after";
+      /**
+       * Absent: only the sources move. `descendants`: everything on top of them moves too, and a
+       * source that descends from another one keeps its place in that stack. Hunk sends it only when
+       * `availability()` offers it. Added in API 41.
+       */
+      scope?: "descendants";
     }
   | { kind: "split"; source: ExtensionVcsMutationRevisionRef }
   | {
@@ -1740,10 +1751,14 @@ export type ExtensionVcsMutationResult =
 export interface ExtensionVcsMutationCapability {
   /** Optional exact raw descriptions; absence preserves existing adapters. */
   descriptions?: ExtensionVcsDescriptionReader;
-  availability(
-    context: ExtensionVcsLoadContext,
-  ): Promise<
-    | { kind: "supported"; kinds: ExtensionVcsMutationKind[]; providerVersion: string }
+  availability(context: ExtensionVcsLoadContext): Promise<
+    | {
+        kind: "supported";
+        kinds: ExtensionVcsMutationKind[];
+        /** Each `scope` a `rebase` request may carry. Absent: Hunk offers none. Added in API 41. */
+        rebaseScopes?: readonly "descendants"[];
+        providerVersion: string;
+      }
     | { kind: "unsupported"; reason: string }
   >;
   /** Reads facts, plans, previews. Moves nothing the user can see. */

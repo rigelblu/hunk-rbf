@@ -649,7 +649,7 @@ jjTest(
       );
       await harness.waitForSnapshot(
         session,
-        (text) => text.includes("Rebase · 3 sources") && text.includes("Enter Rebase"),
+        (text) => text.includes("Rebase · 3 revisions") && text.includes("Enter Rebase"),
         15_000,
       );
       session.writeRaw("\r");
@@ -762,7 +762,8 @@ jjTest(
       session.writeRaw(`${END}${SHIFT_UP}${SHIFT_UP}R${UP}`);
       await harness.waitForSnapshot(
         session,
-        (snapshot) => snapshot.includes("Rebase · 3 sources") && snapshot.includes("Enter Rebase"),
+        (snapshot) =>
+          snapshot.includes("Rebase · 3 revisions") && snapshot.includes("Enter Rebase"),
         20_000,
       );
       session.writeRaw("\r");
@@ -832,7 +833,7 @@ jjTest(
       session.writeRaw(withClicksTest("R<click two>", await session.text({ trimEnd: true })));
       await harness.waitForSnapshot(
         session,
-        (text) => text.includes("Rebase · 2 sources") && text.includes("Enter Rebase"),
+        (text) => text.includes("Rebase · 2 revisions") && text.includes("Enter Rebase"),
         15_000,
       );
       session.writeRaw("\r");

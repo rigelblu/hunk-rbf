@@ -6,6 +6,7 @@ import type {
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
+  ExtensionVcsMutationRevision,
 } from "../../extension-api/types";
 import type { HistoryMutationModal, HistoryMutationToggle } from "./mutationFlow";
 import type { CreationDraft } from "./creationDraft";
@@ -66,6 +67,12 @@ export interface HistoryOperationSnapshot {
   readonly creationEntry: "direct" | "insert" | null;
   readonly sources: readonly ExtensionVcsHistoryCommit[];
   readonly placement: "onto" | "after" | "before";
+  /** The provider can move everything on top of the sources too. */
+  readonly canMoveDescendants: boolean;
+  /** Rebase takes everything on top of the sources along. */
+  readonly withDescendants: boolean;
+  /** All that moves with descendants, as the last preview listed it; null until there is one. */
+  readonly moved: readonly ExtensionVcsMutationRevision[] | null;
   readonly prepared: ExtensionVcsMutationPrepared | null;
   readonly request: ExtensionVcsMutationRequest | null;
   readonly result: ExtensionVcsMutationResult | null;
@@ -80,7 +87,6 @@ export interface HistoryOperationSnapshot {
   readonly scroll: number;
   readonly refreshFailed: boolean;
   readonly modal: HistoryMutationModal | null;
-  readonly rebaseScopeOpen?: boolean;
   /** Retain only owned built-in Rebase outcomes in the shared inline result slot. */
   readonly rebaseResultInline?: boolean;
   readonly find?: HistoryDestinationSearchState | null;
@@ -93,8 +99,7 @@ export interface HistoryOperationViewFlow {
   getNotice(): string;
   getSnapshot(): HistoryOperationSnapshot;
   hasBuiltInRebasePresentation?(): boolean;
-  openRebaseScope?(): void;
-  closeRebaseScope?(visit: symbol): void;
+  movedRevisions(): { ids: readonly string[]; hidden: number };
   destinationRefusal(commit: ExtensionVcsHistoryCommit | null): string | null;
   destinationCandidate(
     highlighted: ExtensionVcsHistoryCommit | null,
@@ -111,6 +116,7 @@ export interface HistoryOperationViewFlow {
   rebaseDestinationReady?(): boolean;
   rebasePreviewRetryable?(): boolean;
   choosePlacement(visit: symbol, placement: "onto" | "after" | "before", attempt?: number): void;
+  toggleDescendants(visit: symbol, attempt?: number): void;
   cancelVisit(visit: symbol, attempt?: number): Promise<void>;
   cancelConfirmation(visit: symbol, attempt: number): Promise<void>;
   confirmationToggles(): readonly HistoryMutationToggle[];

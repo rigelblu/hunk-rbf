@@ -414,16 +414,6 @@ const HISTORY_COMMANDS = [
     helpSection: "Commit",
   },
   {
-    id: "hunk.history.rebaseScope",
-    title: "Rebase scope…",
-    category: "history",
-    defaultKeys: [],
-    locus: "client-local",
-    publicToExtensions: false,
-    group: "commit",
-    helpSection: "Commit",
-  },
-  {
     id: "hunk.history.splitRevision",
     title: "Split revision…",
     category: "history",

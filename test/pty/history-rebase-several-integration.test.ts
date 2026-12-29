@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Session } from "tuistory";
 import { createPtyHarness } from "./harness";
 
@@ -22,8 +22,8 @@ function createSeveralTestRepo(stack = ["A", "B", "C", "D", "E"], immutable = "n
   const config = join(root, "jj.toml");
   const settings = `[user]\nname = "Several"\nemail = "several@example.com"\n[signing]\nbehavior = "drop"\n[revset-aliases]\n"immutable_heads()" = '${immutable}'\n`;
   writeFileSync(config, settings);
-  mkdirSync(join(root, "config", "hunk"), { recursive: true });
-  writeFileSync(join(root, "config", "hunk", "config.toml"), 'history_view = "jj"\n');
+  const hunkConfig = join(root, "config", "hunk", "config.toml");
+  mkdirSync(dirname(hunkConfig), { recursive: true });
   const env = { JJ_CONFIG: config, XDG_CONFIG_HOME: join(root, "config") };
   const jj = (...args: string[]) => {
     const result = Bun.spawnSync(["jj", "--no-pager", "--color", "never", ...args], {
@@ -73,14 +73,24 @@ function createSeveralTestRepo(stack = ["A", "B", "C", "D", "E"], immutable = "n
       jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id").trim(),
     changeId: (name: string) =>
       jj("--ignore-working-copy", "log", "--no-graph", "-r", one(name), "-T", "change_id.short(8)"),
-    open: (cols = 100, rows = 44) =>
-      harness.launchHunk({
+    /** Commit `name` on the named parents with a file of its own, and leave `@` where it is. */
+    add: (name: string, ...parents: string[]) => {
+      jj("new", ...parents.map(one), "-m", name);
+      write(`${name}.txt`, `${name}\n`);
+      jj("edit", one("wip"));
+    },
+    /** Open history, on the default view or on a revset. */
+    open: (cols = 100, rows = 44, revset?: string) => {
+      const view = revset ? `history_revset = '${revset}'\n` : "";
+      writeFileSync(hunkConfig, `history_view = "jj"\n${view}`);
+      return harness.launchHunk({
         args: ["log", "--vcs", "jj", "--no-extensions", "--color", "never"],
         cwd: repo,
         env,
         cols,
         rows,
-      }),
+      });
+    },
   };
 }
 
@@ -96,16 +106,21 @@ type Repo = ReturnType<typeof createSeveralTestRepo>;
 const highlight = (session: Session, name: string) =>
   session.click(new RegExp(`(?<=[│╯~] {2,})${name}(?= *$)`, "m"));
 
-/** Mark the named revisions, press R and go to the destination. */
-async function openRebase(session: Session, names: string[], destination: string) {
-  await session.waitForText(/wip/, { timeout: 15_000 });
+/** Mark each named revision, which leaves the last one highlighted. */
+async function mark(session: Session, names: string[]) {
+  await session.waitForText(/target/, { timeout: 15_000 });
   for (const [index, name] of names.entries()) {
     await highlight(session, name);
     session.writeRaw("m");
     await session.waitForText(new RegExp(`${index + 1} selected`), { timeout: 5_000 });
   }
+}
+
+/** Mark the named revisions, press R and go to the destination. */
+async function openRebase(session: Session, names: string[], destination: string) {
+  await mark(session, names);
   session.writeRaw("R");
-  await session.waitForText(new RegExp(`Rebase · ${names.length} sources`), { timeout: 10_000 });
+  await session.waitForText(new RegExp(`Rebase · ${names.length} revision`), { timeout: 10_000 });
   await highlight(session, destination);
   await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
 }
@@ -128,7 +143,7 @@ describe("hk-88.1 Rebase of several revisions", () => {
     expect(preview).toContain(
       `<< onto >> rebase revisions ${repo.changeId("D")} ${repo.changeId("B")} onto ${repo.changeId("target")}`,
     );
-    expect(preview).toContain("3 other revisions will be rebased.");
+    expect(preview).toContain("3 revisions above stay behind.");
     await applyRebase(session, repo, { B: "target", D: "B", C: "A", E: "C", wip: "E" });
     const done = await session.waitForText(/2 revisions rebased\./, { timeout: 5_000 });
     expect(done).toContain("No explicit selection");
@@ -168,7 +183,7 @@ describe("hk-88.1 Rebase of several revisions", () => {
       await session.waitForText(new RegExp(`Review range: ${count}`), { timeout: 5_000 });
     }
     session.writeRaw("R");
-    const opened = await session.waitForText(/Rebase · 3 sources/, { timeout: 10_000 });
+    const opened = await session.waitForText(/Rebase · 3 revisions/, { timeout: 10_000 });
     expect(opened.match(/<< move >>/g)).toHaveLength(3);
     expect(opened).toContain("This revision moves too. Pick another one as the destination.");
     await highlight(session, "target");
@@ -203,7 +218,7 @@ describe("hk-88.1 Rebase of several revisions", () => {
     const before = repo.operation();
     // Ctrl+R and R in one burst: the range was made on rows that the refresh replaces.
     session.writeRaw("\x12R");
-    const refused = await session.waitForText(/selected range changed|Rebase · \d+ source/, {
+    const refused = await session.waitForText(/selected range changed|Rebase · \d+ revision/, {
       timeout: 15_000,
     });
     expect(refused).toContain("The selected range changed while history refreshed.");
@@ -243,7 +258,7 @@ describe("hk-88.1 Rebase of several revisions", () => {
       await session.waitForText(new RegExp(`${index + 1} selected`), { timeout: 5_000 });
     }
     session.writeRaw("R");
-    await session.waitForText(/Rebase · 2 sources/, { timeout: 10_000 });
+    await session.waitForText(/Rebase · 2 revisions/, { timeout: 10_000 });
     await highlight(session, "base");
     const text = await session.waitForText(/already in that position/, { timeout: 20_000 });
     expect(text).toContain("The revisions are already in that position. Nothing would change.");
@@ -279,7 +294,7 @@ describe("hk-88.1 Rebase of several revisions", () => {
           await session.waitForText(/wip/, { timeout: 15_000 });
           await highlight(session, "wip");
           session.writeRaw("R");
-          await session.waitForText(/Rebase · 1 source/, { timeout: 10_000 });
+          await session.waitForText(/Rebase · 1 revision/, { timeout: 10_000 });
           await highlight(session, "target");
           await session.waitForText(/Enter Rebase/, { timeout: 20_000 });
         }
@@ -350,11 +365,353 @@ describe("hk-88.1 Rebase of several revisions", () => {
     for (let index = 1; index < names.length; index += 1) session.writeRaw("j");
     await harness.waitForSnapshot(session, (text) => /n25|n1\b/.test(text), 10_000);
     session.writeRaw("R");
-    await session.waitForText(/Rebase · 25 sources/, { timeout: 10_000 });
+    await session.waitForText(/Rebase · 25 revisions/, { timeout: 10_000 });
     session.writeRaw("G");
     const text = await session.waitForText(/Enter Rebase/, { timeout: 30_000 });
     // The caption wraps beside the graph.
     expect(text).toMatch(/rebase 25[\s│…]+revisions onto/);
+    expect(text).toContain("Esc Cancel");
+  });
+});
+
+const REFUSED_DESTINATION = "This revision moves too. Pick another one as the destination.";
+
+/** Press R and `s` on what is marked, and wait until the dock says so. */
+async function openStack(session: Session) {
+  session.writeRaw("R");
+  await session.waitForText(/s With descendants/, { timeout: 10_000 });
+  session.writeRaw("s");
+  await session.waitForText(/s \[With descendants\]/, { timeout: 10_000 });
+}
+
+/** Choose the place for a stack and wait for a preview of that placement. */
+async function placeStack(session: Session, destination: string, key: "o" | "A" | "B" = "o") {
+  await highlight(session, destination);
+  session.writeRaw(key);
+  const placement = { o: "onto", A: "after", B: "before" }[key];
+  return harness.waitForSnapshot(
+    session,
+    (text) => text.includes(`<< ${placement} >>`) && text.includes("Enter Rebase"),
+    20_000,
+  );
+}
+
+/** Undo the last move and wait until the graph is back. */
+async function undo(session: Session, repo: Repo, start: Record<string, string>) {
+  await closeResult(session);
+  session.writeRaw("u");
+  await session.waitForText(/Enter Undo/, { timeout: 15_000 });
+  await session.press("enter");
+  await harness.waitForSnapshot(
+    session,
+    () => JSON.stringify(repo.parents()) === JSON.stringify(start),
+    15_000,
+  );
+  await session.waitForText(/m Select/, { timeout: 15_000 });
+}
+
+/** Leave `wip` out of the graph, with an empty working copy on `base` in its place. */
+function withoutWip(repo: Repo) {
+  repo.jj("new", repo.one("base"));
+  repo.jj("abandon", repo.one("wip"));
+}
+
+describe("hk-88.3 Rebase with everything on top", () => {
+  for (const opened of ["C", "E"])
+    jjTest(`moves the stack on C from ${opened}, ends on it, and one Undo is enough`, async () => {
+      const repo = createSeveralTestRepo();
+      const start = repo.parents();
+      const session = await repo.open();
+      await mark(session, ["C"]);
+      if (opened !== "C") await highlight(session, opened);
+      await openStack(session);
+      const preview = await placeStack(session, "target");
+      expect(preview.match(/<< move >>/g)).toHaveLength(4);
+      expect(preview).toContain("Rebase · 4 revisions, with descendants");
+      expect(preview).toContain(
+        `<< onto >> rebase revisions ${repo.changeId("C")} with descendants onto ${repo.changeId("target")}`,
+      );
+      expect(preview).not.toMatch(/behind|will no longer merge|not in this view/);
+      await applyRebase(session, repo, { C: "target", D: "C", E: "D", wip: "E", B: "A" });
+      await session.waitForText(/4 revisions rebased\./, { timeout: 5_000 });
+      await closeResult(session);
+      session.writeRaw("m");
+      const marked = await session.waitForText(/1 selected/, { timeout: 5_000 });
+      expect(marked).toMatch(new RegExp(`Selected ${repo.changeId(opened)} ⧉`));
+      session.writeRaw("M");
+      await session.waitForText(/No explicit selection/, { timeout: 5_000 });
+      await undo(session, repo, start);
+    });
+
+  jjTest("keeps two marked in one stack together", async () => {
+    const repo = createSeveralTestRepo();
+    const session = await repo.open();
+    await mark(session, ["B", "D"]);
+    await openStack(session);
+    const preview = await placeStack(session, "target");
+    expect(preview).toContain(`rebase revisions ${repo.changeId("B")} with descendants onto`);
+    expect(preview.match(/<< move >>/g)).toHaveLength(5);
+    await applyRebase(session, repo, { B: "target", C: "B", D: "C", E: "D", wip: "E" });
+    await session.waitForText(/5 revisions rebased\./, { timeout: 5_000 });
+  });
+
+  jjTest("puts the stack after and before a revision under it", async () => {
+    const repo = createSeveralTestRepo();
+    const start = repo.parents();
+    const session = await repo.open();
+    for (const [destination, key] of [
+      ["A", "A"],
+      ["B", "B"],
+    ] as const) {
+      await mark(session, ["D"]);
+      await openStack(session);
+      const preview = await placeStack(session, destination, key);
+      expect(preview).toContain("2 other revisions will be rebased.");
+      await applyRebase(session, repo, { D: "A", E: "D", wip: "E", B: "wip", C: "B" });
+      await session.waitForText(/3 revisions rebased\./, { timeout: 5_000 });
+      await undo(session, repo, start);
+    }
+  });
+
+  jjTest("keeps a merge's other parent, and says when JJ has to drop it", async () => {
+    const repo = createSeveralTestRepo();
+    repo.add("M", "C", "target");
+    const start = repo.parents();
+    const session = await repo.open();
+    await mark(session, ["C"]);
+    await openStack(session);
+    expect(await placeStack(session, "base")).not.toContain("no longer merge");
+    await applyRebase(session, repo, { C: "base", M: "C,target" });
+    await session.waitForText(/5 revisions rebased\./, { timeout: 5_000 });
+    await undo(session, repo, start);
+
+    await mark(session, ["C"]);
+    await openStack(session);
+    const names = `${repo.changeId("M")} "M" X ${repo.changeId("target")} "target".`;
+    expect(await placeStack(session, "target", "B")).toContain(
+      `Warning: ${names.replace("X", "will no longer merge")}`,
+    );
+    await applyRebase(session, repo, { C: "base", M: "C" });
+    expect(repo.parents().target!.split(",").sort()).toEqual(["M", "wip"]);
+    const done = await session.waitForText(/Moved 5 revisions before/, { timeout: 5_000 });
+    expect(done).toContain(names.replace("X", "no longer merges"));
+    expect(done).not.toContain("Error:");
+  });
+
+  jjTest("counts what the view leaves out, and moves it", async () => {
+    const repo = createSeveralTestRepo();
+    const session = await repo.open(100, 44, `all() ~ ${repo.one("D")}`);
+    await mark(session, ["C"]);
+    await openStack(session);
+    const preview = await placeStack(session, "target");
+    expect(preview.match(/<< move >>/g)).toHaveLength(3);
+    expect(preview).toContain("Rebase · 4 revisions, with descendants");
+    expect(preview).toContain("4 revisions will move, 1 of them not in this view.");
+    await applyRebase(session, repo, { C: "target", D: "C", E: "D", wip: "E" });
+  });
+
+  for (const marked of [["C"], ["C", "Y"]])
+    jjTest(`refuses a destination in the stack of ${marked.join(" and ")}`, async () => {
+      const repo = createSeveralTestRepo();
+      repo.add("Y", "target");
+      const session = await repo.open(100, 44, `all() ~ ${repo.one("D")}`);
+      await mark(session, marked);
+      const before = repo.operation();
+      await openStack(session);
+      /** Try every placement on the current destination; none may offer Enter. */
+      const refusesAll = async () => {
+        for (const [key, placement] of [
+          ["A", "after"],
+          ["B", "before"],
+          ["o", "onto"],
+        ] as const) {
+          session.writeRaw(key);
+          const text = await harness.waitForSnapshot(
+            session,
+            (text) =>
+              text.includes(`[${placement[0]!.toUpperCase()}${placement.slice(1)}]`) &&
+              text.includes(REFUSED_DESTINATION),
+            20_000,
+          );
+          expect(text).not.toContain("Enter Rebase");
+        }
+      };
+      // JJ hasn't listed the stack yet, so only the check itself can refuse the hidden one.
+      session.writeRaw("F");
+      await session.waitForText(/Bookmark, tag or revision ID/, { timeout: 10_000 });
+      await session.type(repo.changeId("D"));
+      await session.press("enter");
+      await session.waitForText(/Enter Choose/, { timeout: 15_000 });
+      await session.press("enter");
+      await session.waitForText(/Destination \(not in view\)|moves too/, { timeout: 15_000 });
+      await refusesAll();
+      await highlight(session, "E");
+      await refusesAll();
+      expect(repo.operation()).toBe(before);
+    });
+
+  jjTest("asks again when another program puts one more on top", async () => {
+    const repo = createSeveralTestRepo();
+    const session = await repo.open();
+    await mark(session, ["C"]);
+    await openStack(session);
+    await placeStack(session, "target");
+    repo.jj("new", repo.one("E"), "-m", "late");
+    await session.press("enter");
+    const again = await session.waitForText(/then press Enter again\./, { timeout: 20_000 });
+    expect(again).toContain("Rebase · 5 revisions, with descendants");
+    expect(again).toContain("Enter Rebase");
+    expect(repo.parents()).toMatchObject({ C: "B", late: "E" });
+    await applyRebase(session, repo, { C: "target", E: "D", late: "E", wip: "E" });
+    await session.waitForText(/Moved 5 revisions onto/, { timeout: 5_000 });
+  });
+
+  jjTest("says what stays behind without s, and starts every Rebase without it", async () => {
+    const repo = createSeveralTestRepo();
+    const start = repo.parents();
+    const session = await repo.open();
+    await openRebase(session, ["D"], "target");
+    const onto = await session.waitForText(/2 revisions above stay behind\./, { timeout: 20_000 });
+    expect(onto).toMatch(/Rebase · 1 revision *$/m);
+    expect(onto).not.toContain("Scope");
+    session.writeRaw("A");
+    await session.waitForText(/2 other revisions will be rebased\./, { timeout: 20_000 });
+    /** Open Rebase again and check that nothing of the last one is left. */
+    const opensPlain = async () => {
+      session.writeRaw("R");
+      const text = await session.waitForText(/s With descendants/, { timeout: 10_000 });
+      expect(text.match(/<< move >>/g)).toHaveLength(1);
+      expect(text).toMatch(/Rebase · 1 revision *$/m);
+    };
+    session.writeRaw("s");
+    await session.waitForText(/s \[With descendants\]/, { timeout: 10_000 });
+    await session.press("escape");
+    await session.waitForText(/1 selected/, { timeout: 10_000 });
+    await opensPlain();
+    session.writeRaw("s");
+    await session.waitForText(/s \[With descendants\]/, { timeout: 10_000 });
+    await placeStack(session, "target");
+    await applyRebase(session, repo, { D: "target", E: "D", wip: "E" });
+    await undo(session, repo, start);
+    await opensPlain();
+  });
+
+  jjTest("counts the ones that are in place already", async () => {
+    const repo = createSeveralTestRepo(["A", "B", "C"]);
+    withoutWip(repo);
+    const session = await repo.open();
+    await mark(session, ["A"]);
+    await openStack(session);
+    expect(await placeStack(session, "target", "B")).toContain(
+      "Rebase · 3 revisions, with descendants",
+    );
+    await applyRebase(session, repo, { A: "base", B: "A", C: "B", target: "C" });
+    await session.waitForText(/3 revisions rebased\./, { timeout: 5_000 });
+  });
+
+  for (const hidden of [[], ["D", "E"]])
+    jjTest(`counts a stack in place with ${hidden.length} of it hidden`, async () => {
+      const repo = createSeveralTestRepo();
+      repo.add("Y", "target");
+      const session = await repo.open(
+        100,
+        44,
+        ["all()", ...hidden.map((name) => repo.one(name))].join(" ~ "),
+      );
+      await mark(session, ["C", "Y"]);
+      await openStack(session);
+      const preview = await placeStack(session, "B");
+      expect(preview).toContain("Rebase · 5 revisions, with descendants");
+      expect(preview.match(/<< move >>/g)).toHaveLength(5 - hidden.length);
+      expect(preview.includes("5 revisions will move, 2 of them not in this view.")).toBe(
+        hidden.length > 0,
+      );
+      await applyRebase(session, repo, { C: "B", D: "C", E: "D", wip: "E", Y: "B" });
+      await session.waitForText(/5 revisions rebased\./, { timeout: 5_000 });
+    });
+
+  for (const [other, destination, key, isRefused] of [
+    ["D", "target", "o", true],
+    ["base", "target", "o", false],
+    ["target", "target", "B", true],
+  ] as const)
+    jjTest(`with E on D and a second E on ${other}, ${key} ${destination}`, async () => {
+      const repo = createSeveralTestRepo();
+      withoutWip(repo);
+      // Two writers from one operation, each with its own version of E.
+      const start = repo.operation();
+      repo.jj("describe", "-r", repo.one("E"), "-m", "E one");
+      const late = ["--ignore-working-copy", "--at-op", start];
+      if (other === "D") repo.jj(...late, "describe", "-r", repo.one("E"), "-m", "E two");
+      else repo.jj(...late, "rebase", "-s", repo.one("E"), "-o", repo.one(other));
+      repo.jj("status");
+      const before = repo.operation();
+      const session = await repo.open();
+      await mark(session, ["C"]);
+      await openStack(session);
+      if (!isRefused) {
+        await placeStack(session, destination);
+        await applyRebase(session, repo, { C: "target", D: "C", "E one": "D", E: "base" });
+        return;
+      }
+      await highlight(session, destination);
+      session.writeRaw(key);
+      const refused = await session.waitForText(/A revision on top is divergent/, {
+        timeout: 20_000,
+      });
+      expect(refused.replace(/\s+/g, " ")).toContain(
+        "A revision on top is divergent, and Hunk can't tell its versions apart in the preview. Nothing was moved.",
+      );
+      expect(refused).not.toContain("Enter Rebase");
+      expect(repo.operation()).toBe(before);
+    });
+
+  jjTest("asks for a refresh when a divergent row on top got a new version", async () => {
+    const repo = createSeveralTestRepo();
+    withoutWip(repo);
+    const start = repo.operation();
+    repo.jj("describe", "-r", repo.one("E"), "-m", "E one");
+    const late = ["--ignore-working-copy", "--at-op", start];
+    repo.jj(...late, "rebase", "-s", repo.one("E"), "-o", repo.one("base"));
+    repo.jj("edit", repo.one("C"));
+    repo.write("unsaved.txt", "an edit no command has seen\n");
+    const session = await repo.open();
+    await mark(session, ["C"]);
+    await openStack(session);
+    expect((await placeStack(session, "target")).match(/<< move >>/g)).toHaveLength(3);
+    // Recording the edits of C gives D and `E one` new versions too.
+    repo.jj("status");
+    await session.press("enter");
+    const refused = await session.waitForText(/then press Enter again|changed after history/, {
+      timeout: 20_000,
+    });
+    expect(refused).toContain(
+      "A revision on top changed after history was loaded. Refresh history, then try again.",
+    );
+    expect(refused).not.toContain("Enter Rebase");
+    expect(refused.match(/<< move >>/g)).toHaveLength(3);
+    expect(repo.parents()).toMatchObject({ C: "B", D: "C", "E one": "D" });
+  });
+
+  jjTest("keeps the keys in view in a narrow window, and s works by click", async () => {
+    const names = Array.from({ length: 24 }, (_, index) => `n${index + 1}`);
+    const repo = createSeveralTestRepo(names);
+    const session = await repo.open(33, 24, `all() ~ ${repo.one("base")} ~ root()`);
+    await session.waitForText(/wip/, { timeout: 15_000 });
+    session.writeRaw("G");
+    await highlight(session, "n1");
+    session.writeRaw("R");
+    await session.waitForText(/Rebase · 1 revision *$/m, { timeout: 10_000 });
+    session.writeRaw("s");
+    await session.waitForText(/\[With descendants\]/, { timeout: 10_000 });
+    session.writeRaw("g");
+    await session.click("With descendants");
+    await harness.waitForSnapshot(session, (text) => !text.includes("[With descendants]"), 10_000);
+    await session.click("With descendants");
+    await session.waitForText(/\[With descendants\]/, { timeout: 10_000 });
+    session.writeRaw("G");
+    const text = await session.waitForText(/Enter Rebase/, { timeout: 30_000 });
+    expect(text).toContain("Rebase · 25 revisions");
     expect(text).toContain("Esc Cancel");
   });
 });

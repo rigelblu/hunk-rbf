@@ -16,7 +16,7 @@ function bundledMetadata(id: string) {
 
 describe("runExtensionFactory", () => {
   test("advertises history expression input through the current extension API", () => {
-    expect(HUNK_EXTENSION_API_VERSION).toBe(40);
+    expect(HUNK_EXTENSION_API_VERSION).toBe(41);
   });
 
   test("applies a synchronous factory before returning, with nothing to await", () => {

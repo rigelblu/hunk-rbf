@@ -396,6 +396,14 @@ test("help describes operation keys and excludes commands locked in that phase",
     keys: "o / A / B",
     description: "choose onto, after or before",
   });
+  expect(dest[0]?.rows.some((row) => row.keys === "s")).toBe(false);
+  expect(
+    buildHistoryHelpSections(commands, {
+      phase: "destination",
+      operation: "rebase",
+      canMoveDescendants: true,
+    })[0]?.rows,
+  ).toContainEqual({ keys: "s", description: "move with or without descendants" });
   // Rebase follows JJ's default for an emptied source, so help names no `e` key.
   expect(dest[0]?.rows.some((row) => row.keys === "e")).toBe(false);
   expect(

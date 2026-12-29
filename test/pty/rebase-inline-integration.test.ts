@@ -278,7 +278,7 @@ for (const cols of [80, 120])
             session,
             (text) =>
               text.includes("Inline source") &&
-              !text.includes("Scope: Revisions") &&
+              !text.includes("Rebase · 1 revision") &&
               !text.includes("<< onto >>"),
           );
           expect(inlineRebaseTestBody(restored, view)).toEqual(body);
@@ -366,7 +366,7 @@ for (const cols of [80, 120])
       await session.press("escape");
       await harness.waitForSnapshot(
         session,
-        (text) => text.includes("Inline source") && !text.includes("Scope: Revisions"),
+        (text) => text.includes("Inline source") && !text.includes("Rebase · 1 revision"),
       );
       await quitInlineRebaseTest(session);
     } finally {
@@ -486,7 +486,7 @@ jjTest(
       await session.press("escape");
       await harness.waitForSnapshot(
         session,
-        (text) => !text.includes("Scope: Revisions") && !text.includes("Enter Rebase"),
+        (text) => !text.includes("Rebase · 1 revision") && !text.includes("Enter Rebase"),
       );
       await quitInlineRebaseTest(session);
     } finally {
@@ -627,7 +627,7 @@ describe("hk-46.4 A12 single-source admission and plural selection refusal", () 
 });
 
 describe("hk-122 A1 Rebase keeps an emptied source without asking", () => {
-  jjTest("ordinary fixture shows no keep-or-drop line, and s and e are inert", async () => {
+  jjTest("ordinary fixture shows no keep-or-drop line, and e is inert", async () => {
     const f = createInlineRebaseTestRepo();
     const session = await launchInlineRebaseTest(f, 80);
     try {
@@ -637,10 +637,6 @@ describe("hk-122 A1 Rebase keeps an emptied source without asking", () => {
       expect(ready).not.toContain("Let it leave history");
       expect(ready).not.toContain("Keep it in history");
       const beforePress = await session.text();
-      session.writeRaw("s");
-      await session.waitIdle();
-      await Bun.sleep(50);
-      expect(await session.text()).toBe(beforePress);
       session.writeRaw("e");
       await session.waitIdle();
       await Bun.sleep(50);
@@ -779,7 +775,7 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
       const parents = f.parents(f.source[1]);
       const source = f.source[1].slice(0, 8);
       const destination = f.destination[1].slice(0, 8);
-      const base = "Rebase · 1 source · Scope: Revisions";
+      const base = "Rebase · 1 revision";
       const rebaseLine = (text: string) =>
         text
           .split("\n")
@@ -807,7 +803,7 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
             .getTerminalData()
             .lines.find((entry) => entry.spans.some((span) => span.text.includes("Rebase · ")))!;
           const hex = (color: string | null | undefined) => color?.toLowerCase();
-          const baseSpan = line.spans.find((span) => span.text.includes("Scope: Revisions"))!;
+          const baseSpan = line.spans.find((span) => span.text.includes("Rebase · 1 revision"))!;
           const suffixSpan = line.spans.find((span) => span.text.includes("Copied"))!;
           expect(baseSpan.text.trim()).toBe(base);
           expect(baseSpan.flags & StyleFlags.BOLD).toBe(StyleFlags.BOLD);
@@ -833,7 +829,7 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
         await session.click("Cancel");
         await harness.waitForSnapshot(
           session,
-          (frame) => frame.includes("Inline source") && !frame.includes("Scope: Revisions"),
+          (frame) => frame.includes("Inline source") && !frame.includes("Rebase · 1 revision"),
         );
         // Read a settled frame: a footer notice may paint a moment after history returns.
         await session.waitIdle();
@@ -863,15 +859,15 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
       await clickInlineCopyTest(session, destination, "Destination (not in view):");
       await waitForInlineCopyTest(session, f.destination[1], 1);
       let text = await harness.waitForSnapshot(session, (frame) =>
-        frame.includes(`Scope: Revisions · Copied ${destination}`),
+        frame.includes(`Rebase · 1 revision · Copied ${destination}`),
       );
       expect(text).toContain("not in view");
       expect(text).toContain("Enter Rebase");
       // An inert key clears the words, so only the ID-text click can bring them back.
-      session.writeRaw("s");
+      session.writeRaw("e");
       text = await harness.waitForSnapshot(
         session,
-        (frame) => frame.includes("Scope: Revisions") && !frame.includes("Copied"),
+        (frame) => frame.includes("Rebase · 1 revision") && !frame.includes("Copied"),
       );
       expect(text).toContain("not in view");
       // The pinned ID text copies the same exact ID.
@@ -880,7 +876,7 @@ describe("hk-46.5 A14 copy during Rebase names the ID and never moves the destin
       await session.clickAt(lines[y]!.indexOf(destination), y);
       await waitForInlineCopyTest(session, f.destination[1], 2);
       text = await harness.waitForSnapshot(session, (frame) =>
-        frame.includes(`Scope: Revisions · Copied ${destination}`),
+        frame.includes(`Rebase · 1 revision · Copied ${destination}`),
       );
       expect(text).toContain("not in view");
       expect(text).toContain("Enter Rebase");
@@ -961,7 +957,7 @@ process.exit(await child.exited);
       await clickInlineCopyTest(session, workingCopy[1].slice(0, 8));
       await waitForInlineCopyTest(session, workingCopy[1], 1);
       text = await harness.waitForSnapshot(session, (frame) =>
-        frame.includes(`Scope: Revisions · Copied ${workingCopy[1].slice(0, 8)}`),
+        frame.includes(`Rebase · 1 revision · Copied ${workingCopy[1].slice(0, 8)}`),
       );
       expect(text).toContain("not in view");
       expect(text).toContain("Enter Rebase");

@@ -135,7 +135,7 @@ describe("hk-185 minimal history", () => {
       await session.press("down");
       for (const [key, line] of [
         [["shift", "s"], /^\s*Squash/u],
-        [["shift", "r"], /^\s*Rebase · 1 source/u],
+        [["shift", "r"], /^\s*Rebase · 1 revision/u],
         [["a"], /^\s*Abandon · /u],
       ] as const) {
         await session.press([...key]);
@@ -218,7 +218,7 @@ describe("hk-185 minimal history", () => {
     });
     try {
       await session.press(["shift", "r"]);
-      await until((rows) => rows.some((row) => /^\s*Rebase · 1 source/u.test(row)));
+      await until((rows) => rows.some((row) => /^\s*Rebase · 1 revision/u.test(row)));
       for (let press = 0; press < 10; press += 1) await session.press("down");
       await until((rows) => rows.some((row) => row.includes("Enter Rebase")));
       const before = await until((rows) => rows.some((row) => row.includes("Revision 11")));

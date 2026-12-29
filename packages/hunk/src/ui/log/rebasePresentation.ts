@@ -4,7 +4,9 @@ import { wrapText } from "../lib/text";
 /** Describe built-in Rebase row presentation without changing captured mutation inputs. */
 export interface LogRebasePresentation {
   sourceRevisionIds: readonly string[];
+  /** The sources the caption names: with descendants, only those that sit on no other moved one. */
   sourceLabels: readonly string[];
+  withDescendants?: boolean;
   destinationRevisionId?: string;
   destinationLabel?: string;
   placement: "onto" | "after" | "before";
@@ -46,7 +48,10 @@ function normalizeCaptionSegment(text: string) {
  * R the caption reads `<src> onto <src>`, and a change ID can spell a caption word.
  */
 export function planRebaseCaption(
-  presentation: Pick<LogRebasePresentation, "placement" | "sourceLabels" | "destinationLabel">,
+  presentation: Pick<
+    LogRebasePresentation,
+    "placement" | "sourceLabels" | "withDescendants" | "destinationLabel"
+  >,
   width: number,
 ): RebaseCaptionLine[] {
   const segments: RebaseCaptionRun[] = [
@@ -61,6 +66,7 @@ export function planRebaseCaption(
           { text: `<< ${presentation.placement} >> rebase revisions`, role: "text" as const },
           ...presentation.sourceLabels.map((label) => ({ text: label, role: "id" as const })),
         ]),
+    ...(presentation.withDescendants ? [{ text: "with descendants", role: "text" as const }] : []),
     { text: presentation.placement, role: "text" },
     ...(presentation.destinationLabel === undefined
       ? []

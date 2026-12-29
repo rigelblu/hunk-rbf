@@ -115,6 +115,7 @@ function createTestInlineView() {
     destinationRefusal: () => null,
     rebaseDestinationReady: () => s.phase === "destination" && Boolean(s.prepared),
     canFindDestination: () => true,
+    movedRevisions: () => ({ ids: ["source-old"], hidden: 0 }),
     choosePlacement: () => {},
     previewDestination: () => {},
     openDestinationSearch: () => {},
@@ -144,6 +145,15 @@ test("only a fully verified clean Rebase gets the quiet notice", () => {
   expect(cleanRebaseResultNotice(f.result, f.prepared)).toBe("Rebased.");
   const { request } = f.prepared;
   if (request.kind !== "rebase") throw new Error("Expected a Rebase");
+  // With descendants, the notice counts every one that moved.
+  const [source] = f.prepared.facts.revisions;
+  const moved = [{ ...source!, revisionId: "on-top" }, source!];
+  const facts = { ...f.prepared.facts, moved };
+  expect(cleanRebaseResultNotice(f.result, { ...f.prepared, facts })).toBe("2 revisions rebased.");
+  // One on top that is in place already is in no change, so only the list tells that it's divergent.
+  moved[0]!.isDivergent = true;
+  expect(cleanRebaseResultNotice(f.result, { ...f.prepared, facts })).toBeNull();
+  moved[0]!.isDivergent = false;
   const sources = [
     ...request.sources,
     { revisionId: "another" },
