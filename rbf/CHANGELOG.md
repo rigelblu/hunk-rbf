@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.28.0 (2026-12-29)
+
+Change your working copy from history with `e`, as in jjui, and save a summary with Enter right after typing it. `i` and `D` edit the summary and the description now.
+
 ## 🟠⋯ Added for End Users
 
 - 2026-12-29 - feat (ux) | change my JJ working copy from history: highlight a revision and press e, as in jjui, or choose Commit → Change working copy, and `@` moves there (#hk-115)
