@@ -5,6 +5,7 @@ import type {
   ExtensionVcsMutationProcessOutcome,
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationRevision,
+  ExtensionVcsMutationRevisionRef,
 } from "hunkdiff/extension";
 import { rebaseKind } from "./mutationRebase";
 import { isJjMutationRefusal } from "./mutationKind";
@@ -284,7 +285,7 @@ test("semantic effects name newly conflicted/empty/abandoned revisions and bookm
     isConflicted: true,
   });
   const verdict = judgeTest(change);
-  expect(verdict.notes).toContain("1 other revision rebased.");
+  expect(verdict.notes).toContain("1 revision above stayed behind.");
   expect(verdict.notes.some((line) => line.includes("empty and stays"))).toBe(true);
   expect(verdict.warnings.some((line) => line.includes("conflicts"))).toBe(true);
   expect(verdict.warnings.some((line) => line.includes("Git cannot hold it"))).toBe(true);
@@ -388,10 +389,10 @@ for (const phase of ["preview", "result"] as const) {
           ? [`D "D2" ${phase === "preview" ? "will have" : "has"} additional visible versions.`]
           : [],
       );
-      expect(output.notes.filter((line) => /other revision/.test(line))).toEqual(
+      expect(output.notes.filter((line) => /behind/.test(line))).toEqual(
         role === "source"
           ? []
-          : [`1 other revision ${phase === "preview" ? "will be rebased" : "rebased"}.`],
+          : [`1 revision above ${phase === "preview" ? "stays" : "stayed"} behind.`],
       );
     });
   }
@@ -604,15 +605,22 @@ for (const phase of ["preview", "result"] as const) {
 /** Build a request, its facts and the change for a stack A ← B ← C ← D with sources B and D. */
 function groupTest(
   after: Record<string, string[]>,
-  { placement = "onto" as "onto" | "after" | "before", destination = "X" } = {},
+  {
+    placement = "onto" as "onto" | "after" | "before",
+    destination = "X",
+    sources = ["D", "B"],
+    moved = undefined as string[] | undefined,
+    parentsOfD = ["C"],
+  } = {},
 ) {
   const before = {
     A: revisionTest("A", "A", ["R"]),
     B: revisionTest("B", "B", ["A"]),
     C: revisionTest("C", "C", ["B"]),
-    D: revisionTest("D", "D", ["C"]),
+    D: revisionTest("D", "D", parentsOfD),
     X: revisionTest("X", "X", ["R"]),
   };
+  const read = (name: string) => before[name as keyof typeof before];
   const names = Object.keys(after) as Array<keyof typeof before>;
   const change: ExtensionVcsMutationChange = {
     operations: [{ operationId: "own", description: "rebase", isOwn: true, isSnapshot: false }],
@@ -636,16 +644,18 @@ function groupTest(
   const ref = (name: string) => ({ revisionId: name, logicalId: name });
   const request: Extract<ExtensionVcsMutationRequest, { kind: "rebase" }> = {
     kind: "rebase",
-    sources: [ref("D"), ref("B")],
+    sources: sources.map(ref) as [ExtensionVcsMutationRevisionRef],
     destination: ref(destination),
     placement,
+    ...(moved ? { scope: "descendants" as const } : {}),
   };
   return {
     change,
     request,
     facts: {
       ...facts,
-      revisions: [before.D, before.B, before[destination as keyof typeof before]],
+      revisions: [...sources, destination].map(read),
+      ...(moved ? { moved: moved.map(read) } : {}),
     },
   };
 }
@@ -785,4 +795,173 @@ test("Rebase of several blames divergence when it can't match versions", () => {
   expect(project(false)).toMatchObject({
     refused: "Hunk could not recognize the sources and destination in this rebase preview.",
   });
+});
+
+/** Move everything on top of B, which is C and D, with only B marked unless told otherwise. */
+function stackTest(
+  after: Record<string, string[]>,
+  options: Omit<NonNullable<Parameters<typeof groupTest>[1]>, "moved"> = {},
+) {
+  return groupTest(after, { sources: ["B"], ...options, moved: ["D", "C", "B"] });
+}
+
+/** Word the preview of one stack move, or the reason there is none. */
+function projectTest({ request, facts: observed, change }: ReturnType<typeof groupTest>) {
+  const plan = rebaseKind.plan({ request, facts: observed });
+  if (isJjMutationRefusal(plan)) throw new Error(plan.refused);
+  return rebaseKind.project({
+    request,
+    facts: observed,
+    plan,
+    dryRun: { kind: "change", text: "", change },
+  });
+}
+
+test("Rebase with descendants hands JJ the roots of the marked revisions in one argument", () => {
+  const { request, facts: observed } = stackTest({}, { sources: ["D", "B"] });
+  const plan = rebaseKind.plan({ request, facts: observed });
+  if (isJjMutationRefusal(plan)) throw new Error(plan.refused);
+  expect(plan.args).toEqual([
+    "rebase",
+    "--source",
+    { rootsOf: request.sources },
+    "-o",
+    { revision: request.destination },
+  ]);
+  // Without the list of what moves, Hunk can't say what would.
+  expect(rebaseKind.plan({ request, facts: { ...observed, moved: undefined } })).toMatchObject({
+    refused: "Hunk could not read all revisions for this rebase.",
+  });
+});
+
+test.each(["onto", "after", "before"] as const)(
+  "Rebase with descendants %s one that comes along is refused before JJ runs",
+  (placement) => {
+    for (const destination of ["B", "D"]) {
+      const { request, facts: observed } = stackTest({}, { placement, destination });
+      expect(rebaseKind.plan({ request, facts: observed })).toEqual({
+        refused: "This revision moves too. Pick another one as the destination.",
+      });
+    }
+  },
+);
+
+test("Rebase with descendants counts and judges every one that moves, marked or not", () => {
+  const input = stackTest({ B: ["X"], C: ["B"], D: ["C"] });
+  expect(projectTest(input)).toMatchObject({
+    headline: 'Move 3 revisions onto X "X"',
+    notes: [],
+    warnings: [],
+  });
+  const verdict = judgeTest(input.change, input);
+  expect(verdict).toMatchObject({
+    outcome: "completed",
+    headline: 'Moved 3 revisions onto X "X"',
+    notes: [],
+    selectAfter: { logicalId: "D" },
+  });
+  expect(verdict.named.map(({ label }) => label)).toEqual(["Source", "Destination"]);
+});
+
+test("Rebase with descendants counts the ones JJ leaves out because they are in place", () => {
+  const input = stackTest({ X: ["D"] }, { placement: "before" });
+  expect(projectTest(input)).toMatchObject({ headline: 'Move 3 revisions before X "X"' });
+  expect(judgeTest(input.change, input)).toMatchObject({
+    outcome: "completed",
+    headline: 'Moved 3 revisions before X "X"',
+  });
+});
+
+test.each([
+  ["another parent", (after: ExtensionVcsMutationRevision[]) => [{ ...after[0]!, parents: [] }]],
+  ["gone", () => []],
+  [
+    "a second version",
+    (after: ExtensionVcsMutationRevision[]) => [...after, { ...after[0]!, revisionId: "D3" }],
+  ],
+])("Rebase with descendants is not done when one on top ends with %s", (_name, end) => {
+  const { change: preview, ...input } = stackTest({ B: ["X"], C: ["B"], D: ["C"] });
+  const change = {
+    ...preview,
+    revisions: preview.revisions.map((entry) =>
+      entry.logicalId === "D" ? { ...entry, after: end(entry.after) } : entry,
+    ),
+  };
+  expect(judgeTest(change, { ...input, preview }).outcome).toBe("unexpected");
+});
+
+test("Rebase of one with descendants compares a merge on top with the preview", () => {
+  const { change: preview, ...input } = stackTest(
+    { B: ["X"], C: ["B"], D: ["C", "A"] },
+    { parentsOfD: ["C", "A"] },
+  );
+  const { change } = stackTest({ B: ["X"], C: ["B"], D: ["C"] });
+  expect(judgeTest(preview, { ...input, preview }).outcome).toBe("completed");
+  expect(judgeTest(change, { ...input, preview })).toMatchObject({
+    outcome: "unexpected",
+    headline: "JJ ran, but the moved revisions are not in the position that was confirmed.",
+  });
+});
+
+test("Rebase with descendants names the parent a merge on top loses, and only there", () => {
+  const input = stackTest(
+    { B: ["R"], C: ["B"], D: ["C"], X: ["D"] },
+    { placement: "before", parentsOfD: ["C", "X"] },
+  );
+  const [preview, result] = [projectTest(input), judgeTest(input.change, input)];
+  expect(preview).toMatchObject({ warnings: ['D "D" will no longer merge X "X".'] });
+  expect(result).toMatchObject({
+    outcome: "completed",
+    warnings: ['D "D" no longer merges X "X".'],
+  });
+  // The lowest one gives up its parent A for the destination, which is the move itself.
+  const kept = stackTest({ B: ["X"], C: ["B"], D: ["C", "X"] }, { parentsOfD: ["C", "X"] });
+  expect(projectTest(kept)).toMatchObject({ warnings: [] });
+});
+
+test.each([[["B"]], [["D"]], [["D", "B"]]])(
+  "Rebase with descendants and %p marked blames the version of D that isn't marked",
+  (sources) => {
+    const input =
+      sources.length === 1 && sources[0] === "D"
+        ? groupTest({ D: ["X"] }, { sources, moved: ["D"] })
+        : stackTest({ B: ["X"], C: ["B"], D: ["C"] }, { sources });
+    const divergent = (revision: ExtensionVcsMutationRevision) =>
+      revision.logicalId === "D" ? { ...revision, isDivergent: true } : revision;
+    const sibling = { ...revisionTest("Dx", "D", ["D"]), isDivergent: true };
+    expect(
+      projectTest({
+        ...input,
+        facts: {
+          ...input.facts,
+          revisions: input.facts.revisions.map(divergent),
+          moved: [sibling, ...input.facts.moved!.map(divergent)],
+        },
+        change: {
+          ...input.change,
+          revisions: input.change.revisions.map((entry) =>
+            entry.logicalId === "D"
+              ? {
+                  ...entry,
+                  before: [...entry.before, sibling],
+                  after: [...entry.after, { ...sibling, revisionId: "Dy" }],
+                }
+              : entry,
+          ),
+        },
+      }),
+    ).toMatchObject({
+      refused:
+        "A revision on top is divergent, and Hunk can't tell its versions apart in the preview. Nothing was moved.",
+    });
+  },
+);
+
+test("Rebase onto says how many above stay behind, before and after the run", () => {
+  const one = groupTest({ B: ["X"], D: ["B"], C: ["A"] });
+  expect(projectTest(one)).toMatchObject({ notes: ["1 revision above stays behind."] });
+  expect(judgeTest(one.change, one).notes).toEqual(["1 revision above stayed behind."]);
+  const two = groupTest({ B: ["X"], C: ["A"], D: ["C"] }, { sources: ["B"] });
+  expect(projectTest(two)).toMatchObject({ notes: ["2 revisions above stay behind."] });
+  expect(judgeTest(two.change, two).notes).toEqual(["2 revisions above stayed behind."]);
 });

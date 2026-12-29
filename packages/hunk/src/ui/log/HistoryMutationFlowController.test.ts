@@ -825,6 +825,272 @@ test("R takes every marked revision, topmost first, and refuses one of them as t
   });
 });
 
+/** Open Rebase of `marked` on the stack B1 ← H (not loaded) ← T, with `X` beside it, for `s`. */
+async function openStackTest(
+  marked: string[],
+  {
+    refuse = false,
+    /** Rows that are another version of the named revision, which makes both divergent. */
+    twins = {} as Record<string, string>,
+    /** New versions since the rows were read; the working copy `child` has one unless told otherwise. */
+    versions = { child: "child-recorded" } as Record<string, string>,
+  } = {},
+) {
+  const identity = (id: string) => ({
+    logicalId: `change-${twins[id] ?? id}`,
+    isDivergent: id in twins || Object.values(twins).includes(id),
+  });
+  const commit = (id: string, parents: string[]): ExtensionVcsHistoryCommit => ({
+    revisionId: id,
+    ...identity(id),
+    displayId: id,
+    subject: id,
+    parentRevisionIds: parents,
+    authorName: "Test",
+    authoredAt: "2026-12-29T00:00:00Z",
+    decorations: [],
+  });
+  const commits = [
+    commit("top", ["hidden"]),
+    commit("child", ["low"]),
+    commit("low", ["base"]),
+    commit("X", ["base"]),
+    commit("base", []),
+  ];
+  const f = await createTestFlow(() => commits, undefined, undefined, {
+    availability: async () => ({
+      kind: "supported",
+      kinds: ["rebase"],
+      rebaseScopes: ["descendants"],
+      providerVersion: "test",
+    }),
+  });
+  const requests: ExtensionVcsMutationRequest[] = [];
+  f.runtime.prepare = async (request) => {
+    requests.push(request);
+    const prepared = f.prepareTest(request);
+    if (request.kind === "rebase" && request.scope) {
+      const like = prepared.facts.revisions[0]!;
+      prepared.facts.moved = ["top", "hidden", "child", "low"].map((id) => ({
+        ...like,
+        ...identity(id),
+        revisionId: versions[id] ?? id,
+      }));
+    }
+    return refuse
+      ? { kind: "refused", reason: "JJ refused this rebase.", facts: prepared.facts }
+      : { kind: "ready", prepared };
+  };
+  const rowOf = (id: string) =>
+    f.controller.getSnapshot().rows.findIndex((row) => row.commit.revisionId === id);
+  for (const id of marked) f.controller.toggleMark(rowOf(id));
+  expect(await f.flow.beginSources("rebase")).toBe(true);
+  const settle = async () => {
+    for (let turn = 0; turn < 10; turn += 1) await tickTestFlow();
+  };
+  const go = async (id: string) => {
+    await f.controller.select(rowOf(id), 20);
+    await settle();
+  };
+  const press = async (name: string) => {
+    f.flow.handleKey({ name } as KeyEvent, f.frame());
+    await settle();
+  };
+  const dock = () => {
+    const layout = rebaseDockLayout(f.flow, f.frame());
+    return { lines: layout.lines, keys: layout.placementRows.flat().map(({ label }) => label) };
+  };
+  /** Answer Enter with a fresh check instead of a run, as when history changed in between. */
+  const changeBeforeRun = () => {
+    const { request } = f.flow.getSnapshot().prepared!;
+    if (request.kind !== "rebase") throw new Error("Expected a Rebase");
+    const [low] = request.sources;
+    f.runtime.apply = async (id) => {
+      f.applied.push(id);
+      return {
+        kind: "not-run",
+        reason: "changed",
+        detail: "History changed",
+        revisions: [],
+        refreshed: await f.runtime.prepare(
+          { ...request, sources: [{ ...low, revisionId: versions.low ?? low.revisionId }] },
+          new AbortController().signal,
+        ),
+      };
+    };
+  };
+  return { ...f, requests, versions, settle, go, press, dock, changeBeforeRun };
+}
+
+test("s takes what sits on the source along, and s again leaves it", async () => {
+  const f = await openStackTest(["low"]);
+  await f.go("X");
+  expect(f.requests.at(-1)).not.toHaveProperty("scope");
+  expect(f.dock().keys).toEqual(["[Onto]", "After", "Before", "With descendants"]);
+  expect(f.flow.movedRevisions().ids).toEqual(["low"]);
+
+  await f.press("s");
+  expect(f.requests.at(-1)).toMatchObject({
+    scope: "descendants",
+    sources: [{ revisionId: "low" }],
+  });
+  expect(f.dock().keys.at(-1)).toBe("[With descendants]");
+  // The preview's list brings the row above the hidden one, and `child` by its change id.
+  expect(f.flow.movedRevisions()).toMatchObject({
+    ids: ["top", "hidden", "child", "low"],
+    hidden: 1,
+  });
+  expect(f.dock().lines).toContain("4 revisions will move, 1 of them not in this view.");
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+
+  await f.press("s");
+  expect(f.requests.at(-1)).not.toHaveProperty("scope");
+  expect(f.flow.movedRevisions().ids).toEqual(["low"]);
+  expect(f.dock().lines.join()).not.toContain("not in this view");
+});
+
+const UNLISTED = "Hunk could not read everything that moves with this rebase.";
+const OUTDATED =
+  "A revision on top changed after history was loaded. Refresh history, then try again.";
+
+test.each([
+  ["no list", undefined],
+  ["an empty list", []],
+  ["a list without a source", ["top", "child"]],
+])("a provider that offers descendants but answers %s gets no Enter", async (_name, listed) => {
+  const f = await openStackTest(["low"]);
+  await f.go("X");
+  const prepare = f.runtime.prepare;
+  const unlisted: string[] = [];
+  const prepareUnlisted: typeof prepare = async (request) => {
+    const prepared = f.prepareTest(request);
+    unlisted.push(prepared.handleId);
+    const [like] = prepared.facts.revisions;
+    prepared.facts.moved = listed?.map((id) => ({
+      ...like!,
+      revisionId: id,
+      logicalId: `change-${id}`,
+    }));
+    return { kind: "ready", prepared };
+  };
+  f.runtime.prepare = prepareUnlisted;
+  await f.press("s");
+  expect(f.dock().lines).toContain(UNLISTED);
+  expect(f.flow.rebaseDestinationReady()).toBe(false);
+  expect(f.flow.movedRevisions().ids).toEqual(["low", "child"]);
+  await f.press("enter");
+  expect(f.applied).toEqual([]);
+  expect(f.flow.getSnapshot().prepared).toBeNull();
+
+  await f.press("s");
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+
+  // The same answer after Enter keeps its reason, because there is no preview to press Enter on.
+  f.runtime.prepare = prepare;
+  await f.press("s");
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+  f.runtime.prepare = prepareUnlisted;
+  f.changeBeforeRun();
+  await f.press("enter");
+  expect(f.applied).toHaveLength(1);
+  expect(f.flow.getSnapshot()).toMatchObject({ reason: UNLISTED, prepared: null });
+  expect(f.disposed).toEqual(expect.arrayContaining(unlisted));
+});
+
+for (const row of ["child", "top"])
+  test.each([
+    ["another command records the working copy", { low: "low-2", hidden: "hidden-2" }],
+    ["another program rewrites it", {}],
+  ])(`divergent ${row} on top is out of date when %s before Enter`, async (_name, below) => {
+    const f = await openStackTest(["low"], { twins: { X: row }, versions: {} });
+    await f.go("base");
+    await f.press("s");
+    expect(f.flow.rebaseDestinationReady()).toBe(true);
+    expect(f.flow.movedRevisions()).toMatchObject({ hidden: 1 });
+
+    Object.assign(f.versions, below, { [row]: `${row}-2` });
+    f.changeBeforeRun();
+    await f.press("enter");
+    expect(f.flow.getSnapshot()).toMatchObject({ reason: OUTDATED, prepared: null });
+    expect(f.flow.rebaseDestinationReady()).toBe(false);
+    expect(f.disposed).toHaveLength(f.requests.length);
+    // The rows keep their marks, and asking again doesn't get past it.
+    for (let turn = 0; turn < 2; turn += 1) {
+      expect(f.flow.movedRevisions()).toMatchObject({
+        ids: ["top", "hidden", "child", "low"],
+        hidden: 1,
+      });
+      await f.press("enter");
+      expect(f.flow.getSnapshot()).toMatchObject({ reason: OUTDATED, prepared: null });
+    }
+    expect(f.applied).toHaveLength(1);
+  });
+
+for (const twin of ["X", "top"])
+  test(`a hidden version on top is fine when its other version is loaded as ${twin}`, async () => {
+    const f = await openStackTest(["low"], { twins: { [twin]: "hidden" } });
+    await f.go("base");
+    await f.press("s");
+    expect(f.flow.rebaseDestinationReady()).toBe(true);
+    expect(f.flow.movedRevisions()).toMatchObject({
+      ids: ["top", "hidden", "child", "low"],
+      hidden: 1,
+    });
+  });
+
+test("one that comes along is refused as the destination, and the list outlives the preview", async () => {
+  const f = await openStackTest(["low"]);
+  await f.go("X");
+  await f.press("s");
+  for (const id of ["top", "child", "low"]) {
+    await f.go(id);
+    expect(f.dock().lines).toEqual([
+      "This revision moves too. Pick another one as the destination.",
+    ]);
+    expect(f.flow.rebaseDestinationReady()).toBe(false);
+  }
+  await f.press("s");
+  await f.go("child");
+  expect(f.flow.rebaseDestinationReady()).toBe(true);
+});
+
+test("a refused preview still tells which rows move", async () => {
+  const f = await openStackTest(["low"], { refuse: true });
+  await f.press("s");
+  // On the source itself nothing was asked yet, so only the loaded rows tell.
+  expect(f.flow.movedRevisions().ids).toEqual(["low", "child"]);
+  await f.go("X");
+  expect(f.flow.movedRevisions().ids).toContain("top");
+  // Retry asks for the refused request again, so it needs the same choice.
+  expect(f.flow.rebasePreviewRetryable()).toBe(true);
+  f.flow["publish"]({ withDescendants: false });
+  expect(f.flow.rebasePreviewRetryable()).toBe(false);
+});
+
+test("the caption names only the lowest of the marked revisions with descendants", async () => {
+  const f = await openStackTest(["child", "low"]);
+  await f.go("X");
+  const lowest = () => f.flow.movedRevisions().lowest.map((source) => source.revisionId);
+  expect(lowest()).toEqual(["child", "low"]);
+  await f.press("s");
+  expect(lowest()).toEqual(["low"]);
+});
+
+test("s in the same burst as a placement key keeps both, and Esc turns it off", async () => {
+  const f = await openStackTest(["low"]);
+  await f.go("X");
+  f.flow.handleKey({ name: "a", sequence: "A", shift: true } as KeyEvent, f.frame());
+  f.flow.handleKey({ name: "s" } as KeyEvent, f.frame());
+  await f.settle();
+  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({
+    placement: "after",
+    scope: "descendants",
+  });
+  await f.flow.cancelVisit(f.flow.getSnapshot().visit!);
+  expect(await f.flow.beginSources("rebase")).toBe(true);
+  expect(f.flow.getSnapshot()).toMatchObject({ withDescendants: false, moved: null });
+});
+
 test("R takes every row of a range, and Esc gives the range back", async () => {
   const f = await createTestFlow();
   await f.controller.select(2, 20);
@@ -860,9 +1126,11 @@ for (const emptied of [false, true])
         ...[...layout.actionRows, ...layout.placementRows].flat().map((a) => a.label),
       ].join("\n");
     };
+    expect(lines()).not.toContain("descendants");
     expect(lines()).not.toMatch(/leave history|Keep it in history|abandon if empty/);
     if (emptied) expect(lines()).toContain("A will become empty and will stay in history.");
-    // `e` is consumed so ordinary history's summary refusal can't fire; `s` is not a Rebase key.
+    // `e` is consumed so ordinary history's summary refusal can't fire. This provider can't move
+    // descendants, so `s` isn't a Rebase key here.
     expect(f.flow.handleKey({ name: "e" } as KeyEvent, f.frame())).toBe(true);
     for (const name of ["e", "s"]) {
       f.flow.handleKey({ name } as KeyEvent, f.frame());
@@ -4313,27 +4581,6 @@ for (const scenario of [
     else expect(f.controller.getSnapshot().marks).toEqual([]);
   });
 
-test("Rebase scope stays admitted, retains source intent and closes without preparing", async () => {
-  const f = await createTestFlow();
-  await f.flow.beginSources("rebase");
-  await tickTestFlow();
-  const sourceMarks = f.controller.getSnapshot().marks;
-  expect(f.flow.hasBuiltInRebasePresentation()).toBe(true);
-  f.flow.openRebaseScope();
-  expect(f.flow.getSnapshot().rebaseScopeOpen).toBe(true);
-  expect(f.flow.getSnapshot().modal?.presentation).toBe("overlay");
-  const view = HistoryOperationView({ flow: f.flow, frame: f.frame() });
-  if (!isValidElement<{ children: unknown }>(view)) throw new Error("Scope view missing");
-  const scope = JSON.stringify(view.props.children);
-  expect(scope).toContain("Revisions [current]");
-  expect(scope).toContain("Branch — unavailable");
-  expect(scope).toContain("Descendants — unavailable");
-  f.flow.closeRebaseScope(f.flow.getSnapshot().visit!);
-  expect(f.controller.getSnapshot().marks).toEqual(sourceMarks);
-  expect(f.flow.getSnapshot().phase).toBe("destination");
-  expect(f.applied).toHaveLength(0);
-});
-
 test("Rebase compact destination and Find share measured space; tiny destinations cannot preview", async () => {
   const f = await createTestFlow();
   await f.flow.beginSources("rebase");
@@ -4355,41 +4602,12 @@ test("Rebase compact destination and Find share measured space; tiny destination
   expect(f.flow.getSnapshot().phase).toBe("destination");
 });
 
-test("custom rebase modal keeps its geometry and cannot acquire the built-in scope UI", async () => {
+test("custom rebase modal keeps its geometry", async () => {
   const f = await createTestFlow();
   await f.flow.beginSources("rebase");
   f.flow.openModal(testCustomModal());
   expect(f.flow.hasBuiltInRebasePresentation()).toBe(false);
-  f.flow.openRebaseScope();
-  expect(f.flow.getSnapshot().rebaseScopeOpen).not.toBe(true);
   expect(f.flow.getSnapshot().modal!.rows!(f.frame())).toBe(4);
-});
-
-test("Rebase Scope owns Enter, Esc and Space during destination", async () => {
-  const f = await createTestFlow();
-  await f.flow.beginSources("rebase");
-  await f.controller.select(1, 20);
-  f.flow.choosePlacement(f.flow.getSnapshot().visit!, "before");
-  await tickTestFlow();
-  const before = f.flow.getSnapshot();
-  const marks = f.controller.getSnapshot().marks;
-  for (const name of ["space", "enter", "escape"]) {
-    f.flow.openRebaseScope();
-    f.flow
-      .getSnapshot()
-      .modal!.handleKey({ name, sequence: name === "enter" ? "\r" : "" } as KeyEvent, f.frame());
-    await tickTestFlow();
-    expect(f.flow.getSnapshot()).toMatchObject({
-      phase: "destination",
-      visit: before.visit,
-      placement: before.placement,
-      rebaseScopeOpen: name === "space",
-    });
-    expect(f.controller.getSnapshot().marks).toEqual(marks);
-    expect(f.applied).toHaveLength(0);
-    f.flow.closeRebaseScope(before.visit!);
-  }
-  await f.flow.shutdown();
 });
 
 test("off-view invalid Rebase target explains why Preview is withheld", async () => {
@@ -4683,23 +4901,6 @@ test("short off-view Rebase keeps complete pinned target or withholds Preview", 
   expect(layout.lines.join(" ")).toContain("Resize to continue.");
   expect(layout.lines.join(" ")).not.toContain("More… Details");
   getSnapshot.mockRestore();
-});
-
-test("retained destination actions cannot prepare or change placement beneath Rebase Scope", async () => {
-  const f = await createTestFlow();
-  await f.flow.beginSources("rebase");
-  const visit = f.flow.getSnapshot().visit!;
-  await f.controller.select(1, 20);
-  await tickTestFlow();
-  const prepared = f.flow.getSnapshot().prepared;
-  f.flow.openRebaseScope();
-  f.flow.choosePlacement(visit, "before");
-  await tickTestFlow();
-  expect(f.flow.getSnapshot().phase).toBe("destination");
-  expect(f.flow.getSnapshot().placement).toBe("onto");
-  expect(f.flow.getSnapshot().prepared).toBe(prepared);
-  expect(f.flow.getSnapshot().rebaseScopeOpen).toBe(true);
-  expect(f.applied).toHaveLength(0);
 });
 
 test("retained Preview cannot prepare while Find owns the destination", async () => {
@@ -6382,19 +6583,6 @@ test("Abandon prepares a row again when the highlight leaves it and comes back i
   f.flow.handleKey({ name: "return" } as KeyEvent, f.frame());
   await tickTestFlow();
   expect(f.applied).toHaveLength(1);
-});
-
-test("a click on Scope in the same burst as a placement key opens it, and keeps the placement", async () => {
-  const f = await createTestFlow();
-  await f.readyRebase();
-  const { visit, attempt } = f.flow.getSnapshot();
-  f.flow.choosePlacement(visit!, "after", attempt);
-  f.flow.openRebaseScope();
-  for (let i = 0; i < 10 && !f.flow.getSnapshot().rebaseScopeOpen; i++) await tickTestFlow();
-  expect(f.flow.getSnapshot()).toMatchObject({ rebaseScopeOpen: true, placement: "after" });
-  f.flow.closeRebaseScope(visit!);
-  for (let i = 0; i < 30 && !f.flow.rebaseDestinationReady(); i++) await tickTestFlow();
-  expect(f.flow.getSnapshot().prepared?.request).toMatchObject({ placement: "after" });
 });
 
 /** Run a burst of keys on a flow without giving any of them time to settle. */

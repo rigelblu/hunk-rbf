@@ -8,7 +8,17 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 ## 🟠⋯ Added for End Users
 
+- 2026-12-29 - feat (ux) | move JJ revisions with everything on top of them: press s while choosing the place. Without it, Rebase now says how many revisions stay behind (#hk-88.3)
+
 - 2026-12-26 - feat (ux) | move several JJ revisions in one step: select them, press R and choose the place. They keep their order, and one Undo takes them back (#hk-88.1)
+
+## 🟠⋯ Added for Technical Users
+
+- 2026-12-29 - feat (extensions) | let a history provider move everything on top of a revision: `rebaseScopes`, `scope` and `facts.moved`, in extension API 41 (#hk-88.3)
+
+## 🟠⋯ Removed for End Users
+
+- 2026-12-29 - feat (ux) | the Rebase scope window, its Commit menu item and the command `hunk.history.rebaseScope`: `s` takes their place, and a key bound to that command stops working (#hk-88.3)
 
 ## 🟠⋯ Fixed for End Users
 

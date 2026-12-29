@@ -20,6 +20,7 @@ import type {
   ExtensionVcsHistoryCommit,
   ExtensionVcsMutationPreparation,
   ExtensionVcsMutationRequest,
+  ExtensionVcsMutationRevision,
 } from "../../extension-api/types";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 import type { HistoryMutationRuntime } from "../history/types";
@@ -46,7 +47,6 @@ import { rebaseDockLayout } from "./RebaseInlineView";
 import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type {
   HistoryOperationKind,
-  HistoryOperationPhase,
   HistoryOperationSnapshot,
   HistoryOperationViewFlow,
 } from "./historyOperationTypes";
@@ -134,7 +134,11 @@ function recoveryLabel(operation: "undo" | "redo") {
   return operation === "undo" ? "Undo" : "Redo";
 }
 
-const REBASE_SCOPE_PHASES: readonly HistoryOperationPhase[] = ["destination", "preparing"];
+/** What tells two versions of one revision apart, on a row and in a provider's facts. */
+type ComparableRevision = Pick<
+  ExtensionVcsHistoryCommit,
+  "revisionId" | "logicalId" | "isDivergent"
+>;
 
 function removedSourceIds(
   sources: readonly { revisionId: string }[],
@@ -147,7 +151,7 @@ function removedSourceIds(
 }
 
 /** Tell whether a row is the revision from before, or the one new version of it. */
-function isSameRevision(now: ExtensionVcsHistoryCommit, before: ExtensionVcsHistoryCommit) {
+function isSameRevision(now: ComparableRevision, before: ComparableRevision) {
   if (now.revisionId === before.revisionId) return true;
   // Divergent versions share a change id, so there it can't tell a new version from another one.
   return (
@@ -366,6 +370,9 @@ export class HistoryMutationFlowController
       creationEntry: null,
       reviewUnresolved: false,
       placement: "onto",
+      canMoveDescendants: false,
+      withDescendants: false,
+      moved: null,
       find: null,
       foundDestination: null,
       prepared: null,
@@ -416,30 +423,6 @@ export class HistoryMutationFlowController
         (this.snapshot.phase === "result" && this.snapshot.rebaseResultInline === true))
     );
   }
-  /** Open only the currently admitted scope; unavailable scopes never create requests. */
-  openRebaseScope() {
-    const open = () => {
-      const s = this.snapshot;
-      if (
-        !this.hasBuiltInRebasePresentation() ||
-        !REBASE_SCOPE_PHASES.includes(s.phase) ||
-        s.find ||
-        s.details
-      )
-        return;
-      this.show({ rebaseScopeOpen: true });
-    };
-    // Earlier keys, such as a new placement, take effect first.
-    if (this.pendingInput > 0 && this.snapshot.visit) this.enqueue(this.snapshot.visit, open);
-    else open();
-  }
-  /** Return to the same source or destination visit without changing intent. */
-  closeRebaseScope(visit: symbol) {
-    if (this.snapshot.visit !== visit || !this.snapshot.rebaseScopeOpen) return;
-    this.show({ rebaseScopeOpen: false });
-    // The destination or placement may have changed behind it.
-    this.scheduleRebasePreview();
-  }
   readonly getSnapshot = () => this.snapshot;
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -472,8 +455,6 @@ export class HistoryMutationFlowController
     const next = { ...previous, ...update };
     if (next.phase === "idle" || (next.visit !== previous.visit && next.visit !== null))
       next.rebaseResultInline = false;
-    if (next.visit !== previous.visit || !REBASE_SCOPE_PHASES.includes(next.phase))
-      next.rebaseScopeOpen = false;
     const pending = this.isPendingPreparationFeedback(next);
     const samePreparation =
       previous.phase === next.phase &&
@@ -560,11 +541,10 @@ export class HistoryMutationFlowController
         ? false
         : operation === "describe"
           ? Boolean((update.summary ?? this.snapshot.summary)?.discard)
-          : (!inlineRebase || (update.rebaseScopeOpen ?? this.snapshot.rebaseScopeOpen)) &&
+          : !inlineRebase &&
             !isHistoryRecoveryOperation(operation) &&
             !this.isInlineCreation(operation) &&
             ((update.details ?? this.snapshot.details) ||
-              (update.rebaseScopeOpen ?? this.snapshot.rebaseScopeOpen) ||
               (phase === "confirmation" && operation !== "abandon" && operation !== "split") ||
               (phase === "result" &&
                 operation !== "squash" &&
@@ -957,6 +937,9 @@ export class HistoryMutationFlowController
       focus: 0,
       scroll: 0,
       placement: "onto",
+      canMoveDescendants: false,
+      withDescendants: false,
+      moved: null,
       find: null,
       foundDestination: null,
       selectionNotice: "",
@@ -1390,7 +1373,12 @@ export class HistoryMutationFlowController
           }
           this.rebaseCandidate = null;
           // The visit began with Onto. A placement key pressed since then counts.
-          this.show({ phase: "destination", sources: captured, reason: "" });
+          this.show({
+            phase: "destination",
+            sources: captured,
+            reason: "",
+            canMoveDescendants: available.rebaseScopes?.includes("descendants") ?? false,
+          });
           entered = true;
           this.scheduleRebasePreview();
           return;
@@ -1793,7 +1781,6 @@ export class HistoryMutationFlowController
       !this.ending &&
       !this.closed &&
       !s.find &&
-      !s.rebaseScopeOpen &&
       !s.refreshFailed &&
       request?.kind === "rebase" &&
       this.shownId(request.destination) === current?.revisionId &&
@@ -1802,6 +1789,7 @@ export class HistoryMutationFlowController
         (source, index) => this.shownId(source) === s.sources[index]!.revisionId,
       ) &&
       request.placement === s.placement &&
+      (request.scope === "descendants") === s.withDescendants &&
       !this.destinationRefusal(current)
     );
   }
@@ -1816,12 +1804,12 @@ export class HistoryMutationFlowController
       !s.prepared &&
       !this.work &&
       !s.find &&
-      !s.rebaseScopeOpen &&
       !s.refreshFailed &&
       Boolean(s.reason) &&
       request?.kind === "rebase" &&
       this.shownId(request.destination) === candidate?.revisionId &&
       request.placement === s.placement &&
+      (request.scope === "descendants") === s.withDescendants &&
       !this.destinationRefusal(candidate)
     );
   }
@@ -1835,7 +1823,6 @@ export class HistoryMutationFlowController
       this.ending ||
       this.closed ||
       s.find ||
-      s.rebaseScopeOpen ||
       !["destination", "preparing"].includes(s.phase)
     )
       return;
@@ -1844,6 +1831,7 @@ export class HistoryMutationFlowController
       s.sources.map((source) => source.revisionId),
       destination?.revisionId,
       s.placement,
+      s.withDescendants,
     ]);
     if (!force && this.rebaseCandidate === candidate) return;
     this.rebaseCandidate = candidate;
@@ -1870,8 +1858,8 @@ export class HistoryMutationFlowController
         return;
       }
       if (!this.isCurrent(s.visit!, attempt) || this.rebaseCandidate !== candidate) return;
-      if (this.snapshot.find || this.snapshot.rebaseScopeOpen) {
-        // Closing Find or Scope asks again, so this choice mustn't count as prepared.
+      if (this.snapshot.find) {
+        // Closing Find asks again, so this choice mustn't count as prepared.
         this.rebaseCandidate = "";
         return;
       }
@@ -1886,32 +1874,51 @@ export class HistoryMutationFlowController
         sources: this.rebaseSources(),
         destination: this.recordedRef(live!),
         placement: this.snapshot.placement,
+        ...(this.snapshot.withDescendants ? { scope: "descendants" } : {}),
       });
     });
   }
-  /**
-   * Queue placement changes with destination progression under the rendered visit. A control drawn
-   * for an older preview is refused at once. A preview that an earlier key of the same burst asks
-   * for while this one waits doesn't make the choice stale.
-   */
+  /** Put what moves onto, after or before the destination. */
   choosePlacement(
     visit: symbol,
     placement: "onto" | "after" | "before",
     drawnFor = this.snapshot.attempt,
+  ) {
+    this.changeMove(visit, drawnFor, () =>
+      this.snapshot.placement === placement ? null : { placement },
+    );
+  }
+  /** Take everything on top of the sources along, or leave it behind again. */
+  toggleDescendants(visit: symbol, drawnFor = this.snapshot.attempt) {
+    this.changeMove(visit, drawnFor, () =>
+      this.snapshot.canMoveDescendants
+        ? { withDescendants: !this.snapshot.withDescendants, moved: null }
+        : null,
+    );
+  }
+  /**
+   * Queue a change to the move with destination progression under the rendered visit, then ask for
+   * its preview. A control drawn for an older preview is refused at once. A preview that an earlier
+   * key of the same burst asks for while this one waits doesn't make the choice stale.
+   */
+  private changeMove(
+    visit: symbol,
+    drawnFor: number,
+    choose: () => Partial<HistoryOperationSnapshot> | null,
   ) {
     if (!this.isCurrent(visit, drawnFor)) return;
     this.enqueue(visit, () => {
       if (
         (this.snapshot.phase === "destination" ||
           (this.hasBuiltInRebasePresentation() && this.snapshot.phase === "preparing")) &&
-        !this.snapshot.rebaseScopeOpen &&
         !this.snapshot.find &&
         (!this.hasBuiltInRebasePresentation() ||
           !this.rebaseFrame ||
-          !rebaseDockLayout(this, this.rebaseFrame).tooSmall) &&
-        this.snapshot.placement !== placement
+          !rebaseDockLayout(this, this.rebaseFrame).tooSmall)
       ) {
-        this.publish({ placement, reason: "", focus: 0 });
+        const change = choose();
+        if (!change) return;
+        this.publish({ ...change, reason: "", focus: 0 });
         this.scheduleRebasePreview();
       }
     });
@@ -1937,10 +1944,10 @@ export class HistoryMutationFlowController
    * summary, so one made while the operation was opening must not run late.
    */
   clickChoosesTarget() {
-    const { visit, operation, phase, modal, find, rebaseScopeOpen } = this.snapshot;
+    const { visit, operation, phase, modal, find } = this.snapshot;
     if (!visit || this.customVisit || this.customModal || modal?.presentation === "overlay")
       return false;
-    if (find || rebaseScopeOpen || this.isFindOpening()) return false;
+    if (find || this.isFindOpening()) return false;
     if (!["destination", "preparing", "confirmation"].includes(phase)) return false;
     return (
       operation === "rebase" ||
@@ -1965,7 +1972,6 @@ export class HistoryMutationFlowController
         (this.hasBuiltInRebasePresentation() &&
           this.rebaseFrame &&
           rebaseDockLayout(this, this.rebaseFrame).tooSmall) ||
-        this.snapshot.rebaseScopeOpen ||
         !this.canFindDestination() ||
         !["destination", "preparing"].includes(this.snapshot.phase) ||
         this.destinationSearch
@@ -2056,10 +2062,10 @@ export class HistoryMutationFlowController
   destinationRefusal(commit: ExtensionVcsHistoryCommit | null): string | null {
     if (!commit) return "No revision is highlighted.";
     if (
-      this.snapshot.sources.some((source) => source.revisionId === commit.revisionId) &&
+      this.movedRevisions().ids.includes(commit.revisionId) &&
       (this.snapshot.operation !== "squash" || this.snapshot.sources.length === 1)
     )
-      return this.snapshot.sources.length === 1
+      return this.snapshot.sources.length === 1 && !this.snapshot.withDescendants
         ? "This is the source. Pick another revision as the destination."
         : "This revision moves too. Pick another one as the destination.";
     if (
@@ -2110,7 +2116,6 @@ export class HistoryMutationFlowController
     this.enqueue(visit, () => {
       if (
         this.snapshot.phase !== "destination" ||
-        this.snapshot.rebaseScopeOpen ||
         this.snapshot.find ||
         this.snapshot.attempt !== attempt
       )
@@ -2207,7 +2212,26 @@ export class HistoryMutationFlowController
       void this.cancelVisit(visit, attempt);
       return;
     }
+    // A refused preview still tells what would move, such as when the destination is part of it.
+    const facts =
+      preparation.kind === "ready"
+        ? preparation.prepared.facts
+        : preparation.kind === "refused"
+          ? preparation.facts
+          : undefined;
+    const request =
+      preparation.kind === "ready" ? preparation.prepared.request : this.snapshot.request;
+    const movedRefusal =
+      request?.kind === "rebase" && request.scope
+        ? this.movedRefusal(request.sources, facts?.moved)
+        : null;
+    if (facts?.moved && !movedRefusal) this.publish({ moved: facts.moved });
     if (preparation.kind === "ready") {
+      if (movedRefusal) {
+        this.reopen(movedRefusal);
+        await this.disposeHandle(preparation.prepared.handleId);
+        return;
+      }
       if (
         preparation.prepared.request.kind === "squash" &&
         preparation.prepared.request.destination.revisionId !==
@@ -2607,9 +2631,10 @@ export class HistoryMutationFlowController
           await this.acceptPreparation(visit, nextAttempt, result.refreshed);
           // With no updated preview to review, a refused Squash or Rebase keeps its own reason. So
           // does New between, whose targets can be changed.
-          const keepsRefusal =
-            result.refreshed.kind !== "ready" &&
-            (this.snapshot.operation === "squash" || inlineRebase || this.isInlineCreation());
+          const keepsRefusal = inlineRebase
+            ? !this.snapshot.prepared
+            : result.refreshed.kind !== "ready" &&
+              (this.snapshot.operation === "squash" || this.isInlineCreation());
           if (this.isCurrent(visit, nextAttempt) && !keepsRefusal)
             this.publish({
               reason:
@@ -3806,19 +3831,94 @@ export class HistoryMutationFlowController
     const [first, ...others] = this.snapshot.sources.map((source) => this.recordedRef(source));
     return [first!, ...others] as const;
   }
-  /** Find where the revision went that was highlighted at `R`, when it's one of several that moved. */
+  /**
+   * List what moves by the ids its rows show, with the sources that sit on nothing else that moves,
+   * and how many have no loaded row. The last preview's own list decides, topmost first; before
+   * there is one, the loaded rows tell what sits on the sources.
+   */
+  movedRevisions() {
+    const { sources, withDescendants, moved } = this.snapshot;
+    const sourceIds = sources.map((source) => source.revisionId);
+    if (!withDescendants) return { ids: sourceIds, lowest: sources, hidden: 0 };
+    const { ids, hidden } = moved
+      ? this.matchRows(moved)
+      : { ids: this.withRowsOnTop(sourceIds), hidden: [] };
+    return {
+      ids: [...ids],
+      lowest: sources.filter((source) => !source.parentRevisionIds.some((id) => ids.has(id))),
+      hidden: hidden.length,
+    };
+  }
+  /** Give each revision the id its row shows, and list the ones without a loaded row. */
+  private matchRows(revisions: readonly ExtensionVcsMutationRevision[]) {
+    const commits = this.controller.getSnapshot().rows.map((row) => row.commit);
+    const rowIds = new Set(commits.map((commit) => commit.revisionId));
+    const byChange = new Map(commits.map((commit) => [commit.logicalId, commit]));
+    const ids = new Set<string>();
+    const hidden: ExtensionVcsMutationRevision[] = [];
+    for (const revision of revisions) {
+      const id = this.shownId(revision);
+      // JJ gives the working copy a new id when another command records it; its row has the old one.
+      const row = byChange.get(revision.logicalId);
+      if (rowIds.has(id)) ids.add(id);
+      else if (row && isSameRevision(row, revision)) ids.add(row.revisionId);
+      else {
+        ids.add(id);
+        hidden.push(revision);
+      }
+    }
+    return { ids, hidden };
+  }
+  /** Add every loaded row that sits on one of these revisions. */
+  private withRowsOnTop(revisionIds: Iterable<string>) {
+    const ids = new Set(revisionIds);
+    // History lists children first, so one pass from the bottom reaches everything on top.
+    for (const { commit } of this.controller.getSnapshot().rows.toReversed())
+      if (commit.parentRevisionIds.some((id) => ids.has(id))) ids.add(commit.revisionId);
+    return ids;
+  }
+  /** Say why the rows can't show everything that a finished check lists as moving. */
+  private movedRefusal(
+    sources: readonly { revisionId: string }[],
+    moved: readonly ExtensionVcsMutationRevision[] | undefined,
+  ) {
+    const movedIds = new Set(moved?.map((revision) => revision.revisionId));
+    if (!moved || !sources.every((source) => movedIds.has(source.revisionId)))
+      return "Hunk could not read everything that moves with this rebase.";
+    const { ids, hidden } = this.matchRows(moved);
+    // A divergent row can't be matched with its new version, so look for one left over on the stack.
+    const hiddenChanges = new Set(hidden.map((revision) => revision.logicalId));
+    const onTop = this.withRowsOnTop([...this.movedRevisions().ids, ...ids]);
+    const isOutdated = this.controller
+      .getSnapshot()
+      .rows.some(
+        ({ commit }) =>
+          commit.logicalId !== undefined &&
+          hiddenChanges.has(commit.logicalId) &&
+          onTop.has(commit.revisionId) &&
+          !ids.has(commit.revisionId),
+      );
+    return isOutdated
+      ? "A revision on top changed after history was loaded. Refresh history, then try again."
+      : null;
+  }
+  /** Find where the revision went that was highlighted at `R`, when it's one of those that moved. */
   private movedRevisionFrom(
-    { request }: NonNullable<HistoryOperationSnapshot["prepared"]>,
+    { request, facts }: NonNullable<HistoryOperationSnapshot["prepared"]>,
     result: Extract<NonNullable<HistoryOperationSnapshot["result"]>, { kind: "ran" }>,
   ) {
-    const opened = this.rebaseOpenedOn?.revisionId;
+    const opened = this.rebaseOpenedOn;
     if (
+      !opened ||
       request.kind !== "rebase" ||
       result.verdict.outcome !== "completed" ||
       result.change.kind !== "read"
     )
       return undefined;
-    const source = request.sources.find((candidate) => this.shownId(candidate) === opened);
+    const source = (facts.moved ?? request.sources).find(
+      (candidate) =>
+        this.shownId(candidate) === opened.revisionId || isSameRevision(opened, candidate),
+    );
     if (!source) return undefined;
     const entry = result.change.value.revisions.find((change) =>
       change.before.some((revision) => revision.revisionId === source.revisionId),
@@ -4020,11 +4120,6 @@ export class HistoryMutationFlowController
     if (key.eventType === "release") return s.modal?.presentation === "overlay";
     const repeat = key.eventType === "repeat" || key.repeated;
     const plain = !key.ctrl && !key.meta && !key.option && !key.super && !key.hyper;
-    if (s.rebaseScopeOpen) {
-      if (plain && !repeat && ["escape", "enter", "return"].includes(key.name))
-        this.closeRebaseScope(s.visit!);
-      return true;
-    }
     if (this.hasBuiltInRebasePresentation()) this.rebaseFrame = frame;
     if (s.find && this.hasBuiltInRebasePresentation() && rebaseDockLayout(this, frame).tooSmall) {
       if (plain && !repeat && key.name === "escape") void this.cancelVisit(s.visit!, s.attempt);
@@ -4129,6 +4224,7 @@ export class HistoryMutationFlowController
       if (["enter", "return"].includes(key.name)) this.previewDestination(s.visit!, s.attempt);
       // `e` edits a summary in ordinary history; during Rebase it does nothing, with no refusal.
       else if (key.name === "e" && !key.shift) return true;
+      else if (key.name === "s" && !key.shift) this.toggleDescendants(s.visit!, s.attempt);
       else if (key.sequence === "F" || (key.shift && key.name === "f"))
         this.openDestinationSearch(s.visit!, s.attempt);
       else if (

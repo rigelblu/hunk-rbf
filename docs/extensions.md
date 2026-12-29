@@ -795,6 +795,18 @@ adds the provider-selected `{ kind: "undo" }` and `{ kind: "redo" }` branches. T
 revision or caller-supplied operation; `facts.revisions` is empty. Advertise them only when
 the provider implements recovery. Unsupported providers retain their unavailable reason. A `rebase` request may name several `sources`, topmost first. Move all of them or refuse: a provider that can move only one must refuse the others.
 
+API version 41 lets a `rebase` move everything on top of its sources too. Hunk shows **s With descendants**
+only when `availability()` answers `rebaseScopes: ["descendants"]` beside `kinds`; leave the field out and
+nothing changes for your users. A provider that answers it has two more things to do:
+
+- Honor `scope: "descendants"` on a `rebase` request. `sources` still holds every revision the user marked,
+  topmost first. Move them with everything on top of them, in the same shape: a source that descends from
+  another one stays where it is in that stack, and only the lowest ones land on the destination.
+- Fill `facts.moved` for such a request, in `ready` and where you can in `refused`: every revision that moves,
+  the sources and the ones in place already included, topmost first. Hunk takes the count and the
+  `<< move >>` rows from it, and says how many of them the view leaves out. Read it from the repository, not
+  from the rows, and refuse a destination that is in it.
+
 Bundled JJ binds full native target and restored-state operation IDs privately to the handle.
 Projection `headline` is the question the host asks (`Undo rebase commit zskonqns "sort dates newest first"?`):
 JJ's description of the operation, with each commit id replaced by its change id and first description line.

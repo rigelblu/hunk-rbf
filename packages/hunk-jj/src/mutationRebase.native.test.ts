@@ -8,6 +8,7 @@ import type {
   ExtensionVcsMutationRevisionRef,
 } from "hunkdiff/extension";
 import { createJjMutationCapability } from "./mutationRunner";
+import { countOf } from "./mutationWording";
 
 const jjTest = Bun.which("jj") ? test : test.skip;
 const roots: string[] = [];
@@ -671,6 +672,44 @@ for (const pending of [false, true])
       60_000,
     );
 
+jjTest(
+  "native Rebase asks again when one that is in place already changes before Enter",
+  async () => {
+    const f = createNativeRebaseTestRepo();
+    f.jj("new", "-r", f.source.revisionId, "-m", "on top");
+    f.jj("new", "-r", f.base.revisionId, "-m", "parked");
+    const preparation = await f.capability.prepare(
+      {
+        kind: "rebase",
+        sources: [f.source],
+        destination: f.destination,
+        placement: "before",
+        scope: "descendants",
+      },
+      { cwd: f.dir },
+    );
+    if (preparation.kind !== "ready") throw new Error(JSON.stringify(preparation));
+    const { facts, preview } = preparation.prepared;
+    const onTop = f.ref('subject(exact:"on top")');
+    expect(facts.moved!.map(({ revisionId }) => revisionId)).toEqual([
+      onTop.revisionId,
+      f.source.revisionId,
+    ]);
+    expect(preview!.revisions.map(({ logicalId }) => logicalId)).toEqual([f.destination.logicalId]);
+    f.jj("--ignore-working-copy", "describe", "-r", onTop.revisionId, "-m", "changed on top");
+    const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+      cwd: f.dir,
+    });
+    expect(result).toMatchObject({
+      kind: "not-run",
+      reason: "changed",
+      refreshed: { kind: "ready" },
+    });
+    expect(f.commands).toEqual([]);
+  },
+  60_000,
+);
+
 /** Repeatable numbers from 0 up to `below`, so that a failing case can be run again by its seed. */
 function createTestRandom(seed: number) {
   let state = seed;
@@ -680,98 +719,157 @@ function createTestRandom(seed: number) {
   };
 }
 
-/** How many random groups to move. Raise it by hand after a change to the check. */
+/** How many random groups to move each way. Raise it by hand after a change to the check. */
 const RANDOM_MOVES = 16;
-jjTest(
-  "native Rebase of several revisions agrees with JJ on random graphs",
-  async () => {
-    let moved = 0;
-    for (let seed = 1; moved < RANDOM_MOVES; seed += 1) {
-      const random = createTestRandom(seed);
-      const f = createNativeRebaseTestRepo();
-      const names = Array.from({ length: 9 }, (_, index) => `r${index}`);
-      for (const [index, name] of names.entries()) {
-        const parents = new Set(index ? [names[random(index)]!] : ["base"]);
-        if (index > 1 && random(3) === 0) parents.add(names[random(index)]!);
-        const revisions = [...parents].map((parent) =>
-          parent === "base" ? f.base.revisionId : `subject(exact:"${parent}")`,
-        );
-        f.jj("new", ...revisions, "-m", name);
-        writeFileSync(join(f.dir, `${name}.txt`), `${name}\n`);
-      }
-      f.jj("status");
-      /** Read each named revision's ids, topmost first. */
-      const read = () =>
-        new Map(
-          f
-            .jj(
-              "--ignore-working-copy",
-              "log",
-              "--no-graph",
-              "-r",
-              'subject(regex:"^r[0-9]$")',
-              "-T",
-              'description.first_line() ++ " " ++ commit_id ++ " " ++ change_id ++ "\\n"',
-            )
-            .trim()
-            .split("\n")
-            .map((line) => {
-              const [name, revisionId, logicalId] = line.split(" ");
-              return [name!, { revisionId: revisionId!, logicalId: logicalId! }] as const;
-            }),
-        );
-      // Each move starts from the graph that the last one left.
-      for (let turn = 0; turn < 4 && moved < RANDOM_MOVES; turn += 1) {
-        const before = read();
-        const target = names[random(names.length)]!;
-        const chosen = [...before.keys()].filter((name) => name !== target && random(3) === 0);
-        if (chosen.length < 2) continue;
-        const placement = (["onto", "after", "before"] as const)[random(3)]!;
-        const label = `seed ${seed}, turn ${turn}: ${chosen.join(" ")} ${placement} ${target}`;
-        const preparation = await f.capability.prepare(
-          {
-            kind: "rebase",
-            sources: chosen.map((name) => before.get(name)!) as [ExtensionVcsMutationRevisionRef],
-            destination: before.get(target)!,
-            placement,
-          },
-          { cwd: f.dir },
-        );
-        if (preparation.kind === "refused") {
-          // Two equal moves within one second would give one commit id twice, which JJ rejects.
-          if (preparation.providerText?.includes("already exists")) continue;
-          expect(preparation.reason, label).toBe(
-            "The revisions are already in that position. Nothing would change.",
+for (const scope of [undefined, "descendants"] as const)
+  jjTest(
+    `native Rebase of several revisions ${scope ? "with descendants " : ""}agrees with JJ on random graphs`,
+    async () => {
+      let moved = 0;
+      let refusals = 0;
+      for (let seed = 1; moved < RANDOM_MOVES; seed += 1) {
+        const random = createTestRandom(seed);
+        const f = createNativeRebaseTestRepo();
+        const names = Array.from({ length: 9 }, (_, index) => `r${index}`);
+        for (const [index, name] of names.entries()) {
+          const parents = new Set(index ? [names[random(index)]!] : ["base"]);
+          if (index > 1 && random(3) === 0) parents.add(names[random(index)]!);
+          const revisions = [...parents].map((parent) =>
+            parent === "base" ? f.base.revisionId : `subject(exact:"${parent}")`,
           );
-          continue;
+          f.jj("new", ...revisions, "-m", name);
+          writeFileSync(join(f.dir, `${name}.txt`), `${name}\n`);
         }
-        if (preparation.kind !== "ready")
-          throw new Error(`${label}: ${JSON.stringify(preparation)}`);
-        const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
-          cwd: f.dir,
-        });
-        if (result.kind !== "ran") throw new Error(`${label}: ${JSON.stringify(result)}`);
-        expect(result.verdict, label).toMatchObject({
-          outcome: "completed",
-          headline: expect.stringContaining(`Moved ${chosen.length} revisions ${placement}`),
-          selectAfter: { logicalId: before.get(chosen[0]!)!.logicalId },
-        });
-        // JJ's own ids say which others were rewritten; the preview must have counted those.
-        const after = read();
-        const others = names.filter(
-          (name) =>
-            !chosen.includes(name) && before.get(name)!.revisionId !== after.get(name)!.revisionId,
-        ).length;
-        const counted = preparation.prepared.projection.notes.filter((note) =>
-          note.includes("other revision"),
-        );
-        expect(counted, label).toEqual(
-          others ? [`${others} other revision${others === 1 ? "" : "s"} will be rebased.`] : [],
-        );
-        await f.capability.dispose(preparation.prepared.handleId);
-        moved += 1;
+        f.jj("status");
+        /** Read each named revision's ids and its parents' names, topmost first. */
+        const read = (revset = 'subject(regex:"^r[0-9]$")') =>
+          new Map(
+            f
+              .jj(
+                "--ignore-working-copy",
+                "log",
+                "--no-graph",
+                "-r",
+                revset,
+                "-T",
+                'description.first_line() ++ " " ++ commit_id ++ " " ++ change_id ++ " " ++ parents.map(|p| p.description().first_line()).join(",") ++ "\\n"',
+              )
+              .trim()
+              .split("\n")
+              .map((line) => {
+                const [name, revisionId, logicalId, parents] = line.split(" ");
+                return [
+                  name!,
+                  { revisionId: revisionId!, logicalId: logicalId!, parents: parents!.split(",") },
+                ] as const;
+              }),
+          );
+        // Each move starts from the graph that the last one left.
+        for (let turn = 0; turn < 8 && moved < RANDOM_MOVES; turn += 1) {
+          const before = read();
+          let target = names[random(names.length)]!;
+          const chosen = [...before.keys()].filter((name) => name !== target && random(3) === 0);
+          if (chosen.length < 2) continue;
+          const placement = (["onto", "after", "before"] as const)[random(3)]!;
+          const stack = scope
+            ? [
+                ...read(
+                  `descendants(${chosen.map((name) => before.get(name)!.revisionId).join("|")})`,
+                ).keys(),
+              ]
+            : chosen;
+          // Most destinations are in the stack, and checking that refusal takes as long as a move.
+          if (stack.includes(target) && ++refusals > 3) {
+            const outside = names.filter((name) => !stack.includes(name));
+            if (!outside.length) continue;
+            target = outside[random(outside.length)]!;
+          }
+          const label = `seed ${seed}, turn ${turn}: ${chosen.join(" ")} ${placement} ${target}`;
+          const refOf = (name: string) => {
+            const { revisionId, logicalId } = before.get(name)!;
+            return { revisionId, logicalId };
+          };
+          const preparation = await f.capability.prepare(
+            {
+              kind: "rebase",
+              sources: chosen.map(refOf) as [ExtensionVcsMutationRevisionRef],
+              destination: refOf(target),
+              placement,
+              ...(scope ? { scope } : {}),
+            },
+            { cwd: f.dir },
+          );
+          if (preparation.kind === "refused") {
+            // Two equal moves within one second would give one commit id twice, which JJ rejects.
+            if (preparation.providerText?.includes("already exists")) continue;
+            expect(preparation.reason, label).toBe(
+              stack.includes(target)
+                ? "This revision moves too. Pick another one as the destination."
+                : "The revisions are already in that position. Nothing would change.",
+            );
+            continue;
+          }
+          if (preparation.kind !== "ready")
+            throw new Error(`${label}: ${JSON.stringify(preparation)}`);
+          const { facts, projection } = preparation.prepared;
+          expect(
+            facts.moved?.map(({ description }) => description.trim()),
+            label,
+          ).toEqual(scope && stack);
+          const result = await f.capability.apply(preparation.prepared.handleId, f.execution, {
+            cwd: f.dir,
+          });
+          if (result.kind !== "ran") throw new Error(`${label}: ${JSON.stringify(result)}`);
+          expect(result.verdict, label).toMatchObject({
+            outcome: "completed",
+            headline: expect.stringContaining(`Moved ${stack.length} revisions ${placement}`),
+            selectAfter: { logicalId: before.get(stack[0]!)!.logicalId },
+          });
+          // JJ's own ids say which others were rewritten; the preview must have counted those.
+          const after = read();
+          const others = names.filter(
+            (name) =>
+              !stack.includes(name) && before.get(name)!.revisionId !== after.get(name)!.revisionId,
+          ).length;
+          expect(
+            projection.notes.filter((note) => /other revision| behind\./.test(note)),
+            label,
+          ).toEqual(
+            !others
+              ? []
+              : placement === "onto"
+                ? [
+                    `${countOf(others, "revision")} above ${others === 1 ? "stays" : "stay"} behind.`,
+                  ]
+                : [`${countOf(others, "other revision")} will be rebased.`],
+          );
+          if (scope) {
+            // The stack keeps its shape. Only its lowest ones sit on the destination instead.
+            const lost: string[] = [];
+            for (const name of stack) {
+              const inside = before.get(name)!.parents.filter((parent) => stack.includes(parent));
+              expect(after.get(name)!.parents, `${label}: ${name}`).toEqual(
+                expect.arrayContaining(inside.length || placement === "before" ? inside : [target]),
+              );
+              if (inside.length)
+                for (const parent of before.get(name)!.parents)
+                  if (!after.get(name)!.parents.includes(parent)) lost.push(`${name} ${parent}`);
+            }
+            const tops = stack.filter(
+              (name) => !stack.some((other) => before.get(other)!.parents.includes(name)),
+            );
+            if (placement === "before")
+              expect(after.get(target)!.parents, label).toEqual(expect.arrayContaining(tops));
+            const warned = projection.warnings.flatMap(
+              (line) =>
+                /"(r\d)" will no longer merge \w+ "(r\d)"\.$/.exec(line)?.slice(1).join(" ") ?? [],
+            );
+            expect(warned.sort(), label).toEqual(lost.sort());
+          }
+          await f.capability.dispose(preparation.prepared.handleId);
+          moved += 1;
+        }
       }
-    }
-  },
-  120_000,
-);
+    },
+    120_000,
+  );

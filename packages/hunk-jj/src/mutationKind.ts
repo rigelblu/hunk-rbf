@@ -36,7 +36,11 @@ export interface JjDescribeJudgmentEvidence {
 export interface JjRevisionArgument {
   revision: ExtensionVcsMutationRevisionRef;
 }
-export type JjMutationArgument = string | JjRevisionArgument;
+/** The lowest of several revisions, so that one on top of another stays there. */
+export interface JjRootsArgument {
+  rootsOf: readonly ExtensionVcsMutationRevisionRef[];
+}
+export type JjMutationArgument = string | JjRevisionArgument | JjRootsArgument;
 
 /** Why the kind will not run this request. */
 export interface JjMutationRefusal {

@@ -516,9 +516,11 @@ export function LogApp({
     );
     const previous =
       targetIndex > 0 ? snapshot.rows[targetIndex - 1]?.commit.nativeGraph : undefined;
+    const moved = operations.movedRevisions();
     return {
-      sourceRevisionIds: operation.sources.map((source) => source.revisionId),
-      sourceLabels: operation.sources.map((source) => sanitizeTerminalLine(source.displayId)),
+      sourceRevisionIds: moved.ids,
+      sourceLabels: moved.lowest.map((source) => sanitizeTerminalLine(source.displayId)),
+      withDescendants: operation.withDescendants,
       destinationRevisionId: destination?.revisionId,
       destinationLabel: destination ? sanitizeTerminalLine(destination.displayId) : undefined,
       placement: operation.placement,
@@ -528,9 +530,8 @@ export function LogApp({
   // Geometry and paint consume the same adopted context; layout effects settle changes before paint.
   const rebasePresentation = controller.getRebasePresentation();
   const operationDocked = operation.modal?.presentation === "docked";
-  const reservesOperationRows = operationDocked || Boolean(operation.rebaseScopeOpen);
   const replacesStatus =
-    reservesOperationRows &&
+    operationDocked &&
     !operations.hasCustomModal() &&
     (operation.phase !== "destination" ||
       operation.operation === "squash" ||
@@ -600,6 +601,7 @@ export function LogApp({
     : null;
   const captionIdColors = resolveChangeIdColors(logPalette, theme.background);
   const rebaseContext = Boolean(desiredRebasePresentation);
+  const movedCount = desiredRebasePresentation?.sourceRevisionIds.length ?? 0;
   const splitContext = operationDocked && operation.operation === "split";
   const actionContext =
     squashContext || Boolean(capturedAbandonSource) || rebaseContext || splitContext;
@@ -607,13 +609,13 @@ export function LogApp({
     ? ""
     : operation.phase === "result"
       ? `Rebase · Result${operation.refreshFailed ? " · History may be out of date" : ""}`
-      : `Rebase · ${operation.sources.length} source${operation.sources.length === 1 ? "" : "s"} · Scope: Revisions`;
+      : `Rebase · ${movedCount} revision${movedCount === 1 ? "" : "s"}${operation.withDescendants ? ", with descendants" : ""}`;
   const rebaseCopySuffix = rebaseContext
     ? fitRebaseCopyNoticeSuffix(rebaseLine, rebaseCopyNotice.text ?? "", contextWidth)
     : "";
   const historyContextLines = [
     ...(rebaseContext
-      ? [rebaseLine]
+      ? [fitText(rebaseLine, contextWidth, "…")]
       : splitContext
         ? ["Split"]
         : squashContext
@@ -653,9 +655,7 @@ export function LogApp({
     query: queryView,
     contextRows: historyContextLines.length,
   });
-  const operationRows = reservesOperationRows
-    ? (operation.modal?.rows?.(operationFrame()) ?? 0)
-    : 0;
+  const operationRows = operationDocked ? (operation.modal?.rows?.(operationFrame()) ?? 0) : 0;
   const selectionStatusLines: string[] = [];
   if (selectionFooter && (snapshot.search || transientNotice || snapshot.notice)) {
     const room = Math.max(
@@ -1166,7 +1166,6 @@ export function LogApp({
     "hunk.history.squash": () => {
       void operations.beginSources("squash");
     },
-    "hunk.history.rebaseScope": () => operations.openRebaseScope(),
     "hunk.history.rebase": () => {
       void operations.beginSources("rebase");
     },
@@ -1231,10 +1230,6 @@ export function LogApp({
   const commands = buildHistoryCommands({
     getSnapshot: controller.getSnapshot,
     getOperation: operations.getSnapshot,
-    canRebaseScope: () =>
-      operations.hasBuiltInRebasePresentation() &&
-      ["destination", "preparing"].includes(operations.getSnapshot().phase) &&
-      !operations.getSnapshot().find,
     handlers: Object.fromEntries(
       Object.entries(commandHandlers).map(([id, handler]) => [
         id,
@@ -1380,8 +1375,6 @@ export function LogApp({
       { kind: "separator" },
       commandItem("hunk.history.openFirstParent"),
       commandItem("hunk.history.openParent"),
-      { kind: "separator" },
-      commandItem("hunk.history.rebaseScope"),
     ],
     help: [commandItem("hunk.app.toggleHelp"), commandItem("hunk.history.showAbout")],
   };
@@ -1906,12 +1899,6 @@ export function LogApp({
         return (
           <box key={index} style={{ height: 1, flexDirection: "row" }}>
             <text
-              onMouseUp={(event: TuiMouseEvent) => {
-                if (desiredRebasePresentation && event.button === MouseButton.LEFT) {
-                  event.stopPropagation();
-                  executeCommand("hunk.history.rebaseScope");
-                }
-              }}
               fg={actionContext && index === 0 ? theme.text : theme.muted}
               style={{ height: 1, flexGrow: copyWords ? 0 : 1, flexShrink: 0 }}
             >
@@ -1940,12 +1927,7 @@ export function LogApp({
               )}
             </text>
             {copyWords ? (
-              // The copy words sit beside the Scope target, never inside it.
-              <text
-                fg={theme.muted}
-                style={{ height: 1, flexGrow: 1 }}
-                onMouseUp={(event: TuiMouseEvent) => event.stopPropagation()}
-              >
+              <text fg={theme.muted} style={{ height: 1, flexGrow: 1 }}>
                 {copyWords}
               </text>
             ) : null}
@@ -2757,11 +2739,7 @@ export function LogApp({
         </box>
       ) : null}
       {minimal ? contextBlock : null}
-      {operationDocked ? (
-        operation.modal!.render(operationFrame())
-      ) : operation.rebaseScopeOpen ? (
-        <box style={{ height: operationRows, width: "100%" }} />
-      ) : null}
+      {operationDocked ? operation.modal!.render(operationFrame()) : null}
       {resultNotice ? (
         <HistoryResultNotice
           text={resultNotice}

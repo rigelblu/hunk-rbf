@@ -695,7 +695,7 @@ describe("HK-110 compact rows in the real terminal", () => {
       expect(before.size).toBeGreaterThan(8);
       // Each step's own line, which the idle screen and its footer never show.
       const steps = [
-        ["R", /^ Rebase · \d+ source/m],
+        ["R", /^ Rebase · \d+ revision/m],
         ["S", /↑↓ Destination · Esc Cancel/],
         ["a", /^ Abandon · /m],
       ] as const;

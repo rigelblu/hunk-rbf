@@ -393,10 +393,9 @@ export function cleanRebaseResultNotice(
   )
     return null;
   const change = result.change.value;
-  const request = prepared.request;
-  const endpoints = new Set(
-    [...request.sources, request.destination].map((endpoint) => endpoint.revisionId),
-  );
+  const { facts, request } = prepared;
+  const moved = facts.moved ?? request.sources;
+  const endpoints = new Set([...moved, request.destination].map((endpoint) => endpoint.revisionId));
   const entries = change.revisions.filter((entry) =>
     entry.before.some((r) => endpoints.has(r.revisionId)),
   );
@@ -409,7 +408,9 @@ export function cleanRebaseResultNotice(
         entry.after.length === 1 &&
         entry.after[0]!.revisionId !== entry.before[0]!.revisionId,
     ) ||
-    prepared.facts.revisions.some((r) => endpoints.has(r.revisionId) && r.isDivergent) ||
+    [...facts.revisions, ...(facts.moved ?? [])].some(
+      (r) => endpoints.has(r.revisionId) && r.isDivergent,
+    ) ||
     change.revisions.some(
       (entry) =>
         entry.before.length > 1 ||
@@ -423,7 +424,7 @@ export function cleanRebaseResultNotice(
     mutationEffectKey(prepared.preview) !== mutationEffectKey(change)
   )
     return null;
-  return request.sources.length === 1 ? "Rebased." : `${request.sources.length} revisions rebased.`;
+  return moved.length === 1 ? "Rebased." : `${moved.length} revisions rebased.`;
 }
 
 /** Trust the Abandon provider's command-edge verdict after native settlement, including unrelated writers. */

@@ -646,9 +646,6 @@ export function destinationLayout(
           },
         ]
       : []),
-    ...(matchingRebase && !tooSmall
-      ? [{ id: "scope", keyLabel: "", label: "Scope", run: () => flow.openRebaseScope?.() }]
-      : []),
     {
       id: "cancel",
       keyLabel: "Esc",
@@ -718,7 +715,7 @@ export function destinationLayout(
         ]
       : [];
   const requiredContextLines = [...pinnedLines, ...wrapText(refusal ?? "", width).filter(Boolean)];
-  // Keep exact target and scope complete; a diagnostic excerpt must never replace them.
+  // Keep the exact target complete; a diagnostic excerpt must never replace them.
   if (matchingRebase && !tooSmall && requiredContextLines.length > availableContextRows()) {
     tooSmall = true;
     actions = actions.filter((action) => action.id === "cancel");
@@ -925,40 +922,10 @@ export function HistoryOperationView({
   const theme = frame.theme;
   const width = Math.max(1, frame.terminalWidth - 2);
   if (
-    !s.rebaseScopeOpen &&
     flow.hasBuiltInRebasePresentation?.() &&
     ["destination", "preparing", "applying", "result"].includes(s.phase)
   )
     return <RebaseInlineView flow={flow} frame={frame} />;
-  if (s.rebaseScopeOpen) {
-    const back = () => flow.closeRebaseScope?.(s.visit!);
-    const modalWidth = Math.min(64, Math.max(1, frame.terminalWidth - 4));
-    return (
-      <ConfirmDialog
-        title="Rebase scope"
-        width={modalWidth}
-        height={confirmDialogHeight(3, true)}
-        terminalWidth={frame.terminalWidth}
-        terminalHeight={frame.terminalHeight}
-        theme={theme}
-        compact
-        primaryMouseOnly
-        onClose={back}
-        actions={[
-          { id: "choose", keyLabel: "Enter", label: "Revisions", focused: true, run: back },
-          { id: "back", keyLabel: "Esc", label: "Back", run: back },
-        ]}
-      >
-        <text fg={theme.text}>Revisions [current]</text>
-        <text fg={theme.muted}>
-          {fitText("Branch — unavailable in this build", Math.max(1, modalWidth - 4), "…")}
-        </text>
-        <text fg={theme.muted}>
-          {fitText("Descendants — unavailable in this build", Math.max(1, modalWidth - 4), "…")}
-        </text>
-      </ConfirmDialog>
-    );
-  }
   const recovery = isHistoryRecoveryOperation(s.operation);
   if (
     recovery ||

@@ -18,10 +18,13 @@ import {
   HISTORY_REFRESH_FAILURE,
 } from "./mutationPresentation";
 
-/** Lists the Onto/After/Before choices a choosing Rebase dock offers, the current one bracketed. */
+/**
+ * Lists the Onto/After/Before choices a choosing Rebase dock offers, and With descendants where the
+ * provider can do it. What is on is bracketed.
+ */
 function rebasePlacementActions(flow: HistoryOperationViewFlow): ConfirmDialogAction[] {
   const s = flow.getSnapshot();
-  return (
+  const placements = (
     [
       ["onto", "o", "Onto"],
       ["after", "A", "After"],
@@ -33,6 +36,22 @@ function rebasePlacementActions(flow: HistoryOperationViewFlow): ConfirmDialogAc
     label: s.placement === placement ? `[${label}]` : label,
     run: () => flow.choosePlacement(s.visit!, placement, s.attempt),
   }));
+  if (!s.canMoveDescendants) return placements;
+  return [
+    ...placements,
+    {
+      id: "descendants",
+      keyLabel: "s",
+      label: s.withDescendants ? "[With descendants]" : "With descendants",
+      run: () => flow.toggleDescendants(s.visit!, s.attempt),
+    },
+  ];
+}
+
+/** Says how many of the revisions that move the user can't see, because this view leaves them out. */
+function hiddenMoveLine(flow: HistoryOperationViewFlow) {
+  const { ids, hidden } = flow.movedRevisions();
+  return hidden ? `${ids.length} revisions will move, ${hidden} of them not in this view.` : "";
 }
 
 /** Counts the rows a choosing dock keeps for its ready action extent, so readiness can't move history. */
@@ -222,6 +241,7 @@ export function rebaseDockLayout(flow: HistoryOperationViewFlow, frame: HistoryM
         ? [s.reason || (s.checkingVisible ? "Checking…" : "")]
         : [
             s.reason || flow.destinationRefusal(destination) || "",
+            s.prepared ? hiddenMoveLine(flow) : "",
             ...(s.prepared ? rebasePreviewLines(s.prepared) : []),
             s.providerText !== s.reason ? s.providerText : "",
           ];

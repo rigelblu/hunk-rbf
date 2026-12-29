@@ -1139,14 +1139,8 @@ async function resolveArguments(
   }
   const args: string[] = [];
   const addresses: ResolvedAddress[] = [];
-  for (const argument of plan.args) {
-    if (typeof argument === "string") {
-      args.push(argument);
-      continue;
-    }
-    const observed = facts.revisions.find(
-      (revision) => revision.revisionId === argument.revision.revisionId,
-    );
+  const addressOf = (ref: ExtensionVcsMutationRevisionRef) => {
+    const observed = facts.revisions.find((revision) => revision.revisionId === ref.revisionId);
     if (!observed) throw new Error("A mutation kind named a revision the facts do not hold.");
     const useChangeId =
       observed.logicalId !== undefined &&
@@ -1155,8 +1149,14 @@ async function resolveArguments(
     const address = useChangeId
       ? `change_id(${observed.logicalId})`
       : `commit_id(${observed.revisionId})`;
-    args.push(address);
     addresses.push({ address, revisionId: observed.revisionId });
+    return address;
+  };
+  for (const argument of plan.args) {
+    if (typeof argument === "string") args.push(argument);
+    else if ("rootsOf" in argument)
+      args.push(`roots(${argument.rootsOf.map(addressOf).join("|")})`);
+    else args.push(addressOf(argument.revision));
   }
   await verifyAddresses(session, facts.operationId, addresses);
   return { args, addresses, commandWord };
@@ -1654,6 +1654,12 @@ async function prepareMutation(
       revisions.push(toPublicRevision(observed));
     }
     facts = { providerVersion, operationId, revisions, files: pending.files };
+    if (request.kind === "rebase" && request.scope === "descendants") {
+      // JJ's dry run leaves out what is in place already, so only this read names all that moves.
+      const marked = request.sources.map((source) => `commit_id(${source.revisionId})`).join("|");
+      const moved = await readRevisions(session, operationId, `descendants(${marked})`);
+      facts.moved = moved.map(toPublicRevision);
+    }
 
     // jj's snapshot gives a pending working copy and every revision above it a new commit id, and a
     // divergent change has no usable change id. A command would then reach the old commit.
@@ -1948,6 +1954,7 @@ function confirmedShape(mutation: PreparedMutation): string {
         }
       : null,
     named: prepared.facts.revisions.map((revision) => revision.revisionId),
+    moved: prepared.facts.moved?.map((revision) => revision.revisionId),
     hasPreview: prepared.preview !== undefined,
     revisions: revisions.map((entry) => JSON.stringify(entry)).sort(),
     bookmarks,
@@ -2250,6 +2257,7 @@ export function createJjMutationCapability({
               (kind !== "describe" && kind !== "describe-editor") ||
               supportsDescribeProfile(providerVersion, process.platform),
           ),
+          rebaseScopes: ["descendants"],
           providerVersion,
         };
       } catch (error) {
