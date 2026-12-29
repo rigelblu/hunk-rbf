@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.26.0 (2026-12-28)
+
+History says which workspaces hold no changes, can sit on your terminal's own background, and keeps the keys you press while it refreshes.
+
 ## 🟠⋯ Added for End Users
 
 - 2026-12-28 - feat (ux) | see my terminal's own background behind history too with `transparent_background = true`; before, only reviews followed it (#hk-191)
