@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.27.0 (2026-12-29)
+
+Rebase moves several revisions in one step, alone or with everything on top of them, and says which stay behind.
+
 ## 🟠⋯ Added for End Users
 
 - 2026-12-29 - feat (ux) | move JJ revisions with everything on top of them: press s while choosing the place. Without it, Rebase now says how many revisions stay behind (#hk-88.3)
