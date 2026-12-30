@@ -325,16 +325,22 @@ export async function prepareJjHistory(
   options: JjHistoryOptions,
 ): Promise<PreparedJjHistory> {
   options.signal?.throwIfAborted();
-  const operationId = (
-    await runJjHistoryQuery(
+  // Neither answer needs the other one. Both reads end before either failure is reported, and a
+  // failed operation read is reported first.
+  const [operation, fingerprint] = await Promise.allSettled([
+    runJjHistoryQuery(
       ["op", "log", "--no-graph", "--limit", "1", "--template", 'id ++ "\\n"'],
       options,
       input.kind === "expression",
-    )
-  ).trim();
+    ),
+    getJjConfigFingerprint(options),
+  ]);
+  if (operation.status === "rejected") throw operation.reason;
+  const operationId = operation.value.trim();
   if (!/^[0-9a-f]{128}$/.test(operationId))
     throw new Error("Jujutsu returned an invalid operation identity.");
-  const configFingerprint = await getJjConfigFingerprint(options);
+  if (fingerprint.status === "rejected") throw fingerprint.reason;
+  const configFingerprint = fingerprint.value;
   const plan: PreparedJjHistory = {
     operationId,
     configFingerprint,
@@ -751,19 +757,20 @@ export async function planJjHistoryRangeReview(
   return { kind: "revision-range", fromRevisionId, toRevisionId: newest };
 }
 
-/** Run a small synchronous JJ query used only to establish the repository root. */
-function resolveHistoryRepoRoot(
-  { cwd, jjExecutable = "jj" }: JjHistoryOptions,
+/** Run a small JJ query used only to establish the repository root. */
+async function resolveHistoryRepoRoot(
+  { cwd, jjExecutable = "jj", signal }: JjHistoryOptions,
   /** Report a failure with the expression-input error text instead of today's first line. */
   expressionErrors = false,
 ) {
-  let result: ReturnType<typeof Bun.spawnSync>;
+  let result: Awaited<ReturnType<typeof runAbortableCommand>>;
   try {
-    result = Bun.spawnSync(
+    result = await runAbortableCommand(
       [jjExecutable, "--ignore-working-copy", "--no-pager", "--color", "never", "root"],
-      { cwd, env: { ...process.env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+      { cwd, signal, env: { ...process.env } },
     );
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     throw new HunkExtensionUserError(`Could not run ${jjExecutable}.`, {
       suggestions: ["Install Jujutsu or configure Hunk to use another VCS backend."],
     });
@@ -771,16 +778,15 @@ function resolveHistoryRepoRoot(
   if (result.exitCode !== 0) {
     if (expressionErrors) {
       throw new HunkExtensionUserError(
-        filterJjExpressionError(result.stderr?.toString() ?? "") ||
-          "Jujutsu could not read this repository.",
+        filterJjExpressionError(result.stderr) || "Jujutsu could not read this repository.",
       );
     }
-    const message = result.stderr?.toString().trim().split("\n")[0];
+    const message = result.stderr.trim().split("\n")[0];
     throw new HunkExtensionUserError(message || "Jujutsu could not read this repository.", {
       suggestions: ["Run `hunk log --vcs jj` from a Jujutsu workspace."],
     });
   }
-  const repoRoot = result.stdout?.toString().trim();
+  const repoRoot = result.stdout.trim();
   if (!repoRoot) throw new Error("Jujutsu returned an empty repository root.");
   return normalizePathForOS(repoRoot);
 }
@@ -811,7 +817,14 @@ export async function recordJjWorkingCopy({ cwd, jjExecutable = "jj", signal }: 
 /** Tell whether JJ's log left a commit's emptiness open, which it does for working copies alone. */
 const isUnknownWorkingCopy = (commit: ExtensionVcsHistoryCommit) => commit.isEmpty === undefined;
 
-/** Open a bounded, cancellable cursor over one long-lived `jj log` process. */
+/**
+ * Open a bounded, cancellable cursor over one long-lived `jj log` process.
+ *
+ * With `existingPrepared` it opens another view of what a first one prepared, at the repository
+ * root that one found as its `cwd`. Every view checks JJ's settings while its rows load, and
+ * refuses to open when they changed. A view opened from another one, and any in JJ's own style,
+ * checks them again before it hands over a page.
+ */
 export async function openJjHistory(
   input: ExtensionVcsHistoryInput,
   options: JjHistoryOptions & {
@@ -824,11 +837,21 @@ export async function openJjHistory(
 ): Promise<ExtensionVcsHistorySource & { repoRoot: string }> {
   const { cwd, jjExecutable = "jj", signal } = options;
   signal?.throwIfAborted();
-  const repoRoot = resolveHistoryRepoRoot({ cwd, jjExecutable }, input.kind === "expression");
   const graphStyle: ExtensionVcsHistoryGraphStyle =
     requestedGraphStyle ?? options.graphStyle ?? "default";
-  const prepared =
-    existingPrepared ?? (await prepareJjHistory(input, { ...options, cwd: repoRoot }));
+  let repoRoot = cwd;
+  let prepared = existingPrepared;
+  if (!prepared) {
+    // The same rule as in `prepareJjHistory`: a missing repository is reported first.
+    const [root, plan] = await Promise.allSettled([
+      resolveHistoryRepoRoot({ cwd, jjExecutable, signal }, input.kind === "expression"),
+      prepareJjHistory(input, options),
+    ]);
+    if (root.status === "rejected") throw root.reason;
+    if (plan.status === "rejected") throw plan.reason;
+    repoRoot = root.value;
+    prepared = plan.value;
+  }
   signal?.throwIfAborted();
   const expression =
     input.kind === "expression"
@@ -845,14 +868,12 @@ export async function openJjHistory(
       );
     signal?.throwIfAborted();
   };
-  if (existingPrepared) await assertContext(signal);
 
   const reopener = async (
     targetStyle: ExtensionVcsHistoryGraphStyle,
     reopenerOptions: { signal?: AbortSignal } = {},
   ) => {
     reopenerOptions.signal?.throwIfAborted();
-    await assertContext(reopenerOptions.signal);
     return openJjHistory(
       input,
       { ...options, cwd: repoRoot, signal: reopenerOptions.signal },
@@ -862,6 +883,8 @@ export async function openJjHistory(
   };
 
   if (input.maxCount === 0) {
+    // No rows load here, so nothing below checks the settings of another view.
+    if (existingPrepared) await assertContext(signal);
     if (input.kind === "expression") {
       await runJjHistoryQuery(
         [
@@ -1079,7 +1102,6 @@ export async function openJjHistory(
       }
       reading = true;
       try {
-        if (existingPrepared || nativeParser) await assertContext(signal);
         const target = Math.min(Math.max(1, limit), 256);
         while (
           (nativeParser?.count ?? queue.length) < target &&
@@ -1089,8 +1111,9 @@ export async function openJjHistory(
         )
           await waitForData(signal);
         if (signal?.aborted) throw signal.reason ?? new Error("History read aborted.");
-        if (failure) throw failure;
+        // A setting that changed meanwhile can be why JJ failed, so it's named first.
         if (existingPrepared || nativeParser) await assertContext(signal);
+        if (failure) throw failure;
         const commits = nativeParser ? nativeParser.read(target) : queue.splice(0, target);
         if (!completed && !closed && (nativeParser ? !nativeParser.pressured : queue.length < 256))
           child.stdout!.resume();
