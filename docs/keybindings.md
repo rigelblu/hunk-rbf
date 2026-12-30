@@ -140,6 +140,7 @@ History-specific commands:
 | `hunk.history.rebase`                  | Rebase revision…                                | `R`                          |
 | `hunk.history.abandon`                 | Abandon one revision                            | `a`                          |
 | `hunk.history.splitRevision`           | Split a revision in two                         | _(none)_                     |
+| `hunk.history.splitFiles`              | Split the files you selected off their revision | `s`                          |
 | `hunk.history.openFirstParent`         | Compare with first parent                       | _(none)_                     |
 | `hunk.history.openParent`              | Choose a parent to compare                      | _(none)_                     |
 | `hunk.history.showAbout`               | Show application information                    | _(none)_                     |

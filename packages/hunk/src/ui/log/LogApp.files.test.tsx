@@ -5,7 +5,12 @@ import { act } from "react";
 import { createTestExtensionSession } from "../../../../../test/helpers/extension-session";
 import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import { createInteractiveSessionInitialization } from "../../core/session/initialization";
-import type { ExtensionVcsHistoryChangedFiles } from "../../extension-api/types";
+import type {
+  ExtensionVcsHistoryChangedFiles,
+  ExtensionVcsMutationPreparation,
+  ExtensionVcsMutationRequest,
+  ExtensionVcsMutationResult,
+} from "../../extension-api/types";
 import type { InteractiveHistoryRuntime } from "../history/types";
 import { ThemeController } from "../theme/controller";
 import { LogApp } from "./LogApp";
@@ -25,6 +30,8 @@ async function mountTestHistory({
   width = 100,
   height = 26,
   keybindings = {} as InteractiveHistoryRuntime["keybindings"],
+  mutations = undefined as InteractiveHistoryRuntime["mutations"],
+  beforeReopen = async () => {},
 } = {}) {
   const bodies: [string, string, string][] = [
     ["@  ", "│  ", "│  "],
@@ -86,6 +93,7 @@ async function mountTestHistory({
     notices: [],
     customThemes: [],
     keybindings,
+    ...(mutations ? { mutations } : {}),
     initialGraphView: graph,
     initialViewPreferences: preferences,
     promptSaveViewPreferences: false,
@@ -95,7 +103,10 @@ async function mountTestHistory({
       viewPreferences: preferences,
     }),
     planReview: async (commit) => ({ kind: "revision-show", revisionId: commit.revisionId }),
-    reopenSource: async () => source,
+    reopenSource: async () => {
+      await beforeReopen();
+      return source;
+    },
     close: async () => {},
   };
   const controller = new LogController(runtime);
@@ -278,7 +289,7 @@ test("a second l goes into the files, where j, m and h mean files", async () => 
   await press("j");
   await press("l");
   const entered = await press("l");
-  expect(entered.join("\n")).toContain("m Select file · h Back");
+  expect(entered.join("\n")).toContain("m Select file · s Split · h Back");
   await press("j");
   const marked = await press("m");
   expect(linesFrom(marked, "commit 1", 4)).toEqual([
@@ -353,4 +364,393 @@ test("cuts paths, not the status or the conflict, in a narrow window", async () 
   const lines = await press("j");
   expect(lines.join("\n")).toMatch(/M …\/both\.ts conflict/);
   for (const text of lines) expect(text.length).toBeLessThanOrEqual(30);
+});
+
+/** Stand in for a provider that can split by files, and keep what it was asked. */
+function createTestSplitProvider({
+  refusal = "",
+  warnings = [] as string[],
+  offers = true,
+  outcome = "completed" as "completed" | "failed",
+} = {}) {
+  const requests: ExtensionVcsMutationRequest[] = [];
+  const applied: string[] = [];
+  const mutations: NonNullable<InteractiveHistoryRuntime["mutations"]> = {
+    availability: async () => ({
+      kind: "supported",
+      kinds: ["split"],
+      ...(offers ? { splitScopes: ["files"] as const } : {}),
+      providerVersion: "test",
+    }),
+    prepare: async (request): Promise<ExtensionVcsMutationPreparation> => {
+      requests.push(request);
+      if (refusal) return { kind: "refused", reason: refusal };
+      return {
+        kind: "ready",
+        prepared: {
+          handleId: `handle-${requests.length}`,
+          request,
+          facts: {
+            providerVersion: "test",
+            operationId: "op",
+            revisions: [],
+            files: { kind: "pending", paths: ["src/unsaved.ts"] },
+          },
+          projection: {
+            headline: "Split revision",
+            notes: ["The provider's own words."],
+            warnings,
+            named: [],
+          },
+          isInteractive: false,
+        },
+      };
+    },
+    apply: async (handleId): Promise<ExtensionVcsMutationResult> => {
+      applied.push(handleId);
+      const isDone = outcome === "completed";
+      return {
+        kind: "ran",
+        process: {
+          started: true,
+          exitCode: isDone ? 0 : 1,
+          signal: null,
+          wasInterrupted: false,
+          terminal: "captured",
+          terminalRestored: true,
+          text: "",
+        },
+        change: {
+          kind: "read",
+          value: {
+            operations: isDone
+              ? [{ operationId: "op2", description: "split", isSnapshot: false, isOwn: true }]
+              : [],
+            revisions: [],
+            bookmarks: [],
+          },
+        },
+        verdict: {
+          outcome,
+          headline: isDone ? "Split completed" : "Split did not complete",
+          notes: [],
+          warnings: isDone ? warnings : [],
+          named: [],
+          ...(isDone ? { selectAfter: { revisionId: "r1" } } : {}),
+        },
+        isWorkingCopyStale: false,
+      };
+    },
+    dispose: async () => {},
+  };
+  return { mutations, requests, applied };
+}
+
+/** Wait for the action's own reads, which end some turns after the key. */
+async function framesUntil(frame: () => Promise<string[]>, text: string) {
+  for (let turn = 0; turn < 60; turn += 1) {
+    const lines = await frame();
+    if (lines.join("\n").includes(text)) return lines;
+    await act(async () => Bun.sleep(5));
+  }
+  throw new Error(`Never saw ${text}:\n${(await frame()).join("\n")}`);
+}
+
+/** Open the files of `commit 1`, and select its first and third one. */
+async function selectTestFiles(press: (key: string) => Promise<string[]>) {
+  for (const key of ["j", "l", "l", "m", "j", "j", "m"]) await press(key);
+}
+
+test.each([
+  { view: "jj style", options: {} },
+  { view: "Graph view", options: { graphStyle: "default" as const } },
+  { view: "the timeline", options: { graphStyle: "default" as const, graph: false } },
+])("s asks about the selected files with the list on screen, in $view", async ({ options }) => {
+  const provider = createTestSplitProvider({ warnings: ["Read this first."] });
+  const { controller, setup, press, frame, outcomes } = await mountTestHistory({
+    ...options,
+    mutations: provider.mutations,
+  });
+  await selectTestFiles(press);
+  const before = await frame();
+  await press("s");
+  const asking = await framesUntil(frame, "Enter Split");
+  const text = asking.join("\n");
+  expect(text).toMatch(
+    /Read this first\.\n *2 selected files stay in the original revision\.\n *Pending changes:\n *src\/unsaved\.ts\n *Enter Split · Esc Cancel/,
+  );
+  expect(text).not.toContain("The provider's own words.");
+  const list = (lines: string[]) => lines.filter((line) => /src\/(added|both|new)/.test(line));
+  expect(list(asking)).toEqual(list(before));
+  expect(list(asking)).toHaveLength(3);
+  const rows = JSON.stringify(controller.getFileList()?.rows);
+  expect(rows).toContain('"isHighlighted":true');
+  expect(provider.requests).toEqual([
+    {
+      kind: "split",
+      source: { revisionId: "r1" },
+      files: [{ path: "src/added.ts" }, { path: "src/new.ts", previousPath: "src/old.ts" }],
+    },
+  ]);
+  expect(controller.getSnapshot().insideFiles).toBe(false);
+  // Neither a key nor a click reaches the files or another revision.
+  for (const key of ["j", "k", "m", "l", "h", "g", "G", "s", "a", "R"]) await press(key);
+  for (const [index, line] of asking.entries())
+    if (/commit \d|src\/(added|both|new)/.test(line)) {
+      const mark = line.indexOf("✓");
+      for (const x of [mark, line.search(/commit|src/)]) if (x >= 0) await click(setup, x, index);
+    }
+  expect(await frame()).toEqual(asking);
+  expect(JSON.stringify(controller.getFileList()?.rows)).toBe(rows);
+  expect([provider.requests.length, provider.applied, outcomes]).toEqual([1, [], []]);
+  // Esc goes back into the files, at the same one, with the same marks.
+  await press("escape");
+  expect(await framesUntil(frame, "s Split")).toEqual(before);
+  await press("m");
+  expect(controller.getSnapshot().fileSelection?.selected.size).toBe(1);
+});
+
+test("Enter splits once, and then nothing is selected any more", async () => {
+  const provider = createTestSplitProvider();
+  const { controller, press, frame } = await mountTestHistory({ mutations: provider.mutations });
+  await selectTestFiles(press);
+  await press("s");
+  await framesUntil(frame, "Enter Split");
+  await press("\r");
+  await framesUntil(frame, "1 revision was split.");
+  expect(provider.applied).toEqual(["handle-1"]);
+  expect(controller.getSnapshot().fileSelection).toBeNull();
+  expect(controller.getSnapshot()).toMatchObject({ filesShown: true, insideFiles: false });
+  expect((await frame()).join("\n")).not.toContain("✓");
+});
+
+test("a split with a warning keeps its message open, and the list comes back after it", async () => {
+  const provider = createTestSplitProvider({ warnings: ["This revision has a conflict."] });
+  const { controller, press, frame } = await mountTestHistory({ mutations: provider.mutations });
+  await selectTestFiles(press);
+  await press("s");
+  await framesUntil(frame, "Enter Split");
+  await press("\r");
+  const result = (await framesUntil(frame, "Esc Close")).join("\n");
+  expect(result).toContain("1 revision was split.");
+  expect(result).toContain("This revision has a conflict.");
+  expect(result).not.toContain("src/added.ts");
+  expect(controller.getSnapshot().fileSelection).toBeNull();
+  await press("escape");
+  const closed = (await framesUntil(frame, "src/added.ts")).join("\n");
+  expect(closed).not.toContain("✓");
+});
+
+test.each(["refused", "failed"] as const)(
+  "a %s split leaves the list and its marks on screen, its message open or not",
+  async (kind) => {
+    const provider = createTestSplitProvider(
+      kind === "refused" ? { refusal: "Leave at least one file out." } : { outcome: "failed" },
+    );
+    const { controller, press, frame } = await mountTestHistory({ mutations: provider.mutations });
+    await selectTestFiles(press);
+    const before = await frame();
+    await press("s");
+    if (kind === "failed") {
+      await framesUntil(frame, "Enter Split");
+      await press("\r");
+    }
+    const said = await framesUntil(
+      frame,
+      kind === "refused" ? "Leave at least one file out." : "Split failed.",
+    );
+    expect(said.filter((line) => line.includes("✓"))).toHaveLength(2);
+    await press("escape");
+    const after = await framesUntil(frame, "s Split");
+    expect(after.map((line) => line.replace(" History refreshed.", ""))).toEqual(before);
+    expect(controller.getSnapshot().fileSelection?.selected.size).toBe(2);
+  },
+);
+
+test("without a selected file, s is about the highlighted one", async () => {
+  const provider = createTestSplitProvider();
+  const { press, frame } = await mountTestHistory({ mutations: provider.mutations });
+  for (const key of ["j", "l", "l", "j", "s"]) await press(key);
+  const asking = (await framesUntil(frame, "Enter Split")).join("\n");
+  expect(asking).toContain("src/both.ts stays in the original revision.");
+  expect(asking).not.toContain("✓");
+  expect(provider.requests).toMatchObject([{ files: [{ path: "src/both.ts" }] }]);
+});
+
+test("one selected file, outside the list and beside a selected revision", async () => {
+  const provider = createTestSplitProvider();
+  const { press, frame } = await mountTestHistory({ mutations: provider.mutations });
+  await press("m");
+  for (const key of ["j", "l", "l", "m", "h", "s"]) await press(key);
+  const asking = (await framesUntil(frame, "Enter Split")).join("\n");
+  expect(asking).toContain("1 selected file stays in the original revision.");
+  expect(provider.requests).toMatchObject([
+    { source: { revisionId: "r1" }, files: [{ path: "src/added.ts" }] },
+  ]);
+});
+
+test("s says what's missing, and asks nobody", async () => {
+  const provider = createTestSplitProvider();
+  const { press, frame } = await mountTestHistory({ mutations: provider.mutations });
+  const hint = "Choose files first: press l twice.";
+  await press("j");
+  await press("s");
+  await framesUntil(frame, hint);
+  await press("l");
+  expect((await frame()).join("\n")).not.toContain(hint);
+  await press("s");
+  await framesUntil(frame, hint);
+  // Files selected in a list that is closed again aren't on screen, so they don't count.
+  for (const key of ["l", "m", "h", "h", "s"]) await press(key);
+  const closed = (await framesUntil(frame, hint)).join("\n");
+  expect(closed).not.toContain("src/added.ts");
+  expect(provider.requests).toEqual([]);
+
+  const mute = await mountTestHistory({ canList: false, mutations: provider.mutations });
+  await mute.press("s");
+  await framesUntil(mute.frame, "This history can't split by files.");
+  const old = createTestSplitProvider({ offers: false });
+  const other = await mountTestHistory({ mutations: old.mutations });
+  for (const key of ["j", "l", "l", "s"]) await other.press(key);
+  await framesUntil(other.frame, "This history can't split by files.");
+  expect(old.requests).toEqual([]);
+});
+
+test("q quits while Split asks, and other keys still don't", async () => {
+  const provider = createTestSplitProvider();
+  const { press, frame, outcomes } = await mountTestHistory({ mutations: provider.mutations });
+  await selectTestFiles(press);
+  await press("s");
+  await framesUntil(frame, "Enter Split");
+  await press("x");
+  expect(outcomes).toEqual([]);
+  await press("q");
+  await frame();
+  expect(outcomes).toEqual([{ kind: "quit" }]);
+  expect(provider.applied).toEqual([]);
+});
+
+test("a review range beside selected files steps back, and Esc returns it", async () => {
+  const provider = createTestSplitProvider();
+  const { controller, press, frame } = await mountTestHistory({ mutations: provider.mutations });
+  for (const key of ["j", "l", "l", "m", "h", "v", "s"]) await press(key);
+  const asking = (await framesUntil(frame, "Enter Split")).join("\n");
+  expect(asking).toContain("1 selected file stays in the original revision.");
+  expect(controller.getSnapshot().selectionAnchor).toBeNull();
+  await press("escape");
+  await framesUntil(frame, "✓ A src/added.ts");
+  expect(controller.getSnapshot().selectionAnchor).toBe(1);
+});
+
+test("only a Split by files keeps the file highlighted instead of the revision", async () => {
+  const provider = createTestSplitProvider();
+  const { controller, press, frame } = await mountTestHistory({ mutations: provider.mutations });
+  for (const key of ["j", "l", "l"]) await press(key);
+  expect(controller.hasHighlightedFile()).toBe(true);
+  // This opens an action that has the list's rows, though the provider doesn't offer it.
+  await act(async () => {
+    controller.beginOperationView();
+    controller.setViewport(99, 20, undefined, true);
+  });
+  expect(controller.hasHighlightedFile()).toBe(false);
+  await act(async () => controller.setViewport(99, 20, undefined, false));
+  expect(controller.hasHighlightedFile()).toBe(true);
+  await act(async () => controller.select(0, 20));
+  expect(controller.hasHighlightedFile()).toBe(false);
+  await act(async () => controller.resumeFiles());
+  await frame();
+});
+
+test("the files are back with the action's end, before history is drawn again", async () => {
+  const { controller, press, frame } = await mountTestHistory();
+  for (const key of ["j", "l", "l"]) await press(key);
+  await act(async () => {
+    controller.beginOperationView();
+    controller.setViewport(99, 20, undefined, true);
+    expect(controller.getFileSelection().kind).toBe("none");
+    controller.resumeFiles();
+    expect(controller.hasFileList()).toBe(true);
+    expect(controller.getFileSelection()).toMatchObject({
+      kind: "ready",
+      highlightedFile: { path: "src/added.ts" },
+    });
+  });
+  await frame();
+});
+
+test("a click on another revision's copy sign leaves a refused split and its marks alone", async () => {
+  const provider = createTestSplitProvider({ refusal: "Leave at least one file out." });
+  const { controller, setup, press, frame } = await mountTestHistory({
+    mutations: provider.mutations,
+  });
+  await selectTestFiles(press);
+  await press("s");
+  const lines = await framesUntil(frame, "Leave at least one file out.");
+  const y = lines.findIndex((line) => line.includes("kkkkkkk0"));
+  await click(setup, lines[y]!.indexOf("⧉"), y);
+  await frame();
+  expect(controller.getSnapshot().selected).toBe(1);
+  await press("escape");
+  await framesUntil(frame, "s Split");
+  expect(controller.getSnapshot().fileSelection?.selected.size).toBe(2);
+});
+
+test.each(
+  [12, 13, 14, 15, 16, 17, 18, 20, 26, 40].flatMap((height) => [
+    [height, 0],
+    [height, 30],
+  ]),
+)("the question never closes its list, %i rows high with %i warnings", async (height, count) => {
+  const warnings = Array.from({ length: count }, (_, index) => `Warning ${index}.`);
+  const provider = createTestSplitProvider({ warnings });
+  const { controller, setup, press, frame } = await mountTestHistory({
+    height,
+    mutations: provider.mutations,
+  });
+  for (const key of ["j", "l", "l"]) await press(key);
+  if (!controller.getSnapshot().insideFiles) return expect(height).toBeLessThan(13);
+  await press("m");
+  await press("s");
+  const text = (await framesUntil(frame, "Esc Cancel")).join("\n");
+  if (text.includes("Enter Split")) expect(text).toContain("✓ A src/added.ts");
+  else {
+    expect(height).toBeLessThan(18);
+    expect(text).toContain("Resize to continue.");
+    await press("\r");
+    expect(provider.applied).toEqual([]);
+  }
+  // Too small to go on is only that: a larger window asks at once.
+  await act(async () => setup.resize(100, 30));
+  const larger = (await framesUntil(frame, "Enter Split")).join("\n");
+  expect(larger).toContain("✓ A src/added.ts");
+});
+
+test.each([[], ["h", "v"]])(
+  "s waits for a refresh that is on its way, after %p",
+  async (...keys) => {
+    const provider = createTestSplitProvider();
+    let finish = () => {};
+    const { controller, press, frame } = await mountTestHistory({
+      mutations: provider.mutations,
+      beforeReopen: () => new Promise((resolve) => (finish = () => resolve())),
+    });
+    await selectTestFiles(press);
+    for (const key of keys) await press(key);
+    await act(async () => void controller.refresh());
+    expect(controller.isRefreshing()).toBe(true);
+    await press("s");
+    expect((await frame()).join("\n")).not.toContain("Split\n");
+    expect(provider.requests).toEqual([]);
+    await act(async () => finish());
+    expect((await framesUntil(frame, "Enter Split")).join("\n")).toContain("2 selected files stay");
+    expect(provider.requests).toHaveLength(1);
+  },
+);
+
+test("a file that the revision deleted is named as one", async () => {
+  const provider = createTestSplitProvider();
+  const { press, frame } = await mountTestHistory({ mutations: provider.mutations });
+  for (const key of ["j", "j", "l", "l", "s"]) await press(key);
+  await framesUntil(frame, "Enter Split");
+  expect(provider.requests).toMatchObject([{ files: [{ path: "gone.ts", isDeleted: true }] }]);
 });

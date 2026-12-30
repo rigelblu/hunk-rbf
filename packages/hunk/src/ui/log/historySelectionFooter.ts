@@ -71,6 +71,7 @@ export function planHistorySelectionFooter(
     const { focusPath, selected: files } = snapshot.fileSelection!;
     const isSelected = focusPath !== null && files.has(focusPath);
     add("hunk.history.toggleRevisionSelection", `${isSelected ? "Unselect" : "Select"} file`);
+    add("hunk.history.splitFiles", "Split");
     add("hunk.history.hideFiles", "Back");
   } else if (!blocked)
     add(

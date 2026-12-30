@@ -645,6 +645,8 @@ export class LogController {
   resumeFiles() {
     if (!this.filesSuspended) return;
     this.filesSuspended = false;
+    // Nothing holds the list's rows any more, and the next key can come before history is drawn.
+    this.filesHidden = false;
     this.publish({});
   }
 
@@ -745,6 +747,30 @@ export class LogController {
     });
   }
 
+  /** Tell whether the highlighted revision's list has room on screen. */
+  hasFileList() {
+    return this.fileListRoom() > 0;
+  }
+
+  /** Let go of the selected files, once an action has moved them. */
+  clearFileSelection() {
+    if (this.snapshot.fileSelection) this.publish({ fileSelection: null });
+  }
+
+  /** Tell whether the list draws the user's file: they're in it, or were when an action opened. */
+  hasHighlightedFile() {
+    const { insideFiles, fileSelection } = this.snapshot;
+    if (insideFiles) return true;
+    const highlighted = this.getSelectedRow()?.commit;
+    return Boolean(
+      this.filesSuspended &&
+      fileSelection?.inside &&
+      highlighted &&
+      isSameChange(fileSelection.change, highlighted) &&
+      this.hasFileList(),
+    );
+  }
+
   /** The places in the highlighted revision's list, also while only its last version is known. */
   private fileEntries() {
     const highlighted = this.getSelectedRow()?.commit;
@@ -815,7 +841,7 @@ export class LogController {
   private fileView(commit: HistoryCommit) {
     const selection = this.snapshot.fileSelection;
     return selection && isSameChange(selection.change, commit)
-      ? { ...selection, isActive: Boolean(this.snapshot.insideFiles) }
+      ? { ...selection, isActive: this.hasHighlightedFile() }
       : undefined;
   }
 

@@ -1,18 +1,24 @@
 /**
  * Plans, words and judges splitting one revision into two sequential revisions.
  *
- * The command is `jj split -r <revision>`. JJ opens the user's diff editor to
+ * Without files, the command is `jj split -r <revision>`. JJ opens the user's diff editor to
  * choose the first part's content, then a description editor, so the plan is
  * interactive and previewed from facts only. The first part keeps the
  * source's change id and parents; the second part is a new revision on top of
  * it. The verdict rests on the change read back and never on JJ's text, whose
  * format a JJ template setting decides.
  *
+ * With files, JJ gets their paths and the description, and opens nothing. JJ first tries it, and
+ * `matchFiles` checks that trial before the question and the real split after it: the first part
+ * changes exactly the chosen files, something is left for the second, and both keep the
+ * description. So neither edits JJ hadn't recorded nor the user's settings can widen the choice.
+ *
  * `judge` takes the first of these that holds:
  * - nothing was read back: unexpected
  * - no split was recorded and JJ exited 0: no-op
  * - no split was recorded otherwise: failed
  * - the source's change gained a visible revision: unexpected
+ * - files were chosen, and the parts don't match them: unexpected
  * - exactly one first part with exactly one second part on it: completed, with
  *   a warning when JJ did not exit 0
  * - anything else: unexpected
@@ -21,6 +27,7 @@ import type {
   ExtensionVcsMutationBookmarkChange,
   ExtensionVcsMutationChange,
   ExtensionVcsMutationFacts,
+  ExtensionVcsMutationFile,
   ExtensionVcsMutationNamedRevision,
   ExtensionVcsMutationProcessOutcome,
   ExtensionVcsMutationRevision,
@@ -28,13 +35,16 @@ import type {
   ExtensionVcsMutationRevisionRef,
   ExtensionVcsMutationVerdict,
 } from "hunkdiff/extension";
-import type { JjMutationKind } from "./mutationKind";
+import type { JjChangedFiles, JjMutationKind } from "./mutationKind";
 import { countOf } from "./mutationWording";
 
 const IMMUTABLE_REFUSAL = "Cannot split immutable revision";
 const UNREAD_REFUSAL = "Hunk could not read this revision.";
 const INTERRUPTED_NOTE = "The command was interrupted.";
 const CHECK_HISTORY_NOTE = "Check history before starting another mutation.";
+
+/** How much of one command line the paths and the description may take. Windows allows about 32,767. */
+const MAX_ARGUMENT_CHARACTERS = process.platform === "win32" ? 30_000 : 100_000;
 
 /** The order the bookmark clause lists its groups in. */
 const BOOKMARK_GROUPS = ["moved", "stayed", "conflicted", "changed"] as const;
@@ -250,29 +260,139 @@ function findParts(
     );
 }
 
+/** Finds the one first part with one second part on it, or undefined when there isn't exactly one. */
+function findOnlyParts(change: ExtensionVcsMutationChange, source: ExtensionVcsMutationRevision) {
+  const sourceEntry = findSourceEntry(change, source);
+  const parts = sourceEntry ? findParts(change, sourceEntry, source) : [];
+  return parts.length === 1 ? parts[0] : undefined;
+}
+
+/** Encodes a path as a fileset that means this one path: no pattern, and nothing below it. */
+function exactFileset(path: string): string {
+  const literal = Array.from(path, (character) => {
+    const code = character.codePointAt(0)!;
+    if (character === '"' || character === "\\") return `\\${character}`;
+    return code < 0x20 || code === 0x7f ? `\\x${code.toString(16).padStart(2, "0")}` : character;
+  }).join("");
+  return `root-file:"${literal}"`;
+}
+
+/** Lists the paths files stand at, and came from. */
+function pathsOf(files: readonly ExtensionVcsMutationFile[]): Set<string> {
+  return new Set(
+    files.flatMap(({ path, previousPath }) =>
+      previousPath === undefined ? [path] : [path, previousPath],
+    ),
+  );
+}
+
+/** Compares descriptions. JJ ends one with a newline when it had none. */
+function isSameDescription(left: string, right: string): boolean {
+  return left.replace(/\n$/, "") === right.replace(/\n$/, "");
+}
+
+/**
+ * Tells whether two parts are the split the user chose. Files are compared by their paths, because
+ * JJ can call a rename a removal and an addition once other files are gone from the revision.
+ */
+function matchFiles(
+  chosen: readonly ExtensionVcsMutationFile[],
+  source: ExtensionVcsMutationRevision,
+  { first, second }: { first: ExtensionVcsMutationRevision; second: ExtensionVcsMutationRevision },
+  changed: JjChangedFiles,
+): "match" | "other-files" | "inseparable" | "nothing-left" | "description" {
+  const firstFiles = changed.get(first.revisionId) ?? [];
+  const wanted = pathsOf(chosen);
+  const got = pathsOf(firstFiles);
+  const extra = [...got].filter((path) => !wanted.has(path));
+  // A file can't stand where a folder is, so JJ moves the two together.
+  if (
+    extra.some((path) =>
+      [...wanted].some((other) => path.startsWith(`${other}/`) || other.startsWith(`${path}/`)),
+    )
+  )
+    return "inseparable";
+  if (extra.length > 0 || got.size !== wanted.size) return "other-files";
+  // A chosen file that was deleted since would leave the revision it's said to stay in.
+  const kept = new Set(chosen.filter((file) => !file.isDeleted).map(({ path }) => path));
+  if (firstFiles.some(({ path, isDeleted }) => isDeleted && kept.has(path))) return "other-files";
+  if (second.isEmpty || (changed.get(second.revisionId) ?? []).length === 0) return "nothing-left";
+  return isSameDescription(first.description, source.description) &&
+    isSameDescription(second.description, source.description)
+    ? "match"
+    : "description";
+}
+
+/** Says why the trial isn't what the user chose. */
+const FILE_REFUSALS: Record<Exclude<ReturnType<typeof matchFiles>, "match">, string> = {
+  "other-files": "The selected files changed. Choose again.",
+  inseparable: "These files can't be split off on their own.",
+  "nothing-left": "Leave at least one file out. The second revision would be empty.",
+  description: "JJ would not keep the description on both revisions.",
+};
+
 export const splitKind: JjMutationKind<"split"> = {
   kind: "split",
   revisions: (request) => [request.source],
+  changedFilesOf({ request, facts, change }) {
+    const source = facts.revisions[0];
+    if (!request.files || !source) return null;
+    const part = findOnlyParts(change, source);
+    return part ? [part.first.revisionId, part.second.revisionId] : [];
+  },
   plan({ request, facts }) {
     const source = facts.revisions[0];
     if (!source) return { refused: UNREAD_REFUSAL };
     // The flow refuses an immutable history row before this runs; this is the fallback, in the same words.
     if (source.isRoot || source.isImmutable) return { refused: IMMUTABLE_REFUSAL };
+    if (request.files) {
+      const filesets = [...pathsOf(request.files)].map(exactFileset);
+      const message = `--message=${source.description}`;
+      if (
+        [message, ...filesets].reduce((sum, text) => sum + text.length, 0) > MAX_ARGUMENT_CHARACTERS
+      )
+        return { refused: "Too many files for one split. Select fewer." };
+      return {
+        args: [
+          "split",
+          "-r",
+          { revision: request.source },
+          // A trailer would be added to the first part's description only.
+          "--config",
+          'templates.commit_trailers=""',
+          message,
+          "--",
+          ...filesets,
+        ],
+        preview: "dry-run",
+        interactive: false,
+      };
+    }
     return {
       args: ["split", "-r", { revision: request.source }],
       preview: "facts-only",
       interactive: true,
     };
   },
-  project({ facts }) {
+  project({ request, facts, dryRun, changedFiles }) {
     const source = facts.revisions[0];
     if (!source) return { refused: UNREAD_REFUSAL };
+    let addsConflict = false;
+    if (request.files) {
+      const change = dryRun?.kind === "change" ? dryRun.change : undefined;
+      const part = change && findOnlyParts(change, source);
+      if (!part || !changedFiles)
+        return { refused: "JJ can't split these files.", providerText: dryRun?.text };
+      const match = matchFiles(request.files, source, part, changedFiles);
+      if (match !== "match") return { refused: FILE_REFUSALS[match] };
+      addsConflict = part.first.hasConflict && !source.hasConflict;
+    }
     const isEmpty = isEmptyForConfirmation(source, facts);
 
     const notes = ["Creates an original first part and a new second part."];
     // JJ opens no diff editor for a revision with nothing to choose from.
-    if (!isEmpty) notes.push("Choose first-part content in your JJ editor.");
-    notes.push("JJ also opens an editor for the descriptions.");
+    if (!isEmpty && !request.files) notes.push("Choose first-part content in your JJ editor.");
+    if (!request.files) notes.push("JJ also opens an editor for the descriptions.");
     notes.push("Descendants move onto the second part.");
     if (source.isWorkingCopy) notes.push("The working copy becomes the second part.");
 
@@ -285,6 +405,8 @@ export const splitKind: JjMutationKind<"split"> = {
       warnings.push("This change has more than one visible revision. Only this one is split.");
     if (source.hasConflict)
       warnings.push("This revision has a conflict. Splitting does not resolve it.");
+    if (addsConflict)
+      warnings.push("The original revision will have a conflict it doesn't have now.");
 
     return {
       headline: "Split revision",
@@ -293,7 +415,7 @@ export const splitKind: JjMutationKind<"split"> = {
       named: [{ label: "Source", revision: toRevisionRef(source) }],
     };
   },
-  judge({ facts, process, change }) {
+  judge({ request, facts, process, change, changedFiles }) {
     const source = facts.revisions[0];
     // Nothing was read back, so nothing can be said about the repository.
     if (!change || !source)
@@ -340,6 +462,16 @@ export const splitKind: JjMutationKind<"split"> = {
         CHECK_HISTORY_NOTE,
       ]);
     const { first, second } = part;
+    if (request.files && !changedFiles)
+      return createUnnamedVerdict("unexpected", "Split result could not be read back", [
+        "Hunk could not check which files each part has.",
+        CHECK_HISTORY_NOTE,
+      ]);
+    if (request.files && matchFiles(request.files, source, part, changedFiles!) !== "match")
+      return createUnnamedVerdict("unexpected", "Split result differs from what you chose", [
+        "The two revisions don't have the files and descriptions you confirmed.",
+        CHECK_HISTORY_NOTE,
+      ]);
 
     // Both parts exist, so the split completed whatever the exit code says.
     const named: ExtensionVcsMutationNamedRevision[] = [
@@ -359,6 +491,8 @@ export const splitKind: JjMutationKind<"split"> = {
     if (first.isEmpty && second.isEmpty) warnings.push("The source revision was empty.");
     else if (first.isEmpty) warnings.push("No content was selected for the first part.");
     else if (second.isEmpty) warnings.push("All content was selected for the first part.");
+    if (request.files && first.hasConflict && !source.hasConflict)
+      warnings.push("The original revision now has a conflict.");
     if (!isCleanExit) warnings.push("JJ did not exit cleanly after it recorded the split.");
 
     return {

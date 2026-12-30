@@ -10,7 +10,7 @@ import type {
   ExtensionVcsMutationRevisionRef,
   ExtensionVcsMutationVerdict,
 } from "hunkdiff/extension";
-import { isJjMutationRefusal, type JjMutationPlan } from "./mutationKind";
+import { isJjMutationRefusal, type JjChangedFile, type JjMutationPlan } from "./mutationKind";
 import { JJ_MUTATION_KINDS } from "./mutationKinds";
 import { splitKind } from "./mutationSplit";
 
@@ -224,6 +224,92 @@ function judgeTestBookmarks(
   const bookmarks = build({ source, first, second });
   return judgeTest(createTestChange(source, first, second, { bookmarks })).notes[1];
 }
+
+describe("a split by files is proven by the parts read back", () => {
+  const source = createTestRevision({ description: "Mixed change\n" });
+  const first = createTestFirst({ description: "Mixed change\n" });
+  const second = createTestSecond(first, { description: "Mixed change\n" });
+  const file = (path: string, isDeleted = false) => ({ path, isDeleted });
+  const request: SplitRequest = {
+    kind: "split",
+    source: toTestRef(source),
+    files: [{ path: "a" }, { path: "new", previousPath: "old" }],
+  };
+  /** Judge with these files in the first and second part, and these versions of them. */
+  const judge = (
+    firstFiles: JjChangedFile[] | null,
+    secondFiles: JjChangedFile[] = [file("b")],
+    parts = { first, second },
+    change = createTestChange(source, parts.first, parts.second),
+  ) =>
+    splitKind.judge({
+      request,
+      facts: createTestFacts(source),
+      plan: PLAN,
+      process: createTestProcess(),
+      preview: null,
+      change,
+      changedFiles:
+        firstFiles &&
+        new Map([
+          [parts.first.revisionId, firstFiles],
+          [parts.second.revisionId, secondFiles],
+        ]),
+    });
+  const renamed = { ...file("new"), previousPath: "old" };
+
+  test("the chosen files, a rename as JJ calls it now", () => {
+    for (const files of [
+      [file("a"), renamed],
+      [file("a"), file("new"), file("old", true)],
+    ])
+      expect(judge(files).outcome).toBe("completed");
+    const noNewline = { ...second, description: "Mixed change" };
+    expect(judge([file("a"), renamed], [file("b")], { first, second: noNewline }).outcome).toBe(
+      "completed",
+    );
+  });
+
+  test.each<[string, () => ReturnType<typeof judge>]>([
+    ["a missing file", () => judge([file("a")])],
+    ["another file", () => judge([file("a"), renamed, file("b")])],
+    ["half a rename", () => judge([file("a"), file("new")])],
+    ["a chosen file deleted", () => judge([file("a", true), renamed])],
+    ["nothing in the second part", () => judge([file("a"), renamed], [])],
+    ["an empty first part", () => judge([])],
+    [
+      "another description on the first part",
+      () => judge([file("a"), renamed], [file("b")], { first: createTestFirst(), second }),
+    ],
+    [
+      "another description on the second part",
+      () =>
+        judge([file("a"), renamed], [file("b")], {
+          first,
+          second: { ...second, description: "Mixed\n" },
+        }),
+    ],
+  ])("not with %s", (_, run) => {
+    expect(run()).toMatchObject({
+      outcome: "unexpected",
+      headline: "Split result differs from what you chose",
+      named: [],
+    });
+  });
+
+  test("not without the files, and not with one part", () => {
+    expect(judge(null)).toMatchObject({
+      outcome: "unexpected",
+      headline: "Split result could not be read back",
+    });
+    const change = createTestChange(source, first, second);
+    change.revisions.pop();
+    expect(judge([file("a"), renamed], [], undefined, change).outcome).toBe("unexpected");
+    expect(judge([file("a"), renamed], [], undefined, createTestUnsplitChange()).outcome).toBe(
+      "no-op",
+    );
+  });
+});
 
 describe("splitKind.plan", () => {
   test("plans one interactive split of the source, previewed from facts only", () => {

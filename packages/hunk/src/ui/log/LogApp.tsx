@@ -1214,6 +1214,12 @@ export function LogApp({
     "hunk.history.splitRevision": () => {
       void operations.beginSplit();
     },
+    "hunk.history.splitFiles": (key) => {
+      if (key.eventType === "repeat" || key.repeated) return;
+      void operations.beginSplitFiles(
+        findAppCommandById(commands, "hunk.history.showFiles")?.keyLabels[0],
+      );
+    },
     "hunk.history.clearSelection": () => void controller.clearReviewRange(),
     "hunk.history.toggleRevisionSelection": () => {
       if (controller.getSnapshot().insideFiles) return controller.toggleFile();
@@ -1418,6 +1424,7 @@ export function LogApp({
       commandItem("hunk.history.create"),
       commandItem("hunk.history.createBetween"),
       commandItem("hunk.history.splitRevision"),
+      commandItem("hunk.history.splitFiles"),
       { kind: "separator" },
       commandItem("hunk.history.openSelection"),
       commandItem("hunk.history.copyRevision"),
@@ -1793,6 +1800,22 @@ export function LogApp({
       return;
     }
     const activeModal = operations.getSnapshot().modal;
+    // The question of a Split by files stands beside a list that looks like ordinary history, so
+    // quitting works as it does there. Esc and Ctrl+C belong to the question.
+    if (
+      activeModal &&
+      operations.getSnapshot().splitFiles &&
+      operations.getSnapshot().phase !== "applying" &&
+      name !== "escape" &&
+      !(key.ctrl && name === "c")
+    ) {
+      const quit = findAppCommandById(commands, "hunk.app.quit");
+      if (quit?.match(key)) {
+        quit.run(key, 1);
+        consume();
+        return;
+      }
+    }
     if (activeModal && activeModal.handleKey(key, operationFrame())) {
       consume();
       return;
@@ -2258,7 +2281,7 @@ export function LogApp({
               inlineSummaryRevisionId !== undefined ? inlineSummaryRow : index === snapshot.selected
             )
               ? // Inside its files the highlight is on one of them.
-                snapshot.insideFiles
+                controller.hasHighlightedFile()
                 ? "range"
                 : "highlighted"
               : useColor && !showsRangeByBand && (persistentSelected || sourceSelected)

@@ -3,6 +3,7 @@ import type { HistoryDestinationSearchState } from "./HistoryDestinationSearch";
 import type { HistorySummaryState } from "./summaryEditor";
 import type {
   ExtensionVcsHistoryCommit,
+  ExtensionVcsMutationFile,
   ExtensionVcsMutationPrepared,
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
@@ -51,6 +52,13 @@ export type HistoryOperationPhase =
   | "confirmation"
   | "applying"
   | "result";
+/** Which files stay in the original revision, as the user chose them before Split opened. */
+export interface HistorySplitFiles {
+  readonly revisionId: string;
+  readonly files: readonly [ExtensionVcsMutationFile, ...ExtensionVcsMutationFile[]];
+  readonly sentence: string;
+}
+
 export interface HistoryOperationSnapshot {
   readonly summary?: HistorySummaryState | null;
   /** Reveal only a retained slow summary read or preparation. */
@@ -67,6 +75,8 @@ export interface HistoryOperationSnapshot {
   /** New on top is `direct`: it creates at once. New between is `insert`: its Before stays editable. */
   readonly creationEntry: "direct" | "insert" | null;
   readonly sources: readonly ExtensionVcsHistoryCommit[];
+  /** The files a Split takes from the file list, and the sentence its question asks. */
+  readonly splitFiles?: HistorySplitFiles | null;
   readonly placement: "onto" | "after" | "before";
   /** The provider can move everything on top of the sources too. */
   readonly canMoveDescendants: boolean;

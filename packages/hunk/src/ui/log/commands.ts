@@ -93,6 +93,7 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
   if (
     id === "hunk.history.squash" ||
     id === "hunk.history.rebase" ||
+    id === "hunk.history.splitFiles" ||
     id === "hunk.history.create" ||
     id === "hunk.history.changeWorkingCopy" ||
     id === "hunk.history.createBetween" ||
@@ -143,14 +144,37 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
 }
 
 /**
- * Tell whether an action still holds history, its message included: then it has the rows of the
- * file list, and the list has no keys.
+ * Tell whether an action still holds history, its message included: then no key or click reaches
+ * the file list, and its selection waits.
  */
-export function hidesHistoryFiles({
+export function holdsHistoryFiles({
   phase,
   modal,
 }: Pick<HistoryOperationSnapshot, "phase"> & Partial<Pick<HistoryOperationSnapshot, "modal">>) {
   return phase !== "idle" && !(phase === "result" && !modal);
+}
+
+/**
+ * Tell whether an action has the rows of the file list. A Split by files leaves the list and its
+ * marks on screen, because they say what it's about, until the message of a split that was made.
+ */
+export function hidesHistoryFiles(
+  operation: Pick<HistoryOperationSnapshot, "phase"> &
+    Partial<Pick<HistoryOperationSnapshot, "modal" | "splitFiles" | "result">>,
+) {
+  if (!holdsHistoryFiles(operation)) return false;
+  return (
+    !operation.splitFiles || (operation.phase === "result" && wasSplitRecorded(operation.result))
+  );
+}
+
+/** Tell whether JJ recorded a split, whatever else is wrong with the result. */
+export function wasSplitRecorded(result: HistoryOperationSnapshot["result"] | undefined) {
+  return (
+    result?.kind === "ran" &&
+    result.change.kind === "read" &&
+    result.change.value.operations.some((operation) => operation.isOwn && !operation.isSnapshot)
+  );
 }
 
 /** Gate semantic command identities, so remapped keys cannot bypass an operation's phase. */
@@ -162,7 +186,7 @@ export function historyOperationCommandAllowed(
   if (operation?.operation === "split" && operation.phase !== "idle") return id === "hunk.app.quit";
   // The list is out of the way while an action is open, and back with its result.
   if (id === "hunk.history.showFiles" || id === "hunk.history.hideFiles")
-    return !operation || !hidesHistoryFiles(operation);
+    return !operation || !holdsHistoryFiles(operation);
   if (!operation?.visit || operation.operation === "describe") return true;
   if (
     [
