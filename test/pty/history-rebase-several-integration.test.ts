@@ -102,6 +102,15 @@ async function closeResult(session: Session) {
 
 type Repo = ReturnType<typeof createSeveralTestRepo>;
 
+/**
+ * Wait for the clock's next second. A commit's time has whole seconds, and JJ refuses a rebase that
+ * makes the same commit as an earlier one: "Newly-created commit … already exists".
+ */
+async function nextSecond() {
+  const second = Math.floor(Date.now() / 1000);
+  while (Math.floor(Date.now() / 1000) === second) await Bun.sleep(20);
+}
+
 /** Click a revision's title row, which highlights it. */
 const highlight = (session: Session, name: string) =>
   session.click(new RegExp(`(?<=[│╯~] {2,})${name}(?= *$)`, "m"));
@@ -163,6 +172,7 @@ describe("hk-88.1 Rebase of several revisions", () => {
       ["A", "b", { B: "base", D: "B", A: "D", C: "A", E: "C" }],
     ] as const) {
       repo.jj("--ignore-working-copy", "op", "restore", start);
+      await nextSecond();
       const session = await repo.open();
       await openRebase(session, ["B", "D"], destination);
       session.writeRaw(key.toUpperCase());
