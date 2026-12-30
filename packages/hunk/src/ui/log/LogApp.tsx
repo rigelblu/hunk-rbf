@@ -341,7 +341,10 @@ export function LogApp({
     subject: string;
     count: number;
   } | null>(null);
-  const lastClick = useRef<{ revisionId: string | null; at: number }>({ revisionId: null, at: 0 });
+  const lastClick = useRef<{ revisionId: string | null; at: number; path?: string }>({
+    revisionId: null,
+    at: 0,
+  });
   const selectionMenuIdentity = useRef<string | null>(null);
   // Lock synchronously before requesting review preparation so coalesced input cannot
   // open two child reviews. Quit remains available while the host settles pending work.
@@ -380,6 +383,13 @@ export function LogApp({
     snapshot.presentation.graph && snapshot.graphStyle !== "native"
       ? logPalette.graphLanes
       : [logPalette.timeline];
+  const highlightedFile = planHistoryRowColors({
+    theme,
+    palette: logPalette,
+    graphColors,
+    band: "highlighted",
+    color: useColor,
+  });
   // Day headings and the graph lines under a row sit on the ordinary background.
   const betweenRows = planHistoryRowColors({
     theme,
@@ -1097,8 +1107,13 @@ export function LogApp({
     )
       event.preventDefault();
   });
+  /** Go from the files back to their revision, and from there close the list. */
+  const stepOutOfFiles = () => {
+    if (!controller.leaveFiles()) controller.setFilesShown(false);
+  };
   /** Open the host prompt on the status line; Enter selects the next match of the typed query. */
   const beginSearch = () => {
+    controller.leaveFiles();
     void statusLineStore
       .requestPrompt({ prefix: "/", placeholder: "search commits", initial: snapshot.search })
       .then((query) => {
@@ -1144,8 +1159,11 @@ export function LogApp({
     "hunk.history.editDescription": () => {
       void operations.beginSources("describe-editor");
     },
-    "hunk.history.showFiles": () => controller.setFilesShown(true),
-    "hunk.history.hideFiles": () => controller.setFilesShown(false),
+    "hunk.history.showFiles": () => {
+      if (controller.getSnapshot().filesShown) controller.enterFiles();
+      else controller.setFilesShown(true);
+    },
+    "hunk.history.hideFiles": () => stepOutOfFiles(),
     "hunk.history.toggleGraph": () => controller.togglePresentation("graph"),
     "hunk.history.toggleNativeGraph": () => controller.toggleNativeGraph(),
     "hunk.history.toggleUnicode": () => controller.togglePresentation("unicode"),
@@ -1162,7 +1180,10 @@ export function LogApp({
         historyWorkspaceNames: controller.getSnapshot().presentation.workspaceNames ?? true,
       });
     },
-    "hunk.history.startVisualSelection": () => controller.beginVisualSelection(),
+    "hunk.history.startVisualSelection": () => {
+      controller.leaveFiles();
+      controller.beginVisualSelection();
+    },
     "hunk.history.changeWorkingCopy": (key) => {
       if (key.eventType === "repeat" || key.repeated) return;
       void operations.editRevision();
@@ -1195,6 +1216,7 @@ export function LogApp({
     },
     "hunk.history.clearSelection": () => void controller.clearReviewRange(),
     "hunk.history.toggleRevisionSelection": () => {
+      if (controller.getSnapshot().insideFiles) return controller.toggleFile();
       const expected =
         menu.getActiveMenuId() === "navigate"
           ? { revisionId: selectionMenuIdentity.current }
@@ -1294,7 +1316,7 @@ export function LogApp({
   const commandItem = (
     id: HistoryCommandId,
     options: Partial<
-      Pick<Extract<MenuEntry, { kind: "item" }>, "checked" | "label" | "disabled">
+      Pick<Extract<MenuEntry, { kind: "item" }>, "checked" | "label" | "disabled" | "action">
     > = {},
   ): Extract<MenuEntry, { kind: "item" }> => {
     const command = findAppCommandById(commands, id)!;
@@ -1348,6 +1370,15 @@ export function LogApp({
       commandItem(snapshot.filesShown ? "hunk.history.hideFiles" : "hunk.history.showFiles", {
         label: "Changed files",
         checked: Boolean(snapshot.filesShown),
+        // The check is about the list, so taking it away closes the list from inside too.
+        ...(snapshot.filesShown
+          ? {
+              action: () => {
+                controller.leaveFiles();
+                controller.setFilesShown(false);
+              },
+            }
+          : {}),
         ...(controller.canListFiles() ? {} : { disabled: true }),
       }),
       ...(snapshot.query?.editable
@@ -1540,7 +1571,7 @@ export function LogApp({
       rowProjectionWidth,
       viewportBodyHeight,
       desiredRebasePresentation,
-      hidesHistoryFiles(operation.phase),
+      hidesHistoryFiles(operation),
     );
     if (rebaseViewMustRejoin(operations, operationFrame()))
       controller.rejoinSelection(viewportBodyHeight);
@@ -1796,7 +1827,7 @@ export function LogApp({
       }
       // An open file list closes before a review range behind it is cleared.
       if (controller.getFileList()) {
-        controller.setFilesShown(false);
+        stepOutOfFiles();
         consume();
         return;
       }
@@ -2226,7 +2257,10 @@ export function LogApp({
             const band: HistoryRowBand = (
               inlineSummaryRevisionId !== undefined ? inlineSummaryRow : index === snapshot.selected
             )
-              ? "highlighted"
+              ? // Inside its files the highlight is on one of them.
+                snapshot.insideFiles
+                ? "range"
+                : "highlighted"
               : useColor && !showsRangeByBand && (persistentSelected || sourceSelected)
                 ? "marked"
                 : selected &&
@@ -2302,11 +2336,46 @@ export function LogApp({
               const now = Date.now();
               const shouldOpen =
                 lastClick.current.revisionId === row.commit.revisionId &&
+                lastClick.current.path === undefined &&
                 now - lastClick.current.at < 400;
               selectCapturedRow(() => {
                 if (shouldOpen && !operations.getSnapshot().visit) void openSelected();
               });
               lastClick.current = { at: now, revisionId: row.commit.revisionId };
+            };
+            /** Highlight a clicked file, select it at its mark, or open the review on a second click. */
+            const handleFileMouseUp = (
+              event: TuiMouseEvent,
+              path: string | null,
+              isOnMark: boolean,
+            ) => {
+              // Anything but a plain click between actions means the revision, as on its title.
+              if (
+                path === null ||
+                !activity.active ||
+                !isPlainClick(event) ||
+                operations.isAdmitting() ||
+                operations.getSnapshot().visit ||
+                operations.getSnapshot().modal ||
+                operations.getSnapshot().find ||
+                operations.isFindOpening()
+              )
+                return handleRowMouseUp(event);
+              clearTransientNotice();
+              const { revisionId } = row.commit;
+              if (!controller.focusFile(path)) return;
+              if (isOnMark) {
+                controller.toggleFile();
+                lastClick.current = { revisionId: null, at: 0 };
+                return;
+              }
+              const now = Date.now();
+              const shouldOpen =
+                lastClick.current.revisionId === revisionId &&
+                lastClick.current.path === path &&
+                now - lastClick.current.at < 400;
+              lastClick.current = { at: now, revisionId, path };
+              if (shouldOpen) void openSelected();
             };
             /** Paint only measured placement rows around the unchanged ordinary commit body. */
             const renderRebaseAnnotations = (
@@ -2734,12 +2803,13 @@ export function LogApp({
                         paddingLeft={markColumnWidth}
                         theme={theme}
                         color={useColor}
+                        highlight={highlightedFile}
                         colors={{
                           text: betweenRows.text,
                           muted: betweenRows.muted,
                           conflict: resolveHistoryTitlePalette(theme, undefined, useColor).conflict,
                         }}
-                        onMouseUp={handleRowMouseUp}
+                        onFileMouseUp={handleFileMouseUp}
                       />
                     ) : null}
                     {/* Cutoff markers are not revisions: they carry no checkbox and continue the

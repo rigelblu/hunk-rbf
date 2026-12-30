@@ -67,7 +67,12 @@ export function planHistorySelectionFooter(
         },
       });
   };
-  if (!blocked)
+  if (snapshot.insideFiles) {
+    const { focusPath, selected: files } = snapshot.fileSelection!;
+    const isSelected = focusPath !== null && files.has(focusPath);
+    add("hunk.history.toggleRevisionSelection", `${isSelected ? "Unselect" : "Select"} file`);
+    add("hunk.history.hideFiles", "Back");
+  } else if (!blocked)
     add(
       "hunk.history.toggleRevisionSelection",
       `${selected ? "Unselect" : "Select"}${width < 42 ? " revision" : ""}`,
@@ -81,7 +86,7 @@ export function planHistorySelectionFooter(
       label: "Review unresolved",
       run: reviewUnresolved,
     });
-  if (width >= 42 && !blocked) {
+  if (width >= 42 && !blocked && !snapshot.insideFiles) {
     add("hunk.history.squash", "Squash");
     add("hunk.history.openSelection", "Open");
   }

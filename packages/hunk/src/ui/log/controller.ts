@@ -41,6 +41,15 @@ import {
 
 import type { LogPresentation } from "./presentation";
 import { changedFilesRoom, planChangedFileRows, type LogFileList } from "./changedFileRows";
+import {
+  enterFiles,
+  historyFileEntries,
+  isSameChange,
+  planFileWindow,
+  reconcileFiles,
+  toggleFile,
+  type FileSelection,
+} from "./fileSelection";
 import { HistoryFiles } from "./historyFiles";
 import { historyNoticeLifetimeMs } from "./noticeLifetime";
 import { historyNoticeText, NO_NOTICES, type HistoryNotices } from "./noticeLine";
@@ -185,6 +194,10 @@ export interface LogSnapshot {
   presentation: LogPresentation;
   /** The highlighted revision's files show below it, unless an open action needs the rows. */
   filesShown?: boolean;
+  /** The user's place in one change's files, and the ones they selected. */
+  fileSelection?: FileSelection | null;
+  /** Movement and selection keys go to the highlighted revision's files right now. */
+  insideFiles?: boolean;
   scope?: HistoryRuntime["source"]["scope"];
   /** Always set by the controller; optional so hand-built snapshots stay valid. */
   query?: LogQueryState;
@@ -334,6 +347,12 @@ export class LogController {
   private readonly files = new HistoryFiles(() => this.repaintFiles());
   /** An open action hides the file list without closing it. */
   private filesHidden = false;
+  /** An action is open: its keys and moves must not touch the file selection. */
+  private filesSuspended = false;
+  /** The revision whose files the user asked to go into before they were read. */
+  private enterWhenRead: string | null = null;
+  /** Said once the current change of rows has had its own say. */
+  private fileNotice = "";
   private viewportWidth = 80;
   private viewportAnchorOffset: number | null = null;
   /** The view the current operation opened with; one per visit, consumed by its restore. */
@@ -505,6 +524,7 @@ export class LogController {
       rangeWaiting: this.waitingRange !== null,
       navigating: this.isNavigating(),
     };
+    this.settleFileSelection();
     this.operationGeneration += 1;
     this.readFilesNearHighlight();
     for (const listener of this.listeners) {
@@ -523,20 +543,250 @@ export class LogController {
   private readFilesNearHighlight() {
     const { rows, selected } = this.snapshot;
     const highlighted = rows[selected]?.commit;
-    if (!highlighted || !this.admissionOpen || !this.fileListRoom()) return this.files.rest();
+    const selection = this.snapshot.fileSelection;
+    const needsAll = Boolean(
+      highlighted &&
+      selection &&
+      (selection.inside || selection.selected.size > 0) &&
+      isSameChange(selection.change, highlighted),
+    );
+    const hasRoom = this.fileListRoom() > 0;
+    if (
+      !highlighted ||
+      !this.admissionOpen ||
+      this.filesHidden ||
+      this.filesSuspended ||
+      !this.source.readChangedFiles ||
+      (!hasRoom && !needsAll)
+    )
+      return this.files.rest();
+    // Files selected in a closed list still have to follow a new version of their change.
+    if (!hasRoom) return this.files.want(this.source, [highlighted], true);
     const neighbors: HistoryCommit[] = [];
     for (let distance = 1; distance <= FILES_READ_AHEAD; distance += 1)
       for (const row of [rows[selected + distance], rows[selected - distance]])
         if (row) neighbors.push(row.commit);
-    this.files.want(this.source, [highlighted, ...neighbors]);
+    this.files.want(this.source, [highlighted, ...neighbors], needsAll);
   }
 
   /** Draw a new answer. No row above it moves and nothing is decided anew, so no generation counts it. */
   private repaintFiles() {
     if (this.closed) return;
-    this.clampViewport(this.viewportBodyHeight);
+    if (this.enterWhenRead && this.enterWhenRead === this.getSelectedRow()?.commit.revisionId)
+      this.enterFiles();
     this.snapshot = { ...this.snapshot };
+    this.settleFileSelection();
+    this.clampViewport(this.viewportBodyHeight);
     for (const listener of this.listeners) listener();
+  }
+
+  /**
+   * Bring the file selection in line with the rows, the highlight and the files read so far, after
+   * every change to one of them. It writes to the snapshot and tells nobody.
+   */
+  private settleFileSelection() {
+    const { rows, selected, historyDone } = this.snapshot;
+    let selection = this.snapshot.fileSelection ?? null;
+    let insideFiles = false;
+    const highlighted = rows[selected]?.commit;
+    if (this.enterWhenRead !== highlighted?.revisionId || !this.snapshot.filesShown)
+      this.enterWhenRead = null;
+    if (selection && !this.filesSuspended) {
+      const { change } = selection;
+      const isHighlighted = highlighted !== undefined && isSameChange(change, highlighted);
+      const hasRoom = this.fileListRoom() > 0;
+      if (!isHighlighted) {
+        const isGone = historyDone && !rows.some((row) => isSameChange(change, row.commit));
+        if (isGone && selection.selected.size > 0)
+          this.sayAboutFiles("The selected files' revision is no longer shown.");
+        // One selection at a time: a list that opens under another change takes its place.
+        selection = isGone || hasRoom ? null : { ...selection, inside: false };
+      } else {
+        const state = this.files.stateFor(highlighted);
+        if (
+          selection.inside &&
+          (!this.snapshot.filesShown || this.files.hasFailed(highlighted.revisionId))
+        )
+          selection = { ...selection, inside: false };
+        if (
+          change.revisionId !== highlighted.revisionId &&
+          state.kind === "read" &&
+          state.isCurrent &&
+          state.isFull
+        ) {
+          const next = reconcileFiles(selection, highlighted, historyFileEntries(state.files));
+          selection = next.selection;
+          if (next.lost > 0)
+            this.sayAboutFiles(
+              next.lost === 1
+                ? "1 selected file is no longer in this revision."
+                : `${next.lost} selected files are no longer in this revision.`,
+            );
+        }
+        insideFiles = selection.inside && hasRoom && state.kind === "read";
+      }
+    }
+    this.snapshot = { ...this.snapshot, fileSelection: selection, insideFiles };
+  }
+
+  /** Say what happened to selected files, after what the same change of rows says for itself. */
+  private sayAboutFiles(notice: string) {
+    const isWaiting = this.fileNotice !== "";
+    this.fileNotice = notice;
+    if (isWaiting) return;
+    queueMicrotask(() => {
+      const said = this.fileNotice;
+      this.fileNotice = "";
+      this.setNotice([this.notices.said, said].filter(Boolean).join(" "));
+    });
+  }
+
+  /** Wake the file selection once an action has its result or is closed. */
+  resumeFiles() {
+    if (!this.filesSuspended) return;
+    this.filesSuspended = false;
+    this.publish({});
+  }
+
+  /** Go into the open file list. Without files of this exact version there's nothing to go into. */
+  enterFiles() {
+    const highlighted = this.getSelectedRow()?.commit;
+    if (!highlighted || !this.admissionOpen || this.filesSuspended || !this.fileListRoom()) return;
+    this.files.retry(highlighted.revisionId);
+    const state = this.files.stateFor(highlighted);
+    const entries = state.kind === "read" && state.isCurrent ? historyFileEntries(state.files) : [];
+    if (entries.length === 0) {
+      // Two quick keys can be ahead of the provider, so the second one waits for the files.
+      const isWaiting = state.kind === "reading" || (state.kind === "read" && !state.isCurrent);
+      this.enterWhenRead = isWaiting ? highlighted.revisionId : null;
+      return this.publish({});
+    }
+    this.enterWhenRead = null;
+    this.clearNotice();
+    this.rejoinSelection();
+    // Read after those two: they may have brought the selection to a new version.
+    const selection = enterFiles(this.snapshot.fileSelection, highlighted, entries);
+    // Inside, the movement keys mean files, so a review range can't go on.
+    this.publish({
+      fileSelection: selection,
+      selectionAnchor: null,
+      visualSelectionActive: false,
+    });
+  }
+
+  /** Go back out to the revision; its selected files stay selected. Returns whether it did. */
+  leaveFiles() {
+    this.enterWhenRead = null;
+    const selection = this.snapshot.fileSelection;
+    if (!selection?.inside || !this.snapshot.insideFiles) return false;
+    this.publish({ fileSelection: { ...selection, inside: false } });
+    return true;
+  }
+
+  /** Highlight a file by its path, going into the list when the user is outside. */
+  focusFile(path: string) {
+    if (!this.snapshot.insideFiles) this.enterFiles();
+    const entries = this.fileEntries();
+    const index = entries.findIndex((entry) => entry.path === path);
+    if (!this.snapshot.insideFiles || index < 0) return false;
+    this.moveToFile(index);
+    return true;
+  }
+
+  /** Select or unselect the highlighted file. It waits until this exact version's files are read. */
+  toggleFile() {
+    const { fileSelection, insideFiles } = this.snapshot;
+    const highlighted = this.getSelectedRow()?.commit;
+    if (!fileSelection || !insideFiles || !highlighted) return;
+    this.clearNotice();
+    this.rejoinSelection();
+    if (fileSelection.change.revisionId !== highlighted.revisionId) return;
+    const entry = this.fileEntries().find(({ path }) => path === fileSelection.focusPath);
+    if (!entry) return;
+    if (!entry.file) return this.setNotice("This revision doesn't change that file.");
+    this.publish({ fileSelection: toggleFile(fileSelection, entry.file) });
+  }
+
+  /**
+   * Hand out the files an action on files takes. `checking` means a new version is still being
+   * read, so nothing may act on them yet; `failed` that it couldn't be; `none` that the highlighted
+   * revision has none in play. Ask before the action opens: that takes the user out of the files.
+   */
+  getFileSelection() {
+    const selection = this.snapshot.fileSelection;
+    const highlighted = this.getSelectedRow()?.commit;
+    const isInside = Boolean(this.snapshot.insideFiles);
+    if (
+      !selection ||
+      !highlighted ||
+      !isSameChange(selection.change, highlighted) ||
+      (!isInside && selection.selected.size === 0)
+    )
+      return Object.freeze({ kind: "none" as const });
+    if (this.files.hasFailed(highlighted.revisionId))
+      return Object.freeze({ kind: "failed" as const });
+    const state = this.files.stateFor(highlighted);
+    if (
+      selection.change.revisionId !== highlighted.revisionId ||
+      state.kind !== "read" ||
+      !state.isCurrent ||
+      !state.isFull
+    )
+      return Object.freeze({ kind: "checking" as const });
+    const focused = historyFileEntries(state.files).find(
+      ({ path }) => path === selection.focusPath,
+    );
+    return Object.freeze({
+      kind: "ready" as const,
+      commit: highlighted,
+      files: Object.freeze([...selection.selected.values()]),
+      highlightedFile: isInside ? focused?.file : undefined,
+      changedCount: state.files.total,
+    });
+  }
+
+  /** The places in the highlighted revision's list, also while only its last version is known. */
+  private fileEntries() {
+    const highlighted = this.getSelectedRow()?.commit;
+    const state = highlighted && this.files.stateFor(highlighted);
+    return state?.kind === "read" ? historyFileEntries(state.files) : [];
+  }
+
+  /** Highlight a file by its place, scrolling the list no more than it takes. */
+  private moveToFile(index: number) {
+    const selection = this.snapshot.fileSelection;
+    const highlighted = this.getSelectedRow()?.commit;
+    const state = highlighted && this.files.stateFor(highlighted);
+    if (!selection || state?.kind !== "read") return;
+    const entries = historyFileEntries(state.files);
+    const target = Math.max(0, Math.min(entries.length - 1, index));
+    this.clearNotice();
+    this.rejoinSelection();
+    const { start } = planFileWindow(
+      {
+        named: entries.length,
+        all: state.files.total + (state.files.inheritedConflicts?.total ?? 0),
+      },
+      this.fileListRoom(),
+      selection.top,
+      target,
+    );
+    this.publish({
+      fileSelection: { ...selection, focusPath: entries[target]!.path, top: start },
+    });
+  }
+
+  /** Move through the files when keys go there. Returns whether they did. */
+  private moveInFiles(target: (index: number, count: number) => number) {
+    if (!this.admissionOpen || !this.snapshot.insideFiles) return false;
+    const entries = this.fileEntries();
+    const focusPath = this.snapshot.fileSelection?.focusPath;
+    const index = Math.max(
+      0,
+      entries.findIndex((entry) => entry.path === focusPath),
+    );
+    this.moveToFile(target(index, entries.length));
+    return true;
   }
 
   /** Return the rows a file list may take in this body, or 0 while none shows. */
@@ -555,10 +805,18 @@ export class LogController {
     return room && commit
       ? {
           revisionId: commit.revisionId,
-          rows: planChangedFileRows(this.files.stateFor(commit), room),
+          rows: planChangedFileRows(this.files.stateFor(commit), room, this.fileView(commit)),
           room,
         }
       : null;
+  }
+
+  /** What a commit's list draws of the user's place and selection, when both are its own. */
+  private fileView(commit: HistoryCommit) {
+    const selection = this.snapshot.fileSelection;
+    return selection && isSameChange(selection.change, commit)
+      ? { ...selection, isActive: Boolean(this.snapshot.insideFiles) }
+      : undefined;
   }
 
   /** Report whether this history can name a revision's files. */
@@ -694,9 +952,14 @@ export class LogController {
     this.viewportWidth = safeWidth;
     this.rebasePresentation = rebase;
     this.filesHidden = filesHidden;
+    this.viewportBodyHeight = safeHeight;
+    const { fileSelection = null, insideFiles = false } = this.snapshot;
+    this.settleFileSelection();
     this.clampViewport(safeHeight);
+    const isSettled =
+      fileSelection === this.snapshot.fileSelection && insideFiles === this.snapshot.insideFiles;
     this.readFilesNearHighlight();
-    if (changedPresentation) this.publish({});
+    if (changedPresentation || !isSettled) this.publish({});
   }
 
   /** Supply the same width/presentation to every geometry and oversized-entry calculation. */
@@ -1077,6 +1340,10 @@ export class LogController {
    * operation's dock is first published, so the geometry is still the ordinary one.
    */
   beginOperationView() {
+    // Keys that waited for the action replay at once, so its files let go before anything is drawn.
+    this.filesSuspended = true;
+    this.enterWhenRead = null;
+    this.settleFileSelection();
     const row = this.getSelectedRow();
     this.operationView = row
       ? {
@@ -1514,6 +1781,9 @@ export class LogController {
   }
 
   move(delta: number, viewportBodyHeight: number, options: { extend?: boolean } = {}) {
+    // A range is made of revisions, so its keys go out first.
+    if (options.extend) this.leaveFiles();
+    else if (this.moveInFiles((index) => index + delta)) return Promise.resolve();
     if (options.extend && this.isNavigating())
       return this.extendWhenLoaded(() => this.snapshot.selected + delta, viewportBodyHeight);
     return this.select(
@@ -1562,6 +1832,9 @@ export class LogController {
   }
 
   page(delta: number, viewportBodyHeight: number, fraction = 1) {
+    const drawnFiles = this.getFileList()?.rows.filter((row) => row.kind === "file").length ?? 1;
+    const fileStep = delta * Math.max(1, Math.floor(drawnFiles * fraction));
+    if (this.moveInFiles((index) => index + fileStep)) return Promise.resolve();
     // After a scroll away, a page key moves the selection a page from where it is and reveals it;
     // it never scrolls a tall selected entry that is out of view.
     if (
@@ -1600,11 +1873,13 @@ export class LogController {
   }
 
   first(viewportBodyHeight: number) {
+    if (this.moveInFiles(() => 0)) return Promise.resolve();
     return this.select(0, viewportBodyHeight);
   }
 
   /** Resolve the last row only while this remains the latest navigation request. */
   last(viewportBodyHeight: number) {
+    if (this.moveInFiles((_index, count) => count - 1)) return Promise.resolve();
     if (!this.admissionOpen) return Promise.resolve();
     const requestGeneration = this.beginRequest();
     this.viewportBodyHeight = Math.max(1, viewportBodyHeight);

@@ -8,6 +8,7 @@
  * The provider runtime owns processes, freshness and readback; the log controller owns rows,
  * ranges and reading position. Every callback carries its visit and preparation generation.
  */
+import { hidesHistoryFiles } from "./commands";
 import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
 import type { HistoryGraphRow } from "../../core/history/types";
 import {
@@ -550,6 +551,9 @@ export class HistoryMutationFlowController
       }
     }
     this.snapshot = Object.freeze(next);
+    // A docked result may still give the opening view back, and its keys aren't for the files.
+    if (!hidesHistoryFiles(next) && (next.phase !== "idle" || update.phase === "idle"))
+      this.controller.resumeFiles();
     const listeners = Array.from(this.listeners);
     for (const listener of listeners) listener();
   }

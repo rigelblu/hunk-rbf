@@ -82,6 +82,41 @@ jjTest(
     await harness.waitForSnapshot(session, (text) => text.includes("A report.ts"), 20_000);
     expect(repo.operations()).toEqual(before);
 
+    // Two quick keys go into the files. Marks outlive an action, and nothing is recorded.
+    await session.press("escape");
+    session.writeRaw("ll");
+    await session.waitForText("m Select file", { timeout: 20_000 });
+    await session.press("m");
+    await session.waitForText("✓ A report.ts", { timeout: 20_000 });
+    session.writeRaw("Rj");
+    await harness.waitForSnapshot(
+      session,
+      (text) => /Esc Cancel/.test(text) && !text.includes("report.ts"),
+      20_000,
+    );
+    await session.press("escape");
+    await session.waitForText("✓ A report.ts", { timeout: 20_000 });
+    await session.waitForText("m Unselect file", { timeout: 20_000 });
+    // A Rebase onto a revision it can't take fails with its message open, on another row. Esc
+    // gives back the row, the place in its files and the mark.
+    await session.press("k");
+    session.writeRaw("R");
+    await session.waitForText("Esc Cancel", { timeout: 20_000 });
+    await session.press("escape");
+    await session.waitForText("✓ A report.ts", { timeout: 20_000 });
+    // A refused action keeps its message open. Moving behind it costs no mark, and Esc brings all back.
+    await session.press("h");
+    await session.press("escape");
+    session.writeRaw("G");
+    session.writeRaw("a");
+    const refused = await session.waitForText(/immutable/i, { timeout: 20_000 });
+    expect(refused).not.toMatch(/ [AMDR] \S+\.(ts|md)/);
+    await session.press("escape");
+    await session.click(EDIT_TEST_ROWS.report);
+    await session.press("l");
+    await session.waitForText("✓ A report.ts", { timeout: 20_000 });
+    expect(repo.operations()).toEqual(before);
+
     // Ctrl+R records first, so the newest file is in the list of the working copy.
     await session.press(["ctrl", "r"]);
     await session.press("g");

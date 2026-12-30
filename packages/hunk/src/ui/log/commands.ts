@@ -25,7 +25,7 @@ export interface BuildHistoryCommandsOptions {
   handlers: HistoryCommandHandlers;
   resolvedKeys?: ResolvedCommandKeys;
   getOperation?: () => Pick<HistoryOperationSnapshot, "visit" | "phase"> &
-    Partial<Pick<HistoryOperationSnapshot, "operation">>;
+    Partial<Pick<HistoryOperationSnapshot, "operation" | "modal">>;
   canSwitchRepository?: boolean;
 }
 
@@ -38,9 +38,24 @@ export function historyCommandKeyDefaults(): readonly CommandKeyDefaults[] {
   }));
 }
 
+/** What a command does, and is called, while the user is inside a file list. */
+const FILE_LIST_TITLES: Partial<Record<HistoryCommandId, string>> = {
+  "hunk.history.toggleRevisionSelection": "Select/unselect file",
+  "hunk.history.previousCommit": "Previous file",
+  "hunk.history.nextCommit": "Next file",
+  "hunk.history.pageUp": "Page up in files",
+  "hunk.history.pageDown": "Page down in files",
+  "hunk.history.halfPageUp": "Half page up in files",
+  "hunk.history.halfPageDown": "Half page down in files",
+  "hunk.history.jumpToFirst": "First file",
+  "hunk.history.jumpToLast": "Last file",
+  "hunk.history.hideFiles": "Back to the revision",
+};
+
 /** Apply context-sensitive availability consistently to keyboard and menus. */
 export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnapshot) {
   const selected = snapshot.rows[snapshot.selected];
+  if (snapshot.insideFiles && FILE_LIST_TITLES[id]) return true;
   if (
     id === "hunk.history.openSelection" ||
     id === "hunk.history.copyRevision" ||
@@ -127,21 +142,27 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
   return true;
 }
 
-/** Tell whether an open action needs the rows of the file list. */
-export function hidesHistoryFiles(phase: HistoryOperationSnapshot["phase"]) {
-  return phase !== "idle" && phase !== "result";
+/**
+ * Tell whether an action still holds history, its message included: then it has the rows of the
+ * file list, and the list has no keys.
+ */
+export function hidesHistoryFiles({
+  phase,
+  modal,
+}: Pick<HistoryOperationSnapshot, "phase"> & Partial<Pick<HistoryOperationSnapshot, "modal">>) {
+  return phase !== "idle" && !(phase === "result" && !modal);
 }
 
 /** Gate semantic command identities, so remapped keys cannot bypass an operation's phase. */
 export function historyOperationCommandAllowed(
   id: HistoryCommandId,
   operation?: Pick<HistoryOperationSnapshot, "visit" | "phase"> &
-    Partial<Pick<HistoryOperationSnapshot, "operation">>,
+    Partial<Pick<HistoryOperationSnapshot, "operation" | "modal">>,
 ) {
   if (operation?.operation === "split" && operation.phase !== "idle") return id === "hunk.app.quit";
   // The list is out of the way while an action is open, and back with its result.
   if (id === "hunk.history.showFiles" || id === "hunk.history.hideFiles")
-    return !operation || !hidesHistoryFiles(operation.phase);
+    return !operation || !hidesHistoryFiles(operation);
   if (!operation?.visit || operation.operation === "describe") return true;
   if (
     [
@@ -195,17 +216,20 @@ export function buildHistoryCommands({
             : getSnapshot().marks.length > 0
               ? "Open highlighted revision"
               : entry.title
-          : entry.id === "hunk.history.toggleRevisionSelection"
-            ? getSnapshot().marks.some(
-                (mark) =>
-                  mark.kind === "resolved" &&
-                  mark.revisionId === getSnapshot().rows[getSnapshot().selected]?.commit.revisionId,
-              )
-              ? "Unselect revision"
-              : "Select revision"
-            : entry.id === "hunk.history.toggleUnicode" && getSnapshot().graphStyle === "native"
-              ? "Unicode lines (JJ config)"
-              : entry.title,
+          : getSnapshot().insideFiles && FILE_LIST_TITLES[entry.id as HistoryCommandId]
+            ? FILE_LIST_TITLES[entry.id as HistoryCommandId]!
+            : entry.id === "hunk.history.toggleRevisionSelection"
+              ? getSnapshot().marks.some(
+                  (mark) =>
+                    mark.kind === "resolved" &&
+                    mark.revisionId ===
+                      getSnapshot().rows[getSnapshot().selected]?.commit.revisionId,
+                )
+                ? "Unselect revision"
+                : "Select revision"
+              : entry.id === "hunk.history.toggleUnicode" && getSnapshot().graphStyle === "native"
+                ? "Unicode lines (JJ config)"
+                : entry.title,
       keys,
       keyLabels: keys.map(formatKeyChord),
       defaultKeys: entry.defaultKeys,

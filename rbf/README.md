@@ -192,6 +192,22 @@ without opening the review:
 - The list takes at most half of history's height, and the last line counts the rest. **Enter** opens the
   review with all of them
 
+## 🟠⋯ Go into the files and select some
+
+Press **l** again to go into the list. Now the keys mean files:
+
+- **j**, **k**, the page keys, **g** and **G** move through all of them. A long list scrolls, and its first and last
+  lines count the rest
+- **m** selects the highlighted file or unselects it. A selected file has a **✓**
+- **h**, **←** or **Esc** goes back to the revision. Once more closes the list
+- A click highlights a file, and a click where the **✓** stands selects it
+
+Your selection stays when you go back or close the list, and it follows the revision through a refresh. It ends when
+the list opens under another revision. If a selected file leaves the revision, history says so. Nothing acts on
+selected files yet: Abandon, Rebase and the others still take the whole revision.
+
+## 🟠⋯ How the list behaves
+
 While the list is on, the lower half of the window stays free for it. So the highlight goes down to about the
 middle, and from there history scrolls under it. Near the end of history that can leave blank lines.
 

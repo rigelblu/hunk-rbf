@@ -273,6 +273,66 @@ test("a click on a file chooses its revision, and a second one opens the review"
   expect(outcomes).toMatchObject([{ kind: "open-review" }]);
 });
 
+test("a second l goes into the files, where j, m and h mean files", async () => {
+  const { controller, press } = await mountTestHistory();
+  await press("j");
+  await press("l");
+  const entered = await press("l");
+  expect(entered.join("\n")).toContain("m Select file · h Back");
+  await press("j");
+  const marked = await press("m");
+  expect(linesFrom(marked, "commit 1", 4)).toEqual([
+    "├─╯    commit 1",
+    "│        A src/added.ts",
+    "│      ✓ M src/both.ts conflict",
+    "│        R src/old.ts -> src/new.ts",
+  ]);
+  expect(marked.join("\n")).toContain("m Unselect file");
+  expect(controller.getSnapshot().marks).toEqual([]);
+  // Out, then closed, then open again: the mark is still there.
+  expect((await press("escape")).join("\n")).toContain("✓ M src/both.ts");
+  expect((await press("h")).join("\n")).not.toContain("src/both.ts");
+  expect((await press("l")).join("\n")).toContain("✓ M src/both.ts");
+  expect((await press("k")).join("\n")).not.toContain("✓");
+});
+
+test("the menu names what keys do inside, and its check closes the list from there", async () => {
+  const { controller, setup, press } = await mountTestHistory();
+  await press("j");
+  await press("l");
+  await press("l");
+  await press("F10");
+  await press("right");
+  expect((await press("right")).join("\n")).toMatch(/Next file/);
+  await press("escape");
+  await press("F10");
+  const view = await press("right");
+  const row = view.findIndex((text) => text.includes("[x] Changed files"));
+  expect(row).toBeGreaterThan(0);
+  await click(setup, view[row]!.indexOf("Changed"), row);
+  expect(controller.getSnapshot().filesShown).toBe(false);
+});
+
+test("the mouse highlights a file, selects it at its mark, and opens only on the same file twice", async () => {
+  const { controller, setup, frame, press, outcomes } = await mountTestHistory();
+  await press("j");
+  const open = await press("l");
+  const row = open.findIndex((text) => text.includes("src/both.ts"));
+  const mark = open[row]!.indexOf("M src/both.ts") - 2;
+  await click(setup, mark, row);
+  await click(setup, mark, row);
+  await click(setup, mark, row);
+  expect((await frame())[row]).toContain("✓ M src/both.ts");
+  await click(setup, mark + 6, row - 1);
+  await click(setup, mark + 6, row);
+  expect(controller.getSnapshot().fileSelection!.focusPath).toBe("src/both.ts");
+  await act(async () => void (await Bun.sleep(5)));
+  expect(outcomes).toEqual([]);
+  await click(setup, mark + 6, row);
+  await act(async () => void (await Bun.sleep(5)));
+  expect(outcomes).toMatchObject([{ kind: "open-review" }]);
+});
+
 test("the View menu shows whether files show, and is off where history can't list them", async () => {
   const listed = await mountTestHistory();
   await listed.press("l");

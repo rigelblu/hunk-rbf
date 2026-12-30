@@ -31,7 +31,7 @@ function createTestFiles(count: number, conflicts: readonly number[] = [], inher
 }
 
 const plan = (files: ExtensionVcsHistoryChangedFiles, room: number) =>
-  planChangedFileRows({ kind: "read", files }, room);
+  planChangedFileRows({ kind: "read", files, isCurrent: true, isFull: true }, room);
 const words = (rows: readonly ChangedFileRow[]) =>
   rows.map((row) => (row.kind === "note" ? row.text : `${row.path}${row.hasConflict ? " !" : ""}`));
 
@@ -50,6 +50,33 @@ describe("the rows of a file list", () => {
     expect(words(plan(createTestFiles(5, [3, 4]), 3)).at(-1)).toBe(
       "… and 3 more, 2 with conflicts",
     );
+  });
+
+  test("says what is selected or conflicted above and below the window", () => {
+    const files = createTestFiles(20, [0, 1, 18]);
+    const selected = new Map([0, 5, 9, 19].map((index) => [`f${index}.ts`, files.files[index]!]));
+    const rows = planChangedFileRows({ kind: "read", files, isCurrent: true, isFull: true }, 6, {
+      focusPath: "f9.ts",
+      top: 8,
+      selected,
+      isActive: true,
+    });
+    expect(words(rows)).toEqual([
+      "… 8 above, 2 selected, 2 with conflicts",
+      "f8.ts",
+      "f9.ts",
+      "f10.ts",
+      "f11.ts",
+      "… and 8 more, 1 selected, 1 with a conflict",
+    ]);
+    expect(rows.map((row) => row.kind === "file" && [row.isSelected, row.isHighlighted])).toEqual([
+      false,
+      [false, false],
+      [true, true],
+      [false, false],
+      [false, false],
+      false,
+    ]);
   });
 
   test("puts conflicts from below after the revision's own files", () => {
