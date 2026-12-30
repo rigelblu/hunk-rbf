@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-30 - fix (ux) | see `(empty)` on my working copy in a repository made before jj 0.38, and after I moved its folder. On a working copy the label needs jj 0.47 or newer now (#hk-203)
+
 # 🔵⋯ v0.30.0 (2026-12-30)
 
 History says in red which revisions have conflicts, your working copy too. In jj style the word stands where jjui has it.
