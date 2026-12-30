@@ -2,11 +2,14 @@
  * Pins how long each history operation waits for JJ, counted in steps.
  *
  * The steps are the longest chain of `jj` calls in which each starts after the one before it ended.
- * Reads that start together share one, and a read that waits for another one's answer adds one. Time itself depends on the machine, and the
- * number of calls says nothing about waiting, so neither can guard an operation's speed.
+ * Reads that start together share one. A read that waits for another one's answer adds one, unless a
+ * longer chain runs beside it, which the operation waits for anyway. Time itself depends on the
+ * machine, and the number of calls says nothing about waiting, so neither can guard an operation's
+ * speed.
  *
- * A new read that fits beside the others keeps these numbers. One that has to wait raises them:
- * put it beside another read first, and raise a number only when that can't be done.
+ * A new read that fits beside the others keeps these numbers. One that makes the operation wait
+ * longer raises them: put it beside another read first, and raise a number only when that can't be
+ * done.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -16,10 +19,17 @@ import { createJjEditTestRepo, EDIT_TEST_ROWS } from "../../../test/helpers/jjEd
 import { createJjMutationCapability } from "./mutationRunner";
 
 setDefaultTimeout(60_000);
-// The wrapper is a script with a shebang line, which Windows can't start.
-const stepTest = Bun.which("jj") && process.platform !== "win32" ? test : test.skip;
-/** How long each call is held, so that a busy machine can't end one before its neighbor starts. */
+/** How long each call is held, so that a busy machine rarely ends one before its neighbor starts. */
 const HOLD_SECONDS = 0.15;
+/**
+ * Count steps in up to three attempts. A call that starts or ends much later than its neighbors
+ * counts as a step of its own. That is chance, while a read that has to wait fails every attempt.
+ */
+function stepTest(name: string, run: () => Promise<void>) {
+  // The wrapper is a script with a shebang line, which Windows can't start.
+  const canRun = Bun.which("jj") && process.platform !== "win32";
+  (canRun ? test : test.skip)(name, run, { retry: 2 });
+}
 
 const repos: Array<ReturnType<typeof createJjEditTestRepo>> = [];
 afterEach(() => {
