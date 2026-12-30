@@ -29,6 +29,8 @@ import { parseKeyChord, toKeyChordList } from "../lib/commandKeys";
 import { toUserFacingError } from "../core/run/errors";
 import { toInternalVcsPatchResult } from "./vcsPatchResult";
 import type {
+  ExtensionVcsFileChangeType,
+  ExtensionVcsHistoryChangedFiles,
   ExtensionVcsHistoryCommit,
   ExtensionVcsHistoryGraphStyle,
   ExtensionVcsHistoryInput,
@@ -725,6 +727,109 @@ function normalizeHistoryWatchPlan(value: unknown): ExtensionVcsWatchPlan {
   return { coverage, targets: targets.map(normalizeTarget) };
 }
 
+/** Every way a file in history's list can have changed. */
+const HISTORY_FILE_CHANGE_TYPES: readonly ExtensionVcsFileChangeType[] = [
+  "change",
+  "rename-pure",
+  "rename-changed",
+  "new",
+  "deleted",
+];
+
+/** Copy a provider's file lists, and refuse one that can't be drawn or counted. */
+function normalizeHistoryChangedFiles(
+  value: unknown,
+  requested: readonly string[],
+  limit: number,
+): ExtensionVcsHistoryChangedFiles[] {
+  const invalid = (reason: string) => new Error(`VCS history changed files ${reason}.`);
+  if (!Array.isArray(value)) throw invalid("must be an array");
+  const open = new Set(requested);
+  const count = (entry: unknown, label: string, minimum: number) => {
+    if (!Number.isSafeInteger(entry) || (entry as number) < minimum)
+      throw invalid(`${label} must count every file it names`);
+    return entry as number;
+  };
+  // A file may be named with spaces alone, so only an empty name is refused.
+  const path = (entry: unknown, label: string) => {
+    if (typeof entry !== "string" || !entry) throw invalid(`${label} must be a non-empty string`);
+    return entry;
+  };
+  const list = (entry: unknown, label: string) => {
+    if (!Array.isArray(entry)) throw invalid(`${label} must be an array`);
+    return snapshotArray(entry, limit);
+  };
+  return snapshotArray(value, requested.length).map((entry) => {
+    if (!isPlainObject(entry)) throw invalid("must be objects");
+    const fields = snapshotProperties(entry, [
+      "revisionId",
+      "total",
+      "files",
+      "conflictTotal",
+      "inheritedConflicts",
+    ]);
+    const revisionId = fields.revisionId;
+    if (typeof revisionId !== "string" || !open.delete(revisionId))
+      throw invalid("must answer each requested revision at most once");
+    const files = list(fields.files, "files").map((file) => {
+      if (!isPlainObject(file)) throw invalid("files must be objects");
+      const { hasConflict, ...named } = snapshotProperties(file, [
+        "path",
+        "previousPath",
+        "changeType",
+        "hasConflict",
+      ]);
+      const changeType = HISTORY_FILE_CHANGE_TYPES.find((type) => type === named.changeType);
+      if (!changeType) throw invalid("changeType must be one Hunk knows");
+      if (hasConflict !== undefined && typeof hasConflict !== "boolean")
+        throw invalid("hasConflict must be a boolean when present");
+      return {
+        path: path(named.path, "path"),
+        ...(named.previousPath === undefined
+          ? {}
+          : { previousPath: path(named.previousPath, "previousPath") }),
+        changeType,
+        ...(hasConflict ? { hasConflict } : {}),
+      };
+    });
+    const total = count(fields.total, "total", files.length);
+    const conflicts = files.filter((file) => file.hasConflict).length;
+    const conflictTotal =
+      fields.conflictTotal === undefined
+        ? conflicts
+        : count(fields.conflictTotal, "conflictTotal", conflicts);
+    if (conflictTotal - conflicts > total - files.length)
+      throw invalid("conflictTotal must not count more files than there are");
+    const inherited = fields.inheritedConflicts;
+    if (inherited !== undefined && !isPlainObject(inherited))
+      throw invalid("inheritedConflicts must be an object when present");
+    const inheritedFields = inherited && snapshotProperties(inherited, ["total", "paths"]);
+    const inheritedPaths =
+      inheritedFields &&
+      list(inheritedFields.paths, "inheritedConflicts paths").map((entry) =>
+        path(entry, "inheritedConflicts path"),
+      );
+    return {
+      revisionId,
+      total,
+      files,
+      conflictTotal,
+      ...(inheritedFields && inheritedPaths
+        ? {
+            inheritedConflicts: {
+              total: count(
+                inheritedFields.total,
+                "inheritedConflicts total",
+                inheritedPaths.length,
+              ),
+              paths: inheritedPaths,
+            },
+          }
+        : {}),
+    };
+  });
+}
+
 /** Wrap an extension history source with bounded reads, copying, cleanup, and error translation. */
 async function toInternalHistorySource(
   source: ExtensionVcsHistorySource,
@@ -743,6 +848,7 @@ async function toInternalHistorySource(
       "graphStyle",
       "graphSnapshotId",
       "openGraph",
+      "readChangedFiles",
     ]);
   } catch (error) {
     if (typeof sourceClose === "function")
@@ -787,8 +893,11 @@ async function toInternalHistorySource(
   let graphStyle: ExtensionVcsHistoryGraphStyle | undefined;
   let graphSnapshotId: string | undefined;
   const sourceOpenGraph = sourceFields.openGraph;
+  const sourceReadChangedFiles = sourceFields.readChangedFiles;
 
   try {
+    if (sourceReadChangedFiles !== undefined && typeof sourceReadChangedFiles !== "function")
+      throw new Error("VCS history readChangedFiles must be a function.");
     // A source opened for expression input makes no mainline claim, so its scope is not read.
     scope = expectedExpression === undefined ? normalizeHistoryScope(source.scope) : undefined;
     expression = normalizeHistorySourceExpression(source, expectedExpression);
@@ -946,6 +1055,35 @@ async function toInternalHistorySource(
         throw toUserFacingError(error);
       }
     },
+    ...(typeof sourceReadChangedFiles === "function"
+      ? {
+          // Independent of paging: it also answers once the last page has released the source.
+          async readChangedFiles(
+            revisionIds: readonly string[],
+            options: { limitPerRevision: number; signal?: AbortSignal },
+          ) {
+            if (disposed) throw new Error("Cannot list files from a closed history source.");
+            const requested = [...revisionIds];
+            const { limitPerRevision, signal } = options;
+            if (!Number.isSafeInteger(limitPerRevision) || limitPerRevision <= 0)
+              throw new Error("VCS history file lists require a positive integer limit.");
+            try {
+              signal?.throwIfAborted();
+              // The provider gets copies, so it can't raise the limit its answer is checked against.
+              return normalizeHistoryChangedFiles(
+                await sourceReadChangedFiles.call(source, [...requested], {
+                  limitPerRevision,
+                  signal,
+                }),
+                requested,
+                limitPerRevision,
+              );
+            } catch (error) {
+              throw toUserFacingError(error);
+            }
+          },
+        }
+      : {}),
     close,
   };
 }

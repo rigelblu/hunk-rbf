@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 43;
+export const HUNK_EXTENSION_API_VERSION = 44;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -972,7 +972,46 @@ export interface ExtensionVcsHistorySource {
   ): ExtensionVcsHistorySource | Promise<ExtensionVcsHistorySource>;
   /** Read the next page while preserving the source-wide topological order. */
   read(options: { limit: number; signal?: AbortSignal }): Promise<ExtensionVcsHistoryPage>;
+  /**
+   * Name the files each of these revisions changed, as its review would.
+   *
+   * Answers for the repository state this source captured, and leaves out a revision it can't find.
+   * Hunk also asks after the last page, when it has already called `close()`, so the method may
+   * only depend on that state and on `signal`. Reading must not change the repository. Without the
+   * method, history has no file list. Added in API 44.
+   */
+  readChangedFiles?(
+    revisionIds: readonly string[],
+    options: { limitPerRevision: number; signal?: AbortSignal },
+  ): Promise<readonly ExtensionVcsHistoryChangedFiles[]>;
   close(): void | Promise<void>;
+}
+
+/** One file a history revision changed. */
+export interface ExtensionVcsHistoryChangedFile {
+  /** Repo-root-relative path, on the revision's side. */
+  path: string;
+  /** The path before the revision, when it renamed the file. */
+  previousPath?: string;
+  changeType: ExtensionVcsFileChangeType;
+  /** The file has an unresolved conflict in this revision. */
+  hasConflict?: boolean;
+}
+
+/** The files of one history revision, for its list in history. */
+export interface ExtensionVcsHistoryChangedFiles {
+  revisionId: string;
+  /** All changed files, also those past the limit. */
+  total: number;
+  /** The first changed files in path order, at most `limitPerRevision`. */
+  files: readonly ExtensionVcsHistoryChangedFile[];
+  /** Changed files with a conflict, also those past the limit. */
+  conflictTotal?: number;
+  /**
+   * Files with a conflict that this revision has from its parents and doesn't change: how many, and
+   * the first paths, at most `limitPerRevision`.
+   */
+  inheritedConflicts?: { total: number; paths: readonly string[] };
 }
 
 /** The inclusive endpoint commits selected from one history page stream. */

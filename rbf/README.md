@@ -169,6 +169,39 @@ word beside the change ID. Without color it's plain text.
 It says what jj last recorded. After you fixed the files, press **Ctrl+R** or run a jj command, and it's
 gone. On another workspace's working copy it goes when a jj command runs there.
 
+# 🔵⋯ See which files a JJ revision changed
+
+Press **l** (or **→**) in history. The highlighted revision shows its changed files right under its title,
+without opening the review:
+
+```text
+│ ×  tsyypxmu ⧉ 4 days ago conflict
+├─╯    feat(ux): abandon several marked revisions in one step
+│        A .changeset/hk-86-abandon-several.md
+│        M packages/hunk/src/ui/log/LogApp.tsx conflict
+│        R docs/old-name.md -> docs/new-name.md
+│        … and 15 more, 2 with conflicts
+```
+
+- `j`, `k` and every other move work as before, and the list follows the highlight
+- **h**, **←** or **Esc** hides it again. **View**, **Changed files** does both. With a review range on, the first
+  **Esc** hides the files and the next one clears the range
+- `A` is an added file, `M` a changed one, `D` a removed one and `R` a renamed one
+- A file with a conflict ends in a red **conflict**. A file without a letter has its conflict from a revision
+  below, and this revision doesn't change it
+- The list takes at most half of history's height, and the last line counts the rest. **Enter** opens the
+  review with all of them
+
+While the list is on, the lower half of the window stays free for it. So the highlight goes down to about the
+middle, and from there history scrolls under it. Near the end of history that can leave blank lines.
+
+The files of your working copy are those JJ last recorded. **Ctrl+R** records your newest edits first. While
+an action such as Abandon or Rebase is open, the list is hidden, and it comes back afterwards.
+
+`[keybindings]` can change both keys: `hunk.history.showFiles` and `hunk.history.hideFiles`. **Esc** always hides
+the files. Git history
+can't list a revision's files yet, and says so.
+
 # 🔵⋯ Edit a JJ summary in history
 
 Highlight a mutable revision and press **i**, or choose **Commit > Edit summary…**. Type directly

@@ -160,6 +160,8 @@ export type {
   ExtensionVcsFileSourceTooLarge,
   ExtensionVcsFileStats,
   ExtensionVcsHistoryCapability,
+  ExtensionVcsHistoryChangedFile,
+  ExtensionVcsHistoryChangedFiles,
   ExtensionVcsHistoryCommit,
   ExtensionVcsHistoryDecoration,
   ExtensionVcsHistoryGraphFragment,

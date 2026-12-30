@@ -136,6 +136,8 @@ jjTest("the Commit menu edits too, and the key can be another one or none", asyn
   await first.session.click(EDIT_TEST_ROWS.validate);
   await first.session.press(EDIT_KEY);
   await first.session.press("?");
+  await first.session.waitForText("Controls help", { timeout: 10_000 });
+  await first.session.press("pagedown");
   await first.session.waitForText(/w +change working copy/, { timeout: 10_000 });
   await first.session.press("escape");
   expect(editsOf(first.repo)).toBe(0);

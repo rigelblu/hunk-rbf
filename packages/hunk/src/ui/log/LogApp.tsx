@@ -69,9 +69,10 @@ import { buildSessionCommands } from "../lib/sessionRegistrations";
 import {
   buildHistoryCommands,
   buildHistoryHelpSections,
-  historyCommandKeyDefaults,
+  hidesHistoryFiles,
   type HistoryCommandHandlers,
   type HistoryCommandId,
+  historyCommandKeyDefaults,
 } from "./commands";
 import {
   RevisionMarksDialog,
@@ -92,6 +93,7 @@ import { formatHistoryDay } from "./formatting";
 import { changeIdCaptionRoles, questionRuns } from "./questionStyle";
 import { LOG_DAY_HEADER_HEIGHT, viewportShowsFirstLine } from "./geometry";
 import { projectResponsiveLogRow, resolveLogViewportBodyHeight } from "./responsiveLayout";
+import { ChangedFilesList } from "./ChangedFilesList";
 import { planHistoryChrome } from "./historyChrome";
 import { planHistoryQueryView } from "./historyQueryView";
 import { RevsetEditorDialog, type FieldHandle } from "./RevsetEditorDialog";
@@ -1142,6 +1144,8 @@ export function LogApp({
     "hunk.history.editDescription": () => {
       void operations.beginSources("describe-editor");
     },
+    "hunk.history.showFiles": () => controller.setFilesShown(true),
+    "hunk.history.hideFiles": () => controller.setFilesShown(false),
     "hunk.history.toggleGraph": () => controller.togglePresentation("graph"),
     "hunk.history.toggleNativeGraph": () => controller.toggleNativeGraph(),
     "hunk.history.toggleUnicode": () => controller.togglePresentation("unicode"),
@@ -1289,7 +1293,9 @@ export function LogApp({
   };
   const commandItem = (
     id: HistoryCommandId,
-    options: Pick<Extract<MenuEntry, { kind: "item" }>, "checked"> = {},
+    options: Partial<
+      Pick<Extract<MenuEntry, { kind: "item" }>, "checked" | "label" | "disabled">
+    > = {},
   ): Extract<MenuEntry, { kind: "item" }> => {
     const command = findAppCommandById(commands, id)!;
     return {
@@ -1338,6 +1344,11 @@ export function LogApp({
       }),
       commandItem("hunk.history.toggleDecorations", {
         checked: snapshot.presentation.decorations,
+      }),
+      commandItem(snapshot.filesShown ? "hunk.history.hideFiles" : "hunk.history.showFiles", {
+        label: "Changed files",
+        checked: Boolean(snapshot.filesShown),
+        ...(controller.canListFiles() ? {} : { disabled: true }),
       }),
       ...(snapshot.query?.editable
         ? [{ kind: "separator" } as const, commandItem("hunk.history.editRevset")]
@@ -1525,7 +1536,12 @@ export function LogApp({
   // refresh, an arrow, a preview's messages) re-runs the layout pass below, which rejoins the view.
   const mustRejoin = rebaseViewMustRejoin(operations, operationFrame());
   useLayoutEffect(() => {
-    controller.setViewport(rowProjectionWidth, viewportBodyHeight, desiredRebasePresentation);
+    controller.setViewport(
+      rowProjectionWidth,
+      viewportBodyHeight,
+      desiredRebasePresentation,
+      hidesHistoryFiles(operation.phase),
+    );
     if (rebaseViewMustRejoin(operations, operationFrame()))
       controller.rejoinSelection(viewportBodyHeight);
     const geometry = controller.planViewport(viewportBodyHeight, rowProjectionWidth);
@@ -1764,9 +1780,23 @@ export function LogApp({
       consume();
       return;
     }
-    if (snapshot.stagingGraph) {
+    // Read live: Esc may come before the switch it cancels is on screen.
+    if (controller.getSnapshot().stagingGraph) {
       if (name === "escape") {
         controller.cancelStagingGraph();
+        consume();
+        return;
+      }
+    }
+    if (name === "escape" && !hasModifier(key) && key.eventType !== "release") {
+      // A held Esc does what its first press did, and nothing more.
+      if (key.eventType === "repeat" || key.repeated) {
+        consume();
+        return;
+      }
+      // An open file list closes before a review range behind it is cleared.
+      if (controller.getFileList()) {
+        controller.setFilesShown(false);
         consume();
         return;
       }
@@ -1823,6 +1853,7 @@ export function LogApp({
       : undefined;
   const viewportGeometry = controller.planViewport(viewportBodyHeight, rowProjectionWidth);
   const visible = viewportGeometry.entries;
+  const fileList = controller.getFileList(viewportBodyHeight);
   const visualSelectionKey = canReviewRange
     ? findAppCommandById(commands, "hunk.history.startVisualSelection")?.keyLabels[0]
     : undefined;
@@ -2095,6 +2126,7 @@ export function LogApp({
                 ]
                   .filter(Boolean)
                   .join(" ");
+            const fileRows = fileList?.revisionId === row.commit.revisionId ? fileList.rows : [];
             const projected = projectResponsiveLogRow({
               row,
               presentation: snapshot.presentation,
@@ -2102,6 +2134,7 @@ export function LogApp({
               now: relativeTimeNow,
               rebase: rebasePresentation,
               operationLabel,
+              hasFilesBelow: fileRows.length > 0,
             });
             // Preview removal on the exact target: the highlighted row, or the one marked revision.
             const abandonPreview =
@@ -2227,6 +2260,54 @@ export function LogApp({
             };
             const idColors = resolveChangeIdColors(logPalette, rowBackground);
             const titlePrefix = planHistoryTitlePrefix(projected.titleCommit);
+            /** Choose the clicked row, extend a range with Shift, or open it on a second click. */
+            const handleRowMouseUp = (event: TuiMouseEvent) => {
+              clearTransientNotice();
+              if (
+                !activity.active ||
+                event.button !== MouseButton.LEFT ||
+                operations.getSnapshot().find ||
+                operations.isFindOpening() ||
+                operation.modal?.presentation === "overlay" ||
+                holdClickWhileOpening(isPlainClick(event)) ||
+                (operation.operation === "split" && Boolean(operation.modal))
+              )
+                return;
+              if (
+                operations.requestSummaryClose((openBodyHeight) => {
+                  const currentIndex = controller
+                    .getSnapshot()
+                    .rows.findIndex(
+                      (current) => current.commit.revisionId === row.commit.revisionId,
+                    );
+                  if (currentIndex >= 0)
+                    void controller.select(currentIndex, openBodyHeight ?? viewportBodyHeight);
+                  else
+                    controller.setNotice("The clicked revision is no longer in this history view.");
+                }, true)
+              ) {
+                event.stopPropagation();
+                return;
+              }
+              if (event.modifiers.ctrl) {
+                lastClick.current = { revisionId: null, at: 0 };
+                return;
+              }
+              if (event.modifiers.shift) {
+                if (operations.getSnapshot().visit) return;
+                lastClick.current = { revisionId: null, at: 0 };
+                selectCapturedRow(undefined, true);
+                return;
+              }
+              const now = Date.now();
+              const shouldOpen =
+                lastClick.current.revisionId === row.commit.revisionId &&
+                now - lastClick.current.at < 400;
+              selectCapturedRow(() => {
+                if (shouldOpen && !operations.getSnapshot().visit) void openSelected();
+              });
+              lastClick.current = { at: now, revisionId: row.commit.revisionId };
+            };
             /** Paint only measured placement rows around the unchanged ordinary commit body. */
             const renderRebaseAnnotations = (
               lines: readonly RebaseCaptionLine[],
@@ -2399,7 +2480,10 @@ export function LogApp({
                       (index === snapshot.selected ? -snapshot.entryScroll : 0) -
                       (index === viewportGeometry.top ? viewportGeometry.topClip : 0),
                     width: "100%",
-                    height: projected.commitHeight + (showDayHeader ? LOG_DAY_HEADER_HEIGHT : 0),
+                    height:
+                      projected.commitHeight +
+                      fileRows.length +
+                      (showDayHeader ? LOG_DAY_HEADER_HEIGHT : 0),
                     flexDirection: "column",
                   }}
                 >
@@ -2438,58 +2522,7 @@ export function LogApp({
                         flexDirection: "row",
                         backgroundColor: band === "none" ? surfaceTheme.background : rowBackground,
                       }}
-                      onMouseUp={(event: TuiMouseEvent) => {
-                        clearTransientNotice();
-                        if (
-                          !activity.active ||
-                          event.button !== MouseButton.LEFT ||
-                          operations.getSnapshot().find ||
-                          operations.isFindOpening() ||
-                          operation.modal?.presentation === "overlay" ||
-                          holdClickWhileOpening(isPlainClick(event)) ||
-                          (operation.operation === "split" && Boolean(operation.modal))
-                        )
-                          return;
-                        if (
-                          operations.requestSummaryClose((openBodyHeight) => {
-                            const currentIndex = controller
-                              .getSnapshot()
-                              .rows.findIndex(
-                                (current) => current.commit.revisionId === row.commit.revisionId,
-                              );
-                            if (currentIndex >= 0)
-                              void controller.select(
-                                currentIndex,
-                                openBodyHeight ?? viewportBodyHeight,
-                              );
-                            else
-                              controller.setNotice(
-                                "The clicked revision is no longer in this history view.",
-                              );
-                          }, true)
-                        ) {
-                          event.stopPropagation();
-                          return;
-                        }
-                        if (event.modifiers.ctrl) {
-                          lastClick.current = { revisionId: null, at: 0 };
-                          return;
-                        }
-                        if (event.modifiers.shift) {
-                          if (operations.getSnapshot().visit) return;
-                          lastClick.current = { revisionId: null, at: 0 };
-                          selectCapturedRow(undefined, true);
-                          return;
-                        }
-                        const now = Date.now();
-                        const shouldOpen =
-                          lastClick.current.revisionId === row.commit.revisionId &&
-                          now - lastClick.current.at < 400;
-                        selectCapturedRow(() => {
-                          if (shouldOpen && !operations.getSnapshot().visit) void openSelected();
-                        });
-                        lastClick.current = { at: now, revisionId: row.commit.revisionId };
-                      }}
+                      onMouseUp={handleRowMouseUp}
                     >
                       {markColumnWidth ? (
                         <box
@@ -2686,6 +2719,29 @@ export function LogApp({
                         )}
                       </box>
                     </box>
+                    {fileRows.length ? (
+                      <ChangedFilesList
+                        rows={fileRows}
+                        lanes={
+                          <HistoryGraphLine
+                            text={projected.lanesBelow}
+                            colors={betweenRows.graphColors}
+                            textColor={betweenRows.graphText}
+                          />
+                        }
+                        graphWidth={projected.graphWidth}
+                        textWidth={projected.textWidth}
+                        paddingLeft={markColumnWidth}
+                        theme={theme}
+                        color={useColor}
+                        colors={{
+                          text: betweenRows.text,
+                          muted: betweenRows.muted,
+                          conflict: resolveHistoryTitlePalette(theme, undefined, useColor).conflict,
+                        }}
+                        onMouseUp={handleRowMouseUp}
+                      />
+                    ) : null}
                     {/* Cutoff markers are not revisions: they carry no checkbox and continue the
                       graph lanes, which start after the mark cells when those are drawn. */}
                     <box

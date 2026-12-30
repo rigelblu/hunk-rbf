@@ -43,6 +43,14 @@ export function createHistoryNativeAdmission(blocked: () => boolean) {
             ) => run(async () => guardSource(await source.openGraph!(style, options))),
           }
         : {}),
+      ...(source.readChangedFiles
+        ? {
+            readChangedFiles: (
+              revisionIds: readonly string[],
+              options: { limitPerRevision: number; signal?: AbortSignal },
+            ) => run(() => source.readChangedFiles!(revisionIds, options)),
+          }
+        : {}),
       close: () => source.close(),
     };
     sources.set(source, guarded);
