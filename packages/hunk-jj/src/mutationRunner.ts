@@ -98,6 +98,8 @@ const READ_BACK_TIMEOUT_MS = 30_000;
 const COMMAND_WORD_PATTERN = /^[a-z][a-z-]*$/;
 /** How many change ids one revset names, so a large rebase never outgrows the command line. */
 const CHANGE_ID_CHUNK_SIZE = 300;
+/** How many addresses one question holds. Each stands in it twice, and Windows allows 32,767 characters. */
+const ADDRESS_CHUNK_SIZE = 100;
 const COMMIT_ID_PATTERN = /^[0-9a-f]{40,64}$/;
 const CHANGE_ID_PATTERN = /^[a-z]{8,64}$/;
 const OPERATION_ID_PATTERN = /^[0-9a-f]{8,128}$/;
@@ -317,6 +319,19 @@ async function runNativeRead(session: JjSession, command: string[], stdin?: Uint
   }
 }
 
+/**
+ * Gives the answer of one read that ran beside others, or throws its failure.
+ *
+ * Reads that don't need each other's answer start together, under `Promise.allSettled`, so that no
+ * `jj` outlives the step that asked. Their caller then looks at them in the order it would have
+ * asked them one by one, and judges each before the next. A refusal that an earlier answer calls
+ * for therefore wins over the failure of a later read, whichever ended first.
+ */
+function answerOf<T>(read: PromiseSettledResult<T>): T {
+  if (read.status === "rejected") throw read.reason;
+  return read.value;
+}
+
 /** Joins jj's two streams the way a terminal would show them. */
 function jjText(result: { stdout: string; stderr: string }): string {
   return [result.stderr.trim(), result.stdout.trim()].filter(Boolean).join("\n");
@@ -394,6 +409,32 @@ interface RevisionRecord {
   ws: string[];
 }
 
+/** Turns one record of `REVISION_TEMPLATE` into the revision it describes. */
+function toObservedRevision(record: RevisionRecord): ObservedRevision {
+  return {
+    revisionId: record.c,
+    logicalId: record.g,
+    parents: record.p.map(([revisionId, logicalId]) => ({ revisionId, logicalId })),
+    description: record.d,
+    isEmpty: record.e,
+    hasConflict: record.x,
+    isDivergent: record.v,
+    isWorkingCopy: record.w,
+    isImmutable: record.i,
+    isRoot: record.r,
+    isHidden: record.h,
+    bookmarks: [
+      ...record.b.map((name) => ({ name })),
+      // A colocated repository mirrors every local bookmark to the `git` remote; that is not a remote of the user's.
+      ...record.rb
+        .filter(([, remote]) => remote !== "git")
+        .map(([name, remote]) => ({ name, remote })),
+    ],
+    // JJ names no workspace in a repository that has only one.
+    workspaceNames: [...new Set(record.ws)].sort(),
+  };
+}
+
 /** Reads the revisions a revset names, as they stood at one operation. */
 async function readRevisions(
   session: JjSession,
@@ -448,28 +489,7 @@ async function readRevisions(
   ) {
     throw new TypeError("Invalid description text encoding.");
   }
-  return records.map((record) => ({
-    revisionId: record.c,
-    logicalId: record.g,
-    parents: record.p.map(([revisionId, logicalId]) => ({ revisionId, logicalId })),
-    description: record.d,
-    isEmpty: record.e,
-    hasConflict: record.x,
-    isDivergent: record.v,
-    isWorkingCopy: record.w,
-    isImmutable: record.i,
-    isRoot: record.r,
-    isHidden: record.h,
-    bookmarks: [
-      ...record.b.map((name) => ({ name })),
-      // A colocated repository mirrors every local bookmark to the `git` remote; that is not a remote of the user's.
-      ...record.rb
-        .filter(([, remote]) => remote !== "git")
-        .map(([name, remote]) => ({ name, remote })),
-    ],
-    // JJ names no workspace in a repository that has only one.
-    workspaceNames: [...new Set(record.ws)].sort(),
-  }));
+  return records.map(toObservedRevision);
 }
 
 /** Reads this workspace's working copy as it stood at one operation. */
@@ -628,6 +648,69 @@ async function readRevisionById(
   }
 }
 
+/** The revisions each address names, as JJ resolves it at one operation under its settings now. */
+type NamedRevisions = ReadonlyMap<string, readonly ObservedRevision[]>;
+
+/** Addresses one exact version of a revision. */
+const commitAddress = (revisionId: string) => `commit_id(${revisionId})`;
+/** Addresses a revision by its change, whichever version of it is current. */
+const changeAddress = (logicalId: string) => `change_id(${logicalId})`;
+
+/**
+ * Asks with one question which revisions each address names.
+ *
+ * JJ itself resolves every address and marks the rows it names, so the answer is the one that each
+ * address would get alone. That matters because the user's `revset-aliases` can redefine even
+ * `change_id()`: a row that merely has the right change id proves nothing. An address that names
+ * nothing, such as an unknown commit, has no rows. Null when JJ refuses the question as a whole,
+ * and then each address has to be asked for by itself.
+ */
+async function readNamedRevisions(
+  session: JjSession,
+  operationId: string,
+  addresses: readonly string[],
+): Promise<NamedRevisions | null> {
+  const asked = [...new Set(addresses)];
+  const named = new Map<string, ObservedRevision[]>(asked.map((address) => [address, []]));
+  try {
+    for (let start = 0; start < asked.length; start += ADDRESS_CHUNK_SIZE) {
+      const chunk = asked.slice(start, start + ADDRESS_CHUNK_SIZE);
+      const marks = chunk.map(
+        (address) => `if(self.contained_in(${JSON.stringify(address)}), "1", "0")`,
+      );
+      const output = await readJj(session, [
+        "--at-op",
+        operationId,
+        "log",
+        "--no-graph",
+        "-r",
+        chunk.join("|"),
+        "-T",
+        `${marks.join(" ++ ")} ++ ${REVISION_TEMPLATE}`,
+      ]);
+      for (const line of output.split("\n").filter(Boolean)) {
+        const [record] = parseJsonLines<RevisionRecord>(line.slice(chunk.length));
+        if (!record) throw new JjReadError("JJ's output was not what Hunk expects.", line);
+        chunk.forEach((address, index) => {
+          if (line[index] === "1") named.get(address)!.push(toObservedRevision(record));
+        });
+      }
+    }
+  } catch (error) {
+    if (error instanceof JjReadError) return null;
+    throw error;
+  }
+  return named;
+}
+
+/** Lists every address a chosen revision can need: its exact version, and its change. */
+function addressesOfRef({ revisionId, logicalId }: ExtensionVcsMutationRevisionRef): string[] {
+  if (!COMMIT_ID_PATTERN.test(revisionId)) return [];
+  return logicalId && CHANGE_ID_PATTERN.test(logicalId)
+    ? [commitAddress(revisionId), changeAddress(logicalId)]
+    : [commitAddress(revisionId)];
+}
+
 /**
  * Reads the working-copy file changes jj has not recorded.
  *
@@ -768,19 +851,17 @@ async function readOperations(
       "-T",
       template,
     ]);
+  const [listed, listedBefore] = await Promise.allSettled([
+    list(toOperationId, OPERATION_READ_LIMIT, OPERATION_TEMPLATE),
+    list(fromOperationId, OPERATION_READ_LIMIT * 2, 'id ++ "\\n"'),
+  ]);
   const reached = new Map(
-    parseJsonLines<OperationRecord>(
-      await list(toOperationId, OPERATION_READ_LIMIT, OPERATION_TEMPLATE),
-    ).map((record) => [record.o, record] as const),
+    parseJsonLines<OperationRecord>(answerOf(listed)).map((record) => [record.o, record] as const),
   );
   const head = reached.values().next().value;
   if (!head) throw new JjReadError("JJ listed no operations.", toOperationId);
   if (head.o === fromOperationId) return [];
-  const known = new Set(
-    (await list(fromOperationId, OPERATION_READ_LIMIT * 2, 'id ++ "\\n"'))
-      .split("\n")
-      .filter(Boolean),
-  );
+  const known = new Set(answerOf(listedBefore).split("\n").filter(Boolean));
 
   const recorded: OperationRecord[] = [];
   const seen = new Set<string>();
@@ -985,21 +1066,19 @@ async function readChange(
   token: string,
   commandWord: string,
 ): Promise<ExtensionVcsMutationChange> {
-  const operations = await readOperations(
-    session,
-    fromOperationId,
-    toOperationId,
-    token,
-    commandWord,
-  );
-  if (operations.length === 0) return { operations, revisions: [], bookmarks: [] };
-
-  const [left, arrived] = await Promise.all([
+  // Everything that needs only the two operation ids.
+  const [operationList, left, arrived, bookmarksBefore, bookmarksAfter] = await Promise.allSettled([
+    readOperations(session, fromOperationId, toOperationId, token, commandWord),
     readRevisions(session, fromOperationId, `all() ~ at_operation(${toOperationId}, all())`),
     readRevisions(session, toOperationId, `all() ~ at_operation(${fromOperationId}, all())`),
+    readBookmarks(session, fromOperationId),
+    readBookmarks(session, toOperationId),
   ]);
+  const operations = answerOf(operationList);
+  if (operations.length === 0) return { operations, revisions: [], bookmarks: [] };
+
   const changeIds = [
-    ...new Set([...left, ...arrived].map((revision) => revision.logicalId)),
+    ...new Set([...answerOf(left), ...answerOf(arrived)].map((revision) => revision.logicalId)),
   ].filter((id): id is string => id !== undefined && CHANGE_ID_PATTERN.test(id));
 
   const revisions: ExtensionVcsMutationRevisionChange[] = [];
@@ -1012,12 +1091,12 @@ async function readChange(
         .slice(start, start + CHANGE_ID_CHUNK_SIZE)
         .map((id) => `change_id(${id})`)
         .join("|");
-      const [beforeChunk, afterChunk] = await Promise.all([
+      const [beforeChunk, afterChunk] = await Promise.allSettled([
         readRevisions(session, fromOperationId, revset),
         readRevisions(session, toOperationId, revset),
       ]);
-      before.push(...beforeChunk);
-      after.push(...afterChunk);
+      before.push(...answerOf(beforeChunk));
+      after.push(...answerOf(afterChunk));
     }
     for (const logicalId of changeIds) {
       revisions.push({
@@ -1028,11 +1107,11 @@ async function readChange(
     }
   }
 
-  const [bookmarksBefore, bookmarksAfter] = await Promise.all([
-    readBookmarks(session, fromOperationId),
-    readBookmarks(session, toOperationId),
-  ]);
-  return { operations, revisions, bookmarks: diffBookmarks(bookmarksBefore, bookmarksAfter) };
+  return {
+    operations,
+    revisions,
+    bookmarks: diffBookmarks(answerOf(bookmarksBefore), answerOf(bookmarksAfter)),
+  };
 }
 
 /** Reads only the owned command's edge, so a prior snapshot cannot disguise exact removal. */
@@ -1135,11 +1214,13 @@ async function readAbandonCommand(
  * change id, so only then the commit id is used. Neither is ever passed as a
  * bare name: a bookmark or tag spelled like an id would win. Each address is
  * then resolved once and must name exactly the revision the facts observed.
+ * `named` holds the addresses that one question resolved already, at the facts' operation.
  */
 async function resolveArguments(
   session: JjSession,
   plan: JjMutationPlan,
   facts: ExtensionVcsMutationFacts,
+  named: NamedRevisions | null,
 ): Promise<{ args: string[]; addresses: ResolvedAddress[]; commandWord: string }> {
   // The runner adds global flags itself and recognises the command's operation by this first word.
   const commandWord = plan.args[0];
@@ -1159,8 +1240,8 @@ async function resolveArguments(
       CHANGE_ID_PATTERN.test(observed.logicalId) &&
       !observed.isDivergent;
     const address = useChangeId
-      ? `change_id(${observed.logicalId})`
-      : `commit_id(${observed.revisionId})`;
+      ? changeAddress(observed.logicalId!)
+      : commitAddress(observed.revisionId);
     addresses.push({ address, revisionId: observed.revisionId });
     return address;
   };
@@ -1170,18 +1251,27 @@ async function resolveArguments(
       args.push(`roots(${argument.rootsOf.map(addressOf).join("|")})`);
     else args.push(addressOf(argument.revision));
   }
-  await verifyAddresses(session, facts.operationId, addresses);
+  await verifyAddresses(session, facts.operationId, addresses, named);
   return { args, addresses, commandWord };
 }
 
-/** Refuses unless every address names exactly the revision it was built for, at one operation. */
+/**
+ * Refuses unless every address names exactly the revision it was built for, at one operation.
+ * Addresses that `known` doesn't hold are resolved now, all with one question.
+ */
 async function verifyAddresses(
   session: JjSession,
   operationId: string,
   addresses: readonly ResolvedAddress[],
+  known: NamedRevisions | null = null,
 ): Promise<void> {
+  const open = addresses.map(({ address }) => address).filter((address) => !known?.has(address));
+  const asked = open.length > 1 ? await readNamedRevisions(session, operationId, open) : null;
   for (const { address, revisionId } of addresses) {
-    const resolved = await readRevisions(session, operationId, address);
+    const resolved =
+      known?.get(address) ??
+      asked?.get(address) ??
+      (await readRevisions(session, operationId, address));
     if (resolved.length !== 1 || resolved[0]!.revisionId !== revisionId) {
       throw new JjReadError(
         "JJ does not resolve a chosen revision to the one history showed. Refresh history, then try again.",
@@ -1486,7 +1576,11 @@ async function runDryRun(
   if (others.length > 1) {
     throw new JjReadError("Git changed while Hunk was reading the repository. Try again.", text);
   }
-  const change = await readChange(session, facts.operationId, others[0]![2]!, token, commandWord);
+  const [changed, workingCopy] = await Promise.allSettled([
+    readChange(session, facts.operationId, others[0]![2]!, token, commandWord),
+    commandWord === "edit" ? readWorkingCopy(session, others[0]![2]!) : undefined,
+  ]);
+  const change = answerOf(changed);
   // What a preview shows must be this command's work alone: an optional snapshot, then one operation.
   const [last, ...earlier] = [...change.operations].reverse();
   const isOnlyTheCommand =
@@ -1522,9 +1616,7 @@ async function runDryRun(
     kind: "change",
     change,
     ...(abandonCommand ? { abandonCommand } : {}),
-    ...(commandWord === "edit"
-      ? { workingCopy: await readWorkingCopy(session, others[0]![2]!) }
-      : {}),
+    ...(commandWord === "edit" ? { workingCopy: answerOf(workingCopy) } : {}),
     ...(recovery ? { recovery } : {}),
     ...(recoveryQuestion ? { recoveryQuestion } : {}),
     text,
@@ -1596,9 +1688,16 @@ async function prepareMutation(
     : undefined;
   if (request.kind === "describe-editor" && retainedOriginal)
     session = { ...session, env: retainedOriginal.nativeEnv };
+  // A description's processes are followed one by one until each has closed, so its preparation
+  // keeps asking one question after the other.
+  const asksInOrder = isDescriptionRequest(request);
   let facts: ExtensionVcsMutationFacts | undefined;
   try {
-    const providerVersion = await readJjVersion(session);
+    const [version, currentOperation] = await Promise.allSettled([
+      readJjVersion(session),
+      asksInOrder ? undefined : readCurrentOperation(session),
+    ]);
+    const providerVersion = answerOf(version);
     if (isVersionBelow(providerVersion, JJ_MUTATION_MINIMUM_VERSION)) {
       return refuse(
         `Hunk changes history with jj ${JJ_MUTATION_MINIMUM_VERSION} or newer. This is jj ${providerVersion}.`,
@@ -1634,13 +1733,29 @@ async function prepareMutation(
       )
         return refuse("The editor environment changed. Try again.", { code: "description-stale" });
     }
-    const operationId = await readCurrentOperation(session);
+    const operationId = answerOf(currentOperation) ?? (await readCurrentOperation(session));
     if (
       request.kind === "describe-editor" &&
       operationId !== descriptionOriginal?.observation.operationId
     )
       return refuse("The revision changed after it was read.", { code: "description-stale" });
-    const pending = await readPendingFiles(session, operationId);
+    const refs = kind.revisions(request);
+    // JJ's dry run leaves out what is in place already, so only this read names all that moves.
+    const movedRevset =
+      request.kind === "rebase" &&
+      request.scope === "descendants" &&
+      // Text that is no commit id is refused below, and never reaches JJ.
+      request.sources.every(({ revisionId }) => COMMIT_ID_PATTERN.test(revisionId))
+        ? `descendants(${request.sources.map(({ revisionId }) => commitAddress(revisionId)).join("|")})`
+        : undefined;
+    const [pendingFiles, namedRevisions, movedRevisions] = await Promise.allSettled([
+      readPendingFiles(session, operationId),
+      asksInOrder || refs.length === 0
+        ? null
+        : readNamedRevisions(session, operationId, refs.flatMap(addressesOfRef)),
+      movedRevset === undefined ? undefined : readRevisions(session, operationId, movedRevset),
+    ]);
+    const pending = answerOf(pendingFiles);
     if (pending.isStale) {
       return refuse(
         "The working copy is behind the repository. Run `jj workspace update-stale`, then try again.",
@@ -1657,9 +1772,12 @@ async function prepareMutation(
     }
     if (pending.isImportWaiting) return refuse(GIT_IMPORT_WAITING_REASON);
 
+    const named = answerOf(namedRevisions);
     const revisions: ExtensionVcsMutationRevision[] = [];
-    for (const ref of kind.revisions(request)) {
-      const observed = await readRevisionById(session, operationId, ref.revisionId);
+    for (const ref of refs) {
+      const observed = named
+        ? named.get(commitAddress(ref.revisionId))?.[0]
+        : await readRevisionById(session, operationId, ref.revisionId);
       if (!observed || observed.isHidden) {
         return refuse(
           "A chosen revision changed after history was loaded. Refresh history, then try again.",
@@ -1669,12 +1787,8 @@ async function prepareMutation(
       revisions.push(toPublicRevision(observed));
     }
     facts = { providerVersion, operationId, revisions, files: pending.files };
-    if (request.kind === "rebase" && request.scope === "descendants") {
-      // JJ's dry run leaves out what is in place already, so only this read names all that moves.
-      const marked = request.sources.map((source) => `commit_id(${source.revisionId})`).join("|");
-      const moved = await readRevisions(session, operationId, `descendants(${marked})`);
-      facts.moved = moved.map(toPublicRevision);
-    }
+    const moved = answerOf(movedRevisions);
+    if (moved) facts.moved = moved.map(toPublicRevision);
 
     // jj's snapshot gives a pending working copy and every revision above it a new commit id, and a
     // divergent change has no usable change id. A command would then reach the old commit.
@@ -1742,9 +1856,9 @@ async function prepareMutation(
       return refuse(plan.refused, { providerText: plan.providerText, facts });
     }
 
-    const { args, addresses, commandWord } = await resolveArguments(session, plan, facts);
+    const { args, addresses, commandWord } = await resolveArguments(session, plan, facts, named);
     const previewArgs = plan.previewArgs
-      ? (await resolveArguments(session, { ...plan, args: plan.previewArgs }, facts)).args
+      ? (await resolveArguments(session, { ...plan, args: plan.previewArgs }, facts, named)).args
       : args;
     const dryRun =
       plan.preview === "dry-run"
@@ -2388,8 +2502,20 @@ export function createJjMutationCapability({
         // The final check. Nothing moved: the same operation, and the same pending files with the
         // same content. A file saved after the preview moves no operation, so the files are read again.
         try {
-          const operationId = await readCurrentOperation(checking);
-          const pending = await readPendingFiles(checking, operationId);
+          const confirmedOperationId = confirmed.prepared.facts.operationId;
+          // The files and the addresses are asked about at the confirmed operation. When JJ is at
+          // another one by now, these answers don't count, and the files are read again.
+          const [currentOperation, sameFiles, sameAddresses] = await Promise.allSettled([
+            readCurrentOperation(checking),
+            isDescribe ? undefined : readPendingFiles(checking, confirmedOperationId),
+            isDescribe
+              ? undefined
+              : verifyAddresses(checking, confirmedOperationId, confirmed.addresses),
+          ]);
+          const operationId = answerOf(currentOperation);
+          const pending =
+            (operationId === confirmedOperationId ? answerOf(sameFiles) : undefined) ??
+            (await readPendingFiles(checking, operationId));
           // An import that is waiting can never be "the same": the run would act on a state nobody previewed.
           if (pending.isImportWaiting) {
             return {
@@ -2407,15 +2533,16 @@ export function createJjMutationCapability({
           const nothingMoved =
             !isDescribe &&
             sameConfiguration &&
-            operationId === confirmed.prepared.facts.operationId &&
+            operationId === confirmedOperationId &&
             samePending(pending, {
               files: confirmed.prepared.facts.files,
               isStale: false,
               fingerprint: confirmed.fingerprint,
               isImportWaiting: false,
             });
-          // Each address must still name the confirmed revision at the operation this check read.
-          if (nothingMoved) await verifyAddresses(checking, operationId, confirmed.addresses);
+          // Each address must still name the confirmed revision. The operation is the same, but the
+          // settings that give an address its meaning may not be.
+          if (nothingMoved) answerOf(sameAddresses);
           if (!nothingMoved) {
             const standings = await Promise.all(
               confirmed.prepared.facts.revisions.map(async (revision) => ({
@@ -2588,18 +2715,50 @@ export function createJjMutationCapability({
         };
         let change: Extract<ExtensionVcsMutationResult, { kind: "ran" }>["change"];
         let headOperationId = prepared.facts.operationId;
+        // Keep aggregate effects even if the extra exact-source attestation cannot be read.
+        let abandonVerificationDiagnostic: string | undefined;
+        /** Read what changed, and for Abandon the proof that builds on it. */
+        const readEffects = async () => {
+          const value = await readChange(
+            readingBack,
+            prepared.facts.operationId,
+            headOperationId,
+            token,
+            commandWord,
+          );
+          if (commandWord !== "abandon") return { value, abandonCommand: null };
+          const abandonCommand = await readAbandonCommand(
+            readingBack,
+            value,
+            prepared.facts.revisions[0]!,
+            token,
+          ).catch((error) => {
+            abandonVerificationDiagnostic =
+              error instanceof JjReadError
+                ? [error.message, error.providerText].filter(Boolean).join("\n")
+                : String(error);
+            return null;
+          });
+          return { value, abandonCommand };
+        };
+        let abandonCommand: Awaited<ReturnType<typeof readAbandonCommand>> = null;
+        // The effects, the files and the new `@` are judged by themselves: a failed read says
+        // nothing about the others. All of them share one time limit, so nothing that belongs to
+        // the effects may wait for the files.
+        let filesRead: PromiseSettledResult<PendingRead | undefined> | undefined;
+        let copyRead: PromiseSettledResult<ExtensionVcsMutationRevision | null> | undefined;
         try {
           headOperationId = await readCurrentOperation(readingBack);
-          change = {
-            kind: "read",
-            value: await readChange(
-              readingBack,
-              prepared.facts.operationId,
-              headOperationId,
-              token,
-              commandWord,
-            ),
-          };
+          const [effects, files, copy] = await Promise.allSettled([
+            readEffects(),
+            isDescribe ? undefined : readPendingFiles(readingBack, headOperationId),
+            commandWord === "edit" ? readWorkingCopy(readingBack, headOperationId) : null,
+          ]);
+          filesRead = files;
+          copyRead = copy;
+          const { value, abandonCommand: proof } = answerOf(effects);
+          change = { kind: "read", value };
+          abandonCommand = proof;
         } catch (error) {
           change = {
             kind: "unread",
@@ -2610,30 +2769,14 @@ export function createJjMutationCapability({
                 : String(error),
           };
         }
-        // Keep aggregate effects even if the extra exact-source attestation cannot be read.
-        let abandonVerificationDiagnostic: string | undefined;
-        const abandonCommand =
-          commandWord === "abandon" && change.kind === "read"
-            ? await readAbandonCommand(
-                readingBack,
-                change.value,
-                prepared.facts.revisions[0]!,
-                token,
-              ).catch((error) => {
-                abandonVerificationDiagnostic =
-                  error instanceof JjReadError
-                    ? [error.message, error.providerText].filter(Boolean).join("\n")
-                    : String(error);
-                return null;
-              })
-            : null;
         const workingCopy =
-          commandWord === "edit" && change.kind === "read"
-            ? await readWorkingCopy(readingBack, headOperationId).catch(() => null)
-            : null;
+          change.kind === "read" && copyRead?.status === "fulfilled" ? copyRead.value : null;
         // Two rewriting commands that collide both exit 0, so only a second working-copy read shows a stale one.
         let workingCopyDiagnostic: string | undefined;
-        const after = await readPendingFiles(readingBack, headOperationId).catch((error) => {
+        const readFilesAfter = async () =>
+          (filesRead && answerOf(filesRead)) ??
+          (await readPendingFiles(readingBack, headOperationId));
+        const after = await readFilesAfter().catch((error) => {
           workingCopyDiagnostic =
             commandWord === "split" && error instanceof JjReadError
               ? [...new Set([error.message, error.providerText].filter(Boolean))].join("\n")
