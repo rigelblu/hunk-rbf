@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.29.0 (2026-12-30)
+
+Operations in JJ history finish in about half the time, with every check kept.
+
 ## 🟠⋯ Improved for End Users
 
 - 2026-12-29 - improve (perf) | see an operation in JJ history finish in about half the time, with every check kept: changing the working copy, Rebase, Squash, Abandon, New, Split, Undo and Redo. Rebase is also ready about as soon with ten marked revisions as with one (#hk-200)
