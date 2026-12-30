@@ -984,6 +984,27 @@ test("Split clean notice excludes foreign writers, conflicts, divergence and pro
   expect(cleanSplitResultNotice(result, prepared)).toBeNull();
 });
 
+test("a Split by files keeps quiet about trouble another revision already had", () => {
+  for (const property of ["hasConflict", "isDivergent"] as const) {
+    const { prepared, result } = createTestSplitPresentation();
+    if (result.change.kind !== "read") throw new Error("Expected a read change");
+    const [entry] = result.change.value.revisions;
+    entry!.after[0]!.isEmpty = false;
+    result.verdict.selectAfter = entry!.after[0]!;
+    const troubled = { ...entry!.after[0]!, revisionId: "child", [property]: true };
+    const child = { logicalId: "child", before: [troubled], after: [{ ...troubled }] };
+    result.change.value.revisions.push(child);
+    expect(cleanSplitResultNotice(result, prepared)).toBeNull();
+    const byFiles = {
+      ...prepared,
+      request: { ...prepared.request, files: [{ path: "a.ts" }] },
+    } as typeof prepared;
+    expect(cleanSplitResultNotice(result, byFiles)).toBe("1 revision was split.");
+    child.before = [{ ...troubled, [property]: false }];
+    expect(cleanSplitResultNotice(result, byFiles)).toBeNull();
+  }
+});
+
 test("Split unread comparison retains actual diagnostic and guidance even with a zero exit", () => {
   const { prepared, result } = createTestSplitPresentation();
   result.change = {

@@ -80,6 +80,7 @@ import {
   isJjMutationRefusal,
   type JjDryRun,
   type JjAbandonCommand,
+  type JjChangedFiles,
   type JjRecoveryProof,
   type JjMutationKind,
   type JjMutationPlan,
@@ -1598,6 +1599,49 @@ async function nameRecoveryOperation(
   return { subject, changeIds };
 }
 
+/** One line per commit: its id, then every file it changes with its status and both paths. */
+const CHANGED_FILES_TEMPLATE = [
+  '"[\\"" ++ self.commit_id() ++ "\\",["',
+  `self.diff().files().map(|f| "[" ++ ${["f.status()", "f.source().path()", "f.path()"]
+    .map((field) => `stringify(${field}).escape_json()`)
+    .join(' ++ "," ++ ')} ++ "]").join(",")`,
+  '"]]\\n"',
+].join(" ++ ");
+
+/** Reads the files a kind asked about, all of them, at the operation that made its change. */
+async function readKindFiles(
+  session: JjSession,
+  kind: JjMutationKind,
+  request: ExtensionVcsMutationRequest,
+  facts: ExtensionVcsMutationFacts,
+  change: ExtensionVcsMutationChange,
+  operationId: string,
+): Promise<JjChangedFiles | undefined> {
+  const ids = kind.changedFilesOf?.({ request, facts, change });
+  if (!ids) return undefined;
+  if (ids.length === 0) return new Map();
+  const output = await readJj(session, [
+    "--at-op",
+    operationId,
+    "log",
+    "--no-graph",
+    "-r",
+    ids.map(commitAddress).join(" | "),
+    "-T",
+    CHANGED_FILES_TEMPLATE,
+  ]);
+  return new Map(
+    parseJsonLines<[string, [string, string, string][]]>(output).map(([id, files]) => [
+      id,
+      files.map(([status, previousPath, path]) => ({
+        path,
+        ...(status === "renamed" ? { previousPath } : {}),
+        isDeleted: status === "removed",
+      })),
+    ]),
+  );
+}
+
 /** Runs the plan with `--no-integrate-operation` and reads what it would change. */
 async function runDryRun(
   session: JjSession,
@@ -1737,6 +1781,28 @@ async function prepareMutation(
         ...ExtensionVcsMutationRevisionRef[],
       ],
       destination: captureRef(request.destination),
+    });
+  }
+  if (request.kind === "split" && request.files) {
+    // Detach the files before the first await, so that nothing can change which ones are split.
+    const files = Array.from(request.files, ({ path, previousPath, isDeleted }) =>
+      Object.freeze({
+        path,
+        ...(previousPath === undefined ? {} : { previousPath }),
+        ...(isDeleted === true ? { isDeleted } : {}),
+      }),
+    );
+    if (
+      files.length === 0 ||
+      files.some(({ path, previousPath }) =>
+        [path, previousPath ?? "-"].some((name) => typeof name !== "string" || name === ""),
+      )
+    )
+      return refuse("Choose the files to split.");
+    request = Object.freeze({
+      kind: "split",
+      source: Object.freeze({ ...request.source }),
+      files: Object.freeze(files) as unknown as typeof request.files,
     });
   }
   // The registry maps each kind name to its own handler; the request's `kind` picked this one.
@@ -2031,11 +2097,23 @@ async function prepareMutation(
       };
     }
 
+    const changedFiles =
+      dryRun?.kind === "change"
+        ? await readKindFiles(
+            session,
+            kind,
+            request,
+            facts,
+            dryRun.change,
+            dryRun.change.operations.at(-1)!.operationId,
+          )
+        : undefined;
     const projection = kind.project({
       request,
       facts,
       plan,
       dryRun,
+      ...(changedFiles ? { changedFiles } : {}),
       ...(descriptionRevision ? { descriptionRevision } : {}),
     });
     if (isJjMutationRefusal(projection)) {
@@ -2467,6 +2545,7 @@ export function createJjMutationCapability({
               supportsDescribeProfile(providerVersion, process.platform),
           ),
           rebaseScopes: ["descendants"],
+          splitScopes: ["files"],
           providerVersion,
         };
       } catch (error) {
@@ -3101,6 +3180,25 @@ export function createJjMutationCapability({
             ...(unexpectedTargetVersions === undefined ? {} : { unexpectedTargetVersions }),
           };
         }
+        // A failed read here never hides what the command did: the kind then says it's unproven.
+        let changedFilesDiagnostic: string | undefined;
+        const changedFiles =
+          change.kind === "read"
+            ? await readKindFiles(
+                readingBack,
+                kind,
+                prepared.request,
+                prepared.facts,
+                change.value,
+                headOperationId,
+              ).catch((error) => {
+                changedFilesDiagnostic =
+                  error instanceof JjReadError
+                    ? [error.message, error.providerText].filter(Boolean).join("\n")
+                    : String(error);
+                return null;
+              })
+            : undefined;
         const verdict = kind.judge({
           request: prepared.request,
           facts: prepared.facts,
@@ -3109,6 +3207,7 @@ export function createJjMutationCapability({
           preview: prepared.preview ?? null,
           change: change.kind === "read" ? change.value : null,
           ...(commandWord === "abandon" ? { abandonCommand } : {}),
+          ...(changedFiles === undefined ? {} : { changedFiles }),
           ...(commandWord === "edit" ? { workingCopy } : {}),
           ...(describeEvidence ? { describeEvidence } : {}),
           ...(running.recovery
@@ -3117,6 +3216,7 @@ export function createJjMutationCapability({
         });
         if (recoveryVerificationDiagnostic)
           verdict.notes.push(`Recovery verification: ${recoveryVerificationDiagnostic}`);
+        if (changedFilesDiagnostic) verdict.notes.push(`File check: ${changedFilesDiagnostic}`);
         if (abandonVerificationDiagnostic)
           verdict.notes.push(`Abandon verification: ${abandonVerificationDiagnostic}`);
         if (

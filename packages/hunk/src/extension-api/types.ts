@@ -21,7 +21,7 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 44;
+export const HUNK_EXTENSION_API_VERSION = 45;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -1592,6 +1592,14 @@ export interface ExtensionVcsMutationChange {
   bookmarks: ExtensionVcsMutationBookmarkChange[];
 }
 
+/** One changed file an action takes. A renamed one carries both its paths, so that no half stays behind. */
+export interface ExtensionVcsMutationFile {
+  path: string;
+  previousPath?: string;
+  /** The revision deleted it when the user chose it. Without this, the file has to be there still. */
+  isDeleted?: boolean;
+}
+
 /** What the user asks for. Recovery selects the provider's next native operation; other kinds name revisions Hunk showed. */
 export type ExtensionVcsMutationRequest =
   | {
@@ -1615,7 +1623,16 @@ export type ExtensionVcsMutationRequest =
        */
       scope?: "descendants";
     }
-  | { kind: "split"; source: ExtensionVcsMutationRevisionRef }
+  | {
+      kind: "split";
+      source: ExtensionVcsMutationRevisionRef;
+      /**
+       * Put exactly these files of the source in the first part, without opening an editor. Both
+       * parts keep the source's description. Absent: the user chooses in the provider's editor. Hunk
+       * sends it only when `availability()` offers it. Added in API 45.
+       */
+      files?: readonly [ExtensionVcsMutationFile, ...ExtensionVcsMutationFile[]];
+    }
   /** Make this exact revision the working copy, so that edits to files change it. */
   | { kind: "edit"; source: ExtensionVcsMutationRevisionRef }
   | {
@@ -1809,6 +1826,8 @@ export interface ExtensionVcsMutationCapability {
         kinds: ExtensionVcsMutationKind[];
         /** Each `scope` a `rebase` request may carry. Absent: Hunk offers none. Added in API 41. */
         rebaseScopes?: readonly "descendants"[];
+        /** What a `split` request may name. Absent: the provider's own editor only. Added in API 45. */
+        splitScopes?: readonly "files"[];
         providerVersion: string;
       }
     | { kind: "unsupported"; reason: string }

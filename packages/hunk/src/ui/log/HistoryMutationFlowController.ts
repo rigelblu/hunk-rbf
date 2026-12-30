@@ -8,7 +8,7 @@
  * The provider runtime owns processes, freshness and readback; the log controller owns rows,
  * ranges and reading position. Every callback carries its visit and preparation generation.
  */
-import { hidesHistoryFiles } from "./commands";
+import { holdsHistoryFiles, wasSplitRecorded } from "./commands";
 import type { HistoryDestinationLookup } from "../../core/history/destinationLookup";
 import type { HistoryGraphRow } from "../../core/history/types";
 import {
@@ -49,6 +49,7 @@ import { isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type {
   HistoryOperationKind,
   HistoryOperationSnapshot,
+  HistorySplitFiles,
   HistoryOperationViewFlow,
 } from "./historyOperationTypes";
 export type { HistoryOperationKind, HistoryOperationSnapshot } from "./historyOperationTypes";
@@ -490,6 +491,11 @@ export class HistoryMutationFlowController
       next.summary = { ...next.summary, saveRequested: false };
     if (next.phase === "idle" || (next.visit !== previous.visit && next.visit !== null))
       next.rebaseResultInline = false;
+    if (
+      next.phase === "idle" ||
+      (next.visit !== previous.visit && next.visit !== null && !update.splitFiles)
+    )
+      next.splitFiles = null;
     const pending = this.isPendingPreparationFeedback(next);
     const samePreparation =
       previous.phase === next.phase &&
@@ -552,7 +558,7 @@ export class HistoryMutationFlowController
     }
     this.snapshot = Object.freeze(next);
     // A docked result may still give the opening view back, and its keys aren't for the files.
-    if (!hidesHistoryFiles(next) && (next.phase !== "idle" || update.phase === "idle"))
+    if (!holdsHistoryFiles(next) && (next.phase !== "idle" || update.phase === "idle"))
       this.controller.resumeFiles();
     const listeners = Array.from(this.listeners);
     for (const listener of listeners) listener();
@@ -762,6 +768,45 @@ export class HistoryMutationFlowController
   beginSplit(): Promise<boolean> {
     return this.beginSources("split");
   }
+  /** Split the files chosen in the file list. `listKey` is what opens the list, for the hint. */
+  beginSplitFiles(listKey?: string): Promise<boolean> {
+    return this.beginSources("split", "insert", { listKey });
+  }
+  /**
+   * Take the files a Split is about, or say why there are none. The list has to be on screen, so
+   * that nobody splits files they can't see marked. Ask right before the action opens.
+   */
+  private chooseSplitFiles(listKey: string | undefined): HistorySplitFiles | string {
+    if (!this.controller.canListFiles()) return "This history can't split by files.";
+    const chosen = this.controller.getFileSelection();
+    if (!this.controller.hasFileList() || chosen.kind === "none")
+      return `Choose files first: ${listKey ? `press ${listKey} twice` : "open the file list"}.`;
+    if (chosen.kind === "checking") return "The files are still being read. Try again.";
+    if (chosen.kind === "failed") return "Could not read the files.";
+    const files = (
+      chosen.files.length ? chosen.files : chosen.highlightedFile ? [chosen.highlightedFile] : []
+    ).map(({ path, previousPath, changeType }) =>
+      Object.freeze({
+        path,
+        ...(previousPath === undefined ? {} : { previousPath }),
+        ...(changeType === "deleted" ? { isDeleted: true } : {}),
+      }),
+    );
+    const [first, ...rest] = files;
+    if (!first) return "This revision doesn't change that file.";
+    const count = chosen.files.length;
+    return Object.freeze({
+      revisionId: chosen.commit.revisionId,
+      files: Object.freeze([first, ...rest] as const),
+      sentence: `${
+        count === 0
+          ? `${first.path} stays`
+          : count === 1
+            ? "1 selected file stays"
+            : `${count} selected files stay`
+      } in the original revision.`,
+    });
+  }
   /**
    * Prepare recovery and stop at its question, or capture creation, Rebase, Abandon, Split or
    * Squash. Keys pressed meanwhile are held until the operation has read what it acts on.
@@ -769,15 +814,16 @@ export class HistoryMutationFlowController
   async beginSources(
     operation: HistoryOperationKind,
     creationEntry: "direct" | "insert" = "insert",
+    byFiles?: { listKey?: string },
   ): Promise<boolean> {
     if (this.opening) return false;
     // A second operation key that only gets the busy notice must not take over the held keys.
-    if (!this.canOpen()) return this.openSources(operation, creationEntry);
+    if (!this.canOpen()) return this.openSources(operation, creationEntry, byFiles);
     const opening = Symbol(operation);
     this.opening = opening;
     let opened = false;
     try {
-      opened = await this.openSources(operation, creationEntry);
+      opened = await this.openSources(operation, creationEntry, byFiles);
       return opened;
     } finally {
       if (this.opening === opening) this.finishOpening(opened);
@@ -831,11 +877,12 @@ export class HistoryMutationFlowController
   private async openSources(
     operation: HistoryOperationKind,
     creationEntry: "direct" | "insert",
+    byFiles?: { listKey?: string },
   ): Promise<boolean> {
     if (!this.canInteract()) return false;
     if (
       this.requestSummaryClose(() => {
-        void this.beginSources(operation, creationEntry);
+        void this.beginSources(operation, creationEntry, byFiles);
       })
     )
       return false;
@@ -850,7 +897,10 @@ export class HistoryMutationFlowController
     }
     const isDescriptionOperation = operation === "describe" || operation === "describe-editor";
     const usesMarks =
-      !isDescriptionOperation && operation !== "edit" && !isHistoryRecoveryOperation(operation);
+      !isDescriptionOperation &&
+      operation !== "edit" &&
+      !byFiles &&
+      !isHistoryRecoveryOperation(operation);
     const pendingMarksAtKey = usesMarks && Boolean(this.controller.getSnapshot().pendingMarkEdits);
     const refreshesAtKey = this.controller.acceptedRefreshes();
     const markFailuresAtKey = this.controller.failedMarkEdits();
@@ -865,6 +915,7 @@ export class HistoryMutationFlowController
         operation === "rebase" ||
         operation === "create" ||
         operation === "edit" ||
+        byFiles !== undefined ||
         isDescriptionOperation) &&
       this.controller.isRefreshing();
     if (
@@ -955,6 +1006,11 @@ export class HistoryMutationFlowController
         return false;
       }
     }
+    const splitFiles = byFiles ? this.chooseSplitFiles(byFiles.listKey) : null;
+    if (typeof splitFiles === "string") {
+      this.controller.setNotice(splitFiles);
+      return false;
+    }
     this.controller.beginOperationView();
     this.invocation = null;
     this.historyUnchanged = true;
@@ -988,6 +1044,7 @@ export class HistoryMutationFlowController
       result: null,
       request: null,
       sources: [],
+      splitFiles,
       creation: null,
       creationEntry:
         operation === "create" ? creationEntry : operation === "edit" ? "direct" : null,
@@ -1145,7 +1202,16 @@ export class HistoryMutationFlowController
           operation === "create" ||
           operation === "split"
         ) {
-          const targets = this.controller.getOperationTargets();
+          // The files say which revision it is, whatever else is marked. A review range steps back,
+          // and Esc returns it.
+          if (splitFiles) this.controller.releaseRange();
+          const targets = splitFiles
+            ? ({
+                kind: "ready",
+                source: "highlight",
+                revisionIds: [splitFiles.revisionId],
+              } as const)
+            : this.controller.getOperationTargets();
           const range = this.controller.getSnapshot();
           const refusal =
             targets.kind === "blocked"
@@ -1160,7 +1226,8 @@ export class HistoryMutationFlowController
                 ? operation === "abandon"
                   ? "No revisions to abandon in this view."
                   : "No revision is highlighted."
-                : targets.source === "highlight" &&
+                : !splitFiles &&
+                    targets.source === "highlight" &&
                     (rangeBeforeRefresh ||
                       range.selectionAnchor !== null ||
                       range.visualSelectionActive)
@@ -1384,6 +1451,10 @@ export class HistoryMutationFlowController
           return;
         }
         if (operation === "split") {
+          if (splitFiles && !available.splitScopes?.includes("files")) {
+            this.reopen("This history can't split by files.");
+            return;
+          }
           this.show({ sources: captured });
           entered = true;
           return;
@@ -1483,6 +1554,7 @@ export class HistoryMutationFlowController
       this.start({
         kind: "split",
         source: toHistoryMutationRevisionRef(this.snapshot.sources[0]!),
+        ...(splitFiles ? { files: splitFiles.files } : {}),
       });
     return entered;
   }
@@ -2049,6 +2121,8 @@ export class HistoryMutationFlowController
    * it. Ordinary history, a closed visit's result and an extension's own mode select, then copy.
    */
   copyLeavesHighlight() {
+    // The message of a Split by files stands beside the list, which a new highlight would close.
+    if (this.snapshot.splitFiles && this.snapshot.modal) return true;
     return this.snapshot.visit !== null && !this.customVisit && !this.customModal;
   }
   /**
@@ -2662,6 +2736,9 @@ export class HistoryMutationFlowController
           }
           return;
         }
+        // The chosen files are where the user wanted them, so nothing is selected any more.
+        if (this.snapshot.splitFiles && wasSplitRecorded(actual))
+          this.controller.clearFileSelection();
         const result =
           (prepared.request.kind === "squash" || inlineRebase) &&
           actual.kind === "ran" &&
@@ -2789,7 +2866,9 @@ export class HistoryMutationFlowController
                       ? "The prepared creation is no longer valid. Change the targets to check again."
                       : "The command was cancelled before it ran. Change the targets to check again."
                     : this.snapshot.operation === "split"
-                      ? "Split didn't run. Choose Split revision… again."
+                      ? this.snapshot.splitFiles
+                        ? "Split didn't run. Try again."
+                        : "Split didn't run. Choose Split revision… again."
                       : result.reason === "stale-handle"
                         ? "This preview is no longer valid. Preview again to continue."
                         : "The command was cancelled before it ran. Preview again to continue.",

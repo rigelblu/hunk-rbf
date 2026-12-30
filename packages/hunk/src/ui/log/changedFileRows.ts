@@ -10,7 +10,7 @@ import { historyFileEntries, planFileWindow, type FileSelection } from "./fileSe
 export const FILE_CONFLICT_WORD = "conflict";
 
 /** A shorter history body has no room for a list. */
-const MINIMUM_BODY_ROWS = 8;
+export const MINIMUM_BODY_ROWS = 8;
 /** The most rows a revision takes above its list: a day heading and three rows of its own. */
 const ROWS_ABOVE_LIST = 5;
 

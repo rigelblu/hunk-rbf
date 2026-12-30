@@ -48,4 +48,15 @@ describe("history command catalog", () => {
       helpSection: "Commit",
     });
   });
+
+  test("gives the split of selected files its own key", () => {
+    expect(historyCommandCatalogEntry("hunk.history.splitFiles")).toMatchObject({
+      title: "Split selected files…",
+      defaultKeys: ["s"],
+      locus: "host-only",
+      publicToExtensions: false,
+      group: "commit",
+      helpSection: "Commit",
+    });
+  });
 });

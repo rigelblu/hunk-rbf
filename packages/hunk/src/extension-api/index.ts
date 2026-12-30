@@ -208,6 +208,7 @@ export type {
   ExtensionVcsMutationRequest,
   ExtensionVcsMutationResult,
   ExtensionVcsMutationRevision,
+  ExtensionVcsMutationFile,
   ExtensionVcsMutationRevisionChange,
   ExtensionVcsMutationRevisionRef,
   ExtensionVcsMutationRevisionState,

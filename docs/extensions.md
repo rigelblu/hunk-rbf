@@ -826,6 +826,19 @@ nothing changes for your users. A provider that answers it has two more things t
   `<< move >>` rows from it, and says how many of them the view leaves out. Read it from the repository, not
   from the rows, and refuse a destination that is in it.
 
+API version 45 lets a `split` name files. Hunk sends `files` only when `availability()` answers
+`splitScopes: ["files"]` beside `kinds`; without it, **s** in a revision's files says that this history can't
+split by files. A provider that answers it has to do this for a request with `files`:
+
+- Put exactly those files in the first part, and the rest in the second. A renamed file names its
+  `previousPath` too: take both paths, so that no removal stays behind. A file without `isDeleted` was there
+  when the user chose it, so refuse when your tool would delete it in the first part.
+- Open no editor (`isInteractive: false`), and give both parts the source's whole description.
+- Refuse when nothing would be left for the second part, or when the first would get other files. Look at
+  what your tool would do, with changes it hasn't recorded yet included, not only at what history showed.
+- Answer `completed` only when the repository shows those two parts. Hunk words the question itself, from the
+  files the user selected, and shows your `projection.warnings` above it.
+
 Bundled JJ binds full native target and restored-state operation IDs privately to the handle.
 Projection `headline` is the question the host asks (`Undo rebase commit zskonqns "sort dates newest first"?`):
 JJ's description of the operation, with each commit id replaced by its change id and first description line.

@@ -203,8 +203,9 @@ Press **l** again to go into the list. Now the keys mean files:
 - A click highlights a file, and a click where the **✓** stands selects it
 
 Your selection stays when you go back or close the list, and it follows the revision through a refresh. It ends when
-the list opens under another revision. If a selected file leaves the revision, history says so. Nothing acts on
-selected files yet: Abandon, Rebase and the others still take the whole revision.
+the list opens under another revision. If a selected file leaves the revision, history says so. Press
+**s** to split them off: [Split a revision by files](#-split-a-revision-by-files). Abandon, Rebase and the others still
+take the whole revision.
 
 ## 🟠⋯ How the list behaves
 
@@ -212,7 +213,8 @@ While the list is on, the lower half of the window stays free for it. So the hig
 middle, and from there history scrolls under it. Near the end of history that can leave blank lines.
 
 The files of your working copy are those JJ last recorded. **Ctrl+R** records your newest edits first. While
-an action such as Abandon or Rebase is open, the list is hidden, and it comes back afterwards.
+an action such as Abandon or Rebase is open, the list is hidden, and it comes back afterwards. Only a split by
+files leaves it on screen.
 
 `[keybindings]` can change both keys: `hunk.history.showFiles` and `hunk.history.hideFiles`. **Esc** always hides
 the files. Git history
@@ -774,6 +776,20 @@ Rows, IDs and graph lines stay in the view you chose while an operation runs.
 ## 🟠⋯ Your selection after history refreshes
 
 Refresh preserves exact selection IDs first. A unique logical change can follow a rewrite only under complete, unlimited, unfiltered history with unchanged traversal scope. Missing or ambiguous intent remains unresolved. Selections are process-local. Automatic refresh waits during an operation. The shared provider runtime owns freshness, editor terminal handoff and actual readback. Unix supports interactive execution; Windows refuses it before execution. Providers without mutation capability report these actions unavailable.
+
+# 🔵⋯ Split a revision by files
+
+In a revision's files (press **l** twice), select the ones that belong together with **m**, then press **s**. Hunk asks `2 selected files stay in the original revision.` with the files and their `✓` still on screen.
+
+- **Enter Split** keeps the selected files in the original revision. The others move to a new revision on top of it. No editor opens, and both keep the whole description. Change either one with **i**
+- **Nothing selected?** Then it's about the highlighted file
+- **Esc Cancel** goes back to the files, with everything still selected. **u** undoes a split
+- **Edits JJ hasn't recorded yet** go along with their file when you split your working copy, and the question lists them. No file on disk changes, and `@` moves to the second revision
+- **Hunk refuses** when nothing would be left for the second revision, or when a selected file changed so that something else would be split
+- **The list has to be open.** Files you selected in a list you've closed don't count, because you can't see them
+- To split by lines, use **Commit → Split revision…** below
+
+It works in JJ history. The key is `hunk.history.splitFiles` under `[keybindings]`, and **Commit → Split selected files…** does the same.
 
 # 🔵⋯ Split one revision
 

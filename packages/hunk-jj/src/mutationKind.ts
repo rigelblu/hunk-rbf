@@ -32,6 +32,16 @@ export interface JjDescribeJudgmentEvidence {
   unexpectedTargetVersions?: boolean;
 }
 
+/** One file a revision changes, as JJ's own diff names it. */
+export interface JjChangedFile {
+  path: string;
+  /** Where a renamed file came from. */
+  previousPath?: string;
+  isDeleted: boolean;
+}
+/** The files of the revisions a kind asked about, by commit id. */
+export type JjChangedFiles = ReadonlyMap<string, readonly JjChangedFile[]>;
+
 /** A revision named in a kind's arguments. The runner substitutes the id form. */
 export interface JjRevisionArgument {
   revision: ExtensionVcsMutationRevisionRef;
@@ -113,6 +123,15 @@ export interface JjMutationKind<Kind extends ExtensionVcsMutationKind = Extensio
   revisions(
     request: Extract<ExtensionVcsMutationRequest, { kind: Kind }>,
   ): readonly ExtensionVcsMutationRevisionRef[];
+  /**
+   * Name the commits whose changed files `project` and `judge` need, for a dry run's change and for
+   * the real one. Null: this request needs none.
+   */
+  changedFilesOf?(input: {
+    request: Extract<ExtensionVcsMutationRequest, { kind: Kind }>;
+    facts: ExtensionVcsMutationFacts;
+    change: ExtensionVcsMutationChange;
+  }): readonly string[] | null;
   /** Check the request against the facts. Return the plan, or a refusal. */
   plan(input: {
     request: Extract<ExtensionVcsMutationRequest, { kind: Kind }>;
@@ -124,6 +143,8 @@ export interface JjMutationKind<Kind extends ExtensionVcsMutationKind = Extensio
     facts: ExtensionVcsMutationFacts;
     plan: JjMutationPlan;
     dryRun: JjDryRun | null;
+    /** What `changedFilesOf` asked for, as the dry run left it. */
+    changedFiles?: JjChangedFiles;
     /** The exact selected branch resolved through the complete native Describe correspondence. */
     descriptionRevision?: ExtensionVcsMutationRevision;
   }): ExtensionVcsMutationProjection | JjMutationRefusal;
@@ -139,6 +160,8 @@ export interface JjMutationKind<Kind extends ExtensionVcsMutationKind = Extensio
     change: ExtensionVcsMutationChange | null;
     /** Exact owned command edge for Abandon. Null means it could not be attested. */
     abandonCommand?: JjAbandonCommand | null;
+    /** What `changedFilesOf` asked for, as the run left it. Null when it could not be read. */
+    changedFiles?: JjChangedFiles | null;
     /** This workspace's working copy after an Edit. Null when it could not be read. */
     workingCopy?: ExtensionVcsMutationRevision | null;
     /** Recovery attestation read after dispatch, compared with the confirmed proof. */

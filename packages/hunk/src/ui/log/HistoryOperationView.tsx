@@ -8,7 +8,9 @@ import { revisionIdentityCopy } from "./historyCopyNotice";
 import { resolveHistoryErrorColor } from "./colorPolicy";
 import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import { chosenDestination, isHistoryRecoveryOperation } from "./historyOperationTypes";
-import type { HistoryOperationViewFlow } from "./historyOperationTypes";
+import type { HistoryOperationSnapshot, HistoryOperationViewFlow } from "./historyOperationTypes";
+import { hidesHistoryFiles } from "./commands";
+import { MINIMUM_BODY_ROWS } from "./changedFileRows";
 import { historyShowsDestination, type HistoryMutationModalFrame } from "./mutationFlow";
 import {
   ConfirmDialog,
@@ -122,11 +124,13 @@ function dockBody(
   frame: HistoryMutationModalFrame,
   chromeRows: number,
   scrollHint = "PgUp/PgDn",
+  /** The most rows the messages may take, when something in history needs its own. */
+  maximumRows = Number.POSITIVE_INFINITY,
 ) {
   // Leave room for existing chrome and one complete focused history card.
   const budget = Math.max(
     1,
-    frame.terminalHeight - 8 - chromeRows - (frame.historyHeaderRows ?? 0),
+    Math.min(maximumRows, frame.terminalHeight - 8 - chromeRows - (frame.historyHeaderRows ?? 0)),
   );
   const overflow = all.length > budget;
   const bodyRows = overflow ? Math.max(1, budget - 1) : all.length;
@@ -277,6 +281,21 @@ export function recoveryDockLayout(
   };
 }
 
+/**
+ * Count the rows a Split's dock may take without closing the file list it's about. Null: no list
+ * stands beside this dock.
+ */
+function rowsBesideFileList(s: HistoryOperationSnapshot, frame: HistoryMutationModalFrame) {
+  if (!s.splitFiles || hidesHistoryFiles(s) || frame.historyBodyRows === undefined) return null;
+  return frame.historyBodyRows - MINIMUM_BODY_ROWS;
+}
+/** Tell whether a Split by files has too little room for its list, one message and the keys. */
+function splitFilesTooSmall(s: HistoryOperationSnapshot, frame: HistoryMutationModalFrame) {
+  const rows = rowsBesideFileList(s, frame);
+  // Three rows: a message line, how to scroll the rest, and the keys.
+  return s.phase === "confirmation" && rows !== null && rows < 3;
+}
+
 /** Keep captured Abandon/Split targets and current diagnostics beside history. */
 export function abandonDockLayout(
   flow: HistoryOperationViewFlow,
@@ -287,7 +306,7 @@ export function abandonDockLayout(
   const split = s.operation === "split";
   const result = s.phase === "result";
   const actual = result && s.result?.kind === "ran";
-  const tooSmall = historyOperationTooSmall(frame, false, actual);
+  const tooSmall = historyOperationTooSmall(frame, false, actual) || splitFilesTooSmall(s, frame);
   const ready =
     !tooSmall &&
     s.phase === "confirmation" &&
@@ -321,7 +340,8 @@ export function abandonDockLayout(
                   label: split ? "Split" : "Abandon",
                   run: () => {
                     // A resize can precede React's next paint and leave an old mouse target mounted.
-                    if (!historyOperationTooSmall(frame, false)) flow.apply(s.visit!, s.attempt);
+                    if (!historyOperationTooSmall(frame, false) && !splitFilesTooSmall(s, frame))
+                      flow.apply(s.visit!, s.attempt);
                   },
                 },
               ]
@@ -355,7 +375,15 @@ export function abandonDockLayout(
           ? [s.reason || (s.checkingVisible ? (split ? "Checking split…" : "Preparing…") : "")]
           : ready
             ? split
-              ? [s.reason, ...mutationConfirmationLines(s.prepared!)]
+              ? [
+                  s.reason,
+                  ...mutationConfirmationLines(
+                    s.prepared!,
+                    false,
+                    undefined,
+                    s.splitFiles?.sentence,
+                  ),
+                ]
               : [...abandonConsequenceLines(s.prepared!), s.reason]
             : result && s.result
               ? split
@@ -366,7 +394,7 @@ export function abandonDockLayout(
                       s.providerText,
                       s.selectionNotice ?? "",
                       ...(s.prepared?.projection.warnings.filter((warning) =>
-                        /conflict|visible revision/.test(warning),
+                        /has a conflict|visible revision/.test(warning),
                       ) ?? []),
                     ],
                     s.refreshFailed && Boolean(s.providerText),
@@ -393,7 +421,16 @@ export function abandonDockLayout(
   ];
   // Another width wraps the lines anew, and the old position would skip some: start at the top.
   const scroll = (s.scrollWidth ?? frame.terminalWidth) === frame.terminalWidth ? s.scroll : 0;
-  const body = dockBody(all, scroll, frame, layoutDialogActionRows(offered, width, 0).length);
+  const offeredRows = layoutDialogActionRows(offered, width, 0).length;
+  const besideList = rowsBesideFileList(s, frame);
+  const body = dockBody(
+    all,
+    scroll,
+    frame,
+    offeredRows,
+    undefined,
+    besideList === null ? undefined : besideList - offeredRows,
+  );
   // What else goes, or what changed, can sit below the edge of a very small window. Enter waits
   // until it has been scrolled into view.
   const hasUnreadNotice = all.length > headlineLines.length && body.top < body.maxScroll;

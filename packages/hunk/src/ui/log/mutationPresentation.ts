@@ -133,11 +133,12 @@ export function mutationConfirmationLines(
   prepared: ExtensionVcsMutationPrepared,
   full = false,
   toggleLines?: readonly string[],
+  splitSentence?: string,
 ) {
   if (prepared.request.kind === "split")
     return mutationSafeLines([
       ...prepared.projection.warnings,
-      ...prepared.projection.notes,
+      ...(splitSentence === undefined ? prepared.projection.notes : [splitSentence]),
       ...(prepared.facts.files.kind === "pending"
         ? ["Pending changes:", ...prepared.facts.files.paths]
         : prepared.facts.files.kind === "unknown"
@@ -225,11 +226,19 @@ export function cleanSplitResultNotice(
     !result.verdict.selectAfter
   )
     return null;
+  const filesWereChosen = prepared.request.files !== undefined;
   const change = result.change.value;
   if (
     !change.operations.some((op) => op.isOwn && !op.isSnapshot) ||
     change.operations.some((op) => !op.isOwn) ||
-    change.revisions.some((entry) => entry.after.some((r) => r.hasConflict || r.isDivergent)) ||
+    change.revisions.some((entry) =>
+      (["hasConflict", "isDivergent"] as const).some(
+        (trouble) =>
+          entry.after.some((r) => r[trouble]) &&
+          // Files were chosen, so the question said all there is to say: old trouble is no news.
+          !(filesWereChosen && entry.before.some((r) => r[trouble])),
+      ),
+    ) ||
     change.bookmarks.some((bookmark) => bookmark.isConflicted) ||
     result.verdict.named.some((named) =>
       change.revisions.some((entry) =>
