@@ -6,6 +6,18 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.31.0 (2026-12-30)
+
+Press `l` in JJ history to see which files a revision changed, without leaving the graph. The list follows as you move.
+
+## 🟠⋯ Added for End Users
+
+- 2026-12-30 - feat (ux) | see which files a revision changed without leaving the graph: `l` or → shows them under the highlighted revision, with a red `conflict` where there is one, the list follows as I move, and `h`, ← or Esc hides it (#hk-20)
+
+## 🟠⋯ Added for Technical Users
+
+- 2026-12-30 - feat (technical) | list a revision's changed files from a history provider with `readChangedFiles`, in extension API 44 (#hk-20)
+
 # 🔵⋯ v0.30.1 (2026-12-30)
 
 Your own working copy says `(empty)` in old repositories and moved folders too.
