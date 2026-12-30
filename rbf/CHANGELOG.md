@@ -6,6 +6,14 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.32.0 (2026-12-30)
+
+Press `l` twice in JJ history to go into a revision's files, walk through all of them and select some with `m`. Splitting the selected ones comes next.
+
+## 🟠⋯ Added for End Users
+
+- 2026-12-30 - feat (ux) | go into a revision's file list and select files: a second `l` goes in, `j` and `k` reach every file of a long list, `m` selects with a `✓`, and `h` or Esc goes back with the selection kept (#hk-51)
+
 # 🔵⋯ v0.31.0 (2026-12-30)
 
 Press `l` in JJ history to see which files a revision changed, without leaving the graph. The list follows as you move.
