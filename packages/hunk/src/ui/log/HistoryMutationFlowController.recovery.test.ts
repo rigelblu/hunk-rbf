@@ -9,6 +9,7 @@ import type { HistoryMutationRuntime } from "../history/types";
 import { createTestRevisionSourcePanelController } from "../../../../../test/helpers/revision-source-panel";
 import { resolveTheme } from "../themes";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
+import { hidesHistoryFiles } from "./commands";
 import { recoveryDockLayout } from "./HistoryOperationView";
 import { questionRuns } from "./questionStyle";
 const fixtures: Array<{
@@ -797,3 +798,27 @@ for (const kind of ["undo", "redo"] as const)
       expect(f.flow.getSnapshot()).toMatchObject({ phase: "idle", modal: null });
       expect(f.applied).toEqual(["test-1"]);
     });
+
+test("files stay asleep behind a docked result, and wake once it is closed", async () => {
+  const f = await createRecoveryTestFlow();
+  let resumed = 0;
+  const resume = f.controller.resumeFiles.bind(f.controller);
+  f.controller.resumeFiles = () => {
+    resumed += 1;
+    resume();
+  };
+  // Refused, so the message stays open over history.
+  f.runtime.prepare = async () => ({ kind: "refused", reason: "Not now." });
+  await f.flow.beginSources("undo");
+  await tickTestRecovery();
+  expect(f.flow.getSnapshot()).toMatchObject({ phase: "result" });
+  expect(f.flow.getSnapshot().modal).not.toBeNull();
+  expect(resumed).toBe(0);
+  // The list and its keys go by the same rule.
+  expect(hidesHistoryFiles(f.flow.getSnapshot())).toBe(true);
+  f.flow.closeResult();
+  await tickTestRecovery();
+  expect(f.flow.getSnapshot().phase).toBe("idle");
+  expect(resumed).toBeGreaterThan(0);
+  expect(hidesHistoryFiles(f.flow.getSnapshot())).toBe(false);
+});
