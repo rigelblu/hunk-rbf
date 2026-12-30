@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJjVcsAdapter } from "./index";
@@ -1634,6 +1642,118 @@ describe("HK-98 native history presentation", () => {
       await expect(source.openGraph!("native")).rejects.toThrow(
         "JJ configuration changed. Refresh history before switching graph.",
       );
+    } finally {
+      await source.close();
+    }
+  });
+});
+
+describe("settings checks around loading history", () => {
+  /** Stand in for jj and write down each command, after `rule` or `beforeRows` had its say. */
+  function createLoggingTestJj(beforeRows = "", rule = "") {
+    const directory = mkdtempSync(join(tmpdir(), "hunk-jj-logging-"));
+    tempDirs.push(directory);
+    const log = join(directory, "calls.txt");
+    writeFileSync(log, "");
+    const executable = join(directory, "jj-logging");
+    writeFileSync(
+      executable,
+      `#!${process.execPath}
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const note = (text) => appendFileSync(${JSON.stringify(log)}, text + "\\n");
+const count = (text) => readFileSync(${JSON.stringify(log)}, "utf8").split("\\n").filter((line) => line === text).length;
+const isRows = args.includes("log") && !args.includes("op");
+${rule}
+if (isRows && !args.includes("--no-graph")) { ${beforeRows} }
+const kind = args.includes("config") ? "settings" : isRows ? "rows" : args.includes("root") ? "root" : "other";
+note(kind);
+const child = Bun.spawn(["jj", ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+const code = await child.exited;
+note(kind + " read");
+process.exit(code);
+`,
+    );
+    chmodSync(executable, 0o755);
+    return {
+      executable,
+      count: (kind: string) =>
+        readFileSync(log, "utf8")
+          .split("\n")
+          .filter((line) => line === kind).length,
+    };
+  }
+
+  const loggingTest = Bun.which("jj") && process.platform !== "win32" ? test : test.skip;
+
+  loggingTest("reads them four times to open jj style and hand over one page", async () => {
+    const repo = createJjOnlyTestRepo();
+    const { executable, count } = createLoggingTestJj();
+    const source = await openJjHistory({ all: true }, { cwd: repo, jjExecutable: executable });
+    try {
+      expect(count("settings")).toBe(2);
+      const native = await source.openGraph!("native");
+      try {
+        expect((await native.read({ limit: 10 })).done).toBe(true);
+      } finally {
+        await native.close();
+      }
+    } finally {
+      await source.close();
+    }
+    expect(count("settings")).toBe(4);
+    expect(count("root")).toBe(1);
+  });
+
+  loggingTest("names a changed setting even when it makes the rows unreadable", async () => {
+    const repo = createJjOnlyTestRepo();
+    // The check that belongs to opening the view has passed by then: it is the third one.
+    const { executable } = createLoggingTestJj(
+      `while (count("settings read") < 3) await Bun.sleep(5);
+Bun.spawnSync(["jj", "config", "set", "--repo", "ui.graph.style", "no-such-style"], { cwd: ${JSON.stringify(repo)} });`,
+    );
+    const source = await openJjHistory({ all: true }, { cwd: repo, jjExecutable: executable });
+    try {
+      const native = await source.openGraph!("native");
+      try {
+        await expect(native.read({ limit: 1 })).rejects.toThrow(
+          "JJ configuration changed. Refresh history before switching graph.",
+        );
+      } finally {
+        await native.close();
+      }
+    } finally {
+      await source.close();
+    }
+  });
+
+  loggingTest("reports the first thing that is wrong, not the first that fails", async () => {
+    const fails = (word: string, text: string, delay = 0) =>
+      `if (args.includes(${JSON.stringify(word)})) { await Bun.sleep(${delay}); console.error(${JSON.stringify(text)}); process.exit(1); }`;
+    const open = async (rule: string) => {
+      const { executable } = createLoggingTestJj("", rule);
+      return openJjHistory(
+        { all: true },
+        { cwd: createJjOnlyTestRepo(), jjExecutable: executable },
+      );
+    };
+    const settings = fails("config", "NO_SETTINGS");
+    const operation = fails("op", "Error: NO_OPERATION", 150);
+    await expect(open(settings + operation)).rejects.toThrow("NO_OPERATION");
+    await expect(
+      open(settings + operation + fails("root", "Error: NO_REPOSITORY", 300)),
+    ).rejects.toThrow("NO_REPOSITORY");
+  });
+
+  jjTest("hands over later pages of a view opened directly after a setting changed", async () => {
+    const repo = createJjOnlyTestRepo();
+    jj(repo, "describe", "-m", "first");
+    jj(repo, "new", "-m", "second");
+    const source = await openJjHistory({ all: true }, { cwd: repo });
+    try {
+      expect((await source.read({ limit: 1 })).commits[0]!.subject).toBe("second");
+      jj(repo, "config", "set", "--repo", "ui.graph.style", "ascii");
+      expect((await source.read({ limit: 1 })).commits[0]!.subject).toBe("first");
     } finally {
       await source.close();
     }
