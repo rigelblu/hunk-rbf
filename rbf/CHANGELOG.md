@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.30.1 (2026-12-30)
+
+Your own working copy says `(empty)` in old repositories and moved folders too.
+
 ## 🟠⋯ Fixed for End Users
 
 - 2026-12-30 - fix (ux) | see `(empty)` on my working copy in a repository made before jj 0.38, and after I moved its folder. On a working copy the label needs jj 0.47 or newer now (#hk-203)
