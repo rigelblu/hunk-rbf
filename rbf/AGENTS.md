@@ -34,6 +34,9 @@ rb-drive — not in this repo. Don't start cold; resume.
 
 # 🔵⋯ Repo-specific release ownership
 
+- Put the release in the feature's own pull request, as its last commit: `rbf/RBF_VERSION`, the changelog heading and `rbf/README.md`. Never open a pull request that holds only a release. This fork is built and installed on one machine, so it has no staging step that a separate release would serve
+  - A feature merged without its release → put the version in the next pull request
+  - A pull request that changes nothing for the user, like tests or CI, needs no version of its own
 - Run `docs-to-changelog <scope> rbf/CHANGELOG.md` for RBF user-facing changes; never omit the changelog path
 - Keep fork release notes and usage guidance in `rbf/CHANGELOG.md` and `rbf/README.md`; leave the root equivalents aligned with upstream
 - Use `rbf/RBF_VERSION` as the fork release version; do not bump `packages/hunk/package.json` for a local RBF release
