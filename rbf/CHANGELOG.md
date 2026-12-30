@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.29.1 (2026-12-30)
+
+Abandon says what else it takes before you press Enter: your unsaved files, and the conflicts it leaves in later revisions.
+
 ## 🟠⋯ Fixed for End Users
 
 - 2026-12-26 - fix (ux) | see which unsaved files abandoning my working copy takes before I press Enter, and be asked again when another one was saved meanwhile (#hk-152)
