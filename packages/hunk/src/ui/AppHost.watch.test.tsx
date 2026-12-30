@@ -200,6 +200,14 @@ describe("watched input lifecycle", () => {
       options: { mode: "unified", watch: true },
     });
     const watch = createWatchTestRuntime();
+    // A check asks for the signature before it reads any file. So a late event that still counts
+    // shows here at once, however long its reload would take to reach the screen.
+    const getSignature = watch.runtime.getSignature!;
+    let checks = 0;
+    watch.runtime.getSignature = (...args) => {
+      checks += 1;
+      return getSignature(...args);
+    };
     const setup = await testRender(<AppHost bootstrap={bootstrap} watchRuntime={watch.runtime} />, {
       width: 120,
       height: 20,
@@ -212,8 +220,14 @@ describe("watched input lifecycle", () => {
       watch.setSignature("signature:replacement");
       watch.emit(0);
       await advanceWatch(setup, watch, 200);
+      await flushUntil(
+        setup,
+        () => watch.sources.length === 2,
+        "the watched reload to replace the observer",
+      );
       expect(watch.sources).toHaveLength(2);
       expect(oldSource.closeCount).toBe(1);
+      expect(checks).toBe(1);
 
       writeFileSync(right, "late\n");
       watch.setSignature("signature:late");
@@ -221,6 +235,7 @@ describe("watched input lifecycle", () => {
       await advanceWatch(setup, watch, 200);
       expect(setup.captureCharFrame()).not.toContain("late");
       expect(watch.sources).toHaveLength(2);
+      expect(checks).toBe(1);
 
       await act(async () => setup.renderer.destroy());
       expect(oldSource.closeCount).toBe(1);
@@ -228,7 +243,9 @@ describe("watched input lifecycle", () => {
       oldSource.callbacks.onEvent();
       watch.sources[1]?.callbacks.onEvent();
       watch.advanceBy(10_000);
+      await Promise.resolve();
       expect(watch.sources[1]?.closeCount).toBe(1);
+      expect(checks).toBe(1);
     } finally {
       setup.renderer.destroy();
       rmSync(dir, { force: true, recursive: true });
