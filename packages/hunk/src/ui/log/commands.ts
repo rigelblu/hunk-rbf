@@ -44,6 +44,7 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
   if (
     id === "hunk.history.openSelection" ||
     id === "hunk.history.copyRevision" ||
+    id === "hunk.history.showFiles" ||
     id === "hunk.history.startVisualSelection"
   )
     return Boolean(selected);
@@ -126,6 +127,11 @@ export function isHistoryCommandEnabled(id: HistoryCommandId, snapshot: LogSnaps
   return true;
 }
 
+/** Tell whether an open action needs the rows of the file list. */
+export function hidesHistoryFiles(phase: HistoryOperationSnapshot["phase"]) {
+  return phase !== "idle" && phase !== "result";
+}
+
 /** Gate semantic command identities, so remapped keys cannot bypass an operation's phase. */
 export function historyOperationCommandAllowed(
   id: HistoryCommandId,
@@ -133,6 +139,9 @@ export function historyOperationCommandAllowed(
     Partial<Pick<HistoryOperationSnapshot, "operation">>,
 ) {
   if (operation?.operation === "split" && operation.phase !== "idle") return id === "hunk.app.quit";
+  // The list is out of the way while an action is open, and back with its result.
+  if (id === "hunk.history.showFiles" || id === "hunk.history.hideFiles")
+    return !operation || !hidesHistoryFiles(operation.phase);
   if (!operation?.visit || operation.operation === "describe") return true;
   if (
     [

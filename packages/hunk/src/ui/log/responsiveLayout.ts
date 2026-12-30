@@ -17,6 +17,7 @@ import {
   minimumJjSummaryWidth,
   type JjSummaryParts,
 } from "./jjRefPresentation";
+import { continueGraphLanes } from "./graphLanes";
 import { drawsNativeThirdLine, PLAIN_LANE_LINE } from "./nativeRowSpacing";
 import { planRebaseCaption } from "./rebasePresentation";
 import type { LogRebasePresentation, RebaseLogRow } from "./rebasePresentation";
@@ -83,6 +84,8 @@ export interface LogResponsiveRow {
   cutoffs: string[];
   cutoffConvergence: string;
   nativeAfter: string[];
+  /** The lanes beside rows that stand between the revision's own rows and `nativeAfter`. */
+  lanesBelow: string;
   leftWidth: number;
   rightWidth: number;
   columnGap: number;
@@ -235,6 +238,7 @@ export function projectResponsiveLogRow({
   now,
   rebase,
   operationLabel = "",
+  hasFilesBelow = false,
 }: {
   row: HistoryGraphRow;
   presentation: LogPresentation;
@@ -247,6 +251,11 @@ export function projectResponsiveLogRow({
    * never changes a row's height or which line bookmarks sit on, so measurement passes may omit it.
    */
   operationLabel?: string;
+  /**
+   * The open file list stands under this revision. The files belong to it, so a `~` that ends its
+   * lane moves below them. The rows stay as many, so measurement passes may omit it.
+   */
+  hasFilesBelow?: boolean;
 }): LogResponsiveRow {
   // Filter semantic workspace metadata before fitting; ordinary refs retain their meaning.
   if (presentation.workspaceNames === false) {
@@ -466,6 +475,8 @@ export function projectResponsiveLogRow({
       ? Math.max(0, leftWidth - measureTextWidth(lineLabel) - 1)
       : leftWidth;
   let metadataHeader: JjMetadataHeader | undefined;
+  /** JJ's line that says which lanes go on below the revision's own rows. */
+  let lastOwnLine = nativeGraph ? row.commit.nativeGraph!.body[2] : "";
   if (nativeGraph) {
     const lineWidth = textWidth + outdent;
     const summaryParts = presentation.decorations
@@ -533,9 +544,18 @@ export function projectResponsiveLogRow({
       spillRefs: spill.refs,
     };
     // The third row is drawn only for spilled names or a connector, as `jj log` does.
-    textRowCount =
-      spill.summary || spill.refs || drawsNativeThirdLine(row.commit.nativeGraph!.body[2]) ? 3 : 2;
+    const hasSpill = Boolean(spill.summary || spill.refs);
+    textRowCount = hasSpill || drawsNativeThirdLine(row.commit.nativeGraph!.body[2]) ? 3 : 2;
+    if (hasFilesBelow && !hasSpill && row.commit.nativeGraph!.body[2].includes("~")) {
+      textRowCount = 2;
+      nativeAfter.unshift(convergence);
+      lastOwnLine = row.commit.nativeGraph!.body[1];
+    }
   }
+  const lanesBelow =
+    nativeGraph && graphContentWidth > 0
+      ? fitText(continueGraphLanes(graphCells(lastOwnLine)), graphContentWidth, "…")
+      : continuation;
   return {
     graph,
     cutoffConvergence: compactionCount
@@ -586,6 +606,7 @@ export function projectResponsiveLogRow({
     copyIcon,
     secondary,
     nativeAfter,
+    lanesBelow,
     ...(rebaseRow ? { rebase: rebaseRow } : {}),
     ...(metadataHeader ? { metadataHeader } : {}),
   };

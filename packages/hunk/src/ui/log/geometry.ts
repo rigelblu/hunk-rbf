@@ -3,6 +3,7 @@ import type { LogRebasePresentation } from "./rebasePresentation";
 import type { LogPresentation } from "./presentation";
 import { projectResponsiveLogRow } from "./responsiveLayout";
 import { historyDayKey } from "./formatting";
+import type { LogFileList } from "./changedFileRows";
 
 export const LOG_ENTRY_HEIGHT = 2;
 export const LOG_DAY_HEADER_HEIGHT = 2;
@@ -28,16 +29,23 @@ export interface LogEntryDimensions {
   width?: number;
   presentation?: LogPresentation;
   rebase?: LogRebasePresentation | null;
+  /** The open list of files, which makes its revision's entry taller. */
+  files?: LogFileList | null;
 }
 
-/** Measure the same responsive commit plan that the mounted history renders. */
+/** Count the rows a file list draws under this revision; 0 unless the list is its own. */
+function fileListRows(row: HistoryGraphRow, files: LogFileList) {
+  return files.revisionId === row.commit.revisionId ? files.rows.length : 0;
+}
+
+/** Measure the same responsive commit plan that the mounted history renders, its files included. */
 export function commitEntryHeight(
   row: HistoryGraphRow,
   groupByDay: boolean,
   dimensions: LogEntryDimensions = {},
 ) {
   const width = dimensions.width ?? 80;
-  return projectResponsiveLogRow({
+  const { commitHeight } = projectResponsiveLogRow({
     row,
     width,
     rebase: dimensions.rebase,
@@ -48,12 +56,14 @@ export function commitEntryHeight(
       date: true,
       decorations: true,
     },
-  }).commitHeight;
+  });
+  return commitHeight + (dimensions.files ? fileListRows(row, dimensions.files) : 0);
 }
 
 /**
  * Measure entries the way the viewport plans them: a commit's own rows, plus a day heading when it
  * starts a day or opens the view (`top`). A detached view passes `top` 0 for one continuous list.
+ * `spareRows` are the rows kept free after the entry with the open file list, up to a full one.
  */
 export function measureLogEntries({
   rows,
@@ -62,6 +72,7 @@ export function measureLogEntries({
   width,
   presentation,
   rebase,
+  files,
 }: {
   rows: readonly HistoryGraphRow[];
   groupByDay: boolean;
@@ -69,12 +80,13 @@ export function measureLogEntries({
   width?: number;
   presentation?: LogPresentation;
   rebase?: LogRebasePresentation | null;
+  files?: LogFileList | null;
 }) {
   const measured = new Map<number, number>();
   const commitHeight = (index: number) => {
     let height = measured.get(index);
     if (height === undefined) {
-      height = commitEntryHeight(rows[index]!, groupByDay, { width, presentation, rebase });
+      height = commitEntryHeight(rows[index]!, groupByDay, { width, presentation, rebase, files });
       measured.set(index, height);
     }
     return height;
@@ -82,13 +94,21 @@ export function measureLogEntries({
   const entryHeight = (index: number, top: number) => {
     const startsDay =
       groupByDay &&
-      bodyHeight >= commitHeight(index) + LOG_DAY_HEADER_HEIGHT &&
+      // The heading doesn't come and go with the number of files below it.
+      bodyHeight >=
+        commitHeight(index) -
+          (files ? fileListRows(rows[index]!, files) : 0) +
+          LOG_DAY_HEADER_HEIGHT &&
       (index === top ||
         historyDayKey(rows[index]!.commit.authoredAt) !==
           historyDayKey(rows[index - 1]!.commit.authoredAt));
     return commitHeight(index) + (startsDay ? LOG_DAY_HEADER_HEIGHT : 0);
   };
-  return { commitHeight, entryHeight };
+  const spareRows = (index: number) =>
+    files && files.revisionId === rows[index]!.commit.revisionId
+      ? Math.max(0, files.room - files.rows.length)
+      : 0;
+  return { commitHeight, entryHeight, spareRows };
 }
 
 /**
@@ -126,6 +146,17 @@ export function viewportShowsFirstLine(
 export interface LogDetachedViewPosition {
   index: number;
   offset: number;
+  /** Blank rows the view may keep below the end of history; an open file list can leave some. */
+  blankRows?: number;
+}
+
+/** Count the rows a view leaves blank below the last loaded entry; 0 when history goes on. */
+export function blankRowsBelow(
+  geometry: LogViewportGeometry,
+  rowCount: number,
+  bodyHeight: number,
+) {
+  return geometry.entries.at(-1)?.index === rowCount - 1 ? bodyHeight - geometry.usedHeight : 0;
 }
 
 /**
@@ -135,6 +166,9 @@ export interface LogDetachedViewPosition {
  * selected row, and the next page moves it back.
  * A detached view (the wheel scrolled away) sets the top itself, independently of the selection,
  * and stays inside history.
+ * While a file list is open, the top row and the end of history are planned as if that list were
+ * full. So neither its length nor a late answer moves the selected row, and near the end of history
+ * blank rows may stay below. A detached view only keeps the blank rows it started with.
  */
 export function planLogViewportGeometry({
   rows,
@@ -147,6 +181,7 @@ export function planLogViewportGeometry({
   width,
   presentation,
   rebase,
+  files,
   detachedView,
 }: {
   rows: readonly HistoryGraphRow[];
@@ -159,6 +194,7 @@ export function planLogViewportGeometry({
   width?: number;
   presentation?: LogPresentation;
   rebase?: LogRebasePresentation | null;
+  files?: LogFileList | null;
   detachedView?: LogDetachedViewPosition | null;
 }): LogViewportGeometry {
   if (
@@ -177,18 +213,21 @@ export function planLogViewportGeometry({
     };
   }
 
-  const { commitHeight, entryHeight } = measureLogEntries({
+  const { commitHeight, entryHeight, spareRows } = measureLogEntries({
     rows,
     groupByDay,
     bodyHeight,
     width,
     presentation,
     rebase,
+    files,
   });
+  /** An entry's height with a full file list. */
+  const plannedHeight = (index: number, top: number) => entryHeight(index, top) + spareRows(index);
   const selectionFits = (top: number, selected: number) => {
     let height = 0;
     for (let index = top; index <= selected; index += 1) {
-      height += entryHeight(index, top);
+      height += plannedHeight(index, top);
       if (height > bodyHeight) return false;
     }
     return true;
@@ -200,11 +239,11 @@ export function planLogViewportGeometry({
     const height = (index: number) => entryHeight(index, 0);
     let top = Math.max(0, Math.min(rows.length - 1, detachedView.index));
     let clip = Math.max(0, Math.min(height(top) - 1, detachedView.offset));
-    // Stay inside history: never leave rows empty below the last loaded entry.
+    // Stay inside history: leave no more rows empty below the last loaded entry than there were.
     let below = height(top) - clip;
     for (let index = top + 1; index < rows.length && below < bodyHeight; index += 1)
       below += height(index);
-    let deficit = Math.max(0, bodyHeight - below);
+    let deficit = Math.max(0, bodyHeight - below - (detachedView.blankRows ?? 0));
     while (deficit > 0 && (top > 0 || clip > 0)) {
       if (clip > 0) {
         const step = Math.min(clip, deficit);
@@ -241,8 +280,8 @@ export function planLogViewportGeometry({
     const preferredTop = top;
     let bestDistance = Number.POSITIVE_INFINITY;
     let candidateTop = safeSelected;
-    let height = entryHeight(candidateTop, candidateTop);
-    let offset = height - commitHeight(candidateTop);
+    let height = plannedHeight(candidateTop, candidateTop);
+    let offset = entryHeight(candidateTop, candidateTop) - commitHeight(candidateTop);
     while (height <= bodyHeight) {
       const distance = Math.abs(offset - requestedSelectedRowOffset);
       if (
@@ -270,7 +309,7 @@ export function planLogViewportGeometry({
   while ((requestedSelectedRowOffset == null || rowsComplete) && top > 0) {
     let candidateHeight = 0;
     for (let index = top - 1; index < rows.length && candidateHeight <= bodyHeight; index += 1) {
-      candidateHeight += entryHeight(index, top - 1);
+      candidateHeight += plannedHeight(index, top - 1);
     }
     if (candidateHeight > bodyHeight) break;
     top -= 1;

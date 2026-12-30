@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import {
   HunkExtensionUserError,
+  type ExtensionVcsHistoryChangedFile,
+  type ExtensionVcsHistoryChangedFiles,
   type ExtensionVcsHistoryCommit,
   type ExtensionVcsHistoryDecoration,
   type ExtensionVcsHistoryGraphStyle,
@@ -722,6 +724,103 @@ async function runJjHistoryQuery(
   return result.stdout;
 }
 
+/** What JJ calls a change to one file, in the words of Hunk's file list. */
+const JJ_FILE_CHANGE_TYPES: Record<string, ExtensionVcsHistoryChangedFile["changeType"]> = {
+  added: "new",
+  copied: "new",
+  removed: "deleted",
+  renamed: "rename-changed",
+  modified: "change",
+};
+
+/**
+ * Builds the template that prints one JSON line per revision with its changed files.
+ *
+ * A conflict a revision changed and one it only has from its parents come from two lists: the diff
+ * and `conflicted_files`. The second is read as far as it takes to name `limit` inherited ones.
+ */
+function buildJjChangedFilesTemplate(limit: number) {
+  const files = "self.diff().files()";
+  const changedConflicts = `${files}.filter(|f| f.target().conflict())`;
+  const json = (path: string) => `stringify(${path}).escape_json()`;
+  const file = [
+    "stringify(f.status()).escape_json()",
+    json("f.source().path()"),
+    json("f.path()"),
+    'if(f.target().conflict(), "true", "false")',
+  ].join(' ++ "," ++ ');
+  const paths = (list: string) => `${list}.map(|f| ${json("f.path()")}).join(",")`;
+  return [
+    '"[\\"" ++ self.commit_id() ++ "\\","',
+    `${files}.len()`,
+    `",[" ++ ${files}.take(${limit}).map(|f| "[" ++ ${file} ++ "]").join(",") ++ "]"`,
+    `if(self.conflict(), "," ++ self.conflicted_files().len() ++ ",[" ++ ${paths(changedConflicts)} ++ "],[" ++ ${paths(`self.conflicted_files().take(${limit} + ${changedConflicts}.len())`)} ++ "]")`,
+    '"]\\n"',
+  ].join(" ++ ");
+}
+
+/**
+ * Names the files each revision changed, in one JJ query at the operation history was read from.
+ * A revision that operation doesn't have is left out. Nothing is recorded.
+ */
+export async function readJjChangedFiles(
+  revisionIds: readonly string[],
+  operationId: string,
+  options: JjHistoryOptions & { limitPerRevision: number },
+): Promise<ExtensionVcsHistoryChangedFiles[]> {
+  const ids = revisionIds.filter((id) => FULL_COMMIT_ID_PATTERN.test(id));
+  if (ids.length === 0) return [];
+  const limit = options.limitPerRevision;
+  const output = await runJjHistoryQuery(
+    [
+      "--at-op",
+      operationId,
+      "log",
+      "--no-graph",
+      "-r",
+      ids.map((id) => `commit_id("${id}")`).join(" | "),
+      "-T",
+      buildJjChangedFilesTemplate(limit),
+    ],
+    options,
+  );
+  return output
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [revisionId, total, files, conflictCount = 0, changed = [], conflicted = []] =
+        JSON.parse(line) as [
+          string,
+          number,
+          [string, string, string, boolean][],
+          number?,
+          string[]?,
+          string[]?,
+        ];
+      const changedConflicts = new Set(changed);
+      const inherited = conflictCount - changedConflicts.size;
+      return {
+        revisionId,
+        total,
+        files: files.map(([status, previousPath, path, hasConflict]) => ({
+          path,
+          ...(status === "renamed" ? { previousPath } : {}),
+          changeType: JJ_FILE_CHANGE_TYPES[status] ?? "change",
+          ...(hasConflict ? { hasConflict } : {}),
+        })),
+        conflictTotal: changedConflicts.size,
+        ...(inherited > 0
+          ? {
+              inheritedConflicts: {
+                total: inherited,
+                paths: conflicted.filter((path) => !changedConflicts.has(path)).slice(0, limit),
+              },
+            }
+          : {}),
+      };
+    });
+}
+
 /** Plan an inclusive ancestry range without exposing JJ revsets to Hunk core. */
 export async function planJjHistoryRangeReview(
   selection: ExtensionVcsHistoryRangeSelection,
@@ -887,6 +986,18 @@ export async function openJjHistory(
     );
   };
 
+  // Reads the captured operation and nothing of this source, so it outlives the log below.
+  const readChangedFiles: NonNullable<ExtensionVcsHistorySource["readChangedFiles"]> = (
+    revisionIds,
+    { limitPerRevision, signal: filesSignal },
+  ) =>
+    readJjChangedFiles(revisionIds, prepared.operationId, {
+      ...options,
+      cwd: repoRoot,
+      signal: filesSignal,
+      limitPerRevision,
+    });
+
   if (input.maxCount === 0) {
     // No rows load here, so nothing below checks the settings of another view.
     if (existingPrepared) await assertContext(signal);
@@ -914,6 +1025,7 @@ export async function openJjHistory(
       ...(prepared.scope ? { scope: prepared.scope } : {}),
       ...(expression !== undefined ? { expression } : {}),
       openGraph: reopener,
+      readChangedFiles,
       async read({ signal }) {
         await assertContext(signal);
         return { commits: [], done: true };
@@ -1099,6 +1211,7 @@ export async function openJjHistory(
     ...(prepared.scope ? { scope: prepared.scope } : {}),
     ...(expression !== undefined ? { expression } : {}),
     openGraph: reopener,
+    readChangedFiles,
     async read({ limit, signal }) {
       if (reading) throw new Error("Concurrent Jujutsu history reads are not supported.");
       if (signal?.aborted) {

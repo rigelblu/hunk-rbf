@@ -746,6 +746,17 @@ as `kkkkkkkk/0`. Offsets can change after repository operations. Keep the raw `l
 physical `revisionId` separate: Hunk still keys selection/review/copy and mutation targets by exact
 revision identity. Showing a divergent version says nothing about whether it can be edited.
 
+API version 44 adds optional `readChangedFiles(revisionIds, { limitPerRevision, signal })` to a history source.
+It names the files each of those revisions changed, in path order, as the revision's review would. History
+shows them under the highlighted revision when the user presses `l`. Return one entry per revision with
+`total` (every changed file), `files` (at most `limitPerRevision`, each with its `path`, `changeType`, a
+rename's `previousPath` and `hasConflict`) and, when your tool knows conflicts, `conflictTotal` and
+`inheritedConflicts` for the files a revision has a conflict in without changing them. Leave out a revision
+you can't find. Hunk also asks after the last page, when it has already called `close()`, so answer from the
+repository state the source captured, and never change the repository. It asks for the highlighted revision
+alone, then for its neighbors together, one question at a time, and aborts `signal` when an action opens.
+Without the method the history has no file list. The bundled JJ provider has it; Git doesn't yet.
+
 API version 43 adds optional `hasConflict?: boolean` history metadata: whether the revision holds unresolved
 conflicts, as your tool last recorded it. Hunk writes `(conflict)` before the title of a revision that has
 them, after `(empty)` and `(divergent)`. In the graph your provider draws, a row ends its first line in

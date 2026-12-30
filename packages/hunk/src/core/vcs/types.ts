@@ -1,5 +1,6 @@
 import type {
   ExtensionReviewDescriptor,
+  ExtensionVcsHistoryChangedFiles,
   ExtensionVcsHistoryCommit,
   ExtensionVcsHistoryGraphStyle,
   ExtensionVcsHistoryInput,
@@ -65,6 +66,11 @@ export interface VcsHistorySource {
     options?: { signal?: AbortSignal },
   ): Promise<VcsHistorySource>;
   read(options: { limit: number; signal?: AbortSignal }): Promise<ExtensionVcsHistoryPage>;
+  /** Absent when the provider can't list a revision's files. Works after the last page. */
+  readChangedFiles?(
+    revisionIds: readonly string[],
+    options: { limitPerRevision: number; signal?: AbortSignal },
+  ): Promise<readonly ExtensionVcsHistoryChangedFiles[]>;
   close(): Promise<void>;
 }
 

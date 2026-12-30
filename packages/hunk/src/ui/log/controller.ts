@@ -22,6 +22,7 @@ import { sanitizeTerminalLine } from "../../lib/terminalText";
 import type { ExtensionVcsHistoryGraphStyle } from "../../extension-api/types";
 import type { HistoryRuntime } from "../history/types";
 import {
+  blankRowsBelow,
   commitEntryHeight,
   LOG_DAY_HEADER_HEIGHT,
   LOG_ENTRY_HEIGHT,
@@ -39,6 +40,8 @@ import {
 } from "./queryReplacement";
 
 import type { LogPresentation } from "./presentation";
+import { changedFilesRoom, planChangedFileRows, type LogFileList } from "./changedFileRows";
+import { HistoryFiles } from "./historyFiles";
 import { historyNoticeLifetimeMs } from "./noticeLifetime";
 import { historyNoticeText, NO_NOTICES, type HistoryNotices } from "./noticeLine";
 export type { LogPresentation } from "./presentation";
@@ -54,6 +57,9 @@ export function historyFiltersCanHideIntermediateCommits(input: HistoryRuntime["
     Boolean(input.pathspecs?.length),
   );
 }
+
+/** Revisions on each side of the highlight whose files are read ahead. */
+const FILES_READ_AHEAD = 10;
 
 const MULTI_COMMIT_SELECTION_REFUSAL_NOTICE =
   "Multi-commit selection is unavailable when history traversal can hide or interleave commits.";
@@ -117,14 +123,17 @@ export interface LogDetachedView {
   revisionId: string;
   logicalId?: string;
   offset: number;
+  /** Rows left blank below the end of history, which an open file list can cause. */
+  blankRows?: number;
 }
 
 /** Describe a scrolled view whose top visible entry is `row`, `offset` rows into it. */
-function detachedViewAt(row: HistoryGraphRow, offset: number): LogDetachedView {
+function detachedViewAt(row: HistoryGraphRow, offset: number, blankRows = 0): LogDetachedView {
   return {
     revisionId: row.commit.revisionId,
     ...(row.commit.logicalId ? { logicalId: row.commit.logicalId } : {}),
     offset,
+    ...(blankRows ? { blankRows } : {}),
   };
 }
 
@@ -174,6 +183,8 @@ export interface LogSnapshot {
   loading: boolean;
   notice: string;
   presentation: LogPresentation;
+  /** The highlighted revision's files show below it, unless an open action needs the rows. */
+  filesShown?: boolean;
   scope?: HistoryRuntime["source"]["scope"];
   /** Always set by the controller; optional so hand-built snapshots stay valid. */
   query?: LogQueryState;
@@ -320,6 +331,9 @@ export class LogController {
   private queryCandidate: HistoryRefreshCandidate | null = null;
   private viewportBodyHeight = 1;
   private rebasePresentation: LogRebasePresentation | null = null;
+  private readonly files = new HistoryFiles(() => this.repaintFiles());
+  /** An open action hides the file list without closing it. */
+  private filesHidden = false;
   private viewportWidth = 80;
   private viewportAnchorOffset: number | null = null;
   /** The view the current operation opened with; one per visit, consumed by its restore. */
@@ -404,6 +418,7 @@ export class LogController {
     this.queryToken += 1;
     this.queryCandidate?.abort.abort();
     this.refreshCandidate?.abort.abort();
+    this.files.rest();
     this.cancelStagingGraph();
     const settling = (async () => {
       for (;;) {
@@ -415,6 +430,7 @@ export class LogController {
           marks,
           ...this.pendingTransitions,
           ...this.pendingCleanup,
+          this.files.settled(),
         ].filter((item): item is Promise<unknown> => item !== null);
         await Promise.allSettled(work);
         if (
@@ -441,6 +457,7 @@ export class LogController {
     if (this.closed) throw new Error("The history session is closed.");
     if (this.pausePromise) throw new Error("History is still finishing current work.");
     this.admissionOpen = true;
+    this.readFilesNearHighlight();
   }
 
   /** Retain async source transitions until even their late-opened cursors have closed. */
@@ -489,6 +506,7 @@ export class LogController {
       navigating: this.isNavigating(),
     };
     this.operationGeneration += 1;
+    this.readFilesNearHighlight();
     for (const listener of this.listeners) {
       if (!transitionOnly) listener();
       else {
@@ -499,6 +517,71 @@ export class LogController {
         }
       }
     }
+  }
+
+  /** Read the files around the highlight while a list shows. An action never waits for them. */
+  private readFilesNearHighlight() {
+    const { rows, selected } = this.snapshot;
+    const highlighted = rows[selected]?.commit;
+    if (!highlighted || !this.admissionOpen || !this.fileListRoom()) return this.files.rest();
+    const neighbors: HistoryCommit[] = [];
+    for (let distance = 1; distance <= FILES_READ_AHEAD; distance += 1)
+      for (const row of [rows[selected + distance], rows[selected - distance]])
+        if (row) neighbors.push(row.commit);
+    this.files.want(this.source, [highlighted, ...neighbors]);
+  }
+
+  /** Draw a new answer. No row above it moves and nothing is decided anew, so no generation counts it. */
+  private repaintFiles() {
+    if (this.closed) return;
+    this.clampViewport(this.viewportBodyHeight);
+    this.snapshot = { ...this.snapshot };
+    for (const listener of this.listeners) listener();
+  }
+
+  /** Return the rows a file list may take in this body, or 0 while none shows. */
+  private fileListRoom(bodyHeight = this.viewportBodyHeight) {
+    return this.snapshot.filesShown && !this.filesHidden && this.source.readChangedFiles
+      ? changedFilesRoom(bodyHeight)
+      : 0;
+  }
+
+  /** Plan the file list under a commit, the highlighted one unless a replacement asks for its own. */
+  getFileList(
+    bodyHeight = this.viewportBodyHeight,
+    commit = this.snapshot.rows[this.snapshot.selected]?.commit,
+  ): LogFileList | null {
+    const room = this.fileListRoom(bodyHeight);
+    return room && commit
+      ? {
+          revisionId: commit.revisionId,
+          rows: planChangedFileRows(this.files.stateFor(commit), room),
+          room,
+        }
+      : null;
+  }
+
+  /** Report whether this history can name a revision's files. */
+  canListFiles() {
+    return Boolean(this.source.readChangedFiles);
+  }
+
+  /**
+   * Show or hide the highlighted revision's files. The highlight keeps its screen line, unless a
+   * full list wouldn't fit below it: then it moves up once, and closing the list leaves it there.
+   * Near the end of history closing fills the blank rows, which can move it down once.
+   */
+  setFilesShown(shown: boolean) {
+    if (!this.admissionOpen || shown === Boolean(this.snapshot.filesShown)) return;
+    if (shown && !this.canListFiles())
+      return this.setNotice("This history can't list a revision's files.");
+    if (shown && !changedFilesRoom(this.viewportBodyHeight))
+      return this.setNotice("The window is too small for a file list.");
+    this.clearNotice();
+    // A list opens where it can be seen, so a view the wheel moved comes back to the highlight.
+    this.publish({ filesShown: shown, ...(shown ? { detachedView: null, entryScroll: 0 } : {}) });
+    this.clampViewport(this.viewportBodyHeight);
+    this.viewportAnchorOffset = this.planViewport().selectedRowOffset;
   }
 
   /** Load a bounded page; startup can reject the raw error, while later pages retain their notice. */
@@ -544,8 +627,10 @@ export class LogController {
       } finally {
         if (generation === this.generation && !this.closed) {
           this.publish({ loading: false });
-          // The last page, or a failed one, ends loading, so blank rows at the end now fill.
-          if (this.snapshot.historyDone) this.clampViewport(this.viewportBodyHeight);
+          // The last page, or a failed one, ends loading, so blank rows at the end now fill. Any page
+          // can fill those of a scrolled view.
+          if (this.snapshot.historyDone || this.snapshot.detachedView?.blankRows)
+            this.clampViewport(this.viewportBodyHeight);
         }
       }
     })();
@@ -568,6 +653,7 @@ export class LogController {
       width,
       presentation: this.snapshot.presentation,
       rebase: this.rebasePresentation,
+      files: this.getFileList(bodyHeight),
       groupByDay: !this.snapshot.presentation.graph,
       requestedSelectedRowOffset: this.viewportAnchorOffset,
       rowsComplete: this.snapshot.historyDone,
@@ -585,11 +671,17 @@ export class LogController {
   }
 
   /** Keep the selected row near its screen line on resize, unless blank rows at the end fill. */
-  setViewport(width: number, bodyHeight: number, rebase = this.rebasePresentation) {
+  setViewport(
+    width: number,
+    bodyHeight: number,
+    rebase = this.rebasePresentation,
+    filesHidden = this.filesHidden,
+  ) {
     const safeWidth = Math.max(1, width),
       safeHeight = Math.max(1, bodyHeight);
     const changedPresentation =
-      rebasePresentationKey(rebase) !== rebasePresentationKey(this.rebasePresentation);
+      rebasePresentationKey(rebase) !== rebasePresentationKey(this.rebasePresentation) ||
+      filesHidden !== this.filesHidden;
     if (
       safeWidth === this.viewportWidth &&
       safeHeight === this.viewportBodyHeight &&
@@ -601,16 +693,19 @@ export class LogController {
     this.viewportAnchorOffset ??= this.planViewport().selectedRowOffset;
     this.viewportWidth = safeWidth;
     this.rebasePresentation = rebase;
+    this.filesHidden = filesHidden;
     this.clampViewport(safeHeight);
+    this.readFilesNearHighlight();
     if (changedPresentation) this.publish({});
   }
 
   /** Supply the same width/presentation to every geometry and oversized-entry calculation. */
-  private entryDimensions() {
+  private entryDimensions(bodyHeight = this.viewportBodyHeight) {
     return {
       width: this.viewportWidth,
       presentation: this.snapshot.presentation,
       rebase: this.rebasePresentation,
+      files: this.getFileList(bodyHeight),
     };
   }
 
@@ -635,13 +730,20 @@ export class LogController {
       detachedView: detached,
     });
     this.viewportAnchorOffset = lineToKeep(geometry, this.viewportAnchorOffset);
-    // A resize or dock change keeps a scrolled view on its revision, re-clamped inside history.
-    // A body too short to show any entry plans nothing, so it can't say where the view belongs.
+    // A resize or dock change keeps a scrolled view on its revision, re-clamped inside history. Blank
+    // rows that filled up don't come back. A body too short to show any entry plans nothing, so it
+    // can't say where the view belongs.
+    const blankRows = Math.min(
+      detached?.blankRows ?? 0,
+      blankRowsBelow(geometry, this.snapshot.rows.length, safeHeight),
+    );
     const detachedView = !detached
       ? null
       : geometry.entries.length &&
-          (geometry.top !== detached.index || geometry.topClip !== detached.offset)
-        ? detachedViewAt(this.snapshot.rows[geometry.top]!, geometry.topClip)
+          (geometry.top !== detached.index ||
+            geometry.topClip !== detached.offset ||
+            blankRows !== (this.snapshot.detachedView?.blankRows ?? 0))
+        ? detachedViewAt(this.snapshot.rows[geometry.top]!, geometry.topClip, blankRows)
         : (this.snapshot.detachedView ?? null);
     const selectionAnchor =
       this.snapshot.selectionAnchor === null
@@ -674,7 +776,9 @@ export class LogController {
     const view = snapshot.detachedView;
     if (!view) return null;
     const index = snapshot.rows.findIndex((row) => row.commit.revisionId === view.revisionId);
-    return index < 0 ? null : { index, offset: view.offset };
+    if (index < 0) return null;
+    // Only an open file list leaves blank rows, so closing it fills them.
+    return { index, offset: view.offset, blankRows: this.fileListRoom() ? view.blankRows : 0 };
   }
 
   /**
@@ -689,7 +793,7 @@ export class LogController {
     if (!view || index < 0) return null;
     return rows[index]!.commit.revisionId === view.revisionId
       ? view
-      : detachedViewAt(rows[index]!, view.offset);
+      : detachedViewAt(rows[index]!, view.offset, view.blankRows);
   }
 
   /** Read more history once the given row and the rows after it reach the end of what is loaded. */
@@ -770,7 +874,8 @@ export class LogController {
       requestedTop: index,
       bodyHeight,
       groupByDay,
-      detachedView: { index, offset },
+      // The wheel shows more history, never more blank rows.
+      detachedView: { index, offset, blankRows: blankRowsBelow(current, rows.length, bodyHeight) },
     });
     const moved = planned.top !== start.index || planned.topClip !== start.offset;
     this.prefetchNear(planned.entries.at(-1)?.index ?? planned.top, planned.entries.length);
@@ -785,7 +890,11 @@ export class LogController {
       return true;
     }
     this.publish({
-      detachedView: detachedViewAt(rows[planned.top]!, planned.topClip),
+      detachedView: detachedViewAt(
+        rows[planned.top]!,
+        planned.topClip,
+        blankRowsBelow(planned, rows.length, bodyHeight),
+      ),
       top: planned.top,
       entryScroll: 0,
     });
@@ -1035,9 +1144,10 @@ export class LogController {
     let index = this.snapshot.rows.findIndex((row) => row.commit.revisionId === view.revisionId);
     if (index < 0 && view.logicalId)
       index = this.snapshot.rows.findIndex((row) => row.commit.logicalId === view.logicalId);
-    // The operation closes, so its row annotations (a Rebase caption) go with its dock; the
-    // saved offsets were measured without them.
+    // The operation closes, so its row annotations (a Rebase caption) go with its dock, and an open
+    // file list is back; the saved offsets were measured that way.
     this.rebasePresentation = null;
+    this.filesHidden = false;
     // A refresh while the operation was open may have rewritten or dropped the scrolled view's top.
     const detachedView = this.keptDetachedView(this.snapshot.rows, view.detachedView);
     if (index >= 0) {
@@ -1437,8 +1547,11 @@ export class LogController {
     if (!row || (viewportBodyHeight < LOG_ENTRY_HEIGHT && !row.commit.nativeGraph)) return false;
     const maximum = Math.max(
       0,
-      commitEntryHeight(row, !this.snapshot.presentation.graph, this.entryDimensions()) -
-        Math.max(1, viewportBodyHeight),
+      commitEntryHeight(
+        row,
+        !this.snapshot.presentation.graph,
+        this.entryDimensions(viewportBodyHeight),
+      ) - Math.max(1, viewportBodyHeight),
     );
     const entryScroll = Math.max(0, Math.min(maximum, this.snapshot.entryScroll + delta));
     if (entryScroll === this.snapshot.entryScroll) return false;
@@ -1471,7 +1584,7 @@ export class LogController {
     )
       return Promise.resolve();
     const visibleCount = planLogViewportGeometry({
-      ...this.entryDimensions(),
+      ...this.entryDimensions(viewportBodyHeight),
       rows: this.snapshot.rows,
       selected: this.snapshot.selected,
       requestedTop: this.snapshot.top,
@@ -1894,6 +2007,8 @@ export class LogController {
           stagingGraph: false,
           loading: false,
         });
+        // The new rows can fill the blank ones a scrolled view had.
+        if (detachedView?.blankRows) this.clampViewport(this.viewportBodyHeight);
         this.reportCleanup(cleanup, candidate.source);
         return true;
       }
@@ -2258,6 +2373,7 @@ export class LogController {
           supportsNativeGraph: Boolean(replacement.openGraph),
           loading: false,
         });
+        if (detachedView?.blankRows) this.clampViewport(this.viewportBodyHeight);
         const outcome =
           current.selectionAnchor !== null &&
           current.selectionAnchor !== current.selected &&
@@ -2339,6 +2455,7 @@ export class LogController {
       width,
       presentation: current.presentation,
       rebase: this.rebasePresentation,
+      files: this.getFileList(bodyHeight, current.rows[current.selected]?.commit),
       requestedSelectedRowOffset: this.viewportAnchorOffset,
       rowsComplete: current.historyDone,
       rows: current.rows,
@@ -2347,10 +2464,12 @@ export class LogController {
       bodyHeight,
       groupByDay: !current.presentation.graph,
     });
+    const files = this.getFileList(bodyHeight, rows[selected]?.commit);
     const geometry = planLogViewportGeometry({
       width,
       presentation: { ...current.presentation, graph },
       rebase: this.rebasePresentation,
+      files,
       rows,
       selected,
       requestedTop,
@@ -2368,6 +2487,7 @@ export class LogController {
               width,
               presentation: { ...current.presentation, graph },
               rebase: this.rebasePresentation,
+              files,
             }) - bodyHeight,
           )
         : 0,
@@ -2380,6 +2500,7 @@ export class LogController {
         width,
         presentation: { ...current.presentation, graph },
         rebase: this.rebasePresentation,
+        files,
         rows,
         groupByDay: !graph,
         bodyHeight,
@@ -2627,6 +2748,7 @@ export class LogController {
     this.beginRequest();
     this.navigationTarget = null;
     this.abort.abort();
+    this.files.rest();
     this.graphCandidate?.abort.abort();
     this.setNavigationPromise(null);
     if (this.restrictionTimer) clearTimeout(this.restrictionTimer.timer);

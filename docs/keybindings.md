@@ -67,7 +67,7 @@ Shared application commands such as `hunk.app.quit`, `hunk.app.toggleHelp`, and
 View includes Hunk's shared theme selector and an optional **Graph view** (`Alt+G`) that replaces the default
 day-grouped timeline with commit-topology lanes. It uses `Up`/`Down` or `j`/`k` to move; press `v` first to
 extend a contiguous commit selection with those same keys. `Shift+Up`/`Shift+Down` or uppercase `K`/`J` extend
-directly, and `Escape` collapses the selection. `PageUp`/`PageDown`, `b`/`f`, or `Shift+Space`/`Space` page
+directly, and `Escape` collapses the selection. `Escape` first hides the changed files that `l` shows. `PageUp`/`PageDown`, `b`/`f`, or `Shift+Space`/`Space` page
 through history; `Ctrl-U` moves up half a page and `d` or `Ctrl-D` moves down half a page; `g`/`G` or `Home`/`End` jump,
 `/` to search, `N` for the previous match, `t` to choose a theme, `Ctrl+R` to refresh, `y` to copy the focused commit's full id,
 `Enter` to open the selection in normal Hunk review, and `q` or `Ctrl-C` to quit. With a mouse, Shift-click a row to extend the
@@ -120,6 +120,8 @@ History-specific commands:
 | `hunk.history.nextMatch`               | Select the next match                           | _(none)_                     |
 | `hunk.history.previousMatch`           | Select the previous match                       | `N`                          |
 | `hunk.history.editRevset`              | Edit the history revset                         | `L`                          |
+| `hunk.history.showFiles`               | Show the highlighted revision's changed files   | `l`, `right`                 |
+| `hunk.history.hideFiles`               | Hide the changed files                          | `h`, `left`                  |
 | `hunk.history.toggleGraph`             | Toggle Hunk graph view                          | `alt+g`                      |
 | `hunk.history.toggleNativeGraph`       | Toggle Graph view (jj style)                    | `ctrl+g`                     |
 | `hunk.history.toggleMinimal`           | Hide or show the menu and header                | `alt+m`                      |

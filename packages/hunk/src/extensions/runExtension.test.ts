@@ -16,7 +16,7 @@ function bundledMetadata(id: string) {
 
 describe("runExtensionFactory", () => {
   test("advertises history expression input through the current extension API", () => {
-    expect(HUNK_EXTENSION_API_VERSION).toBe(43);
+    expect(HUNK_EXTENSION_API_VERSION).toBe(44);
   });
 
   test("applies a synchronous factory before returning, with nothing to await", () => {
@@ -2843,6 +2843,118 @@ describe("HK-98 native history graph", () => {
     await expect(sourceDefault.read({ limit: 10 })).rejects.toThrow(
       "with unexpected nativeGraph fragment",
     );
+  });
+
+  test("lists files after the last page has closed the source, and no longer once history closed it", async () => {
+    let closed = 0;
+    const { history } = createHk191TestAdapter({
+      source: {
+        close: () => void (closed += 1),
+        async readChangedFiles(ids: string[], options: { limitPerRevision: number }) {
+          expect(options.limitPerRevision).toBe(2);
+          return ids.slice(0, 1).map((revisionId) => ({
+            revisionId,
+            total: 3,
+            files: [
+              { path: "new.ts", previousPath: "old.ts", changeType: "rename-changed" },
+              { path: "b.ts", changeType: "change", hasConflict: true, note: "dropped" },
+            ],
+            inheritedConflicts: { total: 4, paths: ["c.ts"] },
+          }));
+        },
+      },
+    });
+    const source = await history.open({}, hk191Context);
+    await source.read({ limit: 5 });
+    expect(closed).toBe(1);
+    expect(await source.readChangedFiles!(["a", "gone"], { limitPerRevision: 2 })).toEqual([
+      {
+        revisionId: "a",
+        total: 3,
+        files: [
+          { path: "new.ts", previousPath: "old.ts", changeType: "rename-changed" },
+          { path: "b.ts", changeType: "change", hasConflict: true },
+        ],
+        conflictTotal: 1,
+        inheritedConflicts: { total: 4, paths: ["c.ts"] },
+      },
+    ]);
+    await source.close();
+    await expect(source.readChangedFiles!(["a"], { limitPerRevision: 2 })).rejects.toThrow(
+      "closed history source",
+    );
+  });
+
+  test("holds a file list to the limit Hunk asked with", async () => {
+    const { history } = createHk191TestAdapter({
+      source: {
+        async readChangedFiles(ids: string[], options: { limitPerRevision: number }) {
+          options.limitPerRevision = 1_000_000;
+          const files = Array.from({ length: 500 }, (_, index) => ({
+            path: `${index}.ts`,
+            changeType: "change",
+          }));
+          return [{ revisionId: ids[0], total: 500, files }];
+        },
+      },
+    });
+    const source = await history.open({}, hk191Context);
+    const options = { limitPerRevision: 2 };
+    await expect(source.readChangedFiles!(["a"], options)).rejects.toThrow(
+      "more values than allowed",
+    );
+    expect(options.limitPerRevision).toBe(2);
+    for (const limitPerRevision of [0, -1, 1.5, Number.NaN])
+      await expect(source.readChangedFiles!(["a"], { limitPerRevision })).rejects.toThrow(
+        "positive integer limit",
+      );
+  });
+
+  test("leaves the file list out for a provider without one, and refuses one that isn't a function", async () => {
+    const without = createHk191TestAdapter({ source: {} });
+    expect("readChangedFiles" in (await without.history.open({}, hk191Context))).toBe(false);
+    const wrong = createHk191TestAdapter({ source: { readChangedFiles: ["a.ts"] } });
+    await expect(wrong.history.open({}, hk191Context)).rejects.toThrow("must be a function");
+  });
+
+  test("refuses file lists it can't draw or count", async () => {
+    const file = { path: "a.ts", changeType: "change" };
+    const list = { revisionId: "a", total: 1, files: [file] };
+    let answer: unknown;
+    const { history } = createHk191TestAdapter({
+      source: { readChangedFiles: async () => answer },
+    });
+    const source = await history.open({}, hk191Context);
+    for (const [wrong, reason] of [
+      ["a.ts", "must be an array"],
+      [[null], "must be objects"],
+      [[{ ...list, revisionId: "other" }], "each requested revision at most once"],
+      [[{ ...list, total: 0 }], "total must count every file"],
+      [[{ ...list, total: 1.5 }], "total must count every file"],
+      [[{ ...list, files: [file, file, file], total: 3 }], "more values than allowed"],
+      [[{ ...list, files: [{ ...file, path: "" }] }], "path must be a non-empty string"],
+      [[{ ...list, files: [{ ...file, changeType: "moved" }] }], "changeType must be one"],
+      [[{ ...list, files: [{ ...file, hasConflict: "yes" }] }], "hasConflict must be a boolean"],
+      [
+        [{ ...list, files: [{ ...file, hasConflict: true }], conflictTotal: 0 }],
+        "conflictTotal must count every file",
+      ],
+      [[{ ...list, total: 2, conflictTotal: 999 }], "must not count more files than there are"],
+      [[{ ...list, inheritedConflicts: { total: 0, paths: ["b.ts"] } }], "must count every file"],
+      [[{ ...list, inheritedConflicts: ["b.ts"] }], "must be an object"],
+    ] as const) {
+      answer = wrong;
+      await expect(source.readChangedFiles!(["a"], { limitPerRevision: 2 })).rejects.toThrow(
+        reason,
+      );
+    }
+    answer = [list, list];
+    await expect(source.readChangedFiles!(["a", "b"], { limitPerRevision: 2 })).rejects.toThrow(
+      "each requested revision at most once",
+    );
+    // A bad list doesn't end the history it belongs to. A file may be named with a space alone.
+    answer = [{ ...list, files: [{ ...file, path: " " }] }];
+    expect(await source.readChangedFiles!(["a"], { limitPerRevision: 2 })).toHaveLength(1);
   });
 
   test("validates openGraph reopener and closes mismatched candidate once", async () => {
