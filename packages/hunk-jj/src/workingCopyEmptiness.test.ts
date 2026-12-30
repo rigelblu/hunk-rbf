@@ -8,6 +8,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -249,6 +250,94 @@ describe("empty working copies", () => {
     expect(page.commits.find((commit) => commit.subject === "theirs")!.isEmpty).toBeUndefined();
     await switched.close();
     await source.close();
+  });
+
+  jjTest("asks the folder it runs in when JJ saved none for that workspace", async () => {
+    const { repo, peer, jj } = createEmptinessTestRepo();
+    // JJ before 0.38 saved no folders, and later versions don't add them to such a repository.
+    writeFileSync(join(repo, ".jj/repo/workspace_store/index"), "");
+    expect(jj(["workspace", "list", "-T", 'json(root) ++ "\\n"'])).toBe("null\nnull\n");
+    const rows = (cwd: string) => readEmptyTestSubjects(createJjVcsAdapter(), cwd);
+    expect(await rows(repo)).toEqual(["mine"]);
+    expect(await rows(peer)).toEqual(["theirs"]);
+
+    const { history } = createJjVcsAdapter();
+    const watch = () => history.watchSignature({ all: true }, { cwd: repo });
+    const clean = await watch();
+    writeFileSync(join(repo, "edit.txt"), "edit\n");
+    expect(await rows(repo)).toEqual([]);
+    expect(await watch()).not.toBe(clean);
+    rmSync(join(repo, "edit.txt"));
+
+    // On a shared revision the other folder counts too, and nobody can tell where that is.
+    jj(["edit", "description(exact:'mine\n')"], peer);
+    writeFileSync(join(peer, "edit.txt"), "edit\n");
+    expect(await rows(repo)).not.toContain("mine");
+  });
+
+  jjTest("asks the folder it runs in after that workspace was moved", async () => {
+    const { root, repo, peer, jj } = createEmptinessTestRepo();
+    const moved = join(root, "moved");
+    renameSync(peer, moved);
+    expect(await readEmptyTestSubjects(createJjVcsAdapter(), moved)).toEqual(["mine", "theirs"]);
+    writeFileSync(join(moved, "edit.txt"), "edit\n");
+    expect(await readEmptyTestSubjects(createJjVcsAdapter(), moved)).toEqual(["mine"]);
+
+    // JJ calls a shared revision current for both workspaces, so each still needs its own folder.
+    rmSync(join(moved, "edit.txt"));
+    jj(["edit", "description(exact:'mine\n')"], moved);
+    writeFileSync(join(repo, "edit.txt"), "edit\n");
+    expect(await readEmptyTestSubjects(createJjVcsAdapter(), moved)).not.toContain("mine");
+  });
+
+  jjTest("doesn't take another workspace's folder for a moved one", async () => {
+    const { root, peer, jj } = createEmptinessTestRepo();
+    const second = join(root, "second");
+    jj(["workspace", "add", "--name", "second", "-r", "@-", second]);
+    jj(["edit", "description(exact:'theirs\n')"], second);
+    jj(["status"]);
+    writeFileSync(join(peer, "edit.txt"), "edit\n");
+    // The clean folder now sits where JJ saved the edited one, on the same revision.
+    renameSync(peer, join(root, "away"));
+    renameSync(second, peer);
+    expect(await readEmptyTestSubjects(createJjVcsAdapter(), peer)).toEqual(["mine"]);
+  });
+
+  jjTest("reads the workspaces right when a user's template aliases reuse its words", async () => {
+    const { repo, peer, jj, configure } = createEmptinessTestRepo();
+    const words = ["target", "current_workspace", "name", "root", "empty", "commit_id"];
+    configure(`[template-aliases]\n${words.map((word) => `${word} = '"yes"'\n`).join("")}`);
+    // Only the check is asked, because the rows' own template uses some of these words.
+    const { history } = createJjVcsAdapter();
+    const watch = () => history.watchSignature({ all: true }, { cwd: repo });
+    const clean = await watch();
+    expect(clean.match(/^[0-9a-f]+ empty$/gm)).toHaveLength(2);
+    jj(["edit", "description(exact:'mine\n')"], peer);
+    writeFileSync(join(peer, "edit.txt"), "edit\n");
+    expect(await watch()).not.toMatch(/^[0-9a-f]+ empty$/m);
+  });
+
+  jjTest("asks again after the same Hunk opens another workspace", async () => {
+    const { repo, peer } = createEmptinessTestRepo();
+    writeFileSync(join(repo, ".jj/repo/workspace_store/index"), "");
+    const adapter = createJjVcsAdapter();
+    expect(await readEmptyTestSubjects(adapter, repo)).toEqual(["mine"]);
+    expect(await readEmptyTestSubjects(adapter, peer)).toEqual(["theirs"]);
+    expect(await readEmptyTestSubjects(adapter, repo)).toEqual(["mine"]);
+  });
+
+  unixJjTest("keeps one answer for a folder and a link to it", async () => {
+    const { root, repo, peer } = createEmptinessTestRepo();
+    const link = join(root, "link");
+    symlinkSync(repo, link);
+    const { history } = createJjVcsAdapter();
+    writeFileSync(join(peer, "edit.txt"), "edit\n");
+    const watched = await history.watchSignature({ all: true }, { cwd: link });
+    // Opening asks JJ for the folder and gets the real one, and the check gets the link.
+    const source = await history.open({ all: true }, { cwd: link });
+    await source.read({ limit: 20 });
+    await source.close();
+    expect(await history.watchSignature({ all: true }, { cwd: link })).toBe(watched);
   });
 
   jjTest("says nothing about a stale, moved or replaced folder", async () => {

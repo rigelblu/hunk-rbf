@@ -629,7 +629,9 @@ A working copy, meaning any workspace's `@`, shows `(empty)` too, but only while
 - **How Hunk knows:** it asks jj about each workspace whose `@` jj recorded as empty. Nothing is recorded for it: no entry in `jj op log`, and no file in a workspace changes
 - **When it goes away:** with automatic refresh on, within about ten seconds of the first edit. Without it, on `Ctrl+R`
 - **When it comes back:** once the edits are gone, on `Ctrl+R`. With automatic refresh on, also after the next jj command that changes the repository, such as `jj commit`
-- **When Hunk can't tell, there's no label:** the workspace's folder is missing or was made before jj 0.38, its files are behind the repository, a Git change waits for jj to import it, or jj doesn't answer quickly
+- **When Hunk can't tell, there's no label:** a workspace's files are behind the repository, a Git change waits for jj to import it, or jj doesn't answer quickly. Another workspace than yours also goes without one when jj doesn't know its folder: it was moved, it's missing, or it was made before jj 0.38
+- **In your own workspace** Hunk looks in the folder it runs in, so an old repository or a moved folder makes no difference
+- **It needs jj 0.47 or newer.** With an older one, no working copy shows it
 
 Git reporting remains unknown in this slice. Hunk RBF product work covers JJ and Git; Sapling is out of scope.
 

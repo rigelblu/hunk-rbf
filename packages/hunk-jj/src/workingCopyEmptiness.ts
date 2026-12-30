@@ -22,9 +22,21 @@ const CHECK_LIMIT_MS = 2_000;
 const limitSignal = (limitMs: number) =>
   AbortSignal.timeout(Number(process.env.HUNK_TEST_EMPTINESS_LIMIT_MS) || limitMs);
 
-/** What JJ recorded for each workspace: its `@`, whether that is empty, and its folder if known. */
+/**
+ * What JJ recorded for each workspace: its `@`, whether that is empty, whether Hunk runs in it, its
+ * name, and its folder if known. `json` leaves no tab in a name or a folder.
+ *
+ * `target().current_working_copy()` is no answer to where Hunk runs, because it's true for every
+ * workspace on the same commit. Without `self.`, a user's template alias could replace a word.
+ */
 const WORKSPACES_TEMPLATE =
-  'target.commit_id() ++ " " ++ if(target.empty(), "empty", "changed") ++ " " ++ json(root) ++ "\\n"';
+  'self.target().commit_id() ++ "\\t" ++ if(self.target().empty(), "empty", "changed") ++ "\\t" ++ ' +
+  'if(self.current_workspace(), "here", "elsewhere") ++ "\\t" ++ json(self.name()) ++ "\\t" ++ ' +
+  'json(self.root()) ++ "\\n"';
+
+/** The commit that a folder's files make now, and the name of the workspace in that folder. */
+const FOLDER_TEMPLATE =
+  'if(self.current_workspace(), self.target().commit_id() ++ "\\t" ++ json(self.name()))';
 
 interface CheckOptions {
   cwd: string;
@@ -70,19 +82,22 @@ async function readStore(root: string) {
 export function createWorkingCopyEmptiness({
   jjExecutable = "jj",
 }: { jjExecutable?: string } = {}) {
-  /** What the checks of one operation found so far. */
+  /** What the checks of one operation, asked from one workspace, found so far. */
   let memory = {
     number: 0,
     operationId: "",
+    /** The folder Hunk runs in, because which other folders can be found depends on it. */
+    folder: "",
     notEmpty: new Set<string>(),
     /** Whether the last automatic check got no answer, and so can't tell when an edit comes. */
     isUnanswered: false,
   };
 
-  const startMemory = (operationId: string) => {
+  const startMemory = (operationId: string, folder: string) => {
     memory = {
       number: memory.number + 1,
       operationId,
+      folder,
       notEmpty: new Set(),
       isUnanswered: false,
     };
@@ -101,8 +116,11 @@ export function createWorkingCopyEmptiness({
     return result;
   };
 
-  /** Tell whether a workspace's files still make the commit JJ recorded for it. */
-  const isUnchanged = async (commitId: string, root: string, options: CheckOptions) => {
+  /** Tell whether `root` holds that workspace, and its files still make the commit JJ recorded. */
+  const isUnchanged = async (
+    { commitId, name, root }: { commitId: string; name: string; root: string },
+    options: CheckOptions,
+  ) => {
     // The folder can hold another repository by now, whose files are none of Hunk's business.
     if ((await readStore(root)) !== (await readStore(options.cwd))) return false;
     const { stdout, stderr } = await run(
@@ -115,18 +133,16 @@ export function createWorkingCopyEmptiness({
         "snapshot.auto-update-stale=false",
         "--config",
         "signing.behavior=drop",
-        "log",
-        "--no-graph",
-        "-r",
-        "@",
+        "workspace",
+        "list",
         "-T",
-        "commit_id",
+        FOLDER_TEMPLATE,
       ],
       options,
     );
     // JJ names an operation it left behind: the edits, or a Git change still to import. Asking
     // again would write its files again, so that counts as a no, too.
-    return stdout.trim() === commitId && !stderr.includes("--no-integrate-operation");
+    return stdout.trim() === `${commitId}\t${name}` && !stderr.includes("--no-integrate-operation");
   };
 
   /**
@@ -140,10 +156,13 @@ export function createWorkingCopyEmptiness({
     limit: AbortSignal,
     rememberLate: boolean,
   ) => {
-    if (memory.operationId !== operationId) startMemory(operationId);
+    const options = { ...rest, signal: signal ? AbortSignal.any([signal, limit]) : limit };
+    // The rows name the real folder and the automatic check may name a link to it.
+    const folder = await waitUntil(realpath(options.cwd), options.signal);
+    if (memory.operationId !== operationId || memory.folder !== folder)
+      startMemory(operationId, folder);
     // Another check can start a new memory meanwhile, which this one's answers don't belong to.
     const own = memory;
-    const options = { ...rest, signal: signal ? AbortSignal.any([signal, limit]) : limit };
     const listing = await waitUntil(
       run(
         [
@@ -162,19 +181,21 @@ export function createWorkingCopyEmptiness({
     const workspaces = listing.stdout
       .split("\n")
       .filter(Boolean)
-      .map((line) => /^(\S+) (\S+) (.*)$/.exec(line)!)
-      .filter(([, , recorded]) => recorded === "empty")
-      .map(([, commitId, , root]) => ({
+      .map((line) => line.split("\t"))
+      .filter(([, recorded]) => recorded === "empty")
+      .map(([commitId, , place, name, root]) => ({
         commitId: commitId!,
-        root: JSON.parse(root!) as string | null,
+        name: name!,
+        // JJ before 0.38 saved no folder, and a folder moved since isn't where JJ saved it.
+        root: place === "here" ? options.cwd : (JSON.parse(root!) as string | null),
       }));
     const late = new Set<string>();
     await Promise.all(
-      workspaces.map(async ({ commitId, root }) => {
+      workspaces.map(async ({ commitId, name, root }) => {
         if (own.notEmpty.has(commitId)) return;
         const unchanged =
           root !== null &&
-          (await waitUntil(isUnchanged(commitId, root, options), options.signal).catch(
+          (await waitUntil(isUnchanged({ commitId, name, root }, options), options.signal).catch(
             () => false,
           ));
         // A cancelled check found nothing out.
@@ -249,7 +270,7 @@ export function createWorkingCopyEmptiness({
 
     /** Ask every workspace anew, as after the user refreshed by hand. */
     forget() {
-      startMemory("");
+      startMemory("", "");
     },
   };
 }
