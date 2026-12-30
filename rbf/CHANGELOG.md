@@ -6,6 +6,10 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.30.0 (2026-12-30)
+
+History says in red which revisions have conflicts, your working copy too. In jj style the word stands where jjui has it.
+
 ## 🟠⋯ Added for End Users
 
 - 2026-12-30 - feat (ux) | see which revisions have conflicts, my working copy included: a red `conflict` at the end of the change ID's line in jj style, as in jjui, and `(conflict)` before the title in the other views (#hk-136)
