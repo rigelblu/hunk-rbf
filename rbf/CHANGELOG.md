@@ -6,6 +6,14 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.33.4 (2026-12-31)
+
+Change IDs and bookmarks in history have one bright magenta, from the first moment it opens.
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-31 - fix (ux) | see one bright magenta for change IDs and bookmarks from the first moment history opens: it no longer turns into the terminal's own color a moment later. The `terminal` theme still uses the terminal's magenta (#hk-211)
+
 # 🔵⋯ v0.33.3 (2026-12-31)
 
 The last row of history names the keys that work right now, Rebase and Abandon too.
