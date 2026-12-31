@@ -108,8 +108,7 @@ if(bytes.toString().includes("f"))process.exit(7);
     await session.press("m");
     await harness.waitForSnapshot(
       session,
-      (text) =>
-        text.split("\n").some((line) => line.includes(peerDisplay) && line.includes("Selected")),
+      (text) => text.split("\n").some((line) => line.includes(peerDisplay) && line.includes("✓ ")),
       20_000,
     );
     await session.press(workingCopyTarget ? "home" : "down");
@@ -193,7 +192,7 @@ for (const workingCopyTarget of [false, true])
               .some(
                 (line) =>
                   line.includes(state.chosenDisplay) &&
-                  !line.includes("Selected") &&
+                  !line.includes("✓ ") &&
                   line.includes("(divergent)") &&
                   line.includes(cols === 60 ? "selected" : "Inline selected"),
               ) && text.includes("Enter Save"),
@@ -203,11 +202,9 @@ for (const workingCopyTarget of [false, true])
         expect(frame).not.toContain("Description body kept");
         expect(frame).not.toContain("Mainline unavailable");
         expect(frame).toContain("(divergent)");
-        expect(frame.split("\n").find((line) => line.includes(state.peerDisplay))).toContain(
-          "Selected",
-        );
+        expect(frame.split("\n").find((line) => line.includes(state.peerDisplay))).toContain("✓ ");
         expect(frame.split("\n").find((line) => line.includes(state.chosenDisplay))).not.toContain(
-          "Selected",
+          "✓ ",
         );
         await session.press("enter");
         await session.waitForText("Summary saved.", { timeout: 20_000 });

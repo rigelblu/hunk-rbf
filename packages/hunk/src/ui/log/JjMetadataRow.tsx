@@ -5,6 +5,7 @@ import type { LogResponsiveRow } from "./responsiveLayout";
 import { CommitMetadataText } from "../components/CommitMetadataText";
 import { measureTextWidth } from "../lib/text";
 import type { InteractiveLogPalette } from "./colorPolicy";
+import { RowLabel } from "./RowLabel";
 
 /**
  * Draw the two decoration groups hk-92 keeps apart: the head/bookmark/tag summary, which opens the
@@ -81,6 +82,7 @@ export function JjMetadataRow({
   projected: p,
   palette,
   roleColor,
+  signColor,
   conflictColor,
   attributes,
   mutedRefs,
@@ -96,6 +98,8 @@ export function JjMetadataRow({
   >;
   /** Color of the operation label: Squash's From/Into palette, Rebase's accent, else plain text. */
   roleColor: string;
+  /** Color of the `✓` before a selected revision. */
+  signColor: string;
   /** The red of `conflict`, readable on this row's background. */
   conflictColor: string;
   /** Weight and strike of the author, time, bookmarks and `conflict`. */
@@ -122,9 +126,7 @@ export function JjMetadataRow({
     <>
       <box style={{ width: headerWidth, height: 1, flexDirection: "row" }}>
         {header.roleText ? (
-          <text fg={roleColor}>
-            <b>{header.roleText}</b>
-          </text>
+          <RowLabel text={header.roleText} color={roleColor} signColor={signColor} />
         ) : null}
         <box
           style={{

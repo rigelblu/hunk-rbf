@@ -4,6 +4,7 @@ import type { ExtensionVcsFileChangeType } from "../../extension-api/types";
 import { ensureMinimumContrast } from "../lib/color";
 import { fitText } from "../lib/text";
 import type { AppTheme } from "../themes";
+import { SELECTED_SIGN } from "./RowLabel";
 import { FILE_CONFLICT_WORD, fitChangedFilePath, type ChangedFileRow } from "./changedFileRows";
 
 /** Cells the list starts right of the title above it. */
@@ -45,9 +46,9 @@ export function ChangedFilesList({
   paddingLeft: number;
   theme: AppTheme;
   color: boolean;
-  colors: { text: string; muted: string; conflict: string };
+  colors: { text: string; sign: string; muted: string; conflict: string };
   /** The highlighted row's background and what reads on it. */
-  highlight: { background: string; text: string };
+  highlight: { background: string; text: string; accentText: string };
   /** `path` is null on a row that isn't a file, `isOnMark` true on the cells of the `✓`. */
   onFileMouseUp: (event: TuiMouseEvent, path: string | null, isOnMark: boolean) => void;
 }) {
@@ -82,7 +83,9 @@ export function ChangedFilesList({
                 isOnMark.current = isFile;
               }}
             >
-              <text fg={text}>{isFile && row.isSelected ? "✓ " : "  "}</text>
+              <text fg={isHighlighted ? highlight.accentText : colors.sign}>
+                {isFile && row.isSelected ? `${SELECTED_SIGN} ` : "  "}
+              </text>
             </box>
             <box style={{ width, height: 1, flexShrink: 0, backgroundColor: background }}>
               {isFile ? (

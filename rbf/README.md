@@ -224,7 +224,7 @@ can't list a revision's files yet, and says so.
 
 Highlight a mutable revision and press **i**, or choose **Commit > Edit summary…**. Type directly
 in its first-line field. The highlighted revision is always the one you edit. Selected revisions stay
-selected, and keep their **Selected** label while you type. Leave an active review range first. The existing separator
+selected, and keep their **✓** while you type. Leave an active review range first. The existing separator
 and every remaining character of the description are retained. A failed description read never
 opens a blank writable field. Editing requires macOS and JJ 0.47.1 or 0.48.0.
 
@@ -735,7 +735,7 @@ Other providers do not offer the editor. Completion of revset functions, aliases
 
 # 🔵⋯ Select revisions and Squash
 
-In interactive `hunk log --vcs jj`, press **m** to select or unselect the highlighted revision. **M** clears selected revisions while preserving focus and any review range. The **Navigate** menu offers the same selection commands. **Selected** labels and a quiet row tint show membership; the stronger row fill shows focus. Monochrome retains the full words. Space still pages and Enter still opens the highlighted revision or review range. Review-range commands and their count remain separate; Esc clears only that range.
+In interactive `hunk log --vcs jj`, press **m** to select or unselect the highlighted revision. **M** clears selected revisions while preserving focus and any review range. The **Navigate** menu offers the same selection commands. A colored **✓** before the change ID, or before the title in Graph view and the timeline, and a quiet row tint show what's selected; the stronger row fill shows the highlight. Without colors the **✓** stays. Space still pages and Enter still opens the highlighted revision or review range. Review-range commands and their count remain separate; Esc clears only that range.
 
 Selection status appears above the graph. During destination choice, **Squash** stays in that upper position. Preparation, refusal and refresh messages remain above the lower actions.
 

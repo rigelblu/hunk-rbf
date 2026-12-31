@@ -362,7 +362,7 @@ describe("hk-88.1 Rebase of several revisions", () => {
     // `wip` was highlighted at R, and it moved.
     session.writeRaw("m");
     const marked = await session.waitForText(/1 selected/, { timeout: 5_000 });
-    expect(marked).toMatch(/Selected \w{8} ⧉ .*\n.*│ +(?:\(conflict\) )?wip/);
+    expect(marked).toMatch(/✓ \w{8} ⧉ .*\n.*│ +(?:\(conflict\) )?wip/);
   });
 
   jjTest("counts 25 in a narrow window and keeps the keys in view", async () => {
@@ -447,7 +447,7 @@ describe("hk-88.3 Rebase with everything on top", () => {
       await closeResult(session);
       session.writeRaw("m");
       const marked = await session.waitForText(/1 selected/, { timeout: 5_000 });
-      expect(marked).toMatch(new RegExp(`Selected ${repo.changeId(opened)} ⧉`));
+      expect(marked).toMatch(new RegExp(`✓ ${repo.changeId(opened)} ⧉`));
       session.writeRaw("M");
       await session.waitForText(/No explicit selection/, { timeout: 5_000 });
       await undo(session, repo, start);

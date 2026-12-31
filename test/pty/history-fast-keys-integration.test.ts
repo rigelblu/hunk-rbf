@@ -512,7 +512,7 @@ jjTest(
       await session.waitIdle();
       // Mark "five" (one of two divergent versions), leaving "five other" unmarked.
       session.writeRaw(withClicksTest("<click five>m", await session.text({ trimEnd: true })));
-      await harness.waitForSnapshot(session, (text) => text.includes("Selected"), 10_000);
+      await harness.waitForSnapshot(session, (text) => text.includes("✓ "), 10_000);
       // Abandon the marked version externally so only "five other" remains.
       repo.jj("abandon", fiveId);
       const afterAbandon = repo.operation();
@@ -945,7 +945,7 @@ nativeTest(
         (text) => text.includes("four qRnS") && text.includes("Enter Save"),
         15_000,
       );
-      expect(screen).toContain("Selected");
+      expect(screen).toContain("✓ ");
       expect(repo.operation()).toBe(before);
       await session.press("enter");
       for (let i = 0; i < 300 && repo.operation() === before; i++) await sleep(100);
