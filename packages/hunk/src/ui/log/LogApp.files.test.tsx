@@ -314,7 +314,9 @@ test("a click on a file chooses its revision, and a second one opens the review"
 });
 
 test("a second l goes into the files, where j, m and h mean files", async () => {
-  const { controller, press } = await mountTestHistory();
+  const { controller, press } = await mountTestHistory({
+    mutations: createTestSplitProvider().mutations,
+  });
   await press("j");
   await press("l");
   const entered = await press("l");

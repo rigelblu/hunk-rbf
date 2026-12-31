@@ -1,7 +1,6 @@
 import type { HistoryQueryTarget } from "../../core/history/queryReplacement";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { formatKeyChord } from "../lib/keymap";
 import { createTestCleanSquashResult } from "../../../../../test/helpers/mutation-result";
 import { describe, expect, jest, test } from "bun:test";
 import {
@@ -88,6 +87,8 @@ async function createTestOperationHistory(
     /** Serve the history page by page, so a test can hold one back. */
     pages?: (call: number) => Promise<{ commits: ExtensionVcsHistoryCommit[]; done: boolean }>;
     watch?: Pick<InteractiveHistoryRuntime, "planHistoryWatch" | "historyWatchSignature">;
+    /** The operations the provider offers; Squash and Rebase unless a test asks for more. */
+    kinds?: ExtensionVcsMutationPrepared["request"]["kind"][];
   } = {},
 ) {
   const sourceIndex = options.sourceIndex ?? 0;
@@ -235,7 +236,7 @@ async function createTestOperationHistory(
       availability: async () => ({
         kind: "supported",
         providerVersion: "test",
-        kinds: ["squash", "rebase"],
+        kinds: options.kinds ?? ["squash", "rebase"],
       }),
       prepare: async (request) => ({ kind: "ready", prepared: prepared(request) }),
       apply: async (handle) => {
@@ -392,6 +393,11 @@ async function createTestOperationHistory(
       await runtime.extensionSession.shutdown();
     },
   };
+}
+
+/** Read the row of keys, the last line of ordinary history. */
+function readTestFooter(frame: string) {
+  return frame.trimEnd().split("\n").at(-1)!.trim();
 }
 
 for (const width of [80, 120])
@@ -1957,7 +1963,8 @@ test("ordinary Refresh completes mutation recovery without replaying the action"
     await f.key("enter");
     expect(f.flow.getSnapshot().refreshFailed).toBe(true);
     expect(f.controller.getSnapshot().marks).toHaveLength(2);
-    await f.key("escape");
+    // Every operation refuses until history is refreshed, Undo too, so none is in the footer.
+    expect(readTestFooter(await f.key("escape"))).toBe("M Clear · Enter Open · F10 Menu");
     await f.key("\x0c");
     expect(f.flow.getSnapshot().refreshFailed).toBe(true);
     await act(async () => {
@@ -3005,14 +3012,17 @@ for (const width of [28, 42, 80])
       expect(selected).toContain("✓ ");
       expect(selected).toContain("11111111");
       expect(selected).toContain("1 selected");
-      expect(selected).toContain("Clear selected revisions");
+      const keys = readTestFooter(selected);
+      expect(keys).toStartWith("m Unselect · ");
+      // At 28 columns Clear has no room; its key still works.
+      if (width > 28) expect(keys).toContain(" · M Clear · ");
       await f.key("down");
       await f.key("m");
       const before = f.controller.getSnapshot().selected;
       await f.key("M");
       expect(f.controller.getSnapshot().selected).toBe(before);
       expect(f.controller.getSnapshot().marks).toHaveLength(0);
-      expect(await f.frame()).not.toContain("Clear selected revisions");
+      expect(readTestFooter(await f.frame())).not.toContain("M Clear");
       expect(await f.frame()).not.toContain("> ");
       await f.key("m");
       await f.key("S");
@@ -3158,8 +3168,7 @@ test("long ordinary notices preserve minimum focused entry and full selection ac
     const frame = await f.frame();
     expect(frame).toContain("11111111");
     expect(frame).toContain("✓ ");
-    expect(frame).toContain("M Clear selected revisions");
-    expect(frame).toContain("F10 Menu");
+    expect(readTestFooter(frame)).toBe("m Unselect · F10 Menu");
     expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(14);
   } finally {
     await f.close();
@@ -3209,8 +3218,8 @@ for (const width of [28, 80])
         await f.controller.search("History".repeat(100));
       });
       const frame = await f.frame();
-      expect(frame).toContain("M Clear selected revisions");
-      expect(frame).toContain("F10 Menu");
+      expect(readTestFooter(frame)).toStartWith("m Unselect · ");
+      expect(readTestFooter(frame)).toEndWith(" · F10 Menu");
       expect(frame).toContain(f.controller.getSelectedRow()!.commit.displayId!);
       expect(
         f.setup
@@ -3222,59 +3231,425 @@ for (const width of [28, 80])
     }
   });
 
-test("minimum footer retains a long effective clear chord and each physical line activates once", async () => {
-  const f = await createTestOperationHistory(28, 14, 3, false, 0, {
+test("a chord too long for the footer is left out, and still clears", async () => {
+  const f = await createTestOperationHistory(42, 14, 3, false, 0, {
     keybindings: { "hunk.history.clearRevisionSelection": "ctrl+alt+shift+m" },
   });
   try {
-    let frame = await f.key("m");
-    expect(frame.replace(/\s+/g, " ")).toContain("Ctrl+Alt+M Clear selected revisions");
-    expect(frame).not.toContain("…");
-    expect(frame).toContain("11111111");
-    expect(
-      f.setup
-        .captureSpans()
-        .lines.every((line) => line.spans.reduce((n, span) => n + span.width, 0) <= 28),
-    ).toBe(true);
+    const wide = await f.key("m");
+    expect(readTestFooter(wide)).toBe("m Unselect · Ctrl+Alt+M Clear · F10 Menu");
     await f.click("Ctrl+Alt+M");
     expect(f.controller.getSnapshot().marks).toHaveLength(0);
-    frame = await f.key("m");
-    expect(frame).toContain("Clear selected revisions");
-    await f.click("Clear selected revisions");
+    await f.key("m");
+    await act(async () => f.setup.resize(28, 14));
+    const narrow = await f.frame();
+    expect(readTestFooter(narrow)).toBe("m Unselect · F10 Menu");
+    expect(narrow).toContain("11111111");
+    // Ctrl+Alt+Shift+M as a terminal with the kitty keyboard protocol sends it.
+    await f.key("\x1b[109;8u");
     expect(f.controller.getSnapshot().marks).toHaveLength(0);
+    expect(readTestFooter(await f.frame())).toBe("m Select · F10 Menu");
   } finally {
     await f.close();
   }
 });
 
-test("minimum footer reflows a supported named-key chord wider than its content row", async () => {
-  const f = await createTestOperationHistory(28, 14, 3, false, 0, {
-    keybindings: { "hunk.history.clearRevisionSelection": "ctrl+meta+alt+shift+backspace" },
+test("a click on a footer key runs that key's own command", async () => {
+  for (const [label, operation] of [
+    ["i Edit summary", "describe"],
+    ["n New", "create"],
+    ["S Squash", "squash"],
+    ["R Rebase", "rebase"],
+    ["a Abandon", "abandon"],
+    ["u Undo", "undo"],
+  ] as const) {
+    const f = await createTestOperationHistory(140, 24, 4);
+    try {
+      const begun: string[] = [];
+      f.flow.beginSources = async (kind) => {
+        begun.push(kind);
+        return true;
+      };
+      await f.click(label);
+      expect(begun).toEqual([operation]);
+    } finally {
+      await f.close();
+    }
+  }
+  const f = await createTestOperationHistory(140, 24, 4);
+  try {
+    await f.click("m Select");
+    expect(f.controller.getSnapshot().marks).toHaveLength(1);
+    await f.click("M Clear");
+    expect(f.controller.getSnapshot().marks).toHaveLength(0);
+    expect(await f.click("F10 Menu")).toContain("Refresh history");
+    await f.key("escape");
+    await f.click("Enter Open");
+    expect(f.outcomes.at(-1)?.kind).toBe("open-review");
+  } finally {
+    await f.close();
+  }
+});
+
+test("Edit summary refuses an immutable revision in the same words for a click and its key", async () => {
+  const f = await createTestOperationHistory(140, 24, 4, true);
+  try {
+    const before = readTestFooter(await f.frame());
+    // The highlight on a revision that can't change takes no key out of the row.
+    expect(readTestFooter(await f.key("down"))).toBe(before);
+    expect(await f.click("i Edit summary")).toContain("This revision is immutable.");
+    await f.key("up");
+    expect(await f.frame()).not.toContain("This revision is immutable.");
+    await f.key("down");
+    expect(await f.key("i")).toContain("This revision is immutable.");
+    // Selected, it takes out the keys that would always refuse it.
+    expect(readTestFooter(await f.key("m"))).toBe(
+      "m Unselect · M Clear · n New · u Undo · Enter Open · F10 Menu",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test("the footer leaves out Edit summary where its editor has no room", async () => {
+  for (const [width, height, isThere] of [
+    [60, 16, true],
+    [59, 16, false],
+    [60, 15, false],
+  ] as const) {
+    const f = await createTestOperationHistory(width, height, 4);
+    try {
+      expect(readTestFooter(await f.frame()).includes("i Edit summary")).toBe(isThere);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+/** Hold the next history reads until released, each ending as the fixture says by then. */
+function holdTestRefresh(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+  shouldApply?: () => boolean,
+) {
+  const reopen = f.runtime.reopenSource;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  f.runtime.reopenSource = async (...args) => {
+    await held;
+    return reopen(...args);
+  };
+  let finished!: Promise<boolean>;
+  return {
+    start: async () => {
+      await act(async () => {
+        finished = f.controller.refresh(shouldApply);
+        await Promise.resolve();
+      });
+      expect(f.controller.getSnapshot().markStatus).toBe("checking");
+    },
+    end: async () => {
+      release();
+      await act(async () => void (await finished));
+      f.runtime.reopenSource = reopen;
+    },
+  };
+}
+
+const TEST_ONE_SELECTED =
+  "m Unselect · M Clear · n New · S Squash · R Rebase · a Abandon · u Undo · Enter Open · F10 Menu";
+const TEST_NONE_SELECTED =
+  "m Select · i Edit summary · n New · S Squash · R Rebase · a Abandon · u Undo · Enter Open · F10 Menu";
+const TEST_BROKEN_SELECTION = "M Clear · u Undo · Enter Open · F10 Menu";
+
+/** Let the fixture read one description, as Edit summary needs. */
+function offerTestDescription(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+  raw: string,
+) {
+  f.runtime.mutations!.descriptions = {
+    read: async (source) => ({
+      kind: "read",
+      observation: {
+        observationId: "field-observation",
+        profileId: "test-display-only",
+        providerVersion: "test",
+        operationId: "observed",
+        revision: {
+          revisionId: source.revisionId,
+          logicalId: source.logicalId!,
+          description: raw,
+          parents: [],
+          bookmarks: [],
+          isEmpty: true,
+          isDivergent: false,
+          hasConflict: false,
+          isImmutable: false,
+          isWorkingCopy: false,
+          isRoot: false,
+        },
+      },
+      completion: {
+        readId: "field-read",
+        commandStarted: true,
+        wasInterrupted: false,
+        settlement: {
+          kind: "settled",
+          readId: "field-read",
+          proof: {
+            kind: "closed",
+            children: "closed",
+            streams: "collected",
+            tasks: "joined",
+            callbacks: "revoked",
+          },
+        },
+      },
+    }),
+    settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
+    dispose: async () => {},
+  };
+}
+
+const TEST_FOOTER_OPERATIONS: Record<string, string> = {
+  i: "describe",
+  n: "create",
+  S: "squash",
+  R: "rebase",
+  a: "abandon",
+  u: "undo",
+};
+
+/** Press one key and say whether Hunk took it, or the reason it gave for refusing. */
+async function pressTestFooterKey(
+  f: Awaited<ReturnType<typeof createTestOperationHistory>>,
+  key: string,
+) {
+  const marks = f.controller.getSnapshot().marks.length;
+  const operation = TEST_FOOTER_OPERATIONS[key];
+  let opened = false;
+  const stop = f.flow.subscribe(() => {
+    const { visit, operation: current } = f.flow.getSnapshot();
+    if (visit && current === operation) opened = true;
   });
-  const clear = f.controller.clearRevisionMarks.bind(f.controller);
-  let clears = 0;
-  f.controller.clearRevisionMarks = () => {
-    clears++;
-    return clear();
+  const frame = await f.key({ Enter: "enter", F10: "f10" }[key] ?? key);
+  await f.frame();
+  stop();
+  if (key === "m") return f.controller.getSnapshot().marks.length !== marks || "no change";
+  if (key === "M") return f.controller.getSnapshot().marks.length === 0 || "still selected";
+  if (key === "Enter") return f.outcomes.at(-1)?.kind === "open-review" || "no review";
+  if (key === "F10") return frame.includes("Refresh history") || "no menu";
+  // Refused means it ended without running anything. New runs at once, the others wait for Enter.
+  const { reason, phase } = f.flow.getSnapshot();
+  const isTaken = opened && (phase !== "result" || f.applied.length > 0);
+  return isTaken || reason || "never opened";
+}
+
+test("no key the footer shows is refused, and a range refuses the ones it leaves out", async () => {
+  type Fixture = Awaited<ReturnType<typeof createTestOperationHistory>>;
+  const states: [string, (f: Fixture) => Promise<unknown>, string[]][] = [
+    ["nothing selected", async () => {}, []],
+    ["one selected", (f) => f.key("m"), []],
+    [
+      "two selected",
+      async (f) => {
+        await f.key("m");
+        await f.key("down");
+        await f.key("down");
+        await f.key("m");
+      },
+      ["a"],
+    ],
+    [
+      "an immutable one selected",
+      async (f) => {
+        await f.key("down");
+        await f.key("m");
+      },
+      ["S", "R", "a"],
+    ],
+    [
+      "a range",
+      async (f) => {
+        await f.key("down");
+        await f.key("down");
+        await f.key("shift+down");
+      },
+      ["i", "n", "S", "a"],
+    ],
+    [
+      "a range and one selected",
+      async (f) => {
+        await f.key("m");
+        await f.key("down");
+        await f.key("down");
+        await f.key("shift+down");
+      },
+      ["R"],
+    ],
+    [
+      "a failed refresh with one selected",
+      async (f) => {
+        await f.key("m");
+        f.failRefresh();
+        await act(async () => void (await f.controller.refresh()));
+        f.recoverRefresh();
+      },
+      ["n", "S", "R", "a"],
+    ],
+  ];
+  /** Open a fresh history in one state. */
+  const open = async (arrange: (f: Fixture) => Promise<unknown>, width = 140) => {
+    const f = await createTestOperationHistory(width, 24, 5, true, 0, {
+      kinds: ["squash", "rebase", "create", "abandon", "undo", "describe"],
+    });
+    offerTestDescription(f, "History subject 0");
+    await arrange(f);
+    return f;
+  };
+  for (const [name, arrange, refused] of states) {
+    const shown = await open(arrange);
+    const keys = readTestFooter(await shown.frame())
+      .split(" · ")
+      .map((part) => part.split(" ")[0]!);
+    await shown.close();
+    for (const key of [...keys, ...refused]) {
+      const f = await open(arrange);
+      try {
+        const answer = await pressTestFooterKey(f, key);
+        if (refused.includes(key)) {
+          expect(keys, `${name}: ${key}`).not.toContain(key);
+          expect(answer, `${name}: ${key}`).not.toBe(true);
+        } else expect(answer, `${name}: ${key}`).toBe(true);
+      } finally {
+        await f.close();
+      }
+    }
+  }
+  // A key without room in the footer works as it does in a wide window.
+  for (const key of ["R", "a", "u"]) {
+    const f = await open(async () => {}, 60);
+    try {
+      expect(readTestFooter(await f.frame())).not.toContain(` · ${key} `);
+      expect(await pressTestFooterKey(f, key), key).toBe(true);
+    } finally {
+      await f.close();
+    }
+  }
+}, 60_000);
+
+test("a refresh that is put off or stopped leaves the footer as it was", async () => {
+  for (const failedBefore of [false, true])
+    for (const ending of ["put off", "stopped", "stopped and rejected"]) {
+      const f = await createTestOperationHistory(140, 24, 4);
+      try {
+        await f.key("m");
+        if (failedBefore) {
+          f.failRefresh();
+          await act(async () => void (await f.controller.refresh()));
+          f.recoverRefresh();
+        }
+        const before = readTestFooter(await f.frame());
+        expect(before).toBe(failedBefore ? TEST_BROKEN_SELECTION : TEST_ONE_SELECTED);
+        let applies = true;
+        const refresh = holdTestRefresh(f, () => applies);
+        await refresh.start();
+        if (ending === "put off") {
+          applies = false;
+          await refresh.end();
+        } else {
+          let paused!: Promise<void>;
+          await act(async () => {
+            paused = f.controller.quiesce();
+          });
+          if (ending === "stopped and rejected") f.failRefresh();
+          await refresh.end();
+          await act(async () => {
+            await paused;
+            f.controller.resume();
+          });
+        }
+        const state = `${ending}, failed before: ${failedBefore}`;
+        expect(readTestFooter(await f.frame()), state).toBe(before);
+        const { markStatus, notice } = f.controller.getSnapshot();
+        expect(markStatus, state).toBe(failedBefore ? "refresh-failed" : "ready");
+        if (!failedBefore) expect(notice ?? "", state).not.toContain("Test refresh failure");
+      } finally {
+        await f.close();
+      }
+    }
+});
+
+test("a refresh that works keeps every footer key in place, and a key pressed meanwhile runs once", async () => {
+  for (const [key, operation] of [
+    ["n", "create"],
+    ["S", "squash"],
+    ["R", "rebase"],
+    ["a", "abandon"],
+  ] as const) {
+    const f = await createTestOperationHistory(140, 24, 4, false, 0, {
+      kinds: ["create", "squash", "rebase", "abandon"],
+    });
+    try {
+      await f.key("m");
+      const refresh = holdTestRefresh(f);
+      await refresh.start();
+      expect(readTestFooter(await f.frame())).toBe(TEST_ONE_SELECTED);
+      const visits = new Map<symbol, string | null>();
+      const stop = f.flow.subscribe(() => {
+        const { operation: current, visit } = f.flow.getSnapshot();
+        if (visit) visits.set(visit, current);
+      });
+      await f.key(key);
+      await refresh.end();
+      await f.frame();
+      stop();
+      expect([...visits.values()]).toEqual([operation]);
+      // New has run by now, and the others wait for Enter: none was refused.
+      if (key === "n") expect(f.applied).toHaveLength(1);
+      else expect(f.flow.getSnapshot().phase).not.toBe("result");
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test("a failed refresh leaves the keys that still work until one succeeds or the selection goes", async () => {
+  const f = await createTestOperationHistory(140, 24, 4, false, 0, { editableQuery: true });
+  const refresh = async () => {
+    await act(async () => void (await f.controller.refresh()));
+    return readTestFooter(await f.frame());
   };
   try {
-    const frame = await f.key("m");
-    expect(frame.replace(/\s+/g, "")).toContain(
-      "Ctrl+Cmd+Alt+Shift+BackspaceClearselectedrevisions",
-    );
-    expect(frame).toContain("11111111");
-    expect(frame).toContain("F10 Menu");
-    expect(
-      f.setup
-        .captureSpans()
-        .lines.every((line) => line.spans.reduce((n, span) => n + span.width, 0) <= 28),
-    ).toBe(true);
-    for (const part of ["Ctrl+Cmd+Alt+Shift+Backsp", "ace", "Clear selected revisions"]) {
-      if (!f.controller.getSnapshot().marks.length) await f.key("m");
-      await f.click(part);
-      expect(f.controller.getSnapshot().marks).toHaveLength(0);
-    }
-    expect(clears).toBe(3);
+    await f.key("m");
+    f.failRefresh();
+    expect(await refresh()).toBe(TEST_BROKEN_SELECTION);
+    // The next refresh changes nothing until it has succeeded.
+    const next = holdTestRefresh(f);
+    await next.start();
+    expect(readTestFooter(await f.frame())).toBe(TEST_BROKEN_SELECTION);
+    f.recoverRefresh();
+    await next.end();
+    expect(readTestFooter(await f.frame())).toBe(TEST_ONE_SELECTED);
+
+    f.failRefresh();
+    expect(await refresh()).toBe(TEST_BROKEN_SELECTION);
+    await act(async () => {
+      await f.controller.replaceQuery({ kind: "apply", expression: "other" });
+    });
+    expect(readTestFooter(await f.frame())).toBe(TEST_ONE_SELECTED);
+
+    // Clear during a refresh that then fails too: nothing is left to distrust, so m works.
+    expect(await refresh()).toBe(TEST_BROKEN_SELECTION);
+    const last = holdTestRefresh(f);
+    await last.start();
+    await f.key("M");
+    await last.end();
+    expect(readTestFooter(await f.frame())).toBe(TEST_NONE_SELECTED);
+    expect(readTestFooter(await f.key("m"))).toBe(TEST_ONE_SELECTED);
+
+    await f.key("M");
+    expect(await refresh()).toBe(TEST_NONE_SELECTED);
+    expect(readTestFooter(await f.key("m"))).toBe(TEST_ONE_SELECTED);
   } finally {
     await f.close();
   }
@@ -3396,8 +3771,8 @@ for (const [width, height] of [
       expect(text).toContain(f.controller.getSelectedRow()!.commit.displayId!);
       expect(text).toContain("Esc Dismiss");
       if (width === 28) {
-        expect(text).toContain("Clear selected revisions");
-        expect(text.replace(/\s+/g, "")).toContain(formatKeyChord("ctrl+meta+alt+shift+backspace"));
+        // The remapped chord is too long for this window, so the key after Select is Menu.
+        expect(readTestFooter(text)).toBe("m Select · F10 Menu");
       }
       await f.click("Esc Dismiss", undefined, MouseButton.RIGHT);
       expect(f.flow.getSnapshot().resultNotice).not.toBeNull();
@@ -5477,48 +5852,7 @@ function configureTestReadOnlySummary(
     providerVersion: "test",
     kinds: ["describe", "undo"],
   });
-  f.runtime.mutations!.descriptions = {
-    read: async (source) => ({
-      kind: "read",
-      observation: {
-        observationId: "field-observation",
-        profileId: "test-display-only",
-        providerVersion: "test",
-        operationId: "observed",
-        revision: {
-          revisionId: source.revisionId,
-          logicalId: source.logicalId!,
-          description: raw,
-          parents: [],
-          bookmarks: [],
-          isEmpty: true,
-          isDivergent: false,
-          hasConflict: false,
-          isImmutable: false,
-          isWorkingCopy: false,
-          isRoot: false,
-        },
-      },
-      completion: {
-        readId: "field-read",
-        commandStarted: true,
-        wasInterrupted: false,
-        settlement: {
-          kind: "settled",
-          readId: "field-read",
-          proof: {
-            kind: "closed",
-            children: "closed",
-            streams: "collected",
-            tasks: "joined",
-            callbacks: "revoked",
-          },
-        },
-      },
-    }),
-    settle: async (readId) => ({ kind: "settled", readId, proof: { kind: "not-started" } }),
-    dispose: async () => {},
-  };
+  offerTestDescription(f, raw);
   // This provider supplies a read-only observation; the test never grants native JJ divergence writes.
   f.runtime.mutations!.prepare = async () => ({
     kind: "refused",
@@ -7416,7 +7750,7 @@ function rebaseTestLine(frame: string) {
   return (
     frame
       .split("\n")
-      .find((line) => line.includes("Rebase · "))
+      .find((line) => line.trim().startsWith("Rebase · "))
       ?.trim() ?? ""
   );
 }
@@ -7598,7 +7932,7 @@ test("Rebase copy then a Cancel click leaves no copy words in ordinary history",
     expect(rebaseTestLine(await f.key("y"))).toContain("Copied commit 22222222");
     const frame = await f.click("Cancel");
     expect(f.flow.getSnapshot().visit).toBeNull();
-    expect(frame).not.toContain("Rebase · ");
+    expect(rebaseTestLine(frame)).toBe("");
     expect(frame).not.toContain("Copied");
     // Leaving the visit ended the words: a new Rebase starts without them.
     await act(async () => {

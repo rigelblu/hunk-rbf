@@ -1680,9 +1680,7 @@ test("editable-query selection keeps its revset hint outside the complete 80-col
     expect(frame).toContain("L edit revset");
     const actionRows = frame.split("\n").filter((line) => line.includes("m Unselect"));
     expect(actionRows).toHaveLength(1);
-    expect(actionRows[0]).toContain(
-      "M Clear selected revisions · S Squash · Enter Open · F10 Menu",
-    );
+    expect(actionRows[0]).toContain("m Unselect · M Clear · Enter Open · F10 Menu");
     expect(actionRows[0]).not.toContain("edit revset");
   } finally {
     await fixture.close();

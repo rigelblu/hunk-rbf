@@ -1309,7 +1309,7 @@ describe("HK-93 focused working history", () => {
         await harness.pressAndWaitForSnapshot(
           session,
           "q",
-          (text) => text.includes("Enter Open") && text.includes("~ older history hidden"),
+          (text) => text.includes("F10 Menu") && text.includes("~ older history hidden"),
           15_000,
         );
         session.writeRaw("v");
@@ -1618,7 +1618,7 @@ describe("HK-92 workspace history", () => {
       await harness.pressAndWaitForSnapshot(
         session,
         "q",
-        (text) => text.includes("Jujutsu history") && text.includes("Enter Open"),
+        (text) => text.includes("Jujutsu history") && text.includes("F10 Menu"),
         15_000,
       );
       await session.press("f10");
@@ -1763,6 +1763,57 @@ describe("HK-92 workspace label clicks in the JJ view", () => {
   }
 });
 
+describe("hk-210 the keys under history", () => {
+  /** Read the row of keys, the last line on screen. */
+  const footer = (text: string) => text.trimEnd().split("\n").at(-1)!.trim();
+
+  test("JJ history shows the keys that work, as many as fit", async () => {
+    const { cwd } = createWorkspaceHistoryTestRepo();
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--all", "--no-extensions", "--color", "never"],
+      cwd,
+      cols: 80,
+      rows: 24,
+    });
+    /** Wait until the row of keys is exactly this one. */
+    const until = (keys: string) =>
+      harness.waitForSnapshot(session, (text) => footer(text) === keys, 15_000);
+    try {
+      await until("m Select · i Edit summary · n New · S Squash · R Rebase · a Abandon · F10 Menu");
+      await session.press("m");
+      await until("m Unselect · M Clear · n New · S Squash · R Rebase · a Abandon · F10 Menu");
+      session.resize({ cols: 140, rows: 24 });
+      await until(
+        "m Unselect · M Clear · n New · S Squash · R Rebase · a Abandon · u Undo · Enter Open · Ctrl+O Switch repository · F10 Menu",
+      );
+      session.writeRaw("M");
+      await until(
+        "m Select · i Edit summary · n New · S Squash · R Rebase · a Abandon · u Undo · Enter Open · Ctrl+O Switch repository · F10 Menu",
+      );
+    } finally {
+      session.close();
+    }
+  });
+
+  test("Git history shows no operation", async () => {
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "git", "--no-extensions", "--color", "never"],
+      cwd: createHistoryRepo(),
+      cols: 80,
+      rows: 24,
+    });
+    try {
+      await harness.waitForSnapshot(
+        session,
+        (text) => footer(text) === "m Select · Enter Open · Ctrl+O Switch repository · F10 Menu",
+        15_000,
+      );
+    } finally {
+      session.close();
+    }
+  });
+});
+
 describe("HK-92 workspace visibility", () => {
   test("View toggle retains orientation, review round-trip and saved startup preference", async () => {
     const { cwd } = createWorkspaceHistoryTestRepo();
@@ -1795,7 +1846,7 @@ describe("HK-92 workspace visibility", () => {
       await harness.pressAndWaitForSnapshot(
         session,
         "q",
-        (text) => text.includes("Jujutsu history") && text.includes("Enter Open"),
+        (text) => text.includes("Jujutsu history") && text.includes("F10 Menu"),
         15000,
       );
       expect(await session.text()).not.toContain("@default");
@@ -2315,7 +2366,7 @@ describe("HK-94.4 configured startup appearance", () => {
           (text) =>
             text.includes("Jujutsu history") &&
             text.includes("Revset: log_ours()") &&
-            text.includes("Enter Open"),
+            text.includes("F10 Menu"),
           15_000,
         );
         expect(returned).toContain("author-fixture");
@@ -2701,7 +2752,7 @@ describe("HK-19.1 revset editor", () => {
         await harness.pressAndWaitForSnapshot(
           session,
           "q",
-          (text) => text.includes("Custom revset") && text.includes("Enter Open"),
+          (text) => text.includes("Custom revset") && text.includes("F10 Menu"),
           15_000,
         );
         await toggleGraph();

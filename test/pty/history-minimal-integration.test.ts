@@ -1,3 +1,4 @@
+import { isEditingSummary } from "./summaryEditor";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -262,7 +263,7 @@ describe("hk-185 minimal history", () => {
       // Counting header rows that aren't there would cut this reason's last line off.
       const rows = await until((screen) => screen.join("\n").includes("Save unavailable."));
       expect(rows).toHaveLength(9);
-      expect(rows.join("\n")).toContain("Edit summary");
+      expect(isEditingSummary(rows.join("\n"))).toBe(true);
     } finally {
       session.close();
     }

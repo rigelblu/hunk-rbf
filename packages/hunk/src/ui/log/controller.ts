@@ -177,6 +177,8 @@ export interface LogSnapshot {
   /** A jump or range key is still loading its target row. */
   navigating?: boolean;
   markStatus: RevisionMarkStatus;
+  /** The last finished refresh failed with revisions selected; stays while the next one checks. */
+  markRefreshFailed?: boolean;
   rows: readonly HistoryGraphRow[];
   selected: number;
   selectionAnchor: number | null;
@@ -514,6 +516,11 @@ export class LogController {
     const queryTransitionPending = isPendingHistoryCandidate(this.queryCandidate);
     this.snapshot = {
       ...next,
+      markRefreshFailed:
+        next.marks.length > 0 &&
+        (next.markStatus === "checking"
+          ? this.snapshot.markRefreshFailed
+          : next.markStatus === "refresh-failed"),
       notice: historyNoticeText(this.notices, {
         rowCount: next.rows.length,
         done: next.historyDone && !this.pageFailed,
@@ -2477,7 +2484,6 @@ export class LogController {
     if (!shouldApply()) return false;
     this.cancelStagingGraph();
     const previousMarkStatus = this.snapshot.markStatus;
-    let deferred = false;
     const traversalKey = revisionMarkTraversalKey(this.acceptedInput);
     const candidate: HistoryRefreshCandidate = { abort: new AbortController(), accepted: false };
     this.refreshCandidate = candidate;
@@ -2486,8 +2492,7 @@ export class LogController {
     const canApply = () => {
       if (this.closed || generation !== this.generation || candidate.abort.signal.aborted)
         return false;
-      deferred = !shouldApply();
-      return !deferred;
+      return shouldApply();
     };
     let rows: HistoryGraphRow[] = [];
     let checkpoint = createHistoryLaneCheckpoint();
@@ -2700,7 +2705,8 @@ export class LogController {
         return true;
       }
     } catch (error) {
-      if (!this.closed && (candidate.accepted || generation === this.generation)) {
+      const isStopped = candidate.abort.signal.aborted && !candidate.accepted;
+      if (!this.closed && !isStopped && (candidate.accepted || generation === this.generation)) {
         if (this.snapshot.marks.length > 0) this.publish({ markStatus: "refresh-failed" });
         if (onFailure) onFailure(error);
         else this.setNotice(error instanceof Error ? error.message : String(error));
@@ -2723,8 +2729,9 @@ export class LogController {
         this.snapshot.markStatus === "checking"
       )
         this.publish({
-          markStatus:
-            this.snapshot.marks.length && !deferred ? "refresh-failed" : previousMarkStatus,
+          // A failure is recorded above. A refresh put off, or stopped by a pause, says nothing
+          // about the selection, and without a selection there is nothing to distrust.
+          markStatus: this.snapshot.marks.length ? previousMarkStatus : "ready",
         });
     }
   }
