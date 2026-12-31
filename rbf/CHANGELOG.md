@@ -6,6 +6,18 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.33.0 (2026-12-30)
+
+Select files of a revision in JJ history, press `s`, then Enter: Hunk splits them off without an editor. A mixed revision becomes two clean ones.
+
+## 🟠⋯ Added for End Users
+
+- 2026-12-30 - feat (ux) | split a revision by the files I choose: select them in its list and press `s`. They stay in the original revision, the rest moves to a new one on top, and both keep the description. `u` takes it back (#hk-49.3)
+
+## 🟠⋯ Added for Technical Users
+
+- 2026-12-30 - feat | let a history provider split by files: `files` on a split request and `splitScopes` from `availability()`, extension API 45 (#hk-49.3)
+
 # 🔵⋯ v0.32.0 (2026-12-30)
 
 Press `l` twice in JJ history to go into a revision's files, walk through all of them and select some with `m`. Splitting the selected ones comes next.

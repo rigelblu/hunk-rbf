@@ -54,16 +54,16 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.32.0)
+hunk 0.23.0 (Hunk RBF 0.33.0)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
 
 If one source is malformed, only that value reads `0.0.0-unknown`. The other still shows its real version, and neither ever substitutes for the other.
 
-## 🟠⋯ Local release 0.32.0
+## 🟠⋯ Local release 0.33.0
 
-Hunk RBF `0.32.0` holds everything on `main`. **l** in JJ history shows which files a revision changed, and a second **l** goes into them to select some. Your own working copy says `(empty)` in a repository made before jj 0.38 and after its folder was moved, too. History says in red which revisions have conflicts, your working copy too, and Abandon's question names the unsaved files and the conflicts that come with it. `0.24.0` was the first release cut from `main` since `0.17.0`; `0.18.0` to `0.23.0` were local releases. `rbf/CHANGELOG.md` lists what changed.
+Hunk RBF `0.33.0` holds everything on `main`. **l** in JJ history shows which files a revision changed, a second **l** goes into them to select some, and **s** splits the selected ones off. Your own working copy says `(empty)` in a repository made before jj 0.38 and after its folder was moved, too. History says in red which revisions have conflicts, your working copy too, and Abandon's question names the unsaved files and the conflicts that come with it. `0.24.0` was the first release cut from `main` since `0.17.0`; `0.18.0` to `0.23.0` were local releases. `rbf/CHANGELOG.md` lists what changed.
 
 Hunk windows that are open during the install keep the version they started with. Close and reopen them to get this one.
 
