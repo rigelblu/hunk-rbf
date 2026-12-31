@@ -5327,7 +5327,7 @@ for (const inks of TEST_ROW_INKS)
           ]).toEqual([
             kind,
             expected.name,
-            // JJ style prints bookmarks in the terminal's magenta, as jjui does.
+            // JJ style prints bookmarks in their own magenta.
             view === "jj style" ? expected.bookmark : expected.name,
             expected.name,
           ]);

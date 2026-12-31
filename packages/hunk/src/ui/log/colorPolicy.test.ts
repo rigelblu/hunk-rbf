@@ -206,34 +206,47 @@ describe("bookmark color", () => {
         );
   });
 
-  test("is the terminal's own magenta wherever that reads, whatever the highlight needs", () => {
+  test("is Hunk's own magenta in a named theme, before and after the terminal answers", () => {
+    const readAll = () =>
+      THEMES.map((theme) => [theme.id, drawnOn(theme, "none"), drawnOn(theme, "highlighted")]);
     try {
-      detectMagenta("#ea9a97");
-      expect([drawnOn(moon, "none"), drawnOn(moon, "highlighted")]).toEqual(["#ea9a97", "#fbaaa6"]);
-      detectMagenta("#d7827e");
-      expect([drawnOn(dawn, "none"), drawnOn(dawn, "highlighted")]).toEqual(["#a85855", "#934544"]);
-      // On this theme's rows the magenta reads, and on its highlight it doesn't.
-      const mirage = resolveTheme("ayu-mirage", null);
-      expect(drawnOn(mirage, "none")).toBe("#d7827e");
-      expect(drawnOn(mirage, "highlighted")).not.toBe("#d7827e");
       setDetectedTerminalColors(undefined);
-      expect(drawnOn(moon, "none")).toBe("#d457d3");
-      expect(drawnOn(dawn, "none")).toBe("#bc05bc");
+      const before = readAll();
+      for (const magenta of ["#ea9a97", "#d7827e", undefined]) {
+        detectMagenta(magenta);
+        expect(readAll()).toEqual(before);
+        expect([drawnOn(moon, "none"), drawnOn(moon, "highlighted")]).toEqual([
+          "#d457d3",
+          "#ff9dfc",
+        ]);
+        expect([drawnOn(dawn, "none"), drawnOn(dawn, "highlighted")]).toEqual([
+          "#bc05bc",
+          "#a509a5",
+        ]);
+      }
     } finally {
       setDetectedTerminalColors(undefined);
     }
   });
 
-  test("a detected magenta applies to any theme, and a missing slot falls back", () => {
+  test("is the terminal's own magenta in the terminal theme, and a missing slot falls back", () => {
+    const readTerminal = () =>
+      resolveInteractiveLogPalette(resolveTheme("terminal", "dark")).bookmark;
     try {
-      const nord = resolveTheme("nord", null);
-      detectMagenta("#ff00ff");
-      expect(resolveInteractiveLogPalette(nord).bookmark).toBe("#ff00ff");
-      detectMagenta(undefined);
-      const fallback = resolveInteractiveLogPalette(nord).bookmark;
       setDetectedTerminalColors(undefined);
-      expect(resolveInteractiveLogPalette(nord).bookmark).toBe(fallback);
-      expect(fallback).not.toBe("#ff00ff");
+      const fallback = readTerminal();
+      detectMagenta("#ea9a97");
+      expect(readTerminal()).toBe("#ea9a97");
+      detectMagenta(undefined);
+      expect(readTerminal()).toBe(fallback);
+      // A terminal's magenta that is too faint is raised on each kind of row, too.
+      detectMagenta("#5a2a5a");
+      const theme = resolveTheme("terminal", "dark");
+      expect(drawnOn(theme, "none")).not.toBe("#5a2a5a");
+      expect(contrastRatio(drawnOn(theme, "none"), theme.background)).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(drawnOn(theme, "highlighted"), theme.selectedHunk),
+      ).toBeGreaterThanOrEqual(4.5);
     } finally {
       setDetectedTerminalColors(undefined);
     }
@@ -287,31 +300,16 @@ describe("what stands side by side in a row", () => {
 
   test("looks apart in every built-in theme", () => {
     expect(THEMES.length).toBeGreaterThan(60);
-    try {
-      // A light theme can run in a dark terminal, and the other way around.
-      for (const appearance of ["light", "dark"] as const) {
-        setDetectedTerminalColors(FALLBACK_TERMINAL_COLORS[appearance]);
-        expect(tooClose(THEMES, () => 0.04)).toEqual([]);
-      }
-    } finally {
-      setDetectedTerminalColors(undefined);
-    }
+    expect(tooClose(THEMES, () => 0.04)).toEqual([]);
   });
 
-  test("looks apart in Rosé Pine Dawn and Moon with the terminal's own rose", () => {
-    try {
-      for (const [magenta, theme] of [
-        ["#d7827e", { ...TEST_LIGHT_HISTORY_THEME, removedSignColor: "#903341" }],
-        ["#ea9a97", { ...TEST_DARK_HISTORY_THEME, removedSignColor: "#ea6e92" }],
-      ] as const) {
-        const palette = Array<string | undefined>(16);
-        palette[ANSI_COLOR_INDEX.magenta] = magenta;
-        setDetectedTerminalColors({ background: "#000000", foreground: "#ffffff", palette });
-        const resolved = resolveTheme(theme.id, null, [theme]);
-        expect(tooClose([resolved], (band) => (band === "highlighted" ? 0.03 : 0.04))).toEqual([]);
-      }
-    } finally {
-      setDetectedTerminalColors(undefined);
+  test("looks apart in Rosé Pine Dawn and Moon", () => {
+    for (const theme of [
+      { ...TEST_LIGHT_HISTORY_THEME, removedSignColor: "#903341" },
+      { ...TEST_DARK_HISTORY_THEME, removedSignColor: "#ea6e92" },
+    ]) {
+      const resolved = resolveTheme(theme.id, null, [theme]);
+      expect(tooClose([resolved], (band) => (band === "highlighted" ? 0.03 : 0.04))).toEqual([]);
     }
   });
 });

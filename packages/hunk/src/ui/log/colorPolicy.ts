@@ -18,7 +18,7 @@ export interface InteractiveLogPalette {
   separator: string;
   relativeTime: string;
   decoration: string;
-  /** Bookmark and tag names in the jj-style graph: the terminal's magenta, raised to a contrast floor. */
+  /** Bookmark and tag names in the jj-style graph: magenta, raised to a contrast floor. */
   bookmark: string;
   commitId: string;
   /** The letters of a change id after its unique part. */
@@ -30,13 +30,15 @@ export interface InteractiveLogPalette {
 }
 
 /**
- * Resolve the bookmark color: the terminal's own magenta, as `jj log` and jjui draw it. Each row
- * makes it readable on its own background.
+ * Resolve the magenta that bookmarks and an ID's unique letters share. The `terminal` theme takes
+ * the terminal's own. Every other theme takes Hunk's, so its color never changes when the
+ * terminal's answer arrives after the first draw. Each row makes it readable on its own background.
  */
 function resolveBookmarkColor(theme: AppTheme): string {
   if (theme.id === "terminal-monochrome") return theme.text;
+  const detected = theme.id === TERMINAL_THEME_ID ? getDetectedTerminalColors() : undefined;
   return (
-    getDetectedTerminalColors()?.palette[ANSI_COLOR_INDEX.magenta] ??
+    detected?.palette[ANSI_COLOR_INDEX.magenta] ??
     FALLBACK_TERMINAL_COLORS[theme.appearance].palette[ANSI_COLOR_INDEX.magenta]!
   );
 }
