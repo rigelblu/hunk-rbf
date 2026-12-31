@@ -537,7 +537,7 @@ describe("JJ view metadata header", () => {
     ],
     "kkwlswwx",
   );
-  const labels = ["Selected", "From", "Into", "Abandon", "[tag]"] as const;
+  const labels = ["✓", "From", "Into", "Abandon", "[tag]"] as const;
   const rebaseMove = (input: { commit: { revisionId: string } }) => ({
     selectingSources: true,
     sourceRevisionIds: [input.commit.revisionId],
@@ -921,9 +921,9 @@ describe("JJ view metadata header", () => {
     const ordinary = project(intoRow, width, { at });
     expect(lineOneWidth(ordinary)).toBe(70);
     expect(firstLine(ordinary)).toBe("vxqnospw ⧉ hk46 · just now tests/primary tests/primary@git");
-    const cut = project(intoRow, width, { operationLabel: "Selected [A]", at });
+    const cut = project(intoRow, width, { operationLabel: "✓ [Approval]", at });
     expect(firstLine(cut)).toBe(
-      "Selected [A] vxqnospw ⧉ hk46 · just n… tests/primary tests/primary@git",
+      "✓ [Approval] vxqnospw ⧉ hk46 · just n… tests/primary tests/primary@git",
     );
     expect(cut.metadataHeader!.spillSummary).toBe("");
     // The run reaches line 1 at 74 columns and no later: the edge is at `width - 3`.
@@ -996,7 +996,7 @@ describe("JJ view metadata header", () => {
           for (let width = 24; width <= 120; width += 1)
             for (const extra of [
               ...labels.map((operationLabel) => ({ operationLabel })),
-              { operationLabel: "Selected [After]" },
+              { operationLabel: "✓ [After]" },
               { move: true },
               {},
             ]) {
@@ -1149,7 +1149,7 @@ describe("JJ view metadata header", () => {
     const ages = [5_000, 59 * 60_000, 3 * 7 * 86_400_000];
     for (const input of [workspaceRow, longBookmarks, intoRow, workingCopyWithBookmark])
       for (let width = 24; width <= 120; width += 1)
-        for (const extra of [{}, { operationLabel: "Selected" }, { move: true }]) {
+        for (const extra of [{}, { operationLabel: "✓" }, { move: true }]) {
           const [base, ...others] = ages.map(
             (age) =>
               project(input, width, { ...extra, at: Date.parse(commitDate) + age }).metadataHeader!,
@@ -1172,7 +1172,7 @@ describe("JJ view metadata header", () => {
     ])
       for (let width = 24; width <= 40; width += 1)
         for (const input of [workingCopy, workingCopyWithBookmark]) {
-          for (const operationLabel of ["Selected [After]", "Selected", "Abandon", "From"]) {
+          for (const operationLabel of ["✓ [After]", "✓", "Abandon", "From"]) {
             const p = projectResponsiveLogRow({
               row: input,
               presentation: view,
@@ -1185,7 +1185,10 @@ describe("JJ view metadata header", () => {
             // Whole, or cut with the ellipsis before its trailing space; never a bare `…`.
             if (h.roleText !== `${operationLabel} `) expect(h.roleText, where).toMatch(/^.+… $/u);
             expect(h.roleText, where).not.toBe("… ");
-            expect(h.roleText.length, where).toBeGreaterThanOrEqual(3);
+            // The sign alone has nothing to shorten.
+            expect(h.roleText.length, where).toBeGreaterThanOrEqual(
+              Math.min(3, operationLabel.length + 1),
+            );
             expect(operationLabel.startsWith(h.roleText[0]!), where).toBe(true);
             // The label is cut before `(@` is: the marker is always there.
             expect(h.summary || h.spillSummary, where).toStartWith("(@)");
@@ -1228,14 +1231,7 @@ describe("JJ view metadata header", () => {
         },
       ],
     };
-    const operationLabels = [
-      undefined,
-      "Selected",
-      "From",
-      "Into",
-      "Selected [After]",
-      "<< move >>",
-    ];
+    const operationLabels = [undefined, "✓", "From", "Into", "✓ [After]", "<< move >>"];
     const views = [
       presentation,
       { ...presentation, author: false },
@@ -1429,7 +1425,7 @@ describe("HK-92.2 keeps the current identity whole in a narrow row-two summary",
         presentation,
         width,
         now,
-        operationLabel: "Selected",
+        operationLabel: "✓",
       }).metadataHeader!;
       expect(header.summary || header.spillSummary, `${width}`).toStartWith("(@");
     }

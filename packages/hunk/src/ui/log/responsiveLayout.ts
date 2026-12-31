@@ -39,7 +39,7 @@ export interface JjMetadataHeader {
    * spilled names on line 3 start at the text column itself.
    */
   outdent: number;
-  /** Operation label (`Selected`, `From`, `<< move >>`, …) with its trailing space; empty when none. */
+  /** Operation label (`✓`, `From`, `<< move >>`, …) with its trailing space; empty when none. */
   roleText: string;
   identityWidth: number;
   /** Width-fitted author and relative time; either may be cut to empty. */
@@ -246,7 +246,7 @@ export function projectResponsiveLogRow({
   now?: number;
   rebase?: LogRebasePresentation | null;
   /**
-   * Non-Rebase operation label (`Selected`, `From`, `Into`, `Abandon`, `[tag]`). Every view puts it
+   * Non-Rebase operation label (`✓`, `From`, `Into`, `Abandon`, `[tag]`). Every view puts it
    * at the start of line 1: the JJ view in the metadata header, the others before the subject. It
    * never changes a row's height or which line bookmarks sit on, so measurement passes may omit it.
    */
@@ -489,7 +489,7 @@ export function projectResponsiveLogRow({
     // `conflict` keeps its room before all of them.
     const conflictRoom = endsInConflict ? conflictWidth : 0;
     const unlabeledRoom = Math.max(0, lineWidth - idActionWidth - 1 - conflictRoom);
-    // The word takes the reserve's spare cells first, so it seldom moves a name to another line.
+    // `conflict` takes the reserve's spare cells first, so it seldom moves a name to another line.
     const reserve = Math.min(
       Math.max(neededMetadataWidth, desiredMetadataWidth - conflictRoom),
       unlabeledRoom,

@@ -202,7 +202,7 @@ describe("hk-185 minimal history", () => {
       await session.press("m");
       const marked = await until((rows) => rows.some((row) => row.trim() === "1 selected"));
       const last = marked.findIndex((row) => row.includes("Revision 10"));
-      expect(marked[last - 1]).toContain("Selected");
+      expect(marked[last - 1]).toContain("✓ ");
       expect(last).toBeLessThan(marked.length - 2);
     } finally {
       session.close();

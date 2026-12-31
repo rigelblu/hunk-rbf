@@ -757,7 +757,7 @@ describe("real Split operation PTY", () => {
         await session.click("A source");
         if (selection === "selected-with-range" || selection === "multiple") {
           session.writeRaw("m");
-          await session.waitForText(/Selected/);
+          await session.waitForText(/✓ /);
           await session.click("Split descendant");
         }
         if (selection === "multiple") session.writeRaw("m");
@@ -1135,7 +1135,7 @@ describe("real Split operation PTY", () => {
       try {
         await session.click("A source");
         session.writeRaw("m");
-        await session.waitForText(/Selected/);
+        await session.waitForText(/✓ /);
         await beginSplitOperationPtyTest(session, "Split descendant");
         await session.click("Enter Split");
         await session.waitForText(/HK49_DIFF_READY/, { timeout: 15_000 });
@@ -2278,7 +2278,7 @@ jjTest(
       await session.press("enter");
       await session.waitForText(/Esc Dismiss/, { timeout: 15_000 });
       text = await session.waitForText(/1 selected/);
-      expect(text).toMatch(/Selected +PTY chosen description/);
+      expect(text).toMatch(/✓ +PTY chosen description/);
       expect(text).not.toContain("A source");
       expect(
         f.jj("log", "--no-graph", "-r", `change_id(${f.source[1]})`, "-T", "commit_id").trim(),
@@ -3314,7 +3314,7 @@ process.exit(await child.exited);
       const result = await session.waitForText(/2 revisions were squashed\./, { timeout: 20_000 });
       expect(result).toContain("Esc Dismiss");
       const selected = await session.waitForText(/1 selected/);
-      expect(selected).toMatch(/Selected +PTY chosen description/);
+      expect(selected).toMatch(/✓ +PTY chosen description/);
       const commands: string[][] = readFileSync(dispatches, "utf8")
         .trim()
         .split("\n")
@@ -3599,7 +3599,7 @@ jjTest("inline Rebase ⧉ copies the full change ID without moving the destinati
 
 /** Operation labels that sit at the start of a row's first line in every view. */
 const HISTORY_ROW_LABEL =
-  /(?:<< move >>|Selected|From|Into|Abandon|\[[^\]\s]+\])(?: (?:<< move >>|Selected|From|Into|Abandon|\[[^\]\s]+\]))* /gu;
+  /(?:<< move >>|✓|From|Into|Abandon|\[[^\]\s]+\])(?: (?:<< move >>|✓|From|Into|Abandon|\[[^\]\s]+\]))* /gu;
 
 /** A label opening a first line once the gutter and graph glyphs are stripped. */
 const HISTORY_ROW_LABEL_START = new RegExp(`^${HISTORY_ROW_LABEL.source}`, "u");
@@ -3943,14 +3943,14 @@ describe("history view holds its rows through operations", () => {
             await holdsAfter("after Describe inline Esc", {});
           }
 
-          // A persistent mark labels its row `Selected` at the start of the first line.
+          // A persistent mark labels its row `✓` at the start of the first line.
           await select("A source");
           await session.press("m");
           await session.waitForText(/1 selected/, { timeout: 10_000 });
-          await expectLabelFirst("Selected", "source");
-          await holds("Selected mark");
+          await expectLabelFirst("✓", "source");
+          await holds("✓ mark");
           session.writeRaw("M");
-          await harness.waitForSnapshot(session, (text) => !text.includes("Selected"), 10_000);
+          await harness.waitForSnapshot(session, (text) => !text.includes("✓ "), 10_000);
           await holdsAfter("after clearing the mark", {});
 
           // Describe in the editor, aborted from the editor, leaves the view as it was.

@@ -87,7 +87,7 @@ export function planHistoryRowColors({
     /** Colors words on a graph line, such as JJ's `(elided revisions)`. */
     graphText: raise("graphText", palette.timeline),
     accent: raise("accent", theme.accent),
-    /** Colors accent words between rows, such as the ids in a Rebase caption. */
+    /** Colors the `✓` of a selected row, and accent words between rows, as the ids in a Rebase caption. */
     accentText: raise("accentText", theme.accent),
     muted: raise("muted", theme.muted),
     text: raise("text", theme.text),

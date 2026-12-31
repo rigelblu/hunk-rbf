@@ -1,4 +1,5 @@
 import { JjMetadataRow } from "./JjMetadataRow";
+import { RowLabel, SELECTED_SIGN } from "./RowLabel";
 import { useSessionActivity } from "../session/useSessionActivity";
 import type { LogRebasePresentation, RebaseCaptionLine } from "./rebasePresentation";
 import { HistoryResultNotice, historyResultNoticeLayout } from "./HistoryOperationView";
@@ -2157,11 +2158,11 @@ export function LogApp({
             // Description entry keeps real selection labels before a draft or native editor is ready.
             // Other operations retain their existing role cues on the measured row.
             // Built-in Rebase never passes rowMark tags ([source]/[destination]): its rows show
-            // Selected only when there is no active visit, and the projection puts the source's
+            // the `✓` only when there is no active visit, and the projection puts the source's
             // `<< move >>` role ahead of that in every view.
             const operationLabel = isBuiltInRebase
               ? persistentSelected && !operation.visit
-                ? "Selected"
+                ? SELECTED_SIGN
                 : ""
               : [
                   squashRole === "from"
@@ -2172,7 +2173,7 @@ export function LogApp({
                           (!operation.visit ||
                             operation.operation === "describe" ||
                             operation.operation === "describe-editor")
-                        ? "Selected"
+                        ? SELECTED_SIGN
                         : "",
                   ...(operationMark?.tags
                     .filter((tag) => tag !== squashRole)
@@ -2275,7 +2276,7 @@ export function LogApp({
               operationMark?.tags.includes("from") || Boolean(projected.rebase?.role);
             const rangeRail =
               selected && (snapshot.selectionAnchor !== null || snapshot.visualSelectionActive);
-            // Without the rail only the background shows a range; a marked row still says `Selected`.
+            // Without the rail only the background shows a range; a marked row still has its `✓`.
             const showsRangeByBand = rangeRail && !markColumnWidth;
             const band: HistoryRowBand = (
               inlineSummaryRevisionId !== undefined ? inlineSummaryRow : index === snapshot.selected
@@ -2491,9 +2492,11 @@ export function LogApp({
               );
             /** Timeline and Hunk graph rows carry the operation label before the subject. */
             const labelBlock = projected.label ? (
-              <text fg={rolePalette?.fg ?? rowColors.text}>
-                <b>{projected.label}</b>{" "}
-              </text>
+              <RowLabel
+                text={`${projected.label} `}
+                color={rolePalette?.fg ?? rowColors.text}
+                signColor={rowColors.accentText}
+              />
             ) : null;
             const revisionControl = (
               <RevisionIdControl
@@ -2699,6 +2702,7 @@ export function LogApp({
                             projected={projected}
                             palette={rowColors.palette}
                             roleColor={rolePalette?.fg ?? rowColors.text}
+                            signColor={rowColors.accentText}
                             conflictColor={titlePalette.conflict}
                             attributes={contentAttributes}
                             mutedRefs={
@@ -2829,6 +2833,7 @@ export function LogApp({
                         highlight={highlightedFile}
                         colors={{
                           text: betweenRows.text,
+                          sign: betweenRows.accentText,
                           muted: betweenRows.muted,
                           conflict: resolveHistoryTitlePalette(theme, undefined, useColor).conflict,
                         }}

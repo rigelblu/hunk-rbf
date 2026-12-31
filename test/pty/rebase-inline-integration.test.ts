@@ -587,7 +587,7 @@ describe("hk-46.4 A12 single-source admission and plural selection refusal", () 
         );
         const afterEsc = normalizedFrame(await session.text());
         expect(afterEsc).toBe(beforeR);
-        expect(afterEsc).toContain("Selected");
+        expect(afterEsc).toMatch(/✓ (?:\w{8} ⧉|Inline source)/u);
         expect(afterEsc).toContain("1 selected");
         const afterEscWcBg = getRowBackground(session, "Inline working copy");
         const afterEscSourceBg = getRowBackground(session, "Inline source");
@@ -596,13 +596,13 @@ describe("hk-46.4 A12 single-source admission and plural selection refusal", () 
         expect(afterEscWcBg).not.toBe(afterEscSourceBg);
         expect(afterEscWcBg).not.toBe(afterEscDestBg);
 
-        // Highlight the source after Esc: m Unselect and Selected are still on the source
+        // Highlight the source after Esc: m Unselect and the ✓ are still on the source
         await session.click("Inline source");
         const sourceAfterEsc = await session.waitForText(/m Unselect/, { timeout: 5_000 });
-        expect(sourceAfterEsc).toContain("Selected");
+        expect(sourceAfterEsc).toMatch(/✓ (?:\w{8} ⧉|Inline source)/u);
         expect(sourceAfterEsc).toContain("1 selected");
 
-        // Now run a real Rebase on the normal fixture: Selected and m Unselect are gone from the moved row
+        // Now run a real Rebase on the normal fixture: the ✓ and m Unselect are gone from the moved row
         session.writeRaw("R");
         await session.waitForText(
           /This is the source\. Pick another revision as the destination\./,
@@ -616,7 +616,7 @@ describe("hk-46.4 A12 single-source admission and plural selection refusal", () 
         expect(afterRebase).toContain("Inline source");
         expect(afterRebase).toContain("m Select");
         expect(afterRebase).not.toContain("m Unselect");
-        expect(afterRebase).not.toContain("Selected");
+        expect(afterRebase).not.toMatch(/✓ (?:\w{8} ⧉|Inline source)/u);
         expect(afterRebase).not.toContain("1 selected");
         await quitInlineRebaseTest(session);
       } finally {

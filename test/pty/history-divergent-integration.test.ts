@@ -126,7 +126,7 @@ jjTest(
         session.resize({ cols, rows: 24 });
         const screen = await harness.waitForSnapshot(
           session,
-          (text) => bothAtWidth(text, cols) && text.includes("Selected (empty) (divergent)"),
+          (text) => bothAtWidth(text, cols) && text.includes("✓ (empty) (divergent)"),
           5_000,
         );
         expect(screen).toContain("Shared summary");
@@ -153,15 +153,13 @@ jjTest(
         (text) =>
           both(text, true) &&
           text.split("\n").some((line) => line.trimStart().startsWith("Enter Open")) &&
-          text
-            .split("\n")
-            .some((line) => line.includes("Selected") && line.includes(chosen.displayId)),
+          text.split("\n").some((line) => line.includes("✓ ") && line.includes(chosen.displayId)),
         5_000,
       );
       session.writeRaw("M");
       await harness.waitForSnapshot(
         session,
-        (text) => both(text, true) && !text.includes("Selected"),
+        (text) => both(text, true) && !text.includes("✓ "),
         5_000,
       );
       session.writeRaw(`L\x15commit_id(${chosen.id})\x1bOQ`);

@@ -12,7 +12,11 @@ import type {
   ExtensionVcsMutationResult,
 } from "../../extension-api/types";
 import type { InteractiveHistoryRuntime } from "../history/types";
+import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-helpers";
+import { BUNDLED_SHIKI_THEME_IDS } from "../../core/theme/catalog";
+import { contrastRatio } from "../lib/color";
 import { ThemeController } from "../theme/controller";
+import { resolveTheme } from "../themes";
 import { LogApp } from "./LogApp";
 import { LogController } from "./controller";
 
@@ -32,6 +36,7 @@ async function mountTestHistory({
   keybindings = {} as InteractiveHistoryRuntime["keybindings"],
   mutations = undefined as InteractiveHistoryRuntime["mutations"],
   beforeReopen = async () => {},
+  theme = "",
 } = {}) {
   const bodies: [string, string, string][] = [
     ["@  ", "│  ", "│  "],
@@ -120,8 +125,8 @@ async function mountTestHistory({
       autoRefreshEnabled={false}
       onAutoRefreshEnabledChange={() => {}}
       refreshOnMountGeneration={0}
-      themeController={new ThemeController({})}
-      useColor={false}
+      themeController={new ThemeController(theme ? { initialTheme: theme } : {})}
+      useColor={theme !== ""}
     />,
     { width, height },
   );
@@ -753,4 +758,31 @@ test("a file that the revision deleted is named as one", async () => {
   for (const key of ["j", "j", "l", "l", "s"]) await press(key);
   await framesUntil(frame, "Enter Split");
   expect(provider.requests).toMatchObject([{ files: [{ path: "gone.ts", isDeleted: true }] }]);
+});
+
+test.each([...BUNDLED_SHIKI_THEME_IDS])("a file's ✓ reads in %s", async (theme) => {
+  const { press, setup, frame } = await mountTestHistory({ theme });
+  for (const key of ["j", "l", "l", "m", "j", "m", "j"]) await press(key);
+  await press("k");
+  await frame();
+  const signs = setup
+    .captureSpans()
+    .lines.flatMap(({ spans }) => spans)
+    .filter(({ text }) => text.startsWith("✓"));
+  expect(signs).toHaveLength(2);
+  const colors = signs.map(({ fg, bg }) => [fg, bg].map((color) => capturedTestColorToHex(color)!));
+  // One of them is on the highlighted row.
+  expect(new Set(colors.map(([, bg]) => bg)).size).toBe(2);
+  for (const [fg, bg] of colors) expect(contrastRatio(fg!, bg!)).toBeGreaterThanOrEqual(4.5);
+  const { accent, text } = resolveTheme(theme, null);
+  // A theme whose accent is its text color can't tell the two apart.
+  if (accent.toLowerCase() !== text.toLowerCase()) {
+    const names = setup
+      .captureSpans()
+      .lines.flatMap(({ spans }) => spans)
+      .filter(({ text: drawn }) => /src\/(?:added|both)\.ts/.test(drawn));
+    expect(names).toHaveLength(2);
+    for (const [index, name] of names.entries())
+      expect(colors[index]![0]).not.toBe(capturedTestColorToHex(name.fg)!);
+  }
 });

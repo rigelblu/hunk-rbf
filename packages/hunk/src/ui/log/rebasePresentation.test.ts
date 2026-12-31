@@ -315,7 +315,7 @@ describe("Rebase caption runs", () => {
           presentation: ordinaryPresentation,
           width,
           rebase,
-          operationLabel: "Selected",
+          operationLabel: "✓",
         });
         expect(moved.label).toBe("<< move >>");
         expect(moved.leftWidth).toBe(plain.leftWidth);
@@ -330,9 +330,9 @@ describe("Rebase caption runs", () => {
           presentation: ordinaryPresentation,
           width,
           rebase,
-          operationLabel: "Selected",
+          operationLabel: "✓",
         });
-        expect(bystander.label).toBe("Selected");
+        expect(bystander.label).toBe("✓");
       }
   });
   test("fit the timeline label and its trailing space inside a narrow left column", () => {

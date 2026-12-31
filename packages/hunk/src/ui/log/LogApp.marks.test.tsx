@@ -3003,7 +3003,7 @@ for (const width of [28, 42, 80])
     const f = await createTestOperationHistory(width, 24, 3);
     try {
       const selected = await f.key("m");
-      expect(selected).toContain("Selected");
+      expect(selected).toContain("✓ ");
       expect(selected).toContain("11111111");
       expect(selected).toContain("1 selected");
       expect(selected).toContain("Clear selected revisions");
@@ -3158,7 +3158,7 @@ test("long ordinary notices preserve minimum focused entry and full selection ac
     });
     const frame = await f.frame();
     expect(frame).toContain("11111111");
-    expect(frame).toContain("Selected");
+    expect(frame).toContain("✓ ");
     expect(frame).toContain("M Clear selected revisions");
     expect(frame).toContain("F10 Menu");
     expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(14);
@@ -3309,7 +3309,7 @@ for (const width of [28, 42, 80])
         const ordinary = background("33333333");
         expect(focused).not.toBe(ordinary);
         frame = await f.key("m");
-        expect(frame).toContain("Selected");
+        expect(frame).toContain("✓ ");
         expect(background("11111111")).toBe(focused);
         frame = await f.key("down");
         const selected = background("11111111");
@@ -5050,7 +5050,7 @@ test("operation labels read on the highlight and From and Into keep their colors
   // Plain text is 3.90:1 on this theme's highlight.
   const theme = resolveTheme("poimandres", null);
   for (const [keys, label] of [
-    [["m"], "Selected"],
+    [["m"], "✓"],
     [["a"], "Abandon"],
     [["R"], "<< move >>"],
     [["S"], "From"],
@@ -5602,10 +5602,10 @@ for (const width of [60, 80, 120])
           await f.controller.refresh();
         });
         const frame = await f.frame();
-        expect(frame.split("\n").find((line) => line.includes("11111111"))).toContain("Selected");
+        expect(frame.split("\n").find((line) => line.includes("11111111"))).toContain("✓ ");
         const editing = editingRow(frame);
         expect(editing.text).toContain("(empty) (divergent) Summary");
-        expect(editing.text).not.toContain("Selected");
+        expect(editing.text).not.toContain("✓ ");
         if (width === 60) {
           // The ID line carries no description, so the markers start the second line exactly.
           expect(editing.id).toContain("22222222/0 ⧉");
@@ -5648,7 +5648,7 @@ for (const width of [60, 80, 120])
       }
     });
 
-test("highlight-only summary focus does not invent a Selected mark", async () => {
+test("highlight-only summary focus does not invent a mark", async () => {
   const f = await createTestOperationHistory(80, 24, 3);
   configureTestReadOnlySummary(f, "Summary\n\nbody");
   try {
@@ -5656,7 +5656,7 @@ test("highlight-only summary focus does not invent a Selected mark", async () =>
     for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
     expect(f.flow.getSnapshot().summary?.draft?.text).toBe("Summary");
     expect((await f.frame()).split("\n").find((line) => line.includes("11111111"))).not.toContain(
-      "Selected",
+      "✓ ",
     );
     expect(f.controller.getSnapshot().marks).toEqual([]);
     await f.key("escape");
@@ -5797,7 +5797,7 @@ test("hiding a running summary releases edit focus to unchanged browsing", async
 
 for (const width of [60, 80, 120])
   for (const kind of ["describe", "describe-editor"] as const)
-    test(`Selected stays at its column during ${kind} admission at ${width}`, async () => {
+    test(`the ✓ stays at its column during ${kind} admission at ${width}`, async () => {
       const f = await createTestOperationHistory(width, 24, 3, false, 0, {
         sourceSubject: "Summary",
       });
@@ -5813,14 +5813,14 @@ for (const width of [60, 80, 120])
         await f.key("m");
         await f.key("down");
         const before = (await f.frame()).split("\n").find((line) => line.includes("11111111"))!;
-        expect(before).toContain("Selected");
+        expect(before).toContain("✓ ");
         const marks = f.controller.getSnapshot().marks;
         await f.key(kind === "describe" ? "i" : "D");
         expect(f.flow.getSnapshot().operation).toBe(kind);
         expect(f.flow.getSnapshot().phase).toBe("preparing");
         expect(f.flow.getSnapshot().summary?.draft ?? null).toBeNull();
         const during = (await f.frame()).split("\n").find((line) => line.includes("11111111"))!;
-        expect(during).toContain("Selected");
+        expect(during).toContain("✓ ");
         expect(during.indexOf("Summary")).toBe(before.indexOf("Summary"));
         expect(f.controller.getSnapshot().marks).toEqual(marks);
         expect(f.controller.getSnapshot().selected).toBe(1);
@@ -5855,7 +5855,7 @@ for (const [kind, marked] of [
       });
       expect(f.flow.getSnapshot().operation).toBe(kind);
       expect(f.flow.getSnapshot().phase).toBe("preparing");
-      expect(await f.frame()).not.toContain("Selected");
+      expect(await f.frame()).not.toContain("✓ ");
       expect(f.controller.getSnapshot().marks).toHaveLength(marked ? 1 : 0);
       expect(f.applied).toEqual([]);
     } finally {
@@ -6016,7 +6016,7 @@ test("JJ view keeps markers in place: (@) and bookmarks on line 1, (empty) and t
     };
     check(await f.frame(), "");
     await f.key("m");
-    check(await f.frame(), "Selected ");
+    check(await f.frame(), "✓ ");
   } finally {
     await f.close();
   }
@@ -6167,16 +6167,16 @@ for (const [width, line] of [
   });
 
 for (const graph of [false, true])
-  test(`${graph ? "Hunk graph" : "timeline"} puts Selected at the start of the row's first line`, async () => {
+  test(`${graph ? "Hunk graph" : "timeline"} puts the ✓ at the start of the row's first line`, async () => {
     const f = await createTestOperationHistory(100, 24, 3, false, 0, { graph });
     try {
       await f.key("m");
       const lines = (await f.frame()).split("\n");
       const first = lines.find((line) => line.includes("History subject 0"))!;
       // Only the gutter and graph glyphs may stand before the label; the ID stays at the right.
-      expect(first.replace(/^[\s│○●|o─*]*/u, "")).toStartWith("Selected History subject 0");
+      expect(first.replace(/^[\s│○●|o─*]*/u, "")).toStartWith("✓ History subject 0");
       expect(first).toContain("11111111 ⧉");
-      expect(lines.filter((line) => line.includes("Selected"))).toHaveLength(1);
+      expect(lines.filter((line) => line.includes("✓ History"))).toHaveLength(1);
     } finally {
       await f.close();
     }
@@ -6372,7 +6372,7 @@ for (const [width, native] of [
   [80, false],
   [60, true],
 ] as const)
-  test(`editing a summary inline on a Selected row keeps the label and fits the editor at ${width} columns${native ? " in the JJ view" : ""}`, async () => {
+  test(`editing a summary inline on a selected row keeps the label and fits the editor at ${width} columns${native ? " in the JJ view" : ""}`, async () => {
     const f = await createTestOperationHistory(width, 24, 3, false, 0, {
       summaryMarkers: true,
       sourceSubject: "Summary",
@@ -6397,12 +6397,12 @@ for (const [width, native] of [
       for (const line of lines) expect(measureTextWidth(line)).toBeLessThanOrEqual(width);
       if (native) {
         // Label and ID on line 1; the editor holds line 2 inside the text area.
-        expect(lines[y]).toMatch(/Selected 11111111 ⧉/u);
+        expect(lines[y]).toMatch(/✓ 11111111 ⧉/u);
         expect(lines[y + 1]).toContain("x");
         expect(lines[y + 1]!.trimEnd().length).toBeLessThanOrEqual(width - 2);
       } else {
         // One line: label, editor, then the ID at the right edge.
-        expect(lines[y]).toMatch(/Selected .*x+ +11111111 ⧉/u);
+        expect(lines[y]).toMatch(/✓ .*x+ +11111111 ⧉/u);
         expect(lines[y]!.trimEnd().endsWith("⧉")).toBe(true);
       }
       expect(f.flow.getSnapshot().summary?.draft?.text.length).toBe("Summary".length + 80);
@@ -7088,11 +7088,11 @@ for (const mode of ["timeline", "default", "native"] as const)
   });
 
 for (const mode of ["timeline", "default", "native"] as const)
-  test(`a source selected with m opens Rebase with << move >> first and no Selected label in ${mode}`, async () => {
+  test(`a source selected with m opens Rebase with << move >> first and no ✓ label in ${mode}`, async () => {
     const f = await createTestRebaseViewHistory(mode);
     try {
       await f.key("m");
-      expect(await f.frame()).toContain("Selected");
+      expect(await f.frame()).toContain("✓ ");
       await f.key("down");
       await f.key("R");
       const frame = await f.frame();
@@ -7105,7 +7105,8 @@ for (const mode of ["timeline", "default", "native"] as const)
           ? /^[\s│○●◆@├─╮╯╰|~]*<< move >> 11111111 ⧉/u
           : /^[\s│○●◆@├─╮╯╰|~]*<< move >> History subject 0/u,
       );
-      expect(frame, frame).not.toContain("Selected");
+      // Rebase draws a `✓` of its own beside the graph, so this one is looked for by its place.
+      expect(frame, frame).not.toMatch(/✓ (?:11111111|History)/u);
       expect(frame, frame).not.toContain("[source]");
       expect(frame, frame).not.toContain("[destination]");
     } finally {
@@ -7114,7 +7115,7 @@ for (const mode of ["timeline", "default", "native"] as const)
   });
 
 for (const mode of ["timeline", "default", "native"] as const)
-  test(`a Rebase refused for one immutable revision names it and keeps Selected bold in ${mode}`, async () => {
+  test(`a Rebase refused for one immutable revision names it and keeps its ✓ bold in ${mode}`, async () => {
     const f = await createTestRebaseViewHistory(mode, { color: true, theme: "nord" });
     const palette = resolveTheme("nord", null);
     try {
@@ -7131,17 +7132,55 @@ for (const mode of ["timeline", "default", "native"] as const)
       const spans = f.setup
         .captureSpans()
         .lines.flatMap((line) => line.spans)
-        .filter((span) => span.text.trim() === "Selected");
+        .filter((span) => span.text.trim() === "✓");
       expect(spans, frame).toHaveLength(2);
       expect(palette.accent.toLowerCase()).not.toBe(palette.text.toLowerCase());
       for (const span of spans) {
         expect(span.attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD);
-        expect(capturedTestColorToHex(span.fg)?.toLowerCase()).toBe(palette.text.toLowerCase());
+        const [fg, bg] = [span.fg, span.bg].map((color) => capturedTestColorToHex(color)!);
+        expect(fg!.toLowerCase()).not.toBe(palette.text.toLowerCase());
+        expect(contrastRatio(fg!, bg!)).toBeGreaterThanOrEqual(4.5);
       }
     } finally {
       await f.close();
     }
   });
+
+for (const theme of [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME])
+  for (const view of ["timeline", "graph", "jj style"] as const)
+    test(`the ✓ reads on every row it can stand on (${theme.id}, ${view})`, async () => {
+      const backgrounds = new Set<string>();
+      // Minimal has no `|` for a review range, so there the range's own background is under it.
+      for (const [isMinimal, keys] of [
+        [false, ["m"]],
+        [false, ["m", "down"]],
+        [true, ["m", "v", "down"]],
+      ] as const) {
+        const f = await createTestThemedHistory(theme.id, view);
+        try {
+          if (isMinimal) {
+            await act(async () => f.controller.togglePresentation("minimal"));
+            await f.frame();
+          }
+          for (const key of keys) await f.key(key);
+          const signs = f.setup
+            .captureSpans()
+            .lines.flatMap(({ spans }) => spans)
+            .filter(({ text }) => text.includes("✓"))
+            .map((span) => ({
+              fg: capturedTestColorToHex(span.fg)!.toLowerCase(),
+              bg: capturedTestColorToHex(span.bg)!.toLowerCase(),
+            }));
+          expect([keys, signs.length]).toEqual([keys, 1]);
+          expect(contrastRatio(signs[0]!.fg, signs[0]!.bg)).toBeGreaterThanOrEqual(4.5);
+          expect(signs[0]!.fg).not.toBe(theme.text.toLowerCase());
+          backgrounds.add(signs[0]!.bg);
+        } finally {
+          await f.close();
+        }
+      }
+      expect(backgrounds.size).toBe(3);
+    });
 
 test("Ctrl-click on row ID, row body, and secondary metadata is inert in ordinary history and in Rebase destination step", async () => {
   const commits: ExtensionVcsHistoryCommit[] = Array.from({ length: 5 }, (_, index) => ({

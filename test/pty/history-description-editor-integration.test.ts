@@ -182,7 +182,7 @@ for (const marked of [false, true])
       });
       expect(existsSync(launches)).toBe(false);
       expect(repo.operation()).toBe(before);
-      if (marked) expect(await session.text()).toContain("Selected");
+      if (marked) expect(await session.text()).toContain("✓ ");
       await session.press("escape");
       await session.press("q");
     },
@@ -212,7 +212,7 @@ nativeTest(
       ]),
     ).toBe("full edited title");
     const frame = await session.text();
-    expect(frame.split("\n").filter((line) => line.includes("Selected"))).toHaveLength(2);
+    expect(frame.split("\n").filter((line) => line.includes("✓ "))).toHaveLength(2);
     await session.press("q");
   },
 );
