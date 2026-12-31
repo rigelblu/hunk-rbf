@@ -6,6 +6,14 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.33.2 (2026-12-30)
+
+History is as easy to read as in jjui, in the colors of your theme.
+
+## 🟠⋯ Changed for End Users
+
+- 2026-12-30 - improve (ux) | read history as easily as in jjui, in the colors of my theme: the change ID and JJ's graph have its text color, `conflict` and `(empty)` its red and yellow, and the lines above and below the list are readable too. A color that's too faint keeps its hue (#hk-209)
+
 # 🔵⋯ v0.33.1 (2026-12-30)
 
 Selected revisions in history have a colored `✓`, like in jjui.
