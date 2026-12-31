@@ -6,6 +6,18 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.33.3 (2026-12-31)
+
+The last row of history names the keys that work right now, Rebase and Abandon too.
+
+## 🟠⋯ Changed for End Users
+
+- 2026-12-31 - improve (ux) | see the keys for Edit summary, New, Rebase, Abandon, Undo and Switch repository in history's footer, as many as fit on one row. With revisions selected, it shows only the keys that help (#hk-210)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-31 - fix | keep selecting and changing revisions after a refresh is interrupted: opening Switch repository during one no longer counts as a failed refresh, and `m` works again when you clear the selection between two failed ones (#hk-210)
+
 # 🔵⋯ v0.33.2 (2026-12-30)
 
 History is as easy to read as in jjui, in the colors of your theme.
