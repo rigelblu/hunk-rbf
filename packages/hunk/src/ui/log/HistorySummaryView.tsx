@@ -22,6 +22,7 @@ import {
   type SummaryEdit,
   type HistorySummaryState,
 } from "./summaryEditor";
+import { hasSummaryEditorRoom } from "./summaryEditorRoom";
 
 export type SummaryAction =
   | "save"
@@ -65,7 +66,7 @@ export function historySummaryLayout(
 ) {
   const state = flow.getSnapshot(),
     summary = state.summary;
-  const tooSmall = frame.terminalWidth < 60 || frame.terminalHeight < 16;
+  const tooSmall = !hasSummaryEditorRoom(frame.terminalWidth, frame.terminalHeight);
   const ready = !tooSmall && flow.summaryReady();
   const width = Math.max(1, frame.terminalWidth - 2);
   const waiting = Boolean(summary?.saveRequested);
@@ -81,11 +82,9 @@ export function historySummaryLayout(
     keyLabel,
     label,
     run: () => {
-      if (
-        id === "save" &&
-        (frame.terminalWidth < 60 || frame.terminalHeight < 16 || !flow.summaryReady())
-      )
-        return;
+      // Read the window live: it can shrink after this button was drawn.
+      const hasRoom = hasSummaryEditorRoom(frame.terminalWidth, frame.terminalHeight);
+      if (id === "save" && (!hasRoom || !flow.summaryReady())) return;
       flow.summaryAction(id, state.visit, state.attempt, summary);
     },
   });

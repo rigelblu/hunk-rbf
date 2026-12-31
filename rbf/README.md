@@ -532,9 +532,21 @@ When the names don't all fit on the first line, the bookmarks and tags move to t
 
 There's no setting for it. The timeline and Hunk's Graph view keep their own spacing, and `hunk log --static` and piped output are unchanged.
 
+# 🔵⋯ See the keys that work right now
+
+The last row of history names the keys you can press, as many as fit your window:
+
+```
+m Select · i Edit summary · n New · S Squash · R Rebase · a Abandon · F10 Menu
+```
+
+A wider window adds **u** Undo, **Enter** Open and **Ctrl+O** Switch repository. A key that doesn't fit still works, and **F10** has everything.
+
+The row follows what you do. Select a revision with **m** and it shows **M** Clear, and leaves out Edit summary, which always edits the highlighted revision. With two or more selected, Abandon leaves too. Git history shows no key that changes history. You can click each key too.
+
 # 🔵⋯ See only your revisions in history
 
-Press `Alt+M`, or choose **View → Minimal**, to hide the menu, the revset and status lines above the list, and the standing lines below it. Your revisions start in the top left corner of the screen, as in jjui, and about two more fit. The keys at the bottom stay. Press it again to bring everything back.
+Press `Alt+M`, or choose **View → Minimal**, to hide the menu, the revset and status lines above the list, and the standing lines below it. Your revisions start in the top left corner of the screen, as in jjui, and about two more fit. The keys at the bottom stay ([which ones](#-see-the-keys-that-work-right-now)). Press it again to bring everything back.
 
 `2 selected`, `Squash` or `Rebase · 1 revision` show below the list, above the keys. So your revisions stay where they are when you mark one or start a step. Only when you're on the last one on screen does the list scroll, to keep it in view.
 

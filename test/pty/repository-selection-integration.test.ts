@@ -557,7 +557,7 @@ for (const command of ["log", "diff", "show"] as const) {
       const target = await harness.waitForSnapshot(
         session,
         (text) =>
-          !text.includes("Switch repository") &&
+          !text.includes("repositories found") &&
           text.includes(command === "log" ? "alpha history proof" : "alpha selected content"),
       );
       expect(target).not.toContain("beta.txt");
@@ -1287,7 +1287,7 @@ for (const origin of ["startup selection", "live switch"] as const) {
       await session.press("enter");
       await harness.waitForSnapshot(
         session,
-        (text) => text.includes("alpha history proof") && !text.includes("Switch repository"),
+        (text) => text.includes("alpha history proof") && !text.includes("repositories found"),
       );
       await session.press("enter");
       const review = await harness.waitForSnapshot(

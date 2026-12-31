@@ -712,7 +712,7 @@ process.exit(await child.exited);
         await session.press("escape");
         const closed = await harness.waitForSnapshot(
           session,
-          (text) => !text.includes("Rebase · ") && text.includes("Inline"),
+          (text) => !/^\s*Rebase · /mu.test(text) && text.includes("Inline"),
           10_000,
         );
         expect(closed).not.toContain("Let it leave history");

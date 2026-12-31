@@ -1,4 +1,5 @@
 /** Exercise the real history summary field, configured provider and native description readback in a PTY. */
+import { isEditingSummary } from "./summaryEditor";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Session } from "tuistory";
@@ -68,7 +69,7 @@ async function saveSummaryTestFrame(session: Session, name: string) {
 async function waitForClosedSummaryTest(session: Session) {
   await harness.waitForSnapshot(
     session,
-    (text) => !text.includes("Edit summary") && !text.includes("Keep editing"),
+    (text) => !isEditingSummary(text) && !text.includes("Keep editing"),
     20_000,
   );
 }
@@ -176,7 +177,7 @@ nativeTest("Enter right after typing saves the text, and holding it opens no rev
   await session.waitForText("Saving summary…", { timeout: 5_000 });
   await saveSummaryTestFrame(session, "waiting-80");
   const expected = "typed and sent" + original.slice(original.search(/[\r\n]/));
-  await holdEnterTest(session, (text) => !text.includes("Edit summary"));
+  await holdEnterTest(session, (text) => !isEditingSummary(text));
   await waitForRawTestDescription(repo, expected);
   await session.waitForText("ancestor context");
   const settled = await session.text();
@@ -309,7 +310,7 @@ for (const region of ["subject", "revision-id"] as const)
       } else
         await harness.waitForSnapshot(
           session,
-          (text) => !text.includes("Edit summary") && !text.includes("Keep editing"),
+          (text) => !isEditingSummary(text) && !text.includes("Keep editing"),
           20_000,
         );
       await session.press("i");
@@ -346,8 +347,7 @@ nativeTest(
     session.resize({ cols: 60, rows: 16 });
     const frame = await harness.waitForSnapshot(
       session,
-      (text) =>
-        text.includes("Enter Save") && text.includes("File") && text.includes("Edit summary"),
+      (text) => text.includes("Enter Save") && text.includes("File") && isEditingSummary(text),
       20_000,
     );
     await saveSummaryTestFrame(session, "effects-ready-60x16");
@@ -410,7 +410,7 @@ nativeTest(
     await session.click(/d Discard/);
     await harness.waitForSnapshot(
       session,
-      (text) => !text.includes("Edit summary") && !text.includes("Keep editing"),
+      (text) => !isEditingSummary(text) && !text.includes("Keep editing"),
       20_000,
     );
     expect(rawTestDescription(repo)).toBe(original);
@@ -455,7 +455,7 @@ nativeTest(
         (text) => fillerLine(text) === y - 3,
         10_000,
       );
-      expect(clean).toContain("Edit summary");
+      expect(isEditingSummary(clean)).toBe(true);
       expect(clean).not.toContain("Keep editing");
       // Dirty draft: still no prompt, and the draft is kept as typed.
       await session.type(" draft");
@@ -604,7 +604,7 @@ for (const long of [false, true])
           session,
           (text) =>
             text.includes("File") &&
-            text.includes("Edit summary") &&
+            isEditingSummary(text) &&
             text.includes("retained") &&
             text.includes("Enter Save") &&
             text.includes("Esc Cancel"),
@@ -648,7 +648,7 @@ nativeTest(
     });
     await session.waitForText("third", { timeout: 20_000 });
     await session.press("i");
-    expect(await session.text()).not.toContain("Edit summary");
+    expect(isEditingSummary(await session.text())).toBe(false);
     await session.click("Commit", { first: true });
     expect(await session.text()).toContain("Ctrl+E");
     await session.click("Edit summary…");

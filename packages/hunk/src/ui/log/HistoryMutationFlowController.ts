@@ -88,6 +88,7 @@ import {
 } from "./creationDraft";
 import { HistoryCreationPicker, creationPickerLayout } from "./HistoryCreationPicker";
 import { editResultNotice, editTargetRefusal, isCleanEditResult } from "./workingCopyEdit";
+import { hasSummaryEditorRoom } from "./summaryEditorRoom";
 
 const CHECKING_DELAY_MS = 400;
 /** A held key's first repeat comes later than the next ones, up to about a second after the press. */
@@ -3587,8 +3588,7 @@ export class HistoryMutationFlowController
     if (s.summary?.saveRequested) return;
     this.lastSummaryEnter = Number.NEGATIVE_INFINITY;
     if (
-      frame.terminalWidth < 60 ||
-      frame.terminalHeight < 16 ||
+      !hasSummaryEditorRoom(frame.terminalWidth, frame.terminalHeight) ||
       s.summary?.discard ||
       s.details ||
       ["applying", "result"].includes(s.phase)

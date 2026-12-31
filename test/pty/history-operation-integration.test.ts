@@ -1,3 +1,4 @@
+import { isEditingSummary } from "./summaryEditor";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
@@ -218,11 +219,11 @@ async function beginOperationPtyTest(session: Session, kind: "squash" | "rebase"
  */
 async function saveSummaryUntilClosed(session: Session) {
   for (let attempt = 0; attempt < 4; attempt++) {
-    if (!(await session.text()).includes("Edit summary")) return;
+    if (!isEditingSummary(await session.text())) return;
     session.writeRaw("\r");
     for (let wait = 0; wait < 15; wait++) {
       await Bun.sleep(200);
-      if (!(await session.text()).includes("Edit summary")) return;
+      if (!isEditingSummary(await session.text())) return;
     }
   }
   throw new Error("The summary editor never closed.");
@@ -4028,7 +4029,7 @@ describe("history view holds its rows through operations", () => {
             await settle();
           };
           const savedSummary = (text: string) =>
-            text.includes(subjects.source) && !text.includes("Edit summary");
+            text.includes(subjects.source) && !isEditingSummary(text);
           const operationId = () =>
             f.jj("--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id");
           /** A frame used as a baseline must not still carry a label on any row. */
@@ -4410,9 +4411,9 @@ prompt_save_view_preferences = false
           await harness.waitForSnapshot(
             session,
             (text) =>
-              !/Enter (?:Rebase|Squash|Abandon|Save|Undo|Redo)|Esc (?:Cancel|Dismiss|Close)|Space (?:Select|Remove)|Scope:|will be|Edit summary|History refreshed/u.test(
+              !/Enter (?:Rebase|Squash|Abandon|Save|Undo|Redo)|Esc (?:Cancel|Dismiss|Close)|Space (?:Select|Remove)|Scope:|will be|History refreshed/u.test(
                 text,
-              ),
+              ) && !isEditingSummary(text),
             15_000,
           );
           return normalizedFrame(await session.text());
@@ -4752,7 +4753,7 @@ prompt_save_view_preferences = false
               }
               await session.waitForText(/Hide/u, { timeout: 10_000 });
               await session.press("escape");
-              await harness.waitForSnapshot(session, (text) => !/Edit summary/u.test(text), 10_000);
+              await harness.waitForSnapshot(session, (text) => !isEditingSummary(text), 10_000);
               for (let step = 0; step < 4; step++) {
                 await session.press("down");
                 await Bun.sleep(150);
@@ -4802,7 +4803,7 @@ prompt_save_view_preferences = false
             const target = rowOf(docked, /\b[LT]\d\d chain\b/u)!;
             const subject = target.subject;
             await session.click(subject);
-            await harness.waitForSnapshot(session, (text) => !/Edit summary/u.test(text), 10_000);
+            await harness.waitForSnapshot(session, (text) => !isEditingSummary(text), 10_000);
             await Bun.sleep(300);
             const landed = await session.text();
             expect(
@@ -5175,7 +5176,7 @@ describe("a Before rebase result keeps every row in view", () => {
       await pressDuringRefresh("R\x1b");
       for (let i = 0; i < 20; i++, await Bun.sleep(50))
         expect(await session.text()).not.toContain("Esc Cancel");
-      expect(await session.text()).toMatch(/S Squash · Enter Open · F10 Menu/);
+      expect(await session.text()).toMatch(/S Squash · R Rebase · a Abandon · F10 Menu/);
       // The graph key waits too. Only the timeline groups revisions under a day.
       expect(await session.text()).toContain("Commits on");
       await pressDuringRefresh("\x07");
@@ -5225,7 +5226,7 @@ describe("a Before rebase result keeps every row in view", () => {
 
       await pressDuringRefresh("iq\x1b");
       for (let i = 0; i < 15; i++, await Bun.sleep(40))
-        expect(await session.text()).not.toContain("Edit summary");
+        expect(isEditingSummary(await session.text())).toBe(false);
 
       await pressDuringRefresh("i\x15Summary after refresh");
       await session.waitForText(/Summary after refresh/, { timeout: 10_000 });

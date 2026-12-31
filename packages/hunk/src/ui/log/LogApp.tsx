@@ -55,6 +55,7 @@ import {
 import { fitText, measureTextWidth, wrapText } from "../lib/text";
 import { DialogActionRow } from "../components/chrome/ConfirmDialog";
 import { planHistorySelectionFooter } from "./historySelectionFooter";
+import { hasSummaryEditorRoom } from "./summaryEditorRoom";
 import { handleViewPreferenceQuitPromptKey } from "../lib/viewPreferenceQuitKeys";
 import type { ThemeController } from "../theme/controller";
 import type { ThemePreference } from "../../core/themePreference";
@@ -64,7 +65,12 @@ import type { StatusItem } from "../statusLine/types";
 import { useStatusLine } from "../statusLine/useStatusLine";
 import type { InteractiveHistoryRuntime } from "../history/types";
 import type { LogController } from "./controller";
-import { dispatchAppCommand, executeAppCommand, findAppCommandById } from "../lib/appCommands";
+import {
+  dispatchAppCommand,
+  executeAppCommand,
+  findAppCommandById,
+  type AppCommand,
+} from "../lib/appCommands";
 import { resolveCommandKeys } from "../lib/keymap";
 import { buildSessionCommands } from "../lib/sessionRegistrations";
 import {
@@ -317,8 +323,7 @@ export function LogApp({
   const operation = useSyncExternalStore(operations.subscribe, operations.getSnapshot);
   /** Allow the inline summary editor only while its draft is current and the terminal can host it. */
   const summaryFieldEnabled = (current: typeof operation) =>
-    renderer.width >= 60 &&
-    renderer.height >= 16 &&
+    hasSummaryEditorRoom(renderer.width, renderer.height) &&
     operations.getSnapshot().summary?.draft === current.summary?.draft &&
     !current.details &&
     !current.summary?.discard &&
@@ -512,7 +517,7 @@ export function LogApp({
             chrome.headerRows -
             dockRows -
             resultNoticeRows -
-            (selectionFooter?.actionRows.length ?? 0) +
+            (selectionFooter ? 1 : 0) +
             (replacesStatus || selectionFooter ? 1 : 0),
         );
         // A Rebase caption above the row is not its first line; the commit's own line is.
@@ -585,7 +590,7 @@ export function LogApp({
           snapshot,
           terminal.width,
           historyKeymap.keys,
-          (id) => executeCommand(id),
+          (id) => runFooterCommand(id),
           () => menu.openMenu("file"),
           () => setMarksDialogIndex(0),
           snapshot.selectionAnchor !== null || snapshot.visualSelectionActive
@@ -595,6 +600,10 @@ export function LogApp({
             provider: runtime.providerName,
             editableQuery: Boolean(snapshot.query?.editable),
             canReviewRange,
+            hasOperations: Boolean(runtime.mutations),
+            canSwitchRepository: Boolean(onSwitchRepository),
+            isOutOfDate: operation.refreshFailed,
+            canEditSummary: hasSummaryEditorRoom(terminal.width, terminal.height),
           },
         )
       : null;
@@ -694,15 +703,7 @@ export function LogApp({
   const operationRows = operationDocked ? (operation.modal?.rows?.(operationFrame()) ?? 0) : 0;
   const selectionStatusLines: string[] = [];
   if (selectionFooter && (snapshot.search || transientNotice || snapshot.notice)) {
-    const room = Math.max(
-      0,
-      terminal.height -
-        chrome.headerRows -
-        selectionFooter.actionRows.length -
-        resultNoticeRows -
-        2 -
-        5,
-    );
+    const room = Math.max(0, terminal.height - chrome.headerRows - 1 - resultNoticeRows - 2 - 5);
     const notice = [
       ...(snapshot.search
         ? [
@@ -735,7 +736,7 @@ export function LogApp({
         chrome.headerRows -
         operationRows -
         resultNoticeRows -
-        (selectionFooter?.actionRows.length ?? 0) -
+        (selectionFooter ? 1 : 0) -
         selectionStatusLines.length -
         reservedRows,
     );
@@ -754,7 +755,7 @@ export function LogApp({
       chrome.headerRows -
       operationRows -
       resultNoticeRows -
-      (selectionFooter?.actionRows.length ?? 0) -
+      (selectionFooter ? 1 : 0) -
       selectionStatusLines.length +
       (replacesStatus || selectionFooter ? 1 : 0),
   );
@@ -1342,6 +1343,44 @@ export function LogApp({
     clearTransientNotice();
     return executeAppCommand(commands, id);
   };
+  /**
+   * Answer an edit the ordinary command can't take: one pressed during a jump waits for the row it
+   * lands on, and one the highlighted revision refuses says why. Return whether it answered.
+   */
+  const answerEditCommand = (command: AppCommand) => {
+    const current = controller.getSnapshot();
+    if (
+      controller.hasPendingNavigation() &&
+      !operations.getSnapshot().visit &&
+      !current.stagingGraph &&
+      !current.queryTransitionPending
+    ) {
+      void operations.beginSources(
+        command.id === "hunk.history.editSummary" ? "describe" : "describe-editor",
+      );
+      return true;
+    }
+    if (command.isEnabled?.() !== false) return false;
+    const highlighted = current.rows[current.selected]?.commit;
+    setTransientNotice(
+      !highlighted
+        ? "No revision is highlighted."
+        : highlighted.isImmutable
+          ? "This revision is immutable."
+          : "Finish the current history action before editing a description.",
+    );
+    return true;
+  };
+  /** Run a key of the footer as if it had been pressed, refusals included. */
+  const runFooterCommand = (id: HistoryCommandId) => {
+    const command =
+      id === "hunk.history.editSummary" ? findAppCommandById(commands, id) : undefined;
+    if (command && !operations.isAdmitting()) {
+      clearTransientNotice();
+      if (answerEditCommand(command)) return;
+    }
+    executeCommand(id);
+  };
   const commandItem = (
     id: HistoryCommandId,
     options: Partial<
@@ -1882,31 +1921,7 @@ export function LogApp({
       findAppCommandById(commands, "hunk.history.editSummary"),
       findAppCommandById(commands, "hunk.history.editDescription"),
     ].find((command) => command?.match(key));
-    // During a jump the highlight isn't the row to edit yet. Opening the edit waits for it and says
-    // the same about the row it lands on.
-    if (
-      editCommand &&
-      controller.hasPendingNavigation() &&
-      !operations.getSnapshot().visit &&
-      !snapshot.stagingGraph &&
-      !snapshot.queryTransitionPending
-    ) {
-      void operations.beginSources(
-        editCommand.id === "hunk.history.editSummary" ? "describe" : "describe-editor",
-      );
-      consume();
-      return;
-    }
-    if (editCommand?.isEnabled?.() === false) {
-      const current = controller.getSnapshot();
-      const highlighted = current.rows[current.selected]?.commit;
-      setTransientNotice(
-        !highlighted
-          ? "No revision is highlighted."
-          : highlighted.isImmutable
-            ? "This revision is immutable."
-            : "Finish the current history action before editing a description.",
-      );
+    if (editCommand && answerEditCommand(editCommand)) {
       consume();
       return;
     }
@@ -2957,7 +2972,7 @@ export function LogApp({
         <box
           style={{
             width: "100%",
-            height: selectionStatusLines.length + selectionFooter.actionRows.length,
+            height: selectionStatusLines.length + 1,
             paddingLeft: 1,
             paddingRight: 1,
             flexDirection: "column",
@@ -2968,15 +2983,12 @@ export function LogApp({
               {line}
             </text>
           ))}
-          {selectionFooter.actionRows.map((actions, index) => (
-            <DialogActionRow
-              key={index}
-              actions={actions}
-              theme={readableTheme}
-              primaryMouseOnly
-              compact
-            />
-          ))}
+          <DialogActionRow
+            actions={selectionFooter.actions}
+            theme={readableTheme}
+            primaryMouseOnly
+            compact
+          />
         </box>
       ) : (
         <StatusLine

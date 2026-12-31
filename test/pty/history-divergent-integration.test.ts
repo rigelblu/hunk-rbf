@@ -147,12 +147,14 @@ jjTest(
       session.resize({ cols: 60, rows: 16 });
       // JJ view: the label opens the metadata line and the markers sit on the description line.
       // The resized old 120-column frame also holds those strings, so require the app's own
-      // 60-column layout: its footer wraps onto a second line, which the old frame never does.
+      // 60-column layout: its row of keys has no room for Rebase, which the old frame shows.
       await harness.waitForSnapshot(
         session,
         (text) =>
           both(text, true) &&
-          text.split("\n").some((line) => line.trimStart().startsWith("Enter Open")) &&
+          text
+            .split("\n")
+            .some((line) => line.trimStart().startsWith("m ") && !line.includes("R Rebase")) &&
           text.split("\n").some((line) => line.includes("✓ ") && line.includes(chosen.displayId)),
         5_000,
       );
