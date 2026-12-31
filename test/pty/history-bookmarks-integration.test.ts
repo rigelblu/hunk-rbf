@@ -193,78 +193,78 @@ describe("HK-101 bookmarks in their own color on the jj-style graph", () => {
     }
   });
 
-  jjTest(
-    "interactive history paints bookmarks in the terminal's reported magenta when answered per query",
-    async () => {
-      const { fixture, env } = createBookmarksTestFixture();
-      mkdirSync(join(fixture.repo, ".hunk"), { recursive: true });
-      writeFileSync(
-        join(fixture.repo, ".hunk", "config.toml"),
-        'history_view = "jj"\n[theme]\nlight = "github-dark-default"\ndark = "github-dark-default"\n',
+  /**
+   * Open history under `themeConfig`, answer each color question like a terminal whose magenta is
+   * `#ea9a97`, and return every color the bookmark had, in order. It watches for `settleMs` after
+   * the last answer, or until the bookmark has the color `until`.
+   */
+  async function readBookmarkColorsTest(themeConfig: string, settleMs: number, until?: string) {
+    const { fixture, env } = createBookmarksTestFixture();
+    mkdirSync(join(fixture.repo, ".hunk"), { recursive: true });
+    writeFileSync(
+      join(fixture.repo, ".hunk", "config.toml"),
+      `history_view = "jj"\n${themeConfig}\n`,
+    );
+    const rgbReply = (hex: string) =>
+      `rgb:${[1, 3, 5].map((index) => hex.slice(index, index + 2).repeat(2)).join("/")}`;
+    const palette =
+      "#393552 #eb6f92 #3e8fb0 #f6c177 #9ccfd8 #ea9a97 #c4a7e7 #e0def4 #6e6a86 #eb6f92 #3e8fb0 #f6c177 #9ccfd8 #ea9a97 #c4a7e7 #e0def4".split(
+        " ",
       );
-      const rgbReply = (hex: string) =>
-        `rgb:${[1, 3, 5].map((index) => hex.slice(index, index + 2).repeat(2)).join("/")}`;
-      const palette: Record<string, string> = {
-        "0": "#393552",
-        "1": "#eb6f92",
-        "2": "#3e8fb0",
-        "3": "#f6c177",
-        "4": "#9ccfd8",
-        "5": "#ea9a97",
-        "6": "#c4a7e7",
-        "7": "#e0def4",
-        "8": "#6e6a86",
-        "9": "#eb6f92",
-        "10": "#3e8fb0",
-        "11": "#f6c177",
-        "12": "#9ccfd8",
-        "13": "#ea9a97",
-        "14": "#c4a7e7",
-        "15": "#e0def4",
-      };
-      const session = await harness.launchHunk({
-        args: ["log", "--vcs", "jj", "--color", "always", "--no-extensions"],
-        cwd: fixture.repo,
-        env,
-        cols: 80,
-        rows: 40,
-      });
-      try {
-        let seen = 0;
-        const asked: string[] = [];
-        const deadline = Date.now() + 15_000;
-        let bookmarkFg: string | undefined;
-        // Answer like a terminal: reply to each colour question as it is asked, and to nothing else.
-        while (Date.now() < deadline) {
-          const out = session.getRawOutput();
-          const fresh = out.slice(seen);
-          seen = out.length;
-          let reply = "";
-          for (const match of fresh.matchAll(/\x1b\](10|11|4;(\d+));\?/gu)) {
-            const key = match[1]!;
-            asked.push(key);
-            if (key === "10") reply += `\x1b]10;${rgbReply("#e0def4")}\x1b\\`;
-            else if (key === "11") reply += `\x1b]11;${rgbReply("#232136")}\x1b\\`;
-            else if (palette[match[2]!]) {
-              reply += `\x1b]4;${match[2]};${rgbReply(palette[match[2]!]!)}\x1b\\`;
-            }
+    const session = await harness.launchHunk({
+      args: ["log", "--vcs", "jj", "--color", "always", "--no-extensions"],
+      cwd: fixture.repo,
+      env,
+      cols: 80,
+      rows: 40,
+    });
+    try {
+      let seen = 0;
+      const colors: string[] = [];
+      let answeredMagentaAt: number | undefined;
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const out = session.getRawOutput();
+        const fresh = out.slice(seen);
+        let reply = "";
+        // Move past answered questions only: a read can end in the middle of the next one.
+        for (const match of fresh.matchAll(/\x1b\](10|11|4;(\d+));\?/gu)) {
+          const key = match[1]!;
+          seen = out.length - fresh.length + match.index + match[0].length;
+          if (key === "10") reply += `\x1b]10;${rgbReply("#e0def4")}\x1b\\`;
+          else if (key === "11") reply += `\x1b]11;${rgbReply("#232136")}\x1b\\`;
+          else if (palette[Number(match[2])]) {
+            reply += `\x1b]4;${match[2]};${rgbReply(palette[Number(match[2])]!)}\x1b\\`;
           }
-          if (reply) session.writeRaw(reply);
-          const span = session
-            .getTerminalData()
-            .lines.flatMap((line) => line.spans)
-            .find((entry) => entry.text.includes("feat-ahead*"));
-          if (span?.fg?.toLowerCase() === "#ea9a97") {
-            bookmarkFg = span.fg.toLowerCase();
-            break;
-          }
-          await Bun.sleep(10);
+          if (key === "4;5") answeredMagentaAt = Date.now();
         }
-        expect(asked).toContain("4;5");
-        expect(bookmarkFg).toBe("#ea9a97");
-      } finally {
-        session.close();
+        if (reply) session.writeRaw(reply);
+        const color = session
+          .getTerminalData()
+          .lines.flatMap((line) => line.spans)
+          .find((entry) => entry.text.includes("feat-ahead*"))
+          ?.fg?.toLowerCase();
+        if (color && color !== colors.at(-1)) colors.push(color);
+        if (until && color === until) break;
+        if (colors.length && answeredMagentaAt && Date.now() - answeredMagentaAt > settleMs) break;
+        await Bun.sleep(10);
       }
-    },
-  );
+      expect(answeredMagentaAt, "Hunk asked for the terminal's magenta").toBeDefined();
+      return colors;
+    } finally {
+      session.close();
+    }
+  }
+
+  jjTest("in the terminal theme, bookmarks take the terminal's reported magenta", async () => {
+    const colors = await readBookmarkColorsTest('theme = "terminal"', 10_000, "#ea9a97");
+    expect(colors.at(-1)).toBe("#ea9a97");
+  });
+
+  jjTest("in a named theme, bookmarks keep their color when the terminal answers", async () => {
+    const theme = '[theme]\nlight = "github-dark-default"\ndark = "github-dark-default"';
+    const colors = await readBookmarkColorsTest(theme, 2_000);
+    expect(colors).toHaveLength(1);
+    expect(colors[0]).not.toBe("#ea9a97");
+  });
 });
