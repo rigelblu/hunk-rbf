@@ -3,7 +3,7 @@
  * history puts on it, raised only as far as it needs to read there. A color that already reads is
  * returned as the theme spells it.
  */
-import { blendHex, ensureMinimumContrast } from "../lib/color";
+import { blendHex, raiseContrastInHue } from "../lib/color";
 import type { AppTheme } from "../themes";
 import type { InteractiveLogPalette } from "./colorPolicy";
 
@@ -11,7 +11,10 @@ import type { InteractiveLogPalette } from "./colorPolicy";
 export type HistoryRowBand = "none" | "highlighted" | "marked" | "range";
 
 /** The history roles raised here. `resolveChangeIdColors` owns the change id colors. */
-type RowPalette = Omit<InteractiveLogPalette, "commitId" | "commitIdRest" | "graphLanes">;
+type RowPalette = Omit<
+  InteractiveLogPalette,
+  "commitId" | "commitIdRest" | "nativeGraph" | "graphLanes"
+>;
 
 type ColorFloor = "text" | "graphic" | "dimmed";
 
@@ -69,7 +72,7 @@ export function planHistoryRowColors({
 }) {
   const background = resolveBandBackground(theme, band);
   const raise = (role: keyof typeof ROLE_FLOORS, value: string) =>
-    color ? ensureMinimumContrast(value, background, FLOOR_RATIOS[ROLE_FLOORS[role]]) : value;
+    color ? raiseContrastInHue(value, background, FLOOR_RATIOS[ROLE_FLOORS[role]]) : value;
 
   return {
     background,

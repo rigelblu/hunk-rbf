@@ -1,4 +1,5 @@
 /** Draw a native destination field and bounded matches inside the existing operation dock. */
+import { readableThemeOn } from "./colorPolicy";
 import { MouseButton, type MouseEvent as TuiMouseEvent } from "@opentui/core";
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
@@ -20,7 +21,7 @@ export function HistoryDestinationSearchPanel({
 }) {
   const s = flow.getSnapshot();
   const state = s.find!;
-  const theme = frame.theme;
+  const theme = readableThemeOn(frame.theme, frame.theme.panel);
   const width = Math.max(1, frame.terminalWidth - 2);
   const currentSearch = () => flow.getSnapshot().find?.instance === state.instance;
   const back = () => {

@@ -8,7 +8,7 @@ import { layoutDialogActionRows } from "../lib/dialogActions";
 import { fitText, wrapText, measureTextWidth } from "../lib/text";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 import { resolveLogViewportBodyHeight } from "./responsiveLayout";
-import { resolveHistoryErrorColor } from "./colorPolicy";
+import { readableThemeOn, resolveHistoryErrorColor } from "./colorPolicy";
 import { formatHistoryRevisionId } from "./formatting";
 import { revisionIdentityCopy } from "./historyCopyNotice";
 import {
@@ -332,7 +332,7 @@ export function RebaseInlineView({
   const spacerRows = layout.spacerRows - (pinned ? layout.pinnedRows : 0);
   if (s.find && !layout.tooSmall)
     return <HistoryDestinationSearchPanel flow={flow} frame={frame} rows={layout.rows} />;
-  const theme = frame.theme;
+  const theme = readableThemeOn(frame.theme, frame.theme.background);
   return (
     <box
       style={{
@@ -388,7 +388,7 @@ export function RebaseInlineView({
         <text key={i} fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
           {layout.resultError && layout.top === 0 && i === 0 && line.startsWith("Error:") ? (
             <>
-              <span fg={resolveHistoryErrorColor(theme)}>Error:</span>
+              <span fg={resolveHistoryErrorColor(theme, theme.background)}>Error:</span>
               {line.slice(6)}
             </>
           ) : (

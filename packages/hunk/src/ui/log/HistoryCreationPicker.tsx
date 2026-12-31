@@ -1,4 +1,5 @@
 /** Keeps the controls, warnings and actual feedback of New and Edit beside live history. */
+import { readableThemeOn } from "./colorPolicy";
 import type { HistoryOperationSnapshot } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { DialogActionRow, type ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
@@ -155,6 +156,7 @@ export function HistoryCreationPicker({
   actions: CreationPickerActions;
 }) {
   const layout = creationPickerLayout(state, frame, actions);
+  const theme = readableThemeOn(frame.theme, frame.theme.panel);
   return (
     <box
       style={{
@@ -163,7 +165,7 @@ export function HistoryCreationPicker({
         paddingLeft: 1,
         paddingRight: 1,
         flexDirection: "column",
-        backgroundColor: frame.theme.panel,
+        backgroundColor: theme.panel,
       }}
       onMouseScroll={(event) => {
         event.stopPropagation();
@@ -176,23 +178,17 @@ export function HistoryCreationPicker({
       }}
     >
       {!layout.tooSmall && layout.title ? (
-        <text fg={frame.theme.text} style={{ height: 1, flexShrink: 0 }}>
+        <text fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
           {layout.title}
         </text>
       ) : null}
       {layout.lines.map((line, i) => (
-        <text key={i} fg={frame.theme.text} style={{ height: 1, flexShrink: 0 }}>
+        <text key={i} fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
           {line}
         </text>
       ))}
       {layout.actionRows.map((row, i) => (
-        <DialogActionRow
-          key={`action-${i}`}
-          actions={row}
-          theme={frame.theme}
-          primaryMouseOnly
-          compact
-        />
+        <DialogActionRow key={`action-${i}`} actions={row} theme={theme} primaryMouseOnly compact />
       ))}
     </box>
   );

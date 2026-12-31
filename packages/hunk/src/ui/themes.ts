@@ -126,19 +126,13 @@ function deriveQuestionBand(
 }
 
 /**
- * Derive the question's own inks: the verb from `fileModified`, a change id's unique letters from
- * the rows' id colour (`fileRenamed`) and the rest of the id from `muted`, each moved only as far
- * as it takes to read 4.5:1 on the band.
+ * Derive the question's own ink: the verb from `fileModified`, moved only as far as it takes to read
+ * 4.5:1 on the band. History colors a change id in the question itself, as its rows do.
  */
-function deriveQuestionInks(
-  band: string,
-  theme: Pick<AppTheme, "fileModified" | "fileRenamed" | "muted">,
-) {
+function deriveQuestionInks(band: string, theme: Pick<AppTheme, "fileModified">) {
   return {
     questionBand: band,
     questionVerb: ensureMinimumContrast(theme.fileModified, band),
-    questionIdUnique: ensureMinimumContrast(theme.fileRenamed, band),
-    questionIdRest: ensureMinimumContrast(theme.muted, band),
   };
 }
 
@@ -330,7 +324,7 @@ function buildDerivedTheme({
         textForeground,
         isLightSurface ? "light" : "dark",
       ),
-      { fileModified: badgeModified, fileRenamed: badgeModified, muted: mutedForeground },
+      { fileModified: badgeModified },
     ),
     syntaxTheme,
     ...(syntaxScopeOverrides ? { syntaxScopeOverrides } : {}),
@@ -553,11 +547,7 @@ function buildCustomTheme(customTheme: NamedCustomThemeConfig) {
             relativeLuminance(customTheme.panel ?? baseTheme.panel) > 0.45 ? "light" : "dark",
           )
         : baseTheme.questionBand,
-      {
-        fileModified: customTheme.fileModified ?? baseTheme.fileModified,
-        fileRenamed: customTheme.fileRenamed ?? baseTheme.fileRenamed,
-        muted: customTheme.muted ?? baseTheme.muted,
-      },
+      { fileModified: customTheme.fileModified ?? baseTheme.fileModified },
     ),
     // Keep the source-accurate base theme and pass exact TextMate selectors through unchanged.
     // The diff highlighter registers that derived palette with Pierre by content hash.

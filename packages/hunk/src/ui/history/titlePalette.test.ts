@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { BUNDLED_SHIKI_THEME_IDS } from "../../core/theme/catalog";
 import { setDetectedTerminalColors } from "../../core/theme/terminalColors";
-import { contrastRatio } from "../lib/color";
+import { contrastRatio, raiseContrastInHue, toOklch } from "../lib/color";
 import { monochromeLogTheme } from "../log/colorPolicy";
 import { resolveTheme } from "../themes";
 import { formatHistoryTitle, splitHistoryTitle } from "./title";
@@ -58,6 +58,36 @@ describe("history label colors", () => {
         expect(palette.text).toBe(theme.text);
       }
     }
+  });
+
+  test("takes red from the theme, and yellow where the theme has one", () => {
+    const own: string[] = [];
+    for (const id of BUNDLED_SHIKI_THEME_IDS) {
+      const theme = resolveTheme(id, null);
+      const { conflict, divergent, empty } = resolveHistoryTitlePalette(theme);
+      expect([conflict, divergent]).toEqual(
+        Array(2).fill(raiseContrastInHue(theme.removedSignColor, theme.background)),
+      );
+      // Whatever a theme draws modified files in, an empty revision reads as a warning.
+      const { chroma, hue } = toOklch(empty);
+      expect([id, chroma >= 0.04 && hue > 50 && hue < 120]).toEqual([id, true]);
+      if (empty === raiseContrastInHue(theme.fileModified, theme.background)) own.push(id);
+    }
+    expect(own).toContain("nord");
+    expect(own).not.toContain("dracula");
+    const mine = resolveTheme("mine", null, [
+      {
+        id: "mine",
+        base: "rose-pine-dawn",
+        background: "#faf4ed",
+        fileModified: "#D3B21D",
+        removedSignColor: "#903341",
+      },
+    ]);
+    expect(resolveHistoryTitlePalette(mine)).toMatchObject({
+      conflict: "#903341",
+      empty: "#846f08",
+    });
   });
 
   test("uses detected terminal red and yellow slots and suppresses them in monochrome", () => {

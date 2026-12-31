@@ -3,7 +3,7 @@ import {
   TEST_DARK_HISTORY_THEME,
   TEST_LIGHT_HISTORY_THEME,
 } from "../../../../../test/helpers/history-theme";
-import { contrastRatio, ensureMinimumContrast } from "../lib/color";
+import { contrastRatio, raiseContrastInHue } from "../lib/color";
 import { availableThemes, resolveTheme } from "../themes";
 import { resolveInteractiveLogPalette } from "./colorPolicy";
 import { planHistoryRowColors, type HistoryRowBand } from "./rowPalette";
@@ -71,12 +71,14 @@ describe("planHistoryRowColors", () => {
       for (const band of BANDS) {
         const { row, roles } = planTestRow(theme, band);
         for (const [role, raw, drawn, floor] of roles)
-          if (drawn !== ensureMinimumContrast(raw, row.background, floor))
+          if (drawn !== raiseContrastInHue(raw, row.background, floor))
             failures.push(`${theme.id} ${band} ${role} ${raw} became ${drawn}`);
       }
     expect(failures).toEqual([]);
     const nord = planTestRow(resolveTheme("nord", null), "none");
-    for (const [, raw, drawn] of nord.roles) expect(drawn).toBe(raw);
+    for (const [role, raw, drawn] of nord.roles)
+      // The bookmark color comes from the terminal, not from the theme.
+      if (role !== "bookmark") expect(drawn).toBe(raw);
   });
 
   test("color off returns every color as given, on each kind of row", () => {
