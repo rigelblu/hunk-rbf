@@ -5,7 +5,12 @@ import { RevisionIdControl } from "../components/RevisionIdControl";
 import type { ExtensionVcsHistoryCommit } from "../../extension-api/types";
 import { formatHistoryRevisionId } from "./formatting";
 import { revisionIdentityCopy } from "./historyCopyNotice";
-import { resolveHistoryErrorColor } from "./colorPolicy";
+import {
+  resolveChangeIdColors,
+  resolveHistoryErrorColor,
+  resolveInteractiveLogPalette,
+  readableThemeOn,
+} from "./colorPolicy";
 import { HistoryDestinationSearchPanel } from "./HistoryDestinationSearchPanel";
 import { chosenDestination, isHistoryRecoveryOperation } from "./historyOperationTypes";
 import type { HistoryOperationSnapshot, HistoryOperationViewFlow } from "./historyOperationTypes";
@@ -54,6 +59,7 @@ export function HistoryResultNotice({
   frame: HistoryMutationModalFrame;
   dismiss: () => void;
 }) {
+  const theme = readableThemeOn(frame.theme, frame.theme.panel);
   const layout = historyResultNoticeLayout(text, frame.terminalWidth);
   return (
     <box
@@ -63,24 +69,24 @@ export function HistoryResultNotice({
         paddingLeft: 1,
         paddingRight: 1,
         flexDirection: "column",
-        backgroundColor: frame.theme.panel,
+        backgroundColor: theme.panel,
       }}
     >
       {layout.lines.map((line, index) => (
         <box key={index} style={{ height: 1, flexDirection: "row", flexShrink: 0 }}>
-          <text fg={frame.theme.text} style={{ flexShrink: 0 }}>
+          <text fg={theme.text} style={{ flexShrink: 0 }}>
             {line}
           </text>
           {layout.inline && index === layout.lines.length - 1 ? (
             <>
-              <text fg={frame.theme.muted} style={{ flexShrink: 0 }}>
+              <text fg={theme.muted} style={{ flexShrink: 0 }}>
                 {" "}
                 ·{" "}
               </text>
               <box style={{ width: measureTextWidth("Esc Dismiss"), height: 1, flexShrink: 0 }}>
                 <DialogActionRow
                   actions={[{ id: "dismiss", keyLabel: "Esc", label: "Dismiss", run: dismiss }]}
-                  theme={frame.theme}
+                  theme={theme}
                   primaryMouseOnly
                   compact
                 />
@@ -92,7 +98,7 @@ export function HistoryResultNotice({
       {layout.inline ? null : (
         <DialogActionRow
           actions={[{ id: "dismiss", keyLabel: "Esc", label: "Dismiss", run: dismiss }]}
-          theme={frame.theme}
+          theme={theme}
           primaryMouseOnly
           compact
         />
@@ -619,7 +625,7 @@ function SquashIntoPin({
   width: number;
 }) {
   if (!pin) return <box style={{ height: 1, flexShrink: 0 }} />;
-  const theme = frame.theme;
+  const theme = readableThemeOn(frame.theme, frame.theme.panel);
   const s = flow.getSnapshot();
   const { label, id, subject } = squashIntoPinText(width, pin);
   return (
@@ -977,11 +983,17 @@ export function HistoryOperationView({
     ((s.operation === "abandon" || s.operation === "split") &&
       ["confirmation", "preparing", "applying", "result"].includes(s.phase))
   ) {
+    const theme = readableThemeOn(frame.theme, frame.theme.panel);
     const layout = recovery
       ? recoveryDockLayout(flow, frame)
       : s.operation !== "squash"
         ? abandonDockLayout(flow, frame)
         : squashDockLayout(flow, frame);
+    // The bookmark color inside comes from the terminal, so this can't be part of the theme.
+    const questionIdColors = resolveChangeIdColors(
+      resolveInteractiveLogPalette(theme),
+      theme.questionBand,
+    );
     return (
       <box
         style={{
@@ -1053,8 +1065,8 @@ export function HistoryOperationView({
                       fg={
                         {
                           verb: theme.questionVerb,
-                          idUnique: theme.questionIdUnique,
-                          idRest: theme.questionIdRest,
+                          idUnique: questionIdColors.unique,
+                          idRest: questionIdColors.rest,
                         }[role]
                       }
                       attributes={role === "idRest" ? TextAttributes.NONE : TextAttributes.BOLD}
@@ -1071,7 +1083,7 @@ export function HistoryOperationView({
             <text key={index} fg={theme.text} style={{ height: 1, flexShrink: 0 }}>
               {"errorPrefix" in layout && layout.errorPrefix && layout.top === 0 && index === 0 ? (
                 <>
-                  <span fg={resolveHistoryErrorColor(theme)}>Error:</span>
+                  <span fg={resolveHistoryErrorColor(theme, theme.panel)}>Error:</span>
                   {fitText(line, width, "…").slice(6)}
                 </>
               ) : (
@@ -1111,6 +1123,11 @@ export function HistoryOperationView({
     const layout = destinationLayout(flow, frame);
     if (s.find)
       return <HistoryDestinationSearchPanel flow={flow} frame={frame} rows={layout.rows} />;
+    // Rebase's own dock has the list's background, the others a panel's.
+    const theme = readableThemeOn(
+      frame.theme,
+      layout.matchingRebase ? frame.theme.background : frame.theme.panel,
+    );
     if (layout.matchingRebase)
       return (
         <box
@@ -1216,7 +1233,10 @@ export function HistoryOperationView({
   const busy = s.phase === "preparing" || s.phase === "applying";
   if (busy && s.operation !== "abandon")
     return (
-      <text style={{ height: 1, paddingLeft: 1 }} fg={theme.muted}>
+      <text
+        style={{ height: 1, paddingLeft: 1 }}
+        fg={readableThemeOn(theme, theme.background).muted}
+      >
         {s.reason === "Cancelling action…"
           ? s.reason
           : s.phase === "applying"

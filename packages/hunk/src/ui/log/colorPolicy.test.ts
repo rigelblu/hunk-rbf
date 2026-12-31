@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import {
+  TEST_DARK_HISTORY_THEME,
+  TEST_LIGHT_HISTORY_THEME,
+} from "../../../../../test/helpers/history-theme";
 import { resolveTheme } from "../themes";
 import { BUNDLED_SHIKI_THEME_IDS } from "../../core/theme/catalog";
 import {
@@ -6,10 +10,16 @@ import {
   FALLBACK_TERMINAL_COLORS,
   setDetectedTerminalColors,
 } from "../../core/theme/terminalColors";
-import { contrastRatio, ensureMinimumContrast } from "../lib/color";
+import { contrastRatio, toOklch } from "../lib/color";
+import { THEMES } from "../themes";
+import { resolveHistoryTitlePalette } from "../history/titlePalette";
+import { planHistoryRowColors, type HistoryRowBand } from "./rowPalette";
 import {
   interactiveLogUsesColor,
   monochromeLogTheme,
+  readableThemeOn,
+  resolveChangeIdColors,
+  resolveHistoryErrorColor,
   resolveInteractiveLogPalette,
   resolveOperationRolePalette,
 } from "./colorPolicy";
@@ -33,18 +43,11 @@ describe("interactive log color policy", () => {
       separator: selected.lineNumberFg,
       relativeTime: selected.muted,
       decoration: selected.addedSignColor,
-      bookmark: ensureMinimumContrast(
-        ensureMinimumContrast(
-          FALLBACK_TERMINAL_COLORS[selected.appearance].palette[ANSI_COLOR_INDEX.magenta]!,
-          selected.background,
-          4.5,
-        ),
-        selected.selectedHunk,
-        3,
-      ),
-      commitId: selected.fileRenamed,
-      commitIdRest: selected.muted,
+      bookmark: FALLBACK_TERMINAL_COLORS[selected.appearance].palette[ANSI_COLOR_INDEX.magenta]!,
+      commitId: palette.bookmark,
+      commitIdRest: selected.text,
       copyAction: selected.copyAction,
+      nativeGraph: selected.text,
       graphLanes: [
         selected.accent,
         selected.addedSignColor,
@@ -181,25 +184,41 @@ describe("bookmark color", () => {
     selectedHunk: "#dad4d3",
   };
 
-  test("meets 4.5:1 on the background and 3:1 on the highlighted row in every built-in theme", () => {
+  /** The bookmark color as a row of this kind draws it. */
+  const drawnOn = (theme: ReturnType<typeof resolveTheme>, band: HistoryRowBand) =>
+    planHistoryRowColors({
+      theme,
+      palette: resolveInteractiveLogPalette(theme),
+      graphColors: [],
+      band,
+      color: true,
+    }).palette.bookmark.toLowerCase();
+
+  test("reads on every kind of row in every built-in theme", () => {
     setDetectedTerminalColors(undefined);
-    for (const id of BUNDLED_SHIKI_THEME_IDS) {
-      const theme = resolveTheme(id, null);
-      const { bookmark } = resolveInteractiveLogPalette(theme);
-      expect(contrastRatio(bookmark, theme.background), id).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(bookmark, theme.selectedHunk), id).toBeGreaterThanOrEqual(3);
-    }
+    for (const theme of THEMES)
+      for (const [band, background] of [
+        ["none", theme.background],
+        ["highlighted", theme.selectedHunk],
+      ] as const)
+        expect(contrastRatio(drawnOn(theme, band), background), theme.id).toBeGreaterThanOrEqual(
+          4.5,
+        );
   });
 
-  test("reproduces Tom's measured colors in Rose Pine Moon and Dawn", () => {
+  test("is the terminal's own magenta wherever that reads, whatever the highlight needs", () => {
     try {
       detectMagenta("#ea9a97");
-      expect(resolveInteractiveLogPalette(moon).bookmark.toLowerCase()).toBe("#ea9a97");
+      expect([drawnOn(moon, "none"), drawnOn(moon, "highlighted")]).toEqual(["#ea9a97", "#fbaaa6"]);
       detectMagenta("#d7827e");
-      expect(resolveInteractiveLogPalette(dawn).bookmark.toLowerCase()).toBe("#9d5f5c");
+      expect([drawnOn(dawn, "none"), drawnOn(dawn, "highlighted")]).toEqual(["#a85855", "#934544"]);
+      // On this theme's rows the magenta reads, and on its highlight it doesn't.
+      const mirage = resolveTheme("ayu-mirage", null);
+      expect(drawnOn(mirage, "none")).toBe("#d7827e");
+      expect(drawnOn(mirage, "highlighted")).not.toBe("#d7827e");
       setDetectedTerminalColors(undefined);
-      expect(resolveInteractiveLogPalette(moon).bookmark.toLowerCase()).toBe("#d27ed2");
-      expect(resolveInteractiveLogPalette(dawn).bookmark.toLowerCase()).toBe("#bc05bc");
+      expect(drawnOn(moon, "none")).toBe("#d457d3");
+      expect(drawnOn(dawn, "none")).toBe("#bc05bc");
     } finally {
       setDetectedTerminalColors(undefined);
     }
@@ -209,13 +228,12 @@ describe("bookmark color", () => {
     try {
       const nord = resolveTheme("nord", null);
       detectMagenta("#ff00ff");
-      const detected = resolveInteractiveLogPalette(nord).bookmark;
-      setDetectedTerminalColors(undefined);
-      const fallback = resolveInteractiveLogPalette(nord).bookmark;
-      expect(detected).not.toBe(fallback);
-      expect(contrastRatio(detected, nord.background)).toBeGreaterThanOrEqual(4.5);
+      expect(resolveInteractiveLogPalette(nord).bookmark).toBe("#ff00ff");
       detectMagenta(undefined);
+      const fallback = resolveInteractiveLogPalette(nord).bookmark;
+      setDetectedTerminalColors(undefined);
       expect(resolveInteractiveLogPalette(nord).bookmark).toBe(fallback);
+      expect(fallback).not.toBe("#ff00ff");
     } finally {
       setDetectedTerminalColors(undefined);
     }
@@ -227,4 +245,99 @@ describe("bookmark color", () => {
     const nord = resolveInteractiveLogPalette(resolveTheme("nord", null));
     expect(nord.bookmark.toLowerCase()).not.toBe(nord.decoration.toLowerCase());
   });
+});
+
+/** How far apart two colors look: their distance in OKLab. */
+function readTestDistance(left: string, right: string) {
+  const [a, b] = [toOklch(left), toOklch(right)];
+  const turn = ((a.hue - b.hue) * Math.PI) / 180;
+  // The law of cosines gives the distance between two hues at their strengths.
+  const across = a.chroma ** 2 + b.chroma ** 2 - 2 * a.chroma * b.chroma * Math.cos(turn);
+  return Math.hypot(a.lightness - b.lightness, Math.sqrt(Math.max(0, across)));
+}
+
+const TEST_BANDS: readonly HistoryRowBand[] = ["none", "highlighted", "marked", "range"];
+
+describe("what stands side by side in a row", () => {
+  /** Name every neighbouring pair that looks closer than `floor(band)`. */
+  const tooClose = (themes: typeof THEMES, floor: (band: HistoryRowBand) => number) =>
+    themes.flatMap((theme) =>
+      TEST_BANDS.flatMap((band) => {
+        const palette = resolveInteractiveLogPalette(theme);
+        const row = planHistoryRowColors({
+          theme,
+          palette,
+          graphColors: [palette.nativeGraph],
+          band,
+          color: true,
+        });
+        const id = resolveChangeIdColors(palette, row.background);
+        const { conflict } = resolveHistoryTitlePalette(theme, row.background);
+        return (
+          [
+            ["unique and rest", id.unique, id.rest],
+            ["unique and conflict", id.unique, conflict],
+            ["time and sign", row.palette.relativeTime, row.accentText],
+          ] as const
+        )
+          .filter(([, left, right]) => readTestDistance(left, right) < floor(band))
+          .map(([pair, left, right]) => `${theme.id} ${band} ${pair}: ${left} ${right}`);
+      }),
+    );
+
+  test("looks apart in every built-in theme", () => {
+    expect(THEMES.length).toBeGreaterThan(60);
+    try {
+      // A light theme can run in a dark terminal, and the other way around.
+      for (const appearance of ["light", "dark"] as const) {
+        setDetectedTerminalColors(FALLBACK_TERMINAL_COLORS[appearance]);
+        expect(tooClose(THEMES, () => 0.04)).toEqual([]);
+      }
+    } finally {
+      setDetectedTerminalColors(undefined);
+    }
+  });
+
+  test("looks apart in Rosé Pine Dawn and Moon with the terminal's own rose", () => {
+    try {
+      for (const [magenta, theme] of [
+        ["#d7827e", { ...TEST_LIGHT_HISTORY_THEME, removedSignColor: "#903341" }],
+        ["#ea9a97", { ...TEST_DARK_HISTORY_THEME, removedSignColor: "#ea6e92" }],
+      ] as const) {
+        const palette = Array<string | undefined>(16);
+        palette[ANSI_COLOR_INDEX.magenta] = magenta;
+        setDetectedTerminalColors({ background: "#000000", foreground: "#ffffff", palette });
+        const resolved = resolveTheme(theme.id, null, [theme]);
+        expect(tooClose([resolved], (band) => (band === "highlighted" ? 0.03 : 0.04))).toEqual([]);
+      }
+    } finally {
+      setDetectedTerminalColors(undefined);
+    }
+  });
+});
+
+test("a refusal's `Error:` reads on the surface it stands on, and keeps a red that does", () => {
+  // Rebase draws it on the list's background, the other docks on the panel.
+  const theme = {
+    ...resolveTheme("nord", null),
+    background: "#303030",
+    panel: "#101010",
+    removedSignColor: "#e05050",
+  };
+  for (const surface of [theme.background, theme.panel])
+    expect(contrastRatio(resolveHistoryErrorColor(theme, surface), surface)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+  const dracula = resolveTheme("dracula", null);
+  expect(resolveHistoryErrorColor(dracula, dracula.background)).toBe(dracula.removedSignColor);
+});
+
+test("a color around the list changes only for the surface that needs it", () => {
+  const dark = resolveTheme("github-dark-default", null);
+  expect(readableThemeOn(dark, dark.background).accent).toBe(dark.accent);
+  const mixed = { ...dark, background: "#ffffff", panelAlt: "#101010", accent: "#777777" };
+  for (const surface of [mixed.background, mixed.panelAlt])
+    expect(contrastRatio(readableThemeOn(mixed, surface).accent, surface)).toBeGreaterThanOrEqual(
+      4.5,
+    );
 });

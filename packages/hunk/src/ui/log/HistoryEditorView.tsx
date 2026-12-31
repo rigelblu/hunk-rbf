@@ -1,6 +1,7 @@
 /** Keep editor preparation and actual attention beside history without another Apply or result report. */
 import type { HistoryOperationViewFlow } from "./historyOperationTypes";
 import type { HistoryMutationModalFrame } from "./mutationFlow";
+import { readableThemeOn } from "./colorPolicy";
 import { DialogActionRow, type ConfirmDialogAction } from "../components/chrome/ConfirmDialog";
 import { wrapText } from "../lib/text";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
@@ -88,6 +89,7 @@ export function HistoryEditorView({
   frame: HistoryMutationModalFrame;
 }) {
   const layout = historyEditorLayout(flow, frame);
+  const theme = readableThemeOn(frame.theme, frame.theme.panel);
   return (
     <box
       onMouseScroll={(event) => {
@@ -109,16 +111,16 @@ export function HistoryEditorView({
         paddingLeft: 1,
         paddingRight: 1,
         flexDirection: "column",
-        backgroundColor: frame.theme.panel,
+        backgroundColor: theme.panel,
       }}
     >
       {layout.lines.map((line, index) => (
-        <text key={index} fg={frame.theme.text}>
+        <text key={index} fg={theme.text}>
           {line}
         </text>
       ))}
       {layout.actions.length ? (
-        <DialogActionRow actions={layout.actions} theme={frame.theme} primaryMouseOnly compact />
+        <DialogActionRow actions={layout.actions} theme={theme} primaryMouseOnly compact />
       ) : null}
     </box>
   );

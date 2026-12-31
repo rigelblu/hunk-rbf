@@ -595,7 +595,15 @@ theme = "github-dark-dimmed"
 
 History opens in the member of a complete appearance pair that matches macOS and switches when macOS does, while `hunk log --static` still prints with the dark member. Press `t` to inspect or change the active history theme. Color suppression, including `--color never`, still applies.
 
-History keeps your theme's colors and lightens or darkens only the ones too faint to read where they're drawn, up to 4.5:1 for text and 3:1 for the graph and marks, so a faint color can look a little different there than in review. The highlight stays your theme's `selectedHunk`, and a color that already reads is drawn exactly as you set it.
+History takes its colors from your theme:
+
+- **Your text color:** titles, change IDs and the graph as JJ draws it
+- **Your terminal's magenta:** bookmarks and an ID's unique letters
+- **`removedSignColor`:** `conflict`, `(divergent)`, and the `×` of a conflicted revision
+- **`fileModified`, where it is a yellow:** `(empty)` and `(no description set)`. In a theme without one they keep Hunk's yellow
+- **`muted`:** the time. **`accent`:** the `✓` and the keys below the list
+
+It makes only those lighter or darker that are too faint to read where they're drawn, up to 4.5:1 for text and 3:1 for the graph and marks. Their hue stays, so a faint color can look a little different there than in review. The highlight stays your theme's `selectedHunk`, and a color that already reads is drawn exactly as you set it.
 
 # 🔵⋯ Use the terminal palette
 

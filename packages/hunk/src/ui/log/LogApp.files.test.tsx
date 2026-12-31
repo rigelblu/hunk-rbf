@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { KeyEvent } from "@opentui/core";
+import { KeyEvent, TextAttributes } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
+import { TEST_LIGHT_HISTORY_THEME } from "../../../../../test/helpers/history-theme";
 import { createTestExtensionSession } from "../../../../../test/helpers/extension-session";
 import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import { createInteractiveSessionInitialization } from "../../core/session/initialization";
@@ -16,6 +17,7 @@ import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-h
 import { BUNDLED_SHIKI_THEME_IDS } from "../../core/theme/catalog";
 import { contrastRatio } from "../lib/color";
 import { ThemeController } from "../theme/controller";
+import { resolveHistoryTitlePalette } from "../history/titlePalette";
 import { resolveTheme } from "../themes";
 import { LogApp } from "./LogApp";
 import { LogController } from "./controller";
@@ -36,7 +38,10 @@ async function mountTestHistory({
   keybindings = {} as InteractiveHistoryRuntime["keybindings"],
   mutations = undefined as InteractiveHistoryRuntime["mutations"],
   beforeReopen = async () => {},
+  beforeOutcome = async () => {},
   theme = "",
+  /** Rows of JJ's graph, and whether each revision has a conflict. */
+  nodes = undefined as readonly { graph: string; hasConflict?: boolean }[] | undefined,
 } = {}) {
   const bodies: [string, string, string][] = [
     ["@  ", "│  ", "│  "],
@@ -67,7 +72,19 @@ async function mountTestHistory({
         authorName: "Ada",
         authoredAt: "2026-10-11T00:00:00Z",
         decorations: [],
-        ...(graphStyle === "native" ? { nativeGraph: { body, after: [] } } : {}),
+        ...(graphStyle === "native"
+          ? {
+              nativeGraph: {
+                body: (nodes ? [nodes[index]!.graph, body[1], body[2]] : body) as [
+                  string,
+                  string,
+                  string,
+                ],
+                after: [],
+              },
+            }
+          : {}),
+        ...(nodes?.[index]!.hasConflict ? { hasConflict: true } : {}),
       })),
       done: true,
     }),
@@ -120,12 +137,19 @@ async function mountTestHistory({
     <LogApp
       controller={controller}
       runtime={runtime}
-      onOutcome={async (outcome) => void outcomes.push(outcome)}
+      onOutcome={async (outcome) => {
+        outcomes.push(outcome);
+        await beforeOutcome();
+      }}
       sessionViewPreferences={preferences}
       autoRefreshEnabled={false}
       onAutoRefreshEnabledChange={() => {}}
       refreshOnMountGeneration={0}
-      themeController={new ThemeController(theme ? { initialTheme: theme } : {})}
+      themeController={
+        new ThemeController(
+          theme ? { initialTheme: theme, customThemes: [TEST_LIGHT_HISTORY_THEME] } : {},
+        )
+      }
       useColor={theme !== ""}
     />,
     { width, height },
@@ -785,4 +809,112 @@ test.each([...BUNDLED_SHIKI_THEME_IDS])("a file's ✓ reads in %s", async (theme
     for (const [index, name] of names.entries())
       expect(colors[index]![0]).not.toBe(capturedTestColorToHex(name.fg)!);
   }
+});
+
+test("only the sign JJ gives a conflicted revision is red, wherever it stands", async () => {
+  for (const [graph, sign] of [
+    ["×  ", "×"],
+    ["│ × ", "×"],
+    ["x  ", "x"],
+    ["@  ", ""],
+    ["◆  ", ""],
+    ["C  ", ""],
+    ["mix", ""],
+    ["mix×", ""],
+    ["│ …", ""],
+  ] as const)
+    for (const [hasConflict, theme] of [
+      [true, "nord"],
+      [false, "nord"],
+      [true, ""],
+    ] as const) {
+      const { setup } = await mountTestHistory({
+        theme,
+        nodes: [{ graph: "○  " }, { graph, hasConflict }, { graph: "×  " }],
+      });
+      const { lines } = setup.captureSpans();
+      const row = lines.find(({ spans }) =>
+        spans
+          .map(({ text }) => text)
+          .join("")
+          .includes("kkkkkkk1"),
+      )!;
+      const red = resolveHistoryTitlePalette(resolveTheme("nord", null)).conflict.toLowerCase();
+      const isRed = (span: (typeof row.spans)[number]) =>
+        capturedTestColorToHex(span.fg)?.toLowerCase() === red;
+      const signs = row.spans.filter((span) => isRed(span) && !span.text.includes("conflict"));
+      const where = `${graph} ${hasConflict} ${theme}`;
+      expect(
+        signs.map(({ text }) => text),
+        where,
+      ).toEqual(hasConflict && theme && sign ? [sign] : []);
+      for (const { attributes } of signs) expect(attributes & TextAttributes.BOLD).toBeTruthy();
+      // Without color, a bold sign would be the one thing that changed.
+      if (!theme && sign)
+        for (const span of row.spans.filter(({ text }) => text.includes(sign)))
+          expect(span.attributes & TextAttributes.BOLD, where).toBe(0);
+      // The last revision's `×` comes from a template of the user's: it has no conflict.
+      expect(
+        lines.flatMap(({ spans }) => spans).filter((s) => isRed(s) && s.text === "×").length,
+      ).toBe(hasConflict && theme && sign === "×" ? 1 : 0);
+    }
+});
+
+test.each(["rose-pine-dawn", "rose-pine-moon", "github-light-default", "dracula"])(
+  "the lines below the list read in %s",
+  async (theme) => {
+    const { press, setup, frame } = await mountTestHistory({ theme });
+    await press("m");
+    await frame();
+    const base = resolveTheme(theme, null);
+    const spans = setup
+      .captureSpans()
+      .lines.slice(-4)
+      .flatMap((line) => line.spans);
+    const words = spans.filter(({ text }) => /[a-z]/i.test(text));
+    expect(words.map(({ text }) => text).join(" ")).toContain("Unselect");
+    for (const { text, fg } of words)
+      expect(
+        [text, contrastRatio(capturedTestColorToHex(fg)!, base.background) >= 4.5],
+        theme,
+      ).toEqual([text, true]);
+  },
+);
+
+test("the words while a review opens read, in a theme that draws them too faint", async () => {
+  const faint = resolveTheme(TEST_LIGHT_HISTORY_THEME.id, null, [TEST_LIGHT_HISTORY_THEME]);
+  for (const color of [faint.muted, faint.accent])
+    expect(contrastRatio(color, faint.background)).toBeLessThan(4.5);
+  let finish = () => {};
+  const { press, setup, frame } = await mountTestHistory({
+    theme: faint.id,
+    beforeOutcome: () => new Promise((resolve) => (finish = () => resolve())),
+  });
+  await press("\r");
+  await framesUntil(frame, "Preparing review…");
+  const words = setup
+    .captureSpans()
+    .lines.flatMap(({ spans }) => spans)
+    .filter(({ text }) => /Preparing review|commit 0/.test(text));
+  expect(words).toHaveLength(2);
+  for (const { text, fg } of words)
+    expect([text, contrastRatio(capturedTestColorToHex(fg)!, faint.background) >= 4.5]).toEqual([
+      text,
+      true,
+    ]);
+  await act(async () => finish());
+});
+
+test("a revision without files says so in words that read", async () => {
+  const theme = resolveTheme(TEST_LIGHT_HISTORY_THEME.id, null, [TEST_LIGHT_HISTORY_THEME]);
+  const { press, setup, frame } = await mountTestHistory({ theme: theme.id });
+  await press("l");
+  await framesUntil(frame, "No changed files");
+  const note = setup
+    .captureSpans()
+    .lines.flatMap(({ spans }) => spans)
+    .find(({ text }) => text.includes("No changed files"))!;
+  expect(contrastRatio(capturedTestColorToHex(note.fg)!, theme.background)).toBeGreaterThanOrEqual(
+    4.5,
+  );
 });

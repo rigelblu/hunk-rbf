@@ -86,6 +86,7 @@ import {
   resolveChangeIdColors,
   resolveInteractiveLogPalette,
   resolveOperationRolePalette,
+  readableThemeOn,
 } from "./colorPolicy";
 import { mutationSafeLines } from "./mutationPresentation";
 import { splitHistoryTitle, planHistoryTitlePrefix } from "../history/title";
@@ -154,11 +155,14 @@ function HistoryGraphLine({
   colors,
   textColor,
   workingCopyBlock,
+  conflictColor,
 }: {
   text: string;
   colors: readonly string[];
   textColor: string;
   workingCopyBlock?: { letter: string; fill: string };
+  /** Set on a conflicted revision's own line in JJ's graph: the color of the sign JJ gives it. */
+  conflictColor?: string;
 }) {
   const at = workingCopyBlock ? text.indexOf(JJ_WORKING_COPY_NODE) : -1;
   if (workingCopyBlock && at >= 0) {
@@ -178,6 +182,21 @@ function HistoryGraphLine({
   if (colors.length === 1) {
     // Words start at the first `(`. A narrow screen can cut `(elided revisions)` before its end.
     const wordsAt = text.indexOf("(");
+    // A template of the user's can draw words here, so an `x` counts only on its own.
+    const signAt = conflictColor ? text.search(/(?<![\p{L}\p{N}])[×x](?![\p{L}\p{N}])/u) : -1;
+    if (signAt >= 0 && (wordsAt < 0 || signAt < wordsAt)) {
+      const end = wordsAt < 0 ? text.length : wordsAt;
+      return (
+        <text style={{ height: 1, flexShrink: 0 }} fg={colors[0]}>
+          {text.slice(0, signAt)}
+          <span fg={conflictColor}>
+            <b>{text[signAt]}</b>
+          </span>
+          {text.slice(signAt + 1, end)}
+          <span fg={textColor}>{text.slice(end)}</span>
+        </text>
+      );
+    }
     if (wordsAt >= 0) {
       return (
         <text style={{ height: 1, flexShrink: 0 }}>
@@ -380,10 +399,13 @@ export function LogApp({
   // theme: it has no background to choose one against.
   const surfaceTheme = runtime.transparentBackground ? withTransparentSurfaces(theme) : theme;
   const logPalette = resolveInteractiveLogPalette(theme);
-  const graphColors =
-    snapshot.presentation.graph && snapshot.graphStyle !== "native"
-      ? logPalette.graphLanes
-      : [logPalette.timeline];
+  const graphColors = !snapshot.presentation.graph
+    ? [logPalette.timeline]
+    : snapshot.graphStyle === "native"
+      ? [logPalette.nativeGraph]
+      : logPalette.graphLanes;
+  // The lines around the list stand on its background.
+  const readableTheme = useMemo(() => readableThemeOn(theme, theme.background), [theme]);
   const highlightedFile = planHistoryRowColors({
     theme,
     palette: logPalette,
@@ -2005,7 +2027,7 @@ export function LogApp({
         return (
           <box key={index} style={{ height: 1, flexDirection: "row" }}>
             <text
-              fg={actionContext && index === 0 ? theme.text : theme.muted}
+              fg={actionContext && index === 0 ? theme.text : readableTheme.muted}
               style={{ height: 1, flexGrow: copyWords ? 0 : 1, flexShrink: 0 }}
             >
               {actionContext && index === 0 ? (
@@ -2033,7 +2055,7 @@ export function LogApp({
               )}
             </text>
             {copyWords ? (
-              <text fg={theme.muted} style={{ height: 1, flexGrow: 1 }}>
+              <text fg={readableTheme.muted} style={{ height: 1, flexGrow: 1 }}>
                 {copyWords}
               </text>
             ) : null}
@@ -2084,7 +2106,7 @@ export function LogApp({
             row.kind === "blank" ? (
               <box key={index} style={{ width: "100%", height: 1 }} />
             ) : (
-              <text key={index} fg={row.kind === "revset" ? theme.text : theme.muted}>
+              <text key={index} fg={row.kind === "revset" ? theme.text : readableTheme.muted}>
                 {row.text}
               </text>
             ),
@@ -2121,16 +2143,16 @@ export function LogApp({
                 ? `Opening ${openingCommit.count} commits`
                 : "Opening commit"}
             </text>
-            <text fg={theme.accent}>
+            <text fg={readableTheme.accent}>
               {fitText(
                 `${openingCommit.id} · ${openingCommit.subject}`,
                 Math.max(1, terminal.width - 4),
               )}
             </text>
-            <text fg={theme.muted}>Preparing review…</text>
+            <text fg={readableTheme.muted}>Preparing review…</text>
           </box>
         ) : snapshot.historyDone && visible.length === 0 ? (
-          <text fg={theme.muted}>
+          <text fg={readableTheme.muted}>
             {snapshot.query?.mode === "custom" ? "No revisions match this revset." : "No commits"}
           </text>
         ) : (
@@ -2675,6 +2697,13 @@ export function LogApp({
                             colors={rowColors.graphColors}
                             textColor={rowColors.graphText}
                             workingCopyBlock={workingCopyBlock}
+                            conflictColor={
+                              useColor &&
+                              projected.metadataHeader &&
+                              row.commit.hasConflict === true
+                                ? titlePalette.conflict
+                                : undefined
+                            }
                           />
                           <HistoryGraphLine
                             text={projected.continuation}
@@ -2834,7 +2863,7 @@ export function LogApp({
                         colors={{
                           text: betweenRows.text,
                           sign: betweenRows.accentText,
-                          muted: betweenRows.muted,
+                          muted: readableTheme.muted,
                           conflict: resolveHistoryTitlePalette(theme, undefined, useColor).conflict,
                         }}
                         onFileMouseUp={handleFileMouseUp}
@@ -2892,7 +2921,7 @@ export function LogApp({
           }}
         >
           {queryView.bottom.map((line, index) => (
-            <text key={index} fg={theme.muted}>
+            <text key={index} fg={readableTheme.muted}>
               {line}
             </text>
           ))}
@@ -2909,7 +2938,7 @@ export function LogApp({
           }}
         >
           {scopeLines.map((line, index) => (
-            <text key={index} fg={theme.muted}>
+            <text key={index} fg={readableTheme.muted}>
               {line}
             </text>
           ))}
@@ -2935,12 +2964,18 @@ export function LogApp({
           }}
         >
           {selectionStatusLines.map((line, index) => (
-            <text key={index} fg={theme.muted} style={{ height: 1 }}>
+            <text key={index} fg={readableTheme.muted} style={{ height: 1 }}>
               {line}
             </text>
           ))}
           {selectionFooter.actionRows.map((actions, index) => (
-            <DialogActionRow key={index} actions={actions} theme={theme} primaryMouseOnly compact />
+            <DialogActionRow
+              key={index}
+              actions={actions}
+              theme={readableTheme}
+              primaryMouseOnly
+              compact
+            />
           ))}
         </box>
       ) : (
@@ -2970,7 +3005,7 @@ export function LogApp({
             prompt: statusLineState.prompt,
           }}
           terminalWidth={terminal.width}
-          theme={theme}
+          theme={readableThemeOn(theme, theme.panelAlt)}
           backgroundColor={surfaceTheme.panelAlt}
           onCloseMenu={menu.closeMenu}
           onItemClick={(id) => {

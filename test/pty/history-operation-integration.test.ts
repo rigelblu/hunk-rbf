@@ -21,7 +21,7 @@ import {
   createTestTerminalResponder,
   TEST_TERMINAL_PALETTE_A,
 } from "../helpers/terminalResponderTest";
-import { ensureMinimumContrast } from "../../packages/hunk/src/ui/lib/color";
+import { raiseContrastInHue } from "../../packages/hunk/src/ui/lib/color";
 import { resolveOperationRolePalette } from "../../packages/hunk/src/ui/log/colorPolicy";
 import { resolveTheme } from "../../packages/hunk/src/ui/themes";
 import { supportsDescribeProfile } from "../../packages/hunk-jj/src/mutationDescribeProfile";
@@ -5014,7 +5014,7 @@ describe("Rebase reads like jjui", () => {
           expect(span!.flags & StyleFlags.BOLD, `${view} ${state}`).toBe(StyleFlags.BOLD);
           expect(span!.bg, `${view} ${state}: row background`).toBeTruthy();
           // nord's accent raised to 4.5:1 against this row, through the shared role palette.
-          const move = hex(ensureMinimumContrast(nord.accent, span!.bg!, 4.5));
+          const move = hex(raiseContrastInHue(nord.accent, span!.bg!, 4.5));
           expect(hex(resolveOperationRolePalette(nord, "move", span!.bg!, true).fg)).toBe(move);
           expect(hex(span!.fg), `${view} ${state}: << move >> color`).toBe(move);
         };

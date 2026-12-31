@@ -1,4 +1,5 @@
 /** Draw the captured summary with quiet actions and actual inline refusal or recovery. */
+import { readableThemeOn } from "./colorPolicy";
 import { useRef } from "react";
 import { MouseButton, type MouseEvent as TuiMouseEvent } from "@opentui/core";
 import {
@@ -282,6 +283,7 @@ export function HistorySummaryView({
         </text>
       </ConfirmDialog>
     );
+  const theme = readableThemeOn(frame.theme, frame.theme.panel);
   return (
     <box
       style={{
@@ -290,7 +292,7 @@ export function HistorySummaryView({
         paddingLeft: 1,
         paddingRight: 1,
         flexDirection: "column",
-        backgroundColor: frame.theme.panel,
+        backgroundColor: theme.panel,
       }}
       onMouseScroll={(event) => {
         event.stopPropagation();
@@ -300,12 +302,12 @@ export function HistorySummaryView({
       }}
     >
       {layout.body.map((line, i) => (
-        <text key={i} fg={frame.theme.text} style={{ height: 1 }}>
+        <text key={i} fg={theme.text} style={{ height: 1 }}>
           {fitText(line || " ", layout.width)}
         </text>
       ))}
       {layout.overflow ? (
-        <text fg={frame.theme.muted} style={{ height: 1 }}>
+        <text fg={theme.muted} style={{ height: 1 }}>
           PgUp/PgDn scroll
         </text>
       ) : null}
@@ -313,15 +315,10 @@ export function HistorySummaryView({
         <box key={i} style={{ height: 1, flexDirection: "row" }}>
           {row.map((slot, j) => (
             <box key={slot.id} style={{ height: 1, flexDirection: "row" }}>
-              {j ? <text fg={frame.theme.badgeNeutral}> </text> : null}
+              {j ? <text fg={theme.badgeNeutral}> </text> : null}
               <box style={{ width: slot.width, height: 1 }}>
                 {slot.action ? (
-                  <DialogActionRow
-                    actions={[slot.action]}
-                    theme={frame.theme}
-                    primaryMouseOnly
-                    compact
-                  />
+                  <DialogActionRow actions={[slot.action]} theme={theme} primaryMouseOnly compact />
                 ) : null}
               </box>
             </box>
@@ -329,7 +326,7 @@ export function HistorySummaryView({
         </box>
       ))}
       {layout.actionRows.map((actions, i) => (
-        <DialogActionRow key={i} actions={actions} theme={frame.theme} primaryMouseOnly compact />
+        <DialogActionRow key={i} actions={actions} theme={theme} primaryMouseOnly compact />
       ))}
     </box>
   );

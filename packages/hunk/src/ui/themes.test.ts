@@ -657,10 +657,10 @@ describe("themes", () => {
     expect(failures).toEqual([]);
   });
 
-  test("the question's verb and change ids read on the band in every built-in theme", () => {
+  test("the question's verb reads on the band in every built-in theme", () => {
     const failures = availableThemes(undefined, null).flatMap((theme) =>
       themeContrastFailures(
-        (["questionVerb", "questionIdUnique", "questionIdRest"] as const).map((role) => ({
+        (["questionVerb"] as const).map((role) => ({
           label: `${theme.id} ${role}`,
           foreground: theme[role],
           background: theme.questionBand,
@@ -671,7 +671,7 @@ describe("themes", () => {
     expect(failures).toEqual([]);
   });
 
-  test("the question's inks come from fileModified, fileRenamed and muted, moved only to 4.5:1", () => {
+  test("the question's verb comes from fileModified, moved only to 4.5:1", () => {
     const [dawn, moon] = availableThemes(
       [
         {
@@ -695,14 +695,7 @@ describe("themes", () => {
       ],
       null,
     ).slice(-2);
-    const inks = (theme: typeof dawn) => [
-      theme!.questionVerb,
-      theme!.questionIdUnique,
-      theme!.questionIdRest,
-    ];
-
-    expect(inks(dawn)).toEqual(["#7f6b11", "#59735f", "#6d6984"]);
-    expect(inks(moon)).toEqual(["#f6c177", "#9bced6", "#a5a2b7"]);
+    expect([dawn!.questionVerb, moon!.questionVerb]).toEqual(["#7f6b11", "#f6c177"]);
   });
 
   test("question band mixes fileModified into the footer, 15% in light and 12% in dark", () => {

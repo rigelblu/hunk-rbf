@@ -14,7 +14,7 @@ import {
 import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
 import { capturedTestColorToHex } from "../../../../../test/helpers/test-color-helpers";
-import { contrastRatio } from "../lib/color";
+import { contrastRatio, raiseContrastInHue } from "../lib/color";
 import { measureTextWidth } from "../lib/text";
 import { createTestExtensionSession } from "../../../../../test/helpers/extension-session";
 import {
@@ -37,7 +37,11 @@ import type { HistoryMutationModalFrame } from "./mutationFlow";
 import { HistoryMutationFlowController } from "./HistoryMutationFlowController";
 import { squashDockLayout } from "./HistoryOperationView";
 import { resolveTheme, THEMES } from "../themes";
-import { resolveInteractiveLogPalette, resolveOperationRolePalette } from "./colorPolicy";
+import {
+  resolveChangeIdColors,
+  resolveInteractiveLogPalette,
+  resolveOperationRolePalette,
+} from "./colorPolicy";
 import { planHistoryRowColors } from "./rowPalette";
 
 /** Settle controller input, React commits and terminal geometry after a gesture. */
@@ -885,8 +889,8 @@ test("Abandon's question keeps its colors on its own text, and its band off the 
   /** Read the band's rows, and the text on them drawn in the change id's two styles or the verb's. */
   const read = () => {
     const rows = f.bandRows();
-    const apart = [f.theme.questionVerb, f.theme.questionIdUnique, f.theme.questionIdRest].map(
-      (color) => color.toLowerCase(),
+    const apart = [f.theme.questionVerb, readTestQuestionIds(f.theme).unique].map((color) =>
+      color.toLowerCase(),
     );
     const styled = f.setup
       .captureSpans()
@@ -907,7 +911,7 @@ test("Abandon's question keeps its colors on its own text, and its band off the 
     await f.key("a");
     const top = read();
     expect(top.rows[0]).toContain("Abandon 11111111");
-    expect(top.styled).toEqual(["Abandon", "111", "11111"]);
+    expect(top.styled).toEqual(["Abandon", "111"]);
     const hint = (await f.frame()).split("\n").find((line) => line.includes("PgUp"))!;
     expect(hint).toBeDefined();
     expect(f.backgroundsOf(hint.trim())).toEqual(new Set([f.theme.panel]));
@@ -1251,14 +1255,9 @@ for (const [themeId, color] of [
       const ink = (hex: string) => (color ? hex.toLowerCase() : plain);
       expect(drawn).toEqual([
         { text: "Abandon", fg: ink(f.theme.questionVerb), bold: true },
-        { text: "111", fg: ink(f.theme.questionIdUnique), bold: true },
-        ...(color
-          ? [
-              { text: "11111", fg: ink(f.theme.questionIdRest), bold: false },
-              { text: '"History subject 0"?', fg: ink(f.theme.text), bold: false },
-            ]
-          : // Neighbours with the same color and weight come back from the screen as one span.
-            [{ text: '11111 "History subject 0"?', fg: plain, bold: false }]),
+        { text: "111", fg: ink(readTestQuestionIds(f.theme).unique), bold: true },
+        // The rest of the id has the question's own color, so the screen gives both back as one span.
+        { text: '11111 "History subject 0"?', fg: ink(f.theme.text), bold: false },
       ]);
     } finally {
       await f.close();
@@ -1318,8 +1317,8 @@ for (const [themeId, color] of [
         ["zs", "konqns"],
         ["uyn", "omktk"],
       ] as const) {
-        expect(drawn(unique)).toEqual({ fg: ink(theme.questionIdUnique), bold: true });
-        expect(drawn(rest)).toEqual({ fg: ink(theme.questionIdRest), bold: false });
+        expect(drawn(unique)).toEqual({ fg: ink(readTestQuestionIds(theme).unique), bold: true });
+        expect(drawn(rest)).toEqual({ fg: ink(readTestQuestionIds(theme).rest), bold: false });
       }
       expect(plain).toEqual({ fg: ink(theme.text), bold: false });
     } finally {
@@ -4561,24 +4560,28 @@ function highlightTestRow(id: string) {
   });
 }
 
+/** The colors a question draws a change id in: its rows' own, readable on the question's band. */
+const readTestQuestionIds = (theme: ReturnType<typeof resolveTheme>) =>
+  resolveChangeIdColors(resolveInteractiveLogPalette(theme), theme.questionBand);
+
 /** The colors of one rose-pine light and dark pair, and what each row state should draw. */
 const TEST_CHANGE_ID_THEMES = [
   {
     theme: TEST_LIGHT_HISTORY_THEME,
     rows: {
-      ordinary: ["#5b7561", "#716d89"],
-      highlighted: ["#4b6150", "#5d5a71"],
-      marked: ["#546d5a", "#68657e"],
-      range: ["#59735f", "#6d6984"],
+      ordinary: ["#bc05bc", "#575279"],
+      highlighted: ["#a509a5", "#575279"],
+      marked: ["#b706b7", "#575279"],
+      range: ["#bc05bc", "#575279"],
     },
   },
   {
     theme: TEST_DARK_HISTORY_THEME,
     rows: {
-      ordinary: ["#9bced6", "#8b87a3"],
-      highlighted: ["#9bced6", "#c0bdcd"],
-      marked: ["#9bced6", "#9d9ab1"],
-      range: ["#9bced6", "#9490aa"],
+      ordinary: ["#d457d3", "#e0def4"],
+      highlighted: ["#ff9dfc", "#e0def4"],
+      marked: ["#e86be7", "#e0def4"],
+      range: ["#de61dd", "#e0def4"],
     },
   },
 ] as const;
@@ -4829,75 +4832,79 @@ function findTestLine(history: ReturnType<typeof readTestHistory>, text: string)
 const TEST_ROW_INKS = [
   {
     theme: TEST_LIGHT_HISTORY_THEME.id,
-    dayHeading: "#5b7561",
-    elided: "#677274",
+    dayHeading: "#4e7a5a",
+    elided: "#607376",
+    /** JJ's own graph has the text color, on every row. */
+    nativeGraph: "#575279",
     rows: {
       marked: {
-        graph: "#7b878a",
-        name: "#546d5a",
-        bookmark: "#b805b8",
-        copy: "#89838c",
-        time: "#68657e",
+        graph: "#75878b",
+        name: "#467151",
+        bookmark: "#b706b7",
+        copy: "#89828d",
+        time: "#696582",
       },
       range: {
-        graph: "#7f8c8e",
-        name: "#59735f",
+        graph: "#7b8d91",
+        name: "#4a7655",
         bookmark: "#bc05bc",
-        copy: "#8c8790",
-        time: "#6d6984",
-        rail: "#55939d",
+        copy: "#8d8791",
+        time: "#6d6987",
+        rail: "#54929d",
       },
       highlighted: {
-        graph: "#6d787b",
-        name: "#4b6150",
-        bookmark: "#a504a5",
-        copy: "#7a767d",
-        time: "#5d5a71",
-        rail: "#4a7f89",
+        graph: "#697b7f",
+        name: "#3a6646",
+        bookmark: "#a509a5",
+        copy: "#7c757f",
+        time: "#5c5875",
+        rail: "#42808b",
       },
       ordinary: {
-        graph: "#839093",
-        name: "#5b7561",
+        graph: "#7d9094",
+        name: "#4e7a5a",
         bookmark: "#bc05bc",
-        copy: "#928c95",
-        time: "#716d89",
+        copy: "#928b96",
+        time: "#706c8a",
       },
     },
   },
   {
     theme: TEST_DARK_HISTORY_THEME.id,
     dayHeading: "#9bced6",
-    elided: "#838d8f",
+    elided: "#7d8d90",
+    /** JJ's own graph has the text color, on every row. */
+    nativeGraph: "#e0def4",
     rows: {
       marked: {
-        graph: "#768183",
+        graph: "#718184",
         name: "#5cc1a3",
-        bookmark: "#d27fd2",
-        copy: "#7e7d8e",
-        time: "#9d9ab1",
+        bookmark: "#e86be7",
+        copy: "#7e7c90",
+        time: "#9d99b7",
       },
       range: {
-        graph: "#6c787a",
+        graph: "#67777a",
         name: "#5cc1a3",
-        bookmark: "#d27ed2",
-        copy: "#757486",
-        time: "#9490aa",
+        bookmark: "#de61dd",
+        copy: "#757387",
+        time: "#9490ae",
         rail: "#9bced6",
       },
       highlighted: {
-        graph: "#969ea0",
-        name: "#7eceb6",
-        bookmark: "#e3aee3",
-        copy: "#9c9ba8",
-        time: "#c0bdcd",
+        graph: "#8f9fa3",
+        name: "#6dd1b3",
+        bookmark: "#ff9dfc",
+        copy: "#9c9aaf",
+        time: "#c0bcdb",
         rail: "#9bced6",
       },
       ordinary: {
-        graph: "#636f72",
+        graph: "#607073",
         name: "#5cc1a3",
-        bookmark: "#d27ed2",
-        copy: "#6c6b7e",
-        time: "#8b87a3",
+        bookmark: "#d457d3",
+        copy: "#6e6c80",
+        time: "#8b87a4",
       },
     },
   },
@@ -4933,7 +4940,10 @@ for (const inks of TEST_ROW_INKS)
           // JJ style writes names, author and time on the first line, beside the change id.
           const meta = view === "jj style" ? top : below;
           const node = below.text.match(/[│|]/)![0];
-          expect([kind, readTestInk(below, node)]).toEqual([kind, expected.graph]);
+          expect([kind, readTestInk(below, node)]).toEqual([
+            kind,
+            view === "jj style" ? inks.nativeGraph : expected.graph,
+          ]);
           expect([
             kind,
             readTestInk(meta, `ws-${row}`),
@@ -4961,7 +4971,7 @@ for (const inks of TEST_ROW_INKS)
         } else {
           const { line } = findTestLine(history, "(elided revisions)");
           expect([readTestInk(line, "~"), readTestInk(line, "elided")]).toEqual([
-            inks.rows.ordinary.graph,
+            inks.nativeGraph,
             inks.elided,
           ]);
         }
@@ -5013,7 +5023,7 @@ test("a lane joining under the highlighted row's cutoff keeps the ordinary graph
     const at = line.text.indexOf("│╯│╯");
     expect(at).toBeGreaterThanOrEqual(0);
     // The second lane's theme color is too faint, and differs again on the highlight.
-    expect([line.cells[at]!.fg, line.cells[at + 2]!.fg]).toEqual(["#56949f", "#74967c"]);
+    expect([line.cells[at]!.fg, line.cells[at + 2]!.fg]).toEqual(["#56949f", "#6b9876"]);
   } finally {
     await f.close();
   }
@@ -5026,7 +5036,7 @@ for (const inks of TEST_ROW_INKS)
       const { line } = findTestLine(readTestHistory(f.setup), "(el");
       expect(line.text).not.toContain("(elided revisions)");
       expect([readTestInk(line, "~"), readTestInk(line, "(el")]).toEqual([
-        inks.rows.ordinary.graph,
+        inks.nativeGraph,
         inks.elided,
       ]);
     } finally {
@@ -5040,7 +5050,7 @@ test("a refused destination's third-line names stay dimmed and readable", async 
     await f.key("down");
     await f.key("R");
     const { line } = findTestLine(readTestHistory(f.setup), TEST_LONG_NAME);
-    expect(readTestInk(line, TEST_LONG_NAME)).toBe("#9c99b0");
+    expect(readTestInk(line, TEST_LONG_NAME)).toBe("#9d99b7");
   } finally {
     await f.close();
   }
@@ -6301,7 +6311,10 @@ for (const width of [100, 54])
       const expected = {
         author: palette.author.toLowerCase(),
         time: palette.relativeTime.toLowerCase(),
-        summary: palette.bookmark.toLowerCase(),
+        summary: raiseContrastInHue(
+          palette.bookmark,
+          resolveTheme("nord", null).background,
+        ).toLowerCase(),
         refs: palette.decoration.toLowerCase(),
       };
       expect(palette.bookmark.toLowerCase()).not.toBe(palette.decoration.toLowerCase());
@@ -6440,7 +6453,8 @@ test("the jj view paints (@) in the decoration color and the bookmark run in the
   try {
     await f.frame();
     expect(colorOf("(@)")).toBe(palette.decoration.toLowerCase());
-    expect(colorOf("on-wc*")).toBe(palette.bookmark.toLowerCase());
+    const { background } = resolveTheme("nord", null);
+    expect(colorOf("on-wc*")).toBe(raiseContrastInHue(palette.bookmark, background).toLowerCase());
     expect(palette.bookmark.toLowerCase()).not.toBe(palette.decoration.toLowerCase());
   } finally {
     await f.close();
@@ -7181,6 +7195,93 @@ for (const theme of [TEST_LIGHT_HISTORY_THEME, TEST_DARK_HISTORY_THEME])
       }
       expect(backgrounds.size).toBe(3);
     });
+
+/** What stands around the list: the keys that bring it there, and words that prove it is. */
+const TEST_LINES_AROUND: readonly (readonly [string, readonly string[], string])[] = [
+  ["the keys", [], "Select"],
+  ["a notice", ["y"], "commit"],
+  ["Abandon's question", ["a"], "Enter Abandon"],
+  ["a Squash destination", ["S", "down"], "Esc Cancel"],
+  ["a Squash destination out of view", ["S", "down", "wheel"], "Into (not in view)"],
+  ["a finished Squash", ["S", "down", "enter"], "Esc Dismiss"],
+  ["a Rebase destination", ["R", "down"], "Esc Cancel"],
+  ["Rebase's own search", ["R", "down", "F"], "Find rebase destination"],
+  ["the places for a new revision", ["\x1bn"], "Esc Cancel"],
+  ["the summary field", ["i"], "Old summary"],
+  ["an editor that can't open", ["D"], "Test read ended"],
+  ["the search line", ["/"], "/ search commits"],
+  ["no commits", [], "No commits"],
+];
+
+for (const [state, keys, says] of TEST_LINES_AROUND)
+  test(`every word around the list reads too, with ${state}`, async () => {
+    // This theme's muted and accent are both too faint for its own background.
+    const theme = TEST_LIGHT_HISTORY_THEME;
+    for (const color of [theme.muted, theme.accent])
+      expect(contrastRatio(color, theme.background)).toBeLessThan(4.5);
+    // The second revision is taller than the window, so the wheel can hide its first line.
+    const tall = Array.from({ length: 22 }, (_, index) => `hidden-${index}`);
+    const f = await createTestOperationHistory(100, 24, 3, false, 0, {
+      color: true,
+      theme: theme.id,
+      customThemes: [theme],
+      destinationLookup: createTestOffViewLookup(),
+      ...(state === "no commits" ? { commits: [] } : {}),
+      ...(keys.includes("wheel")
+        ? {
+            commits: [0, 1, 2].map((index) =>
+              nativeTestCommit(index, {
+                nativeGraph: undefined,
+                ...(index === 1
+                  ? { parentRevisionIds: tall, graphCutoffParentRevisionIds: tall }
+                  : {}),
+              }),
+            ),
+          }
+        : {}),
+    });
+    // These two only read a description, so they can't prepare anything else.
+    if (keys.includes("i") || keys.includes("D")) configureTestReadOnlySummary(f, "Old summary\n");
+    const mutations = f.runtime.mutations!;
+    mutations.availability = async () => ({
+      kind: "supported",
+      providerVersion: "test",
+      kinds: ["abandon", "squash", "rebase", "create", "describe", "describe-editor", "undo"],
+    });
+    if (keys.includes("D"))
+      mutations.descriptions!.read = async () =>
+        ({ kind: "refused", code: "description-stale", reason: "Test read ended" }) as never;
+    const { prepare } = mutations;
+    let prepared: ExtensionVcsMutationPrepared;
+    mutations.prepare = async (request, signal) => {
+      const result = await prepare(request, signal);
+      if (result.kind === "ready") prepared = result.prepared;
+      return result;
+    };
+    mutations.apply = async () => createTestCleanSquashResult(prepared);
+    try {
+      for (const key of keys)
+        if (key === "wheel") await act(async () => f.setup.mockMouse.scroll(4, 3, "down"));
+        else await f.key(key);
+      let frame = await f.frame();
+      for (let turn = 0; turn < 8 && !frame.includes(says); turn++) frame = await f.frame();
+      expect(frame).toContain(says);
+      const faint = f.setup
+        .captureSpans()
+        // The menu keeps its own colors.
+        .lines.slice(1)
+        .flatMap(({ spans }) => spans)
+        .filter(({ text }) => /[\p{L}\p{N}]/u.test(text))
+        .map(({ text, fg, bg }) => ({
+          text: text.trim(),
+          ratio: contrastRatio(capturedTestColorToHex(fg)!, capturedTestColorToHex(bg)!),
+        }))
+        .filter(({ ratio }) => ratio < 4.5);
+      expect(faint).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  });
 
 test("Ctrl-click on row ID, row body, and secondary metadata is inert in ordinary history and in Rebase destination step", async () => {
   const commits: ExtensionVcsHistoryCommit[] = Array.from({ length: 5 }, (_, index) => ({

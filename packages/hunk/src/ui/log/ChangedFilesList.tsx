@@ -1,7 +1,7 @@
 import type { MouseEvent as TuiMouseEvent } from "@opentui/core";
 import { useRef, type ReactNode } from "react";
 import type { ExtensionVcsFileChangeType } from "../../extension-api/types";
-import { ensureMinimumContrast } from "../lib/color";
+import { raiseContrastInHue } from "../lib/color";
 import { fitText } from "../lib/text";
 import type { AppTheme } from "../themes";
 import { SELECTED_SIGN } from "./RowLabel";
@@ -65,7 +65,7 @@ export function ChangedFilesList({
         const text = isHighlighted ? highlight.text : colors.text;
         /** Keep a color readable on the row it stands on. */
         const readable = (value: string) =>
-          color && isHighlighted ? ensureMinimumContrast(value, highlight.background) : value;
+          color && isHighlighted ? raiseContrastInHue(value, highlight.background) : value;
         const path = isFile ? row.path : null;
         return (
           <box
@@ -93,7 +93,7 @@ export function ChangedFilesList({
                   <span
                     fg={
                       kind && color
-                        ? ensureMinimumContrast(
+                        ? raiseContrastInHue(
                             theme[kind.color],
                             isHighlighted ? highlight.background : theme.background,
                           )

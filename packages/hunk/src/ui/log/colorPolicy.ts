@@ -5,8 +5,9 @@ import {
   getDetectedTerminalColors,
   TERMINAL_THEME_ID,
 } from "../../core/theme/terminalColors";
-import { ensureMinimumContrast } from "../lib/color";
+import { raiseContrastInHue } from "../lib/color";
 import type { HistoryColorMode } from "../../core/run/commandInputs";
+import { resolveHistoryTitlePalette } from "../history/titlePalette";
 import type { AppTheme } from "../themes";
 import { resolveHistoryColor } from "../history/staticProjection";
 
@@ -23,29 +24,26 @@ export interface InteractiveLogPalette {
   /** The letters of a change id after its unique part. */
   commitIdRest: string;
   copyAction: string;
+  /** The graph as JJ draws it: one color, as strong as the text it belongs to. */
+  nativeGraph: string;
   graphLanes: readonly string[];
 }
 
 /**
- * Resolve the bookmark color: the terminal's own magenta (ANSI 5), from the detected palette when
- * startup probed one, else the fallback for the theme's appearance. It is raised to 4.5:1 on the
- * history background, then to 3:1 on the highlighted row, so it stays legible in every theme. The
- * monochrome theme uses its text color.
+ * Resolve the bookmark color: the terminal's own magenta, as `jj log` and jjui draw it. Each row
+ * makes it readable on its own background.
  */
 function resolveBookmarkColor(theme: AppTheme): string {
   if (theme.id === "terminal-monochrome") return theme.text;
-  const magenta =
+  return (
     getDetectedTerminalColors()?.palette[ANSI_COLOR_INDEX.magenta] ??
-    FALLBACK_TERMINAL_COLORS[theme.appearance].palette[ANSI_COLOR_INDEX.magenta];
-  return ensureMinimumContrast(
-    ensureMinimumContrast(magenta, theme.background, 4.5),
-    theme.selectedHunk,
-    3,
+    FALLBACK_TERMINAL_COLORS[theme.appearance].palette[ANSI_COLOR_INDEX.magenta]!
   );
 }
 
 /** Map history roles onto the active Hunk theme's semantic palette. */
 export function resolveInteractiveLogPalette(theme: AppTheme): InteractiveLogPalette {
+  const bookmark = resolveBookmarkColor(theme);
   return {
     timeline: theme.noteBorder,
     dayHeading: theme.fileRenamed,
@@ -53,10 +51,11 @@ export function resolveInteractiveLogPalette(theme: AppTheme): InteractiveLogPal
     separator: theme.lineNumberFg,
     relativeTime: theme.muted,
     decoration: theme.addedSignColor,
-    bookmark: resolveBookmarkColor(theme),
-    commitId: theme.fileRenamed,
-    commitIdRest: theme.muted,
+    bookmark,
+    commitId: bookmark,
+    commitIdRest: theme.text,
     copyAction: theme.copyAction,
+    nativeGraph: theme.text,
     graphLanes: [
       theme.accent,
       theme.addedSignColor,
@@ -73,8 +72,8 @@ export function resolveChangeIdColors(
   background: string,
 ) {
   return {
-    unique: ensureMinimumContrast(palette.commitId, background, 4.5),
-    rest: ensureMinimumContrast(palette.commitIdRest, background, 4.5),
+    unique: raiseContrastInHue(palette.commitId, background, 4.5),
+    rest: raiseContrastInHue(palette.commitIdRest, background, 4.5),
   };
 }
 
@@ -92,7 +91,7 @@ export function resolveOperationRolePalette(
   color = true,
 ): { fg: string; bg?: string } {
   if (!color) return { fg: theme.text };
-  if (role === "move") return { fg: ensureMinimumContrast(theme.accent, rowBackground, 4.5) };
+  if (role === "move") return { fg: raiseContrastInHue(theme.accent, rowBackground, 4.5) };
   const detected = theme.id === TERMINAL_THEME_ID ? getDetectedTerminalColors() : undefined;
   const fallback = FALLBACK_TERMINAL_COLORS[theme.appearance];
   const accent =
@@ -101,16 +100,13 @@ export function resolveOperationRolePalette(
         ? (detected?.palette[ANSI_COLOR_INDEX.yellow] ?? fallback.palette[ANSI_COLOR_INDEX.yellow])
         : theme.accent
       : (detected?.palette[ANSI_COLOR_INDEX.cyan] ?? fallback.palette[ANSI_COLOR_INDEX.cyan]);
-  return { fg: ensureMinimumContrast(accent, rowBackground, 4.5) };
+  return { fg: raiseContrastInHue(accent, rowBackground, 4.5) };
 }
 
 /** Resolve a readable error label without adding color to monochrome history. */
-export function resolveHistoryErrorColor(theme: AppTheme): string {
+export function resolveHistoryErrorColor(theme: AppTheme, background: string): string {
   if (theme.id === "terminal-monochrome") return theme.text;
-  const detected = theme.id === TERMINAL_THEME_ID ? getDetectedTerminalColors() : undefined;
-  const fallback = FALLBACK_TERMINAL_COLORS[theme.appearance];
-  const red = detected?.palette[ANSI_COLOR_INDEX.red] ?? fallback.palette[ANSI_COLOR_INDEX.red];
-  return ensureMinimumContrast(red, theme.panel, 4.5);
+  return resolveHistoryTitlePalette(theme, background).conflict;
 }
 
 /** Resolve whether interactive history may apply the selected Hunk palette. */
@@ -120,6 +116,15 @@ export function interactiveLogUsesColor(
   stdoutIsTTY = true,
 ) {
   return resolveHistoryColor({ mode, env, stdoutIsTTY });
+}
+
+/** Return the theme with the accent and muted colors readable on the surface a view draws them on. */
+export function readableThemeOn(theme: AppTheme, surface: string): AppTheme {
+  return {
+    ...theme,
+    accent: raiseContrastInHue(theme.accent, surface),
+    muted: raiseContrastInHue(theme.muted, surface),
+  };
 }
 
 /** Replace theme-specific chrome colors with a stable monochrome terminal palette. */
@@ -173,8 +178,6 @@ export function monochromeLogTheme(theme: AppTheme, terminalMode: ThemeMode): Ap
     // Without color the words and the key line carry the question, on the plain background.
     questionBand: background,
     questionVerb: foreground,
-    questionIdUnique: foreground,
-    questionIdRest: foreground,
     syntaxColors: Object.fromEntries(
       Object.keys(theme.syntaxColors).map((key) => [key, foreground]),
     ) as AppTheme["syntaxColors"],
