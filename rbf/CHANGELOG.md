@@ -6,6 +6,14 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.33.1 (2026-12-30)
+
+Selected revisions in history have a colored `✓`, like in jjui.
+
+## 🟠⋯ Changed for End Users
+
+- 2026-12-30 - improve (ux) | see which revisions I selected by a colored `✓` before the change ID, instead of the word `Selected`. A selected file's `✓` has the same color (#hk-207)
+
 # 🔵⋯ v0.33.0 (2026-12-30)
 
 Select files of a revision in JJ history, press `s`, then Enter: Hunk splits them off without an editor. A mixed revision becomes two clean ones.
