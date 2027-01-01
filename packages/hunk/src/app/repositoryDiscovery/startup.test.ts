@@ -26,6 +26,7 @@ import {
   createSessionReloadBounds,
   validateSessionReloadWithinBounds,
 } from "../session/reloadBounds";
+import { loadAppBootstrap } from "../../core/changeset/loaders";
 
 const fixtures: string[] = [];
 afterEach(() => {
@@ -184,6 +185,8 @@ test("a project folder's fixed theme doesn't hide that the user's own follows th
         steps.push("ask");
         return answer;
       },
+      // Startup loads from the process's own folder, which is this project while tests run.
+      loadAppBootstrapImpl: (input, options) => loadAppBootstrap(input, { ...options, cwd }),
       allowRepositoryDiscovery: true,
     });
   };

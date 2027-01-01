@@ -11,7 +11,7 @@ import {
   SESSION_BROKER_REGISTRATION_VERSION,
   resolveSessionTerminalMetadata,
 } from "@hunk/session-broker-core";
-import type { HunkReviewResourceCatalogV1 } from "../../session/reviewProtocol";
+import type { ReviewResourceCatalog } from "../../session/reviewProtocol";
 import type {
   HunkSessionRegistration,
   HunkSessionSnapshot,
@@ -67,7 +67,7 @@ function buildSessionFiles(publication: ReviewPublication): SessionReviewFile[] 
 }
 
 /** Describe the generation and the resources it offers, for the broker's review mirror. */
-function buildReviewCatalog(publication: ReviewPublication): HunkReviewResourceCatalogV1 {
+function buildReviewCatalog(publication: ReviewPublication): ReviewResourceCatalog {
   return {
     generation: publication.generation,
     fileKeysByRuntimeId: Object.fromEntries(
@@ -82,12 +82,14 @@ export function createSessionRegistration(
   bootstrap: AppBootstrap,
   publication: ReviewPublication,
   cwd = process.cwd(),
+  // A session a terminal resumed keeps the id it had, so agents keep addressing it.
+  sessionId: string = randomUUID(),
 ): HunkSessionRegistration {
   const terminal = resolveSessionTerminalMetadata({ tty: ttyname() });
 
   return {
     registrationVersion: SESSION_BROKER_REGISTRATION_VERSION,
-    sessionId: randomUUID(),
+    sessionId,
     pid: process.pid,
     cwd,
     repoRoot: inferRepoRoot(bootstrap),

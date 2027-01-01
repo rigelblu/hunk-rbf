@@ -16,14 +16,16 @@ import {
 import { DEFAULT_FILE_GAP, DEFAULT_HUNK_GAP } from "../../../core/run/reviewGap";
 import { DEFAULT_SCROLL_OFF } from "../../../core/run/scrollOff";
 import { DEFAULT_TAB_WIDTH } from "../../../core/run/tabWidth";
+import { REVIEW_EMPTY_MESSAGE } from "../../../core/review/emptyState";
 import {
   DEFAULT_WHEEL_SCROLL_LINES,
   type WheelScrollLines,
 } from "../../../core/run/wheelScrollLines";
 import type { DiffFile } from "../../../core/changeset/model";
 import type { CursorLine, LayoutMode } from "../../../core/run/commandInputs";
-import type { ReviewNoteTargetV1 } from "../../../core/review/types";
+import type { ReviewNoteTarget } from "../../../core/review/types";
 import type { AgentAnnotation } from "../../../extension-api/types";
+import { reviewNoteSource } from "../../../core/review/annotations";
 import { resolveReviewRevealNoteId } from "../../../core/review/selectors";
 import {
   reviewNoteAnchorLine,
@@ -39,11 +41,7 @@ import {
   storedReviewNoteTarget,
   type DraftReviewNote,
 } from "../../lib/reviewNoteMapping";
-import {
-  createVisibleAgentNote,
-  reviewNoteSource,
-  type VisibleAgentNote,
-} from "../../lib/agentAnnotations";
+import { createVisibleAgentNote, type VisibleAgentNote } from "../../lib/agentAnnotations";
 import {
   computeRapidScrollOverscanRows,
   RAPID_SCROLL_OVERSCAN_IDLE_MS,
@@ -131,7 +129,7 @@ export type { ReviewSelectionActionsHandle } from "./useDiffSelectionController"
 const EMPTY_VISIBLE_AGENT_NOTES: VisibleAgentNote[] = [];
 
 type StartUserNoteAtHunk = {
-  bivarianceHack(fileId: string, hunkIndex: number, target?: ReviewNoteTargetV1): void;
+  bivarianceHack(fileId: string, hunkIndex: number, target?: ReviewNoteTarget): void;
 }["bivarianceHack"];
 
 /** Grant saved-note card actions from semantic ownership rather than presentation labels. */
@@ -305,7 +303,7 @@ export function DiffPane({
   fileViews = EMPTY_FILE_VIEWS,
   content,
   files,
-  emptyStateMessage = "No changes to review.",
+  emptyStateMessage = REVIEW_EMPTY_MESSAGE,
   visibleHunkIndexesByFileId,
   semanticFileIdentities,
   lineHighlights = EMPTY_LINE_HIGHLIGHTS,
@@ -330,6 +328,7 @@ export function DiffPane({
   copyDecorations = false,
   screenTop = 0,
   showTopChrome,
+  showTopBorder,
   skipInitialIntermediateRender = false,
   showAgentNotes,
   showLineNumbers,
@@ -424,6 +423,8 @@ export function DiffPane({
   copyDecorations?: boolean;
   screenTop?: number;
   showTopChrome?: boolean;
+  /** Draw the top rule; hosts disable it when a planned pane divider already owns that edge. */
+  showTopBorder?: boolean;
   /** Avoid clearing another surface when this pane mounts dynamically in the shared renderer. */
   skipInitialIntermediateRender?: boolean;
   showAgentNotes: boolean;
@@ -483,6 +484,7 @@ export function DiffPane({
   onViewportLineCursorChange?: (cursor: LineCursor) => void;
 }) {
   const renderTopChrome = showTopChrome ?? !pagerMode;
+  const renderTopBorder = renderTopChrome && showTopBorder !== false;
   const renderer = useRenderer();
   const mouseWheelScrollAcceleration = useMemo(
     () => createReviewMouseWheelScrollAcceleration(wheelScrollLines),
@@ -555,7 +557,7 @@ export function DiffPane({
   const onStartUserNoteAtHunkRef = useRef(onStartUserNoteAtHunk);
   onStartUserNoteAtHunkRef.current = onStartUserNoteAtHunk;
   const startUserNoteAtHunkCallbacksRef = useRef(
-    new Map<string, (hunkIndex: number, target?: ReviewNoteTargetV1) => void>(),
+    new Map<string, (hunkIndex: number, target?: ReviewNoteTarget) => void>(),
   );
   const startUserNoteAtHunkCallback = useCallback((fileId: string) => {
     let callback = startUserNoteAtHunkCallbacksRef.current.get(fileId);
@@ -2633,7 +2635,7 @@ export function DiffPane({
       style={{
         width,
         ...(height === undefined ? {} : { height }),
-        border: renderTopChrome ? ["top"] : [],
+        border: renderTopBorder ? ["top"] : [],
         borderColor: theme.border,
         backgroundColor: theme.panel,
         paddingX: 0,

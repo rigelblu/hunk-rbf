@@ -180,7 +180,10 @@ describe("hk-185 minimal history", () => {
           await session.press(["shift", "r"]);
           await session.press("down");
           // The caption and the rows below it stay in the graph's own columns.
-          const rows = await until((screen) => screen.some((row) => row.includes("<< onto >>")));
+          // Rebase opens with the caption on top, outside the graph: wait until Down has moved it.
+          const rows = await until((screen) =>
+            screen.some((row) => row.includes("│") && row.includes("<< onto >>")),
+          );
           expect(rows.find((row) => row.includes("<< onto >>"))!.indexOf("│"), color).toBe(column);
           expect(rows.find((row) => row.includes("<< move >>"))!.indexOf("@"), color).toBe(column);
           expect(rows[0]!.includes("✓"), color).toBe(color === "never");

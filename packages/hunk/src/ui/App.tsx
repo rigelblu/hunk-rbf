@@ -29,8 +29,10 @@ import type {
 import { experimentalFeatureEnabled, resolveExperimentalDiffFiles } from "../core/run/experimental";
 import { DEFAULT_FILE_GAP, DEFAULT_HUNK_GAP } from "../core/run/reviewGap";
 import { DEFAULT_TAB_WIDTH } from "../core/run/tabWidth";
+import { extractHunk } from "../core/patch/hunk";
 import { isVcsReviewInput } from "../core/vcs";
 import type { AppBootstrap } from "../core/bootstrap";
+import { REVIEW_EMPTY_MESSAGE, REVIEW_FILTER_NO_MATCH_MESSAGE } from "../core/review/emptyState";
 import {
   selectActiveEditableReviewNoteId,
   selectActiveRemovableReviewNote,
@@ -43,7 +45,10 @@ import { resolveExtensionKeyboardModes, resolveExtensionSessionOptions } from ".
 import { projectExtensionReviewNotes } from "../extensions/reviewSnapshot";
 import type { ExtensionNotifyType, ExtensionLoadResult } from "../extensions/types";
 import type { ReviewProducer } from "../app/review/producer";
+import { buildReviewPresentationDefaults, buildReviewSharedState } from "../app/review/sharedState";
 import type { HunkSessionBrokerClient } from "../session/broker/brokerClient";
+import type { ReviewRefreshResult } from "../session/reviewProtocol";
+import { reviewErrorMessage } from "../session/reviewErrorCatalog";
 import type { ReloadedSessionResult, ReloadSessionOptions } from "../session/types";
 // Keep lightweight interaction chrome synchronous: first-use lazy suspension otherwise
 // delays its visible commit behind React's Suspense fallback/retry throttle.
@@ -84,6 +89,7 @@ import {
   type WorkspaceWriteRunner,
 } from "./hooks/useExtensionWorkspaceControls";
 import { useHunkSessionBridge } from "./hooks/useHunkSessionBridge";
+import { openSessionReview, type ReviewUrlOpener } from "../app/session/openReview";
 import { useMenuController } from "./hooks/useMenuController";
 import { usePaneSlideAnimation } from "./hooks/usePaneSlideAnimation";
 import { useThemeSelectorController } from "./hooks/useThemeSelectorController";
@@ -133,6 +139,7 @@ import {
 import { HUNK_FILES_PANE_KEY } from "../extensions/extensionIds";
 import { maxFileHeaderStatsWidth } from "./lib/fileHeader";
 import { setMouseCapture } from "./lib/mouseCapture";
+import type { ReviewResumeBinding } from "../app/session/programResumeSession";
 import { openSelectedFileInEditor } from "./lib/openInEditor";
 import { resolveResponsiveLayout, resolveResponsiveViewport } from "./lib/responsive";
 import type { WorkspaceRefreshRequest } from "./currentReviewRefresh";
@@ -191,9 +198,11 @@ export function App({
   onSwitchRepository,
   onRegisterWorkspaceRefreshRequest,
   onReloadSession,
+  onRefreshReview,
   onRequestExtensionReviewReload,
   onWorkspaceWriteCompleted,
   reviewProducer,
+  resume,
   runWorkspaceWrite,
   themeController,
   initialFilePath,
@@ -202,6 +211,7 @@ export function App({
   watchRuntime,
   workspaceFileWriter,
   sendFeedback,
+  openReviewUrl,
 }: {
   bootstrap: AppBootstrap;
   /** Whether this surface may replace the session-owned extension registry. */
@@ -223,6 +233,8 @@ export function App({
     nextInput: CliInput,
     options?: ReloadSessionOptions,
   ) => Promise<ReloadedSessionResult>;
+  /** Reload the current input for a browser's refresh, coalesced by the reload coordinator. */
+  onRefreshReview?: () => Promise<ReviewRefreshResult>;
   /** Queue a coalesced reload against the review current when host execution begins. */
   onRequestExtensionReviewReload: (
     reviewGeneration: AppBootstrap,
@@ -231,6 +243,8 @@ export function App({
   onWorkspaceWriteCompleted: () => void;
   /** The producer publishing this review's generations, when the host mounted one. */
   reviewProducer?: ReviewProducer;
+  /** Resume bookkeeping for a session a terminal can restart; restores and reports review state. */
+  resume?: ReviewResumeBinding;
   /** Start and track one irreversible write, or refuse it once graceful shutdown begins. */
   runWorkspaceWrite: WorkspaceWriteRunner;
   /** Session-owned committed theme state shared across routed surfaces. */
@@ -245,6 +259,8 @@ export function App({
   workspaceFileWriter?: WorkspaceFileWriter;
   /** Send a confirmed feedback submission. Tests inject one; the default loads the real sender. */
   sendFeedback?: SendFeedbackImpl;
+  /** Open a review URL in a browser. Tests inject a recorder; the default launches one. */
+  openReviewUrl?: ReviewUrlOpener;
 }) {
   const SIDEBAR_MIN_WIDTH = 22;
   const DIFF_MIN_WIDTH = 48;
@@ -299,13 +315,52 @@ export function App({
     const file = reviewFiles.find((file) => file.path === initialFilePath);
     if (file) review.selectFile(file.id, { alignFileHeaderTop: true });
   }, [initialFilePath, reviewFiles, review.selectFile]);
+  // A session a terminal resumed gets its saved selection and notes back in the first review that
+  // mounts. Every mounted review then reports its state, so the next restart restores it too. The
+  // restore runs before the subscription, so the saved state is never replaced by an empty one.
+  useEffect(() => {
+    if (!resume) return;
+    const host = review.host;
+    const restored = resume.takeRestoredReview();
+    if (restored) host.restoreResumeState(restored);
+    const report = () => resume.recordReview(() => host.captureResumeState());
+    report();
+    return host.store.subscribe(report);
+  }, [resume, review.host]);
   // The producer plans brokered actions against the store this controller owns, so a
   // remote action and a key press reach the same state through the same intent path.
-  // AppHost detaches the previous store while committing a reload; this child layout
+  // The reload coordinator detaches the previous store while committing a reload; this child layout
   // effect installs the matching store before parent lifecycle handlers can use it.
+  // Resolve browser defaults lazily and retire cached shared state when appearance changes.
   useLayoutEffect(() => {
-    reviewProducer?.attachStore(review.store);
-  }, [bootstrap.changeset, review.store, reviewProducer]);
+    if (!reviewProducer) return;
+    const host = review.host;
+    const currentMode = () => themeController?.themeMode ?? bootstrap.initialThemeMode;
+    let mode = currentMode();
+    let presentation: ReturnType<typeof buildReviewPresentationDefaults> | undefined;
+    reviewProducer.attachStore(review.store, {
+      getSharedStateRevision: () => host.getSharedStateRevision(),
+      recordAgentReveal: (target) => host.recordAgentReveal(target),
+      build: (generation) => {
+        presentation ??= buildReviewPresentationDefaults({
+          ...bootstrap,
+          initialThemeMode: currentMode(),
+        });
+        return buildReviewSharedState(host, { generation, presentation });
+      },
+    });
+
+    const unsubscribe = themeController?.subscribe(() => {
+      const next = currentMode();
+      if (next === mode) return;
+      mode = next;
+      presentation = undefined;
+      host.advanceSharedState();
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [bootstrap, review.host, review.store, reviewProducer, themeController]);
   // Note-layer visibility is shared review state, so it lives in the review store
   // alongside the notes it governs rather than in local app state.
   const showAgentNotes = review.showAgentNotes;
@@ -324,6 +379,35 @@ export function App({
     edge: "top" | "bottom";
   }>({ id: 0, edge: "top" });
   const { text: transientNoticeText, show: showTransientNotice } = useTimedNotice(3_000);
+
+  // The terminal's "Open in browser" command and `hunk session open` share one opener; both
+  // need the daemon registration, so a session without a broker client offers neither.
+  const openReview = useMemo(
+    () =>
+      hostClient
+        ? ({ open }: { open: boolean }) =>
+            openSessionReview(hostClient.getRegistration().sessionId, {
+              open,
+              openUrl: openReviewUrl,
+            })
+        : undefined,
+    [hostClient, openReviewUrl],
+  );
+  const openInBrowser = useMemo(
+    () =>
+      openReview
+        ? () => {
+            void openReview({ open: true }).then((result) =>
+              showTransientNotice(
+                result.opened
+                  ? "Opened the review in your browser"
+                  : (result.failure ?? "Could not open a browser"),
+              ),
+            );
+          }
+        : undefined,
+    [openReview, showTransientNotice],
+  );
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(bootstrap.initialMode);
   const [showLineNumbers, setShowLineNumbers] = useState(bootstrap.initialShowLineNumbers ?? true);
   const [wrapLines, setWrapLines] = useState(bootstrap.initialWrapLines ?? false);
@@ -963,12 +1047,15 @@ export function App({
     navigateToLocation: review.navigateToLocation,
     noteMarkupWidth: stmlEnabled ? noteMarkupWidth : undefined,
     openAgentNotes,
+    openReview,
     reloadSession: onReloadSession,
+    refreshReview: onRefreshReview,
     removeLiveComment: review.removeLiveComment,
     reviewProducer,
     reviewNoteCount: review.reviewNoteCount,
     reviewNoteSummaries: review.reviewNoteSummaries,
     reviewStateRevision: review.stateRevision,
+    reviewSharedStateRevision: review.sharedStateRevision,
     selectedFile,
     selectedHunk: review.selectedHunk,
     selectedHunkIndex,
@@ -1265,6 +1352,32 @@ export function App({
     showTransientNotice("Clipboard copy unsupported in this terminal (enable OSC 52)");
   }, [renderer, showTransientNotice]);
 
+  const selectedHunkText = useMemo(
+    () => (selectedFile ? extractHunk(selectedFile.patch, selectedHunkIndex) : undefined),
+    [selectedFile, selectedHunkIndex],
+  );
+
+  /**
+   * Copy the selected hunk's raw diff text to the clipboard.
+   *
+   * Reads the selection from the store at invocation because navigation commits synchronously:
+   * `]Y` arriving in one stdin chunk must copy the hunk `]` selected, not the last render's.
+   */
+  const copySelectedHunk = useCallback(() => {
+    const { fileId, hunkIndex } = review.getSelection();
+    const file = fileId ? review.allFiles.find((entry) => entry.id === fileId) : undefined;
+    const hunkText = file && hunkIndex !== null ? extractHunk(file.patch, hunkIndex) : undefined;
+    if (!hunkText) return;
+
+    if (renderer.isOsc52Supported?.() && typeof renderer.copyToClipboardOSC52 === "function") {
+      renderer.copyToClipboardOSC52(hunkText);
+      showTransientNotice("Copied hunk to clipboard");
+      return;
+    }
+
+    showTransientNotice("Clipboard copy unsupported in this terminal (enable OSC 52)");
+  }, [renderer, review.allFiles, review.getSelection, showTransientNotice]);
+
   /** Toggle the modal keyboard help overlay. */
   const toggleHelp = useCallback(() => {
     setShowHelp((current) => !current);
@@ -1362,6 +1475,14 @@ export function App({
     () => setFocusArea((current) => (current === "note" ? "files" : current)),
     [],
   );
+
+  /** Explain a refused note save in the shared catalog's words; the draft stays open. */
+  const showSaveRefusal = useCallback(
+    (code: Parameters<typeof reviewErrorMessage>[0]) =>
+      showTransientNotice(reviewErrorMessage(code)),
+    [showTransientNotice],
+  );
+
   const {
     blurDraftNote,
     cancelDraftNote,
@@ -1385,6 +1506,7 @@ export function App({
     startReply: review.startUserNoteReply,
     updateDraft: review.updateDraftNote,
     saveDraft: review.saveDraftNote,
+    onSaveRefused: showSaveRefusal,
     cancelDraft: review.cancelDraftNote,
     focus: {
       draft: focusDraftNoteEditor,
@@ -1496,6 +1618,7 @@ export function App({
         moveNoteCursor: review.moveNoteCursor,
         openAgentSkill,
         openFeedback: feedbackEnabled ? feedback.open : undefined,
+        openInBrowser,
         openThemeSelector,
         requestQuit,
         switchRepository: onSwitchRepository ? requestRepositorySwitch : undefined,
@@ -1508,6 +1631,8 @@ export function App({
         hasVisualSelection: () => selectionActionsRef.current?.hasSelection() ?? false,
         startVisualSelection: () => selectionActionsRef.current?.beginKeyboardSelection(),
         copySelection: () => selectionActionsRef.current?.copy(),
+        canCopySelectedHunk: selectedHunkText !== undefined,
+        copySelectedHunk,
         clearSelection: () => selectionActionsRef.current?.clear(),
         startUserNote: () => {
           if (!selectionActionsRef.current?.comment()) startUserNote();
@@ -1905,9 +2030,7 @@ export function App({
             content={bootstrap.changeset}
             files={filteredFiles}
             emptyStateMessage={
-              reviewFiles.length === 0
-                ? "No changes to review."
-                : "No files match the current filter."
+              reviewFiles.length === 0 ? REVIEW_EMPTY_MESSAGE : REVIEW_FILTER_NO_MATCH_MESSAGE
             }
             visibleHunkIndexesByFileId={review.visibleHunkIndexesByFileId}
             semanticFileIdentities={semanticFileIdentities}
@@ -1916,6 +2039,8 @@ export function App({
             scrollFocused={pagerMode && focusArea === "files"}
             screenTop={diffPaneScreenTop}
             showTopChrome={showMenuBar}
+            // A top pane's planned divider already separates it from the review stream.
+            showTopBorder={presentedPaneLayout.reviewBounds.y === 0}
             skipInitialIntermediateRender={Boolean(onFirstFrameReady)}
             headerLabelWidth={diffHeaderLabelWidth}
             headerStatsWidth={diffHeaderStatsWidth}

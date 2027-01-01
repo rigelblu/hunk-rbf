@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { dlopen, FFIType, ptr, type Library } from "bun:ffi";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, read, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { createPtyHarness } from "./harness";
+import { openTestPtyPair } from "./rawPty";
 
 const harness = createPtyHarness();
 
@@ -147,6 +147,7 @@ function listSessionsViaCli(
         cwd,
         env: {
           ...process.env,
+          HUNK_RUNTIME_DIR: undefined,
           XDG_RUNTIME_DIR: runtimeDir,
           XDG_CONFIG_HOME: runtimeDir,
           HUNK_MCP_HOST: "127.0.0.1",
@@ -252,55 +253,6 @@ async function revokeTerminalTest(path: string) {
   } finally {
     clearTimeout(timer);
     if (child.exitCode === null) child.kill("SIGKILL");
-  }
-}
-
-const OPENPTY_LIBRARIES =
-  process.platform === "darwin"
-    ? ["/usr/lib/libSystem.B.dylib"]
-    : ["libutil.so.1", "libc.so.6", "libc.so"];
-
-const OPENPTY_SYMBOLS = {
-  openpty: {
-    args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
-    returns: FFIType.i32,
-  },
-} as const;
-
-/**
- * Allocate a PTY pair so test can drop the master while child keeps slave
- */
-function openPtyPair({ rows = 24, columns = 140 } = {}) {
-  let libc: Library<typeof OPENPTY_SYMBOLS> | undefined;
-  for (const candidate of OPENPTY_LIBRARIES) {
-    try {
-      libc = dlopen(candidate, OPENPTY_SYMBOLS);
-      break;
-    } catch {
-      // Try the next platform candidate.
-    }
-  }
-  if (!libc) {
-    throw new Error(`No libc with openpty found (tried ${OPENPTY_LIBRARIES.join(", ")}).`);
-  }
-
-  try {
-    const fds = new Int32Array(2);
-    const winsize = new Uint16Array([rows, columns, 0, 0]);
-    const result = libc.symbols.openpty(
-      ptr(fds),
-      ptr(fds, Int32Array.BYTES_PER_ELEMENT),
-      null,
-      null,
-      ptr(winsize),
-    );
-    if (result !== 0) {
-      throw new Error(`openpty failed with ${result}.`);
-    }
-
-    return { master: fds[0]!, slave: fds[1]! };
-  } finally {
-    libc.close();
   }
 }
 
@@ -433,6 +385,7 @@ describe("PTY lifecycle", () => {
         command: "exec /bin/bash --noprofile --norc -i",
         cwd: fixture.dir,
         env: {
+          HUNK_RUNTIME_DIR: undefined,
           XDG_RUNTIME_DIR: runtimeDir,
           XDG_CONFIG_HOME: runtimeDir,
           HUNK_MCP_HOST: "127.0.0.1",
@@ -486,7 +439,7 @@ describe("PTY lifecycle", () => {
       const brokerPort = await reserveTestBrokerPort();
       // Signal shutdown belongs to the interactive runner; piped stdout intentionally selects
       // one-shot static output instead.
-      const { master, slave } = openPtyPair();
+      const { master, slave } = openTestPtyPair();
       const hunkCommand = harness.buildHunkCommand([
         "diff",
         "--files",
@@ -500,6 +453,7 @@ describe("PTY lifecycle", () => {
           ...process.env,
           TERM: "xterm-256color",
           XDG_CONFIG_HOME: harness.createIsolatedConfigHome(),
+          HUNK_RUNTIME_DIR: undefined,
           XDG_RUNTIME_DIR: runtimeDir,
           HUNK_MCP_DISABLE: "0",
           HUNK_MCP_PORT: String(brokerPort),
@@ -536,7 +490,7 @@ describe("PTY lifecycle", () => {
     "exits when the host closes the PTY master",
     async () => {
       const fixture = harness.createLongWrapFilePair();
-      const { master, slave } = openPtyPair();
+      const { master, slave } = openTestPtyPair();
       const hunkCommand = harness.buildHunkCommand([
         "diff",
         "--files",

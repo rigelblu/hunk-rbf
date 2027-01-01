@@ -28,6 +28,7 @@ import {
 import { DEFAULT_SCROLL_OFF, MAX_SCROLL_OFF, MIN_SCROLL_OFF, validateScrollOff } from "./scrollOff";
 import { DEFAULT_TAB_WIDTH, validateTabWidth } from "./tabWidth";
 import { DEFAULT_WHEEL_SCROLL_LINES, validateWheelScrollLines } from "./wheelScrollLines";
+import { canReloadInput } from "./inputReload";
 import { findProjectRootCandidate } from "../process/projectRoot";
 import { createVcsCatalog, detectVcs } from "../vcs";
 import type { VcsCatalog } from "../vcs/types";
@@ -139,6 +140,39 @@ export function persistedViewPreferencesFromOptions(
     ...(options.historyWorkspaceNames === undefined
       ? {}
       : { historyWorkspaceNames: options.historyWorkspaceNames }),
+  };
+}
+
+/**
+ * Project live view preferences back onto the launch options they came from.
+ *
+ * The inverse of `persistedViewPreferencesFromOptions`: a review reopened with these options
+ * starts with the layout, theme, and toggles the reviewer last had on screen.
+ */
+export function optionsFromPersistedViewPreferences(
+  preferences: PersistedViewPreferences,
+): Pick<
+  CommonOptions,
+  | "mode"
+  | "theme"
+  | "lineNumbers"
+  | "wrapLines"
+  | "hunkHeaders"
+  | "menuBar"
+  | "agentNotes"
+  | "copyDecorations"
+  | "cursorLine"
+> {
+  return {
+    mode: preferences.mode,
+    theme: preferences.theme,
+    lineNumbers: preferences.showLineNumbers,
+    wrapLines: preferences.wrapLines,
+    hunkHeaders: preferences.showHunkHeaders,
+    menuBar: preferences.showMenuBar,
+    agentNotes: preferences.showAgentNotes,
+    copyDecorations: preferences.copyDecorations,
+    cursorLine: preferences.cursorLine,
   };
 }
 
@@ -1698,12 +1732,16 @@ export function resolveConfiguredInput<Input extends ConfigurableInput>(
   // that names one explicitly, in the same last-layer-wins order options merge.
   let explicitVcsId: string | undefined;
   let userHistoryAutoRefresh: boolean | undefined;
+  // Likewise for `watch`: the merged value starts at its built-in `false`, so `--web` can only
+  // tell "config said false" from "nobody said" by recording which layers named it.
+  let explicitConfigWatch: boolean | undefined;
 
   if (userConfigPath && sources.userConfig) {
     const userConfig = sources.userConfig;
     const userLayer = resolveConfigLayer(userConfig, input, { includeCommandConfig });
     explicitVcsId = userLayer.vcs ?? explicitVcsId;
     userHistoryAutoRefresh = userLayer.historyAutoRefresh;
+    explicitConfigWatch = userLayer.watch ?? explicitConfigWatch;
     resolvedOptions = mergeOptions(resolvedOptions, userLayer);
     applyCustomThemeLayer(readCustomThemes(userConfig));
     userExtensionsLayer = readExtensionsLayer(userConfig);
@@ -1722,6 +1760,7 @@ export function resolveConfiguredInput<Input extends ConfigurableInput>(
       includeCommandConfig,
     });
     explicitVcsId = repoLayer.vcs ?? explicitVcsId;
+    explicitConfigWatch = repoLayer.watch ?? explicitConfigWatch;
     resolvedOptions = mergeOptions(resolvedOptions, repoLayer);
     applyCustomThemeLayer(readCustomThemes(repoConfig));
     repoExtensionsLayer = readExtensionsLayer(repoConfig);
@@ -1733,7 +1772,12 @@ export function resolveConfiguredInput<Input extends ConfigurableInput>(
     ...resolvedOptions,
     agentContext: input.options.agentContext,
     pager: input.options.pager ?? false,
-    watch: input.options.watch ?? resolvedOptions.watch ?? false,
+    // Precedence: CLI flag, then config `watch`, then `--web`'s implied watch (only for an input
+    // that can be reopened), then off. A config `watch = false` therefore keeps `--web` unwatched.
+    watch:
+      input.options.watch ??
+      explicitConfigWatch ??
+      (input.options.web === true && input.kind !== "open" && canReloadInput(input)),
     historyAutoRefresh:
       input.options.historyAutoRefresh ?? resolvedOptions.historyAutoRefresh ?? false,
     historyGraph: input.options.historyGraph ?? resolvedOptions.historyGraph ?? false,
@@ -1745,6 +1789,9 @@ export function resolveConfiguredInput<Input extends ConfigurableInput>(
           : "timeline"
         : resolvedOptions.historyView) ??
       (resolvedOptions.historyGraph ? "graph" : "timeline"),
+    // Launch-only, like `--pager`: no config layer can select a headless web review.
+    ...(input.options.web ? { web: true } : {}),
+    ...(input.options.open === false ? { open: false } : {}),
     experimental: input.options.experimental ?? false,
     excludeUntracked: resolvedOptions.excludeUntracked ?? false,
     theme: resolvedOptions.theme,

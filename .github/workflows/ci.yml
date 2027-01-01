@@ -4,6 +4,13 @@ on:
   push:
     branches:
       - main
+  # Exercise the real Ubuntu 24.04 binary check before merging changes to its setup.
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/ci.yml
+      - .github/scripts/configure-ubuntu-apt-mirror.sh
 
 env:
   SKIP_INSTALL_SIMPLE_GIT_HOOKS: "1"
@@ -25,7 +32,7 @@ jobs:
       - name: Detect code changes
         id: detect
         env:
-          BASE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: .github/scripts/detect-code-changes.sh "$BASE_SHA" "$HEAD_SHA"
 
@@ -118,6 +125,44 @@ jobs:
 
       - name: PTY integration tests
         run: bun run test:integration
+
+  web-browser:
+    name: Browser review page tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    env:
+      HUNK_TEST_EXECUTABLE: ${{ github.workspace }}/dist/hunk
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Chromium
+        timeout-minutes: 10
+        # ubuntu-latest already carries Chromium's system libraries, so only the browser is fetched.
+        run: bunx playwright install chromium
+
+      - name: Build standalone Hunk with browser assets
+        run: bun run build:bin
+
+      - name: Verify syntax highlighting in the standalone binary
+        run: bun test ./test/pty/highlighting.test.ts
+
+      - name: Browser review page tests
+        run: bunx --no-install playwright test --config test/web/playwright.config.ts
 
   tty-smoke:
     name: Terminal smoke tests

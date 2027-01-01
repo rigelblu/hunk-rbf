@@ -67,6 +67,10 @@ export interface CommonOptions {
   historyMinimal?: boolean;
   /** Exact initial query for an interactive history provider that accepts expressions. */
   historyRevset?: string;
+  /** Serve the review headless for a browser instead of opening the terminal UI. */
+  web?: boolean;
+  /** False when `--no-open` asks a browser review to print its URL without opening it. */
+  open?: boolean;
   /** Enable launch-scoped experimental review features. */
   experimental?: boolean;
   excludeUntracked?: boolean;
@@ -404,6 +408,15 @@ export interface SessionHighlightClearCommandInput {
   filePath?: string;
 }
 
+/** Open one live session's review in a browser, or print its URL with `open: false`. */
+export interface SessionOpenCommandInput {
+  kind: "session";
+  action: "open";
+  output: SessionCommandOutput;
+  selector: SessionSelectorInput;
+  open: boolean;
+}
+
 export type SessionCommandInput =
   | SessionListCommandInput
   | SessionGetCommandInput
@@ -416,7 +429,8 @@ export type SessionCommandInput =
   | SessionCommentRemoveCommandInput
   | SessionCommentClearCommandInput
   | SessionHighlightAddCommandInput
-  | SessionHighlightClearCommandInput;
+  | SessionHighlightClearCommandInput
+  | SessionOpenCommandInput;
 
 export interface MarkupRenderCommandInput {
   kind: "markup-render";
@@ -513,6 +527,17 @@ export interface OpenCommandInput {
   options: CommonOptions;
 }
 
+/**
+ * Reopen the review a terminal saved under one session id (`hunk resume <session-id>`).
+ *
+ * Startup replaces this with the review input stored in that session's state file, so nothing
+ * past startup sees it.
+ */
+export interface ResumeCommandInput {
+  kind: "resume";
+  sessionId: string;
+}
+
 /** Inputs whose view preferences use the shared configuration resolver. */
 export type ConfigurableInput = CliInput | OpenCommandInput;
 
@@ -531,4 +556,5 @@ export type ParsedCliInput =
   | ExtensionManageCommandInput
   | ExtensionCliInvocationInput
   | SelfUpdateCommandInput
-  | FeedbackCommandInput;
+  | FeedbackCommandInput
+  | ResumeCommandInput;

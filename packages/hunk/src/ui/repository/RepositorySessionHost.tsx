@@ -37,7 +37,10 @@ import {
   RepositorySwitchController,
   type RepositorySwitchDependencies,
 } from "./repositorySwitchController";
-import type { PreparedRepositoryTarget } from "../session/HunkSessionHost";
+import type {
+  StandaloneReviewSurfaceRoute,
+  PreparedRepositoryTarget,
+} from "../session/HunkSessionHost";
 
 type HostProps = Parameters<typeof HunkSessionHost>[0];
 interface RepositoryChooserMemory {
@@ -53,6 +56,7 @@ interface RepositorySurface {
   activity: SessionActivity;
   controls?: RepositoryHostControls;
   prepared?: PreparedRepositoryTarget;
+  commitResume?: () => void;
   error?: Error;
   mounted: boolean;
   unmounted: Set<() => void>;
@@ -182,10 +186,15 @@ function RepositorySurfaceHost({
 export function RepositorySessionHost({
   launch,
   onRegisterShutdown,
+  prepareResume,
   switchDeps,
   ...hostProps
 }: HostProps & {
   launch: RepositoryLaunchContext;
+  prepareResume?: (route: StandaloneReviewSurfaceRoute) => {
+    binding: NonNullable<StandaloneReviewSurfaceRoute["resume"]>;
+    commit(): void;
+  };
   onRegisterShutdown?: (shutdown: () => Promise<void>) => void;
   switchDeps?: Partial<
     Pick<RepositorySwitchDependencies, "createDiscovery" | "prepareTarget" | "validate">
@@ -220,6 +229,11 @@ export function RepositorySessionHost({
             target.initialization,
             activity,
           );
+          if (surface.route.kind === "review" && prepareResume) {
+            const prepared = prepareResume(surface.route);
+            surface.route = { ...surface.route, resume: prepared.binding };
+            surface.commitResume = prepared.commit;
+          }
           surface.prepared = target;
           pendingRef.current = surface;
           setPending(surface);
@@ -257,6 +271,7 @@ export function RepositorySessionHost({
           const surface = pendingRef.current;
           if (!surface || surface.prepared !== target)
             throw new Error("The prepared repository surface is no longer mounted.");
+          surface.commitResume?.();
           activeRef.current = surface;
           pendingRef.current = undefined;
           setActive(surface);
