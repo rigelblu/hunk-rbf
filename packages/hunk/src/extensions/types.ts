@@ -27,7 +27,7 @@ import { createExtensionNotificationHub, type ExtensionNotificationHub } from ".
  * module is self-contained because its declarations are published; this one is
  * free to reference Hunk internals.
  */
-export { HUNK_EXTENSION_API_VERSION } from "../extension-api/types";
+export { HUNK_EXTENSION_API_VERSION, HUNK_RBF_EXTENSION_API_VERSION } from "../extension-api/types";
 export type {
   ChangesetTransform,
   ExtensionChangeset,
@@ -61,6 +61,9 @@ export type {
   ExtensionLineHighlighter,
   ExtensionReviewDescriptor,
   ExtensionReviewControls,
+  ExtensionReviewPresentationControls,
+  ExtensionReviewPresentationScope,
+  ExtensionReviewPresentationScopeFile,
   ExtensionReviewReloadControls,
   ExtensionReviewReloadResult,
   ExtensionReviewNote,
@@ -127,6 +130,8 @@ export interface ExtensionCandidate {
    * importing it when this Hunk's API is older.
    */
   requiresApiVersion?: number;
+  /** Minimum RBF extension API declared by the manifest. */
+  requiresRbfApiVersion?: number;
 }
 
 export interface RegisteredTheme {

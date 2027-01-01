@@ -38,6 +38,18 @@ describe("stripTerminalControl", () => {
     expect(stripTerminalControl("a\x1bMb")).toBe("ab");
   });
 
+  test("does not let OSC sequences span newlines into binary content", () => {
+    // Binary bytes resembling ESC ] ... BEL must not eat the newline: the
+    // lone-escape rule may still take the ESC ] bytes, but the line count
+    // reaching the patch parser must stay intact.
+    expect(stripTerminalControl("a\x1b]payload\nmore\x07b")).toBe("apayload\nmore\x07b");
+  });
+
+  test("does not let DCS sequences span newlines into binary content", () => {
+    // Same newline guarantee for ESC P ... ST-looking binary bytes.
+    expect(stripTerminalControl("a\x1bPdata\nmore\x1b\\b")).toBe("adata\nmoreb");
+  });
+
   test("leaves text with no control sequences unchanged", () => {
     expect(stripTerminalControl("plain diff text")).toBe("plain diff text");
   });
@@ -69,5 +81,43 @@ describe("sanitizePatchText", () => {
       "",
     ].join("\n");
     expect(sanitizePatchText(log)).toBe("diff --git a/f b/f\n--- a/f\n+++ b/f\n");
+  });
+
+  test("normalizes combined diffs after stripping merge-commit metadata", () => {
+    const log = [
+      "commit cd165911d55e0e50133529655d9610e8ada0dcba",
+      "Merge: 6fd5054 3c5ae8b",
+      "Author: A <a@b>",
+      "Date:   now",
+      "",
+      "    merge resolved",
+      "",
+      "diff --cc notes.txt",
+      "index 78d91e5,dd9e8f8..4778d9e",
+      "--- a/notes.txt",
+      "+++ b/notes.txt",
+      "@@@ -1,3 -1,3 +1,3 @@@",
+      "  common",
+      "- main-line",
+      " -topic-line",
+      "++merged-line",
+      "  tail",
+      "",
+    ].join("\n");
+
+    expect(sanitizePatchText(log)).toBe(
+      [
+        "diff --git a/notes.txt b/notes.txt",
+        "index 78d91e5,dd9e8f8..4778d9e",
+        "--- a/notes.txt",
+        "+++ b/notes.txt",
+        "@@ -1,3 +1,3 @@",
+        " common",
+        "-main-line",
+        "+merged-line",
+        " tail",
+        "",
+      ].join("\n"),
+    );
   });
 });

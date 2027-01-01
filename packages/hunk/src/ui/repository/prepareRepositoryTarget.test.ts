@@ -8,7 +8,7 @@ import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import {
   fileLanguageRegistrationSnapshot,
   restoreFileLanguageRegistrations,
-} from "../../core/changeset/fileLanguage";
+} from "../../core/documents/fileLanguage";
 import { prepareRepositoryTarget } from "../session/HunkSessionHost";
 
 /** Create one real changed checkout with independent config and an invocation-owned tool. */
@@ -63,7 +63,6 @@ for (const watch of [undefined, false, true]) {
             watch,
             extensionPaths: ["./tool.ts"],
             experimental: watch === true,
-            fast: watch !== true,
           },
         },
         f.parent,
@@ -88,7 +87,6 @@ for (const watch of [undefined, false, true]) {
       expect(bootstrap.input.pathspecs).toBeUndefined();
       expect(bootstrap.input.options.watch).toBe(watch ?? true);
       expect(bootstrap.input.options.experimental).toBe(watch === true);
-      expect(bootstrap.input.options.fast).toBe(watch !== true);
       expect(bootstrap.input.options.agentContext).toBeUndefined();
       expect(bootstrap.initialAgentContextResource).toBeUndefined();
       expect(bootstrap.changeset.files.some((file) => file.path === "alpha.txt")).toBe(true);

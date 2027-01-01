@@ -54,18 +54,18 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.33.4)
+hunk 0.25.0 (Hunk RBF 0.34.0)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
 
 If one source is malformed, only that value reads `0.0.0-unknown`. The other still shows its real version, and neither ever substitutes for the other.
 
-## 🟠⋯ Local release 0.33.4
+## 🟠⋯ Local release 0.34.0
 
-Hunk RBF `0.33.4` holds everything on `main`. The last row of history names the keys that work right now. History is easier to read, in the colors of your theme, with change IDs and bookmarks in a bright magenta. Selected revisions have a colored `✓`. **l** in JJ history shows which files a revision changed, a second **l** goes into them to select some, and **s** splits the selected ones off. Your own working copy says `(empty)` in a repository made before jj 0.38 and after its folder was moved, too. History says in red which revisions have conflicts, your working copy too, and Abandon's question names the unsaved files and the conflicts that come with it. `0.24.0` was the first release cut from `main` since `0.17.0`; `0.18.0` to `0.23.0` were local releases. `rbf/CHANGELOG.md` lists what changed.
+Hunk RBF `0.34.0` holds everything on `main`, and upstream Hunk 0.25.0. `hunk open` shows whole files and folders, and a review shows changed images with **i**. Stepping through a review keeps five rows clear around the current line; `scroll_off = 0` turns that off. Everything Hunk RBF adds works as before. The last row of history names the keys that work right now. History is easier to read, in the colors of your theme, with change IDs and bookmarks in a bright magenta. Selected revisions have a colored `✓`. **l** in JJ history shows which files a revision changed, a second **l** goes into them to select some, and **s** splits the selected ones off. Your own working copy says `(empty)` in a repository made before jj 0.38 and after its folder was moved, too. History says in red which revisions have conflicts, your working copy too, and Abandon's question names the unsaved files and the conflicts that come with it. `0.24.0` was the first release cut from `main` since `0.17.0`; `0.18.0` to `0.23.0` were local releases. `rbf/CHANGELOG.md` lists what changed.
 
-Hunk windows that are open during the install keep the version they started with. Close and reopen them to get this one.
+Hunk windows that are open during the install keep the version they started with. After this one, close every Hunk window, run `hunk daemon restart`, then open them again. Until then `hunk session` doesn't see the new windows, because the session service speaks a newer version.
 
 ## 🟠⋯ HK-50 local release
 
@@ -107,6 +107,32 @@ One known consequence: the upstream `install.sh` already-current check reduces t
 - The fork release version lives in `rbf/RBF_VERSION`
 - The upstream package version lives in `packages/hunk/package.json`, which upstream owns for its packaging and synchronization
 - Local fork releases update `rbf/RBF_VERSION` and `rbf/CHANGELOG.md` together without rewriting upstream release metadata
+
+# 🔵⋯ Take in upstream's releases
+
+`rbf/scripts/sync-upstream.ts` merges upstream one change at a time. It stops where a change collides with ours or fails a check, and it remembers where it was.
+
+Work in a copy of the repository made for the sync, never in the one you use. Every step is a JJ operation there, and would sit in reach of your Undo.
+
+```sh
+bun rbf/scripts/sync-upstream.ts start 2 --from v0.25.0 --to v0.26.0 --ledger ~/sync
+bun rbf/scripts/sync-upstream.ts next     # merge on to the next collision
+bun rbf/scripts/sync-upstream.ts status   # where we are
+```
+
+1. `next` stops and writes `.sync/step.md`: what upstream changed, where it collides, and which of our features are there.
+2. Settle it in the files. Write in `.sync/note.md` what you kept of each side.
+3. `next` again. It checks types, module boundaries, lint, the tests near the change, and that no test of either side is gone or changed without a line in the note. Then it goes on.
+
+`serve` answers `.sync/check` for a builder in a sandbox that can't run JJ. `main <commit>` takes our own new commits in. `land <commit>` makes the finished part one merge commit, and refuses if it would undo something on `main`.
+
+**Ours stays.** Where both sides can't hold, the fork's behavior wins, and the note says what of upstream's was left out.
+
+**Merge the pull request with a merge commit, never by rebase.** Otherwise Git forgets that we have upstream's commits, and the next sync meets every old collision again:
+
+```sh
+gh pr merge <number> --repo rigelblu/hunk-rbf --merge
+```
 
 # 🔵⋯ Scroll and move through history
 

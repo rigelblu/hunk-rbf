@@ -98,6 +98,9 @@ describe("themes", () => {
   test("defaults to GitHub's dark theme and system/auto choose GitHub light/dark", () => {
     expect(resolveTheme(undefined, null).id).toBe(DEFAULT_DARK_THEME_ID);
     expect(resolveTheme("missing", null).id).toBe(DEFAULT_DARK_THEME_ID);
+    expect(resolveTheme(undefined, "light").id).toBe(DEFAULT_LIGHT_THEME_ID);
+    expect(resolveTheme("missing", "light").id).toBe(DEFAULT_LIGHT_THEME_ID);
+    expect(resolveTheme(DEFAULT_DARK_THEME_ID, "light").id).toBe(DEFAULT_DARK_THEME_ID);
     expect(resolveTheme("auto", "dark").id).toBe(DEFAULT_DARK_THEME_ID);
     expect(resolveTheme("auto", "light").id).toBe(DEFAULT_LIGHT_THEME_ID);
     expect(resolveTheme("system", "dark").id).toBe(DEFAULT_DARK_THEME_ID);
@@ -140,6 +143,7 @@ describe("themes", () => {
     });
     // Repeated resolution returns the same object so theme-keyed memoization stays stable.
     expect(resolveTheme(TERMINAL_THEME_ID, null)).toBe(theme);
+    expect(resolveTheme(TERMINAL_THEME_ID, "light")).toBe(theme);
   });
 
   test("falls back to a stand-in ANSI palette when the terminal was never probed", () => {

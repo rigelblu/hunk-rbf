@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { join, resolve } from "node:path";
+import type { ExtensionPaneProps, ExtensionSidebarViewProps } from "../extension-api/types";
 import { resolveExtensionPanes } from "./apply";
 import { HunkExtensionUserError } from "../extension-api";
 import { runExtensionFactory, toInternalVcsAdapter } from "./runExtension";
 import {
   createEmptyExtensionRegistry,
   HUNK_EXTENSION_API_VERSION,
+  HUNK_RBF_EXTENSION_API_VERSION,
   type ExtensionLoadIssue,
 } from "./types";
 
@@ -16,7 +18,36 @@ function bundledMetadata(id: string) {
 
 describe("runExtensionFactory", () => {
   test("advertises history expression input through the current extension API", () => {
-    expect(HUNK_EXTENSION_API_VERSION).toBe(45);
+    expect(HUNK_RBF_EXTENSION_API_VERSION).toBe(45);
+  });
+
+  test("exposes upstream and RBF versions to the same factory", () => {
+    const versions: number[] = [];
+    runExtensionFactory({
+      metadata: bundledMetadata("versions"),
+      registry: createEmptyExtensionRegistry(),
+      issues: [],
+      factory: (hunk) => {
+        versions.push(hunk.apiVersion, hunk.rbfApiVersion);
+      },
+    });
+    expect(versions).toEqual([HUNK_EXTENSION_API_VERSION, HUNK_RBF_EXTENSION_API_VERSION]);
+  });
+
+  test("advertises transient presentation scopes through extension API v30", () => {
+    expect(HUNK_EXTENSION_API_VERSION).toBeGreaterThanOrEqual(30);
+  });
+
+  test("advertises workspace status through extension API v31", () => {
+    expect(HUNK_EXTENSION_API_VERSION).toBeGreaterThanOrEqual(31);
+  });
+
+  test("advertises the selection layout through extension API v32", () => {
+    expect(HUNK_EXTENSION_API_VERSION).toBeGreaterThanOrEqual(32);
+  });
+
+  test("advertises file-view byte reads through extension API v33", () => {
+    expect(HUNK_EXTENSION_API_VERSION).toBe(33);
   });
 
   test("applies a synchronous factory before returning, with nothing to await", () => {
@@ -365,10 +396,65 @@ describe("registerSidebarView", () => {
           id: "tree",
           placement: "left",
           width: { preferred: 34, min: 22, max: Number.MAX_SAFE_INTEGER },
-          component,
+          component: expect.any(Function),
         },
       },
     ]);
+  });
+
+  test("adapts a legacy view to pane props with a mutable copy of the files", () => {
+    const registry = createEmptyExtensionRegistry();
+    const issues: ExtensionLoadIssue[] = [];
+    const received: ExtensionSidebarViewProps[] = [];
+
+    runExtensionFactory({
+      metadata: bundledMetadata("legacy"),
+      registry,
+      issues,
+      factory: (hunk) => {
+        hunk.registerSidebarView({
+          id: "tree",
+          component: (props) => {
+            received.push(props);
+            props.files.reverse();
+            return "legacy";
+          },
+        });
+      },
+    });
+
+    const files = Object.freeze([
+      { id: "a", path: "a.ts" },
+      { id: "b", path: "b.ts" },
+    ]) as unknown as ExtensionPaneProps["files"];
+    const paneProps = {
+      review: null,
+      reviewGeneration: "generation",
+      files,
+      selectedFileId: "a",
+      selectedHunkIndex: 0,
+      placement: "left",
+      width: 30,
+      height: 10,
+      theme: {},
+      keybindings: {},
+      actions: {},
+      currentLine: null,
+    } as unknown as ExtensionPaneProps;
+
+    expect(registry.panes[0]?.pane.component(paneProps)).toBe("legacy");
+    expect(received).toHaveLength(1);
+    expect(received[0]?.files.map((file) => file.id)).toEqual(["b", "a"]);
+    expect(files.map((file) => file.id)).toEqual(["a", "b"]);
+    expect(received[0]).toEqual({
+      files: expect.any(Array),
+      selectedFileId: "a",
+      selectedHunkIndex: 0,
+      width: 30,
+      theme: paneProps.theme,
+      keybindings: paneProps.keybindings,
+      actions: paneProps.actions,
+    });
   });
 
   test("rejects a view without a component function and rolls the factory back", () => {
@@ -411,8 +497,8 @@ describe("registerSidebarView", () => {
   test("collides with registerPane through one identity path and keeps the first", () => {
     const registry = createEmptyExtensionRegistry();
     const issues: ExtensionLoadIssue[] = [];
-    const first = () => null;
-    const duplicate = () => null;
+    const first = () => "first";
+    const duplicate = () => "duplicate";
 
     runExtensionFactory({
       metadata: bundledMetadata("mixed"),
@@ -427,7 +513,7 @@ describe("registerSidebarView", () => {
     const resolved = resolveExtensionPanes(registry);
     expect(issues).toEqual([]);
     expect(resolved.panes).toHaveLength(1);
-    expect(resolved.panes[0]?.pane.component).toBe(first);
+    expect(resolved.panes[0]?.pane.component({ files: [] } as never)).toBe("first");
     expect(resolved.issues).toEqual([
       {
         extensionId: "mixed",

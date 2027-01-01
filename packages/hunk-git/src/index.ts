@@ -1,7 +1,7 @@
 import { REPOSITORY_MARKER } from "./discoveryMarker";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   buildGitDiffArgs,
   buildGitDiffNumstatArgs,
@@ -30,7 +30,14 @@ import {
   getGitHistoryWatchSignature,
   planGitHistoryRangeReview,
 } from "./history";
-import { gitEndpointSourceSpec, readGitFileSource } from "./source";
+import { createGitStatusCapability } from "./status";
+import { buildGitMetadataTargets } from "./watchTargets";
+import {
+  gitEndpointSourceSpec,
+  readGitFileBytes,
+  readGitFileSource,
+  type GitFileSourceSpec,
+} from "./source";
 import { commitReviewInfo, comparisonReviewInfo } from "@hunk/vcs/review-info";
 import {
   HUNK_VCS_DETECTION_BASELINE_PRIORITY,
@@ -39,7 +46,9 @@ import {
   type ExtensionVcsDirectoryTreeWatchTarget,
   type ExtensionVcsWatchTarget,
   type ExtensionVcsExtraFile,
+  type ExtensionVcsFileBytesReader,
   type ExtensionVcsFileSourceReader,
+  type ExtensionVcsFileSourceRequest,
   type ExtensionVcsShowInput,
   type ExtensionVcsWatchPlan,
   type HunkExtensionAPI,
@@ -126,6 +135,7 @@ export function statSignature(path: string) {
 /** Exact source reader plus a stable identity for its complete old/new snapshot. */
 interface GitSourceCapability {
   readFileSource: ExtensionVcsFileSourceReader;
+  readFileBytes: ExtensionVcsFileBytesReader;
   sourceCacheKey: string;
 }
 
@@ -224,26 +234,37 @@ async function createGitSourceCapabilityAsync(
   const indexCacheKey = needsIndex
     ? await gitIndexCacheKeyAsync(input, repoRoot, gitExecutable, signal)
     : "unused";
+
+  /** Locate one requested side, or nothing for the absent side of an added or deleted file. */
+  const sideSourceSpec = ({
+    path,
+    previousPath,
+    changeType,
+    side,
+  }: ExtensionVcsFileSourceRequest): GitFileSourceSpec | undefined => {
+    if (side === "old") {
+      return changeType === "new"
+        ? undefined
+        : gitEndpointSourceSpec(endpoints.old, repoRoot, previousPath ?? path);
+    }
+    return changeType === "deleted"
+      ? undefined
+      : gitEndpointSourceSpec(endpoints.new, repoRoot, path);
+  };
+
   return {
     sourceCacheKey: [
       "git-source-v1",
       gitEndpointCacheKey(endpoints.old, indexCacheKey),
       gitEndpointCacheKey(endpoints.new, indexCacheKey),
     ].join(":"),
-    readFileSource: ({ path, previousPath, changeType, side }) => {
-      if (side === "old") {
-        return changeType === "new"
-          ? Promise.resolve(null)
-          : readGitFileSource(
-              gitEndpointSourceSpec(endpoints.old, repoRoot, previousPath ?? path),
-              { gitExecutable },
-            );
-      }
-      return changeType === "deleted"
-        ? Promise.resolve(null)
-        : readGitFileSource(gitEndpointSourceSpec(endpoints.new, repoRoot, path), {
-            gitExecutable,
-          });
+    readFileSource: (request) => {
+      const spec = sideSourceSpec(request);
+      return spec ? readGitFileSource(spec, { gitExecutable }) : Promise.resolve(null);
+    },
+    readFileBytes: (request) => {
+      const spec = sideSourceSpec(request);
+      return spec ? readGitFileBytes(spec, { gitExecutable }) : Promise.resolve(null);
     },
   };
 }
@@ -270,26 +291,6 @@ async function createGitDiffSourceCapabilityAsync(
 /* -------------------------------------------------------------------------- */
 /* Watch plans                                                                 */
 /* -------------------------------------------------------------------------- */
-
-/** Return whether a recursive directory target safely covers another directory. */
-function directoryContains(parent: string, child: string) {
-  const path = relative(parent, child);
-  return path === "" || (!path.startsWith("..") && !isAbsolute(path));
-}
-
-/** Build metadata targets, collapsing linked-worktree state under its common Git directory. */
-function buildGitMetadataTargets(
-  gitDir: string,
-  commonDir: string,
-): ExtensionVcsDirectoryTreeWatchTarget[] {
-  const directories = directoryContains(commonDir, gitDir) ? [commonDir] : [gitDir, commonDir];
-  return directories.map((directory) => ({
-    kind: "directory-tree",
-    directory,
-    ignoredRoots: [join(directory, "objects")],
-    sources: ["vcs-metadata"],
-  }));
-}
 
 /**
  * Watch only what decides Git history: where HEAD points, and the refs.
@@ -392,6 +393,7 @@ export function createGitVcsAdapter({
     name: "Git",
     detect: detectGitRepo,
     detectionPriority: HUNK_VCS_DETECTION_BASELINE_PRIORITY,
+    status: createGitStatusCapability(gitExecutable),
     history: {
       open(input, { cwd }) {
         return openGitHistory(input, { cwd, gitExecutable });

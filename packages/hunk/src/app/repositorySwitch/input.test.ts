@@ -21,7 +21,6 @@ describe("repository switch launch inputs", () => {
           extensions: false,
           watch: false,
           experimental: true,
-          fast: true,
           vcs: "jj",
           excludeUntracked: true,
         },
@@ -38,7 +37,6 @@ describe("repository switch launch inputs", () => {
         extensions: false,
         watch: false,
         experimental: true,
-        fast: true,
         vcs: "jj",
       },
     });
@@ -69,7 +67,6 @@ describe("repository switch launch inputs", () => {
     expect(repositorySwitchOptions(launch, false).historyAutoRefresh).toBe(false);
     expect(repositorySwitchHistoryInput(launch)).not.toHaveProperty("author");
     expect(repositorySwitchReviewInput(launch).options.experimental).toBe(false);
-    expect(repositorySwitchReviewInput(launch).options.fast).toBe(false);
   });
   test("keeps non-native and non-repository launches outside this private discovery path", () => {
     expect(

@@ -24,6 +24,8 @@ interface DiscoveredExtensionEntry {
   sortKey: string;
   /** Minimum extension API version the folder's manifest declared, if any. */
   requiresApiVersion?: number;
+  /** Minimum RBF extension API declared by the manifest. */
+  requiresRbfApiVersion?: number;
 }
 
 /** Describe one standalone entry file, which sorts and is named by its own path. */
@@ -85,6 +87,8 @@ interface ExtensionManifest {
   entryPaths?: string[];
   /** Minimum extension API version from `hunk.apiVersion`, or nothing when undeclared. */
   requiresApiVersion?: number;
+  /** Minimum RBF extension API declared by the manifest. */
+  requiresRbfApiVersion?: number;
 }
 
 /**
@@ -128,17 +132,15 @@ function readExtensionManifest(dir: string): ExtensionManifest | undefined {
         .map((entry) => resolve(dir, entry))
     : undefined;
 
-  // A malformed apiVersion is ignored rather than fatal, matching the "no
-  // manifest" posture for every other malformed field.
-  const declaredApiVersion = (section as Record<string, unknown>).apiVersion;
-  const requiresApiVersion =
-    typeof declaredApiVersion === "number" &&
-    Number.isInteger(declaredApiVersion) &&
-    declaredApiVersion > 0
-      ? declaredApiVersion
-      : undefined;
-
-  return { entryPaths, requiresApiVersion };
+  /** Ignore malformed requirements independently so a valid sibling still applies. */
+  const minimum = (value: unknown) =>
+    typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+  const { apiVersion, rbfApiVersion } = section as Record<string, unknown>;
+  return {
+    entryPaths,
+    requiresApiVersion: minimum(apiVersion),
+    requiresRbfApiVersion: minimum(rbfApiVersion),
+  };
 }
 
 /** Assign deterministic, distinct ids to every entry in one manifest. */
@@ -185,10 +187,15 @@ function resolveFolderExtensionEntries(dir: string): DiscoveredExtensionEntry[] 
   const manifest = readExtensionManifest(dir);
   const manifestPaths = manifest?.entryPaths;
   /** Attach the manifest's api requirement so the host can gate before importing. */
-  const withApiVersion = (entry: DiscoveredExtensionEntry): DiscoveredExtensionEntry =>
-    manifest?.requiresApiVersion !== undefined
-      ? { ...entry, requiresApiVersion: manifest.requiresApiVersion }
-      : entry;
+  const withApiVersion = (entry: DiscoveredExtensionEntry): DiscoveredExtensionEntry => ({
+    ...entry,
+    ...(manifest?.requiresApiVersion !== undefined
+      ? { requiresApiVersion: manifest.requiresApiVersion }
+      : {}),
+    ...(manifest?.requiresRbfApiVersion !== undefined
+      ? { requiresRbfApiVersion: manifest.requiresRbfApiVersion }
+      : {}),
+  });
 
   if (manifestPaths && manifestPaths.length > 0) {
     const folderName = basename(dir);
@@ -419,6 +426,9 @@ export function discoverExtensions(options: DiscoverExtensionsOptions = {}): Ext
         origin: group.origin,
         // Attached only when declared so candidate equality stays byte-stable
         // for the common manifest-less case.
+        ...(entry.requiresRbfApiVersion !== undefined
+          ? { requiresRbfApiVersion: entry.requiresRbfApiVersion }
+          : {}),
         ...(entry.requiresApiVersion !== undefined
           ? { requiresApiVersion: entry.requiresApiVersion }
           : {}),

@@ -10,6 +10,7 @@ import {
   createEmptyExtensionRegistry,
   createExtensionContext,
   HUNK_EXTENSION_API_VERSION,
+  HUNK_RBF_EXTENSION_API_VERSION,
   type ExtensionCandidate,
   type ExtensionFactory,
   type ExtensionLoadIssue,
@@ -104,14 +105,15 @@ interface AcceptedCandidates {
  * happens to produce; refusing it here turns that into one actionable message.
  */
 function describeApiVersionRefusal(candidate: ExtensionCandidate): string | undefined {
-  if (
-    candidate.requiresApiVersion === undefined ||
-    candidate.requiresApiVersion <= HUNK_EXTENSION_API_VERSION
-  ) {
-    return undefined;
+  const { path, requiresApiVersion: api, requiresRbfApiVersion: rbf } = candidate;
+  if (api !== undefined && api > HUNK_EXTENSION_API_VERSION) {
+    const hint = api <= 45 ? ` Made for Hunk RBF? State "rbfApiVersion": ${api} instead.` : "";
+    return `${path} needs extension API ${api}; this Hunk RBF has ${HUNK_EXTENSION_API_VERSION} (RBF API ${HUNK_RBF_EXTENSION_API_VERSION}).${hint}`;
   }
-
-  return `requires Hunk extension API v${candidate.requiresApiVersion}, but this Hunk provides v${HUNK_EXTENSION_API_VERSION} • upgrade Hunk to load ${candidate.path}`;
+  if (rbf !== undefined && rbf > HUNK_RBF_EXTENSION_API_VERSION) {
+    return `${path} needs RBF extension API ${rbf}; this Hunk RBF has ${HUNK_RBF_EXTENSION_API_VERSION} (extension API ${HUNK_EXTENSION_API_VERSION}).`;
+  }
+  return undefined;
 }
 
 /**

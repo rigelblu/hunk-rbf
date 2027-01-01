@@ -2,7 +2,7 @@ import {
   fileLanguageRegistrationSnapshot,
   restoreFileLanguageRegistrations,
   type FileLanguageRegistrationSnapshot,
-} from "../core/changeset/fileLanguage";
+} from "../core/documents/fileLanguage";
 import { persistedViewPreferencesFromOptions, type HunkConfigResolution } from "../core/run/config";
 import { isVcsReviewInput } from "../core/vcs";
 import type { VcsCatalog } from "../core/vcs/types";
@@ -26,6 +26,8 @@ import {
 import type { ExtensionLoadResult } from "../extensions/types";
 
 export interface SessionBootstrapOptions {
+  /** Retain a routed session's launch-owned palette while loading another source target. */
+  sessionCustomThemes?: AppBootstrap["customThemes"];
   configured: HunkConfigResolution;
   cwd: string;
   extensions?: ExtensionLoadResult;
@@ -71,15 +73,15 @@ export async function loadConfiguredSessionBootstrap({
   loadAppBootstrapImpl = loadAppBootstrap,
   baseVcsCatalog = getBundledVcsCatalog(),
   signal,
+  sessionCustomThemes,
 }: SessionBootstrapOptions): Promise<SessionBootstrapResult> {
   signal?.throwIfAborted();
   const previousFileLanguages = fileLanguageRegistrationSnapshot();
 
   try {
-    const sessionThemes = collectSessionCustomThemes(
-      configured.customThemes,
-      extensions?.registry.themes,
-    );
+    const sessionThemes = sessionCustomThemes
+      ? { themes: [...sessionCustomThemes], notices: [] }
+      : collectSessionCustomThemes(configured.customThemes, extensions?.registry.themes);
     const applied = applyExtensionRegistrations(extensions, baseVcsCatalog);
     const sessionVcs = resolveSessionVcsId(configured.input.options.vcs, cwd, applied.vcsCatalog);
     let input = resolveConfiguredThemeInput(configured.input, initialThemeMode);
@@ -119,6 +121,7 @@ export async function loadConfiguredSessionBootstrap({
     bootstrap.extensions = extensions;
     bootstrap.viewPreferencesConfigPath = configured.viewPreferencesConfigPath;
     bootstrap.keybindings = configured.keybindings;
+    bootstrap.feedbackEnabled = configured.feedbackEnabled;
 
     return {
       applied,

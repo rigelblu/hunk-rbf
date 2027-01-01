@@ -153,6 +153,17 @@ const BUILTIN_COMMANDS = [
     closesMenu: true,
   },
   {
+    // Host-only: the send runs where Hunk is hosted, and a remote client may not start it.
+    // Opening the form sends nothing; only the person's own send action does.
+    id: "hunk.app.openFeedback",
+    title: "Send feedback",
+    category: "app",
+    defaultKeys: [],
+    locus: "host-only",
+    publicToExtensions: true,
+    closesMenu: true,
+  },
+  {
     id: "hunk.app.toggleFocusArea",
     title: "Switch focus between files and filter",
     category: "app",
@@ -257,6 +268,16 @@ const BUILTIN_COMMANDS = [
     verticalDirection: 1,
     publicToExtensions: true,
     closesMenu: true,
+  },
+  {
+    id: "hunk.review.saveNote",
+    title: "Save review note",
+    category: "review",
+    defaultKeys: ["ctrl+s"],
+    // The TUI draft buffer is this client's; persist already goes through
+    // `notes/create-user` / `notes/update-user` inside the save handler.
+    locus: "client-local",
+    publicToExtensions: true,
   },
   {
     id: "hunk.review.pageDown",

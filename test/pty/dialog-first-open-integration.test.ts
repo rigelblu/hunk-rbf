@@ -197,12 +197,10 @@ for (const overlay of overlays) {
               } catch {
                 if (child.exitCode === null) child.kill("SIGKILL");
               }
-              // Signal termination can resolve exited while leaving the numeric exitCode null.
-              const exited = await Promise.race([
-                child.exited.then(() => true),
-                Bun.sleep(500).then(() => false),
-              ]);
-              expect(exited).toBeTrue();
+              const exit = await Promise.race([child.exited, Bun.sleep(500)]);
+              // Signal exits leave exitCode null; await termination rather than
+              // requiring the child to finish with a normal exit status.
+              expect(exit).toBeNumber();
             }
           } catch (error) {
             childCleanupFailure = { error };

@@ -53,6 +53,7 @@ import {
 } from "./mutationCoordinator";
 import { HistoryMutationCleanupPendingError } from "./mutationCleanupPending";
 import { createHistoryNativeAdmission } from "./historyNativeAdmission";
+import { createHistoryCursorLifecycle } from "./historyCursorLifecycle";
 
 /** Fully owned resources required by static or interactive history output. */
 export interface HistoryBootstrap {
@@ -168,6 +169,7 @@ export async function loadHistoryBootstrap({
   signal,
   launchOptions,
   deferStartup = false,
+  statusOwner,
 }: {
   input: HistoryCommandInput;
   /** The startup route has already resolved both terminal streams and --static. */
@@ -181,6 +183,8 @@ export async function loadHistoryBootstrap({
   launchOptions?: CommonOptions;
   /** Keep provisional history extensions silent until the session host commits activation. */
   deferStartup?: boolean;
+  /** Status supplies the trusted launch session and the inspected worktree. */
+  statusOwner?: { extensionSession: ExtensionSession; targetCwd: string };
 }): Promise<HistoryBootstrap> {
   const resolved =
     prepared ??
@@ -194,7 +198,8 @@ export async function loadHistoryBootstrap({
       launchOptions,
     }));
   signal?.throwIfAborted();
-  const extensionSession = createExtensionSession(resolved.extensions, cwd);
+  const extensionSession =
+    statusOwner?.extensionSession ?? createExtensionSession(resolved.extensions, cwd);
   const extensionAdapters = resolveExtensionVcsAdapters(
     resolved.extensions.registry,
     baseVcsCatalog,
@@ -212,7 +217,7 @@ export async function loadHistoryBootstrap({
   try {
     adapter = getVcsAdapter(providerId, catalog);
   } catch (error) {
-    await extensionSession.shutdown();
+    if (!statusOwner) await extensionSession.shutdown();
     throw error;
   }
   let selectedDetection;
@@ -221,7 +226,7 @@ export async function loadHistoryBootstrap({
   } catch {
     selectedDetection = null;
   }
-  const repoRoot = selectedDetection?.repoRoot ?? cwd;
+  const repoRoot = statusOwner?.targetCwd ?? selectedDetection?.repoRoot ?? cwd;
 
   const configuredOptions = resolved.configured.input.options;
   let initialHistoryView = interactive ? configuredOptions.historyView : undefined;
@@ -321,7 +326,7 @@ export async function loadHistoryBootstrap({
       try {
         await openedSource?.close();
       } finally {
-        await extensionSession.shutdown();
+        if (!statusOwner) await extensionSession.shutdown();
       }
     } catch {
       // Both owners must retire; cleanup errors cannot replace the acquisition failure.
@@ -350,6 +355,7 @@ export async function loadHistoryBootstrap({
     ...configuredOptions,
     theme: resolvedTheme,
   });
+  const cursor = createHistoryCursorLifecycle(source, openSource);
   let closing: Promise<void> | undefined;
   let cleanupComplete = false;
   const queryReplacement: HistoryQueryReplacement | undefined = adapter.history?.acceptsExpression
@@ -372,10 +378,8 @@ export async function loadHistoryBootstrap({
             await replacement.close();
             throw new Error("History session is closed.");
           }
-          const previous = source;
-          source = guardSource(replacement);
           acceptedHistoryInput = historyInputFor(target);
-          await previous.close();
+          await cursor.acceptSource(guardSource(replacement));
         },
       }
     : undefined;
@@ -472,25 +476,15 @@ export async function loadHistoryBootstrap({
     }),
     async reopenSource(signal) {
       if (closed) throw new Error("History session is closed.");
-      await mutations?.settlePending();
-      signal?.throwIfAborted();
-      const previous = source;
-      const replacement = await openSource(signal);
-      if (closed || source !== previous || signal?.aborted) {
-        await replacement.close();
-        signal?.throwIfAborted();
-        throw new Error("History session changed while refreshing.");
-      }
-      return replacement;
+      if (mutations) await mutations.settlePending();
+      return cursor.reopenSource(signal);
     },
     async acceptSource(replacement) {
       if (closed) {
         await replacement.close();
         throw new Error("History session is closed.");
       }
-      const previous = source;
-      source = guardSource(replacement);
-      await previous.close();
+      await cursor.acceptSource(guardSource(replacement));
     },
     async close() {
       if (cleanupComplete) return;
@@ -508,7 +502,7 @@ export async function loadHistoryBootstrap({
           }
         }
         try {
-          await source.close();
+          await cursor.close();
         } finally {
           await admission?.join();
         }

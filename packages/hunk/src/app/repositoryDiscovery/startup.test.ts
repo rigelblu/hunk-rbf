@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { ControllingTerminalInput } from "../../core/process/terminal";
 import { prepareStartupPlan } from "../startup";
 import { RepositoryDiscoveryController, createDiscoveryDependencies } from "./controller";
 import { anchorRepositorySelectionInput } from "./startup";
@@ -173,7 +174,10 @@ test("a project folder's fixed theme doesn't hide that the user's own follows th
       stdoutIsTTY: true,
       openControllingTerminalImpl: () => {
         steps.push("open");
-        return { stdin: process.stdin, close: () => void steps.push("close") };
+        return {
+          stdin: Object.create(ControllingTerminalInput.prototype),
+          close: () => void steps.push("close"),
+        };
       },
       detectTerminalColorsImpl: async () => {
         asked += 1;

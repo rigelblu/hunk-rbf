@@ -271,10 +271,9 @@ export function resolveCommandKeys({
     keys.set(commandId, chords);
   }
 
-  // Exclusivity: a chord the user bound is that command's alone, so strip it
-  // from every command that only held it as a default.
+  // A draft owns its save chord while focused. Other commands can use it outside the editor.
   for (const command of commands) {
-    if (userChords.has(command.id)) {
+    if (userChords.has(command.id) || command.id === "hunk.review.saveNote") {
       continue;
     }
 

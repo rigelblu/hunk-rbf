@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Key, Session } from "tuistory";
+import { createTestPng } from "../helpers/image-fixtures";
 
 const integrationDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(integrationDir, "../..");
@@ -56,8 +57,8 @@ async function loadTuistory() {
 
 interface ChangedFileSpec {
   path: string;
-  before: string;
-  after: string;
+  before: string | Uint8Array;
+  after: string | Uint8Array;
 }
 
 export function sleep(ms: number) {
@@ -303,7 +304,7 @@ export async function revealAddNoteOnRow(session: Session, row: number) {
   );
 }
 
-function writeText(path: string, content: string) {
+function writeText(path: string, content: string | Uint8Array) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);
 }
@@ -336,6 +337,27 @@ function runGit(args: string[], cwd: string, allowExitCodeOne = false) {
   return proc.stdout;
 }
 
+/**
+ * Start one PTY session. With a responder, subscribe before the child writes anything so startup
+ * terminal queries are answered, then wait for the first frame; otherwise use tuistory's launcher.
+ */
+async function startTestTerminalSession(
+  track: (session: Session) => Session,
+  tuistory: Awaited<ReturnType<typeof loadTuistory>>,
+  launchOptions: ConstructorParameters<Awaited<ReturnType<typeof loadTuistory>>["Session"]>[0],
+  testTerminalResponder?: (data: string, session: Session) => void,
+) {
+  if (!testTerminalResponder) {
+    return track(await tuistory.launchTerminal(launchOptions));
+  }
+
+  const session = track(new tuistory.Session(launchOptions));
+  session.subscribe((data) => testTerminalResponder(data, session));
+  await session.waitForData({ timeout: 15_000 });
+  await session.waitIdle();
+  return session;
+}
+
 /** Build a fresh PTY test helper that tracks its own temp directories for one integration test file. */
 export function createPtyHarness() {
   const tempDirs: string[] = [];
@@ -348,11 +370,26 @@ export function createPtyHarness() {
   }
 
   // Isolate every launch from the developer's ambient user config/state so PTY snapshots assert
-  // against built-in defaults instead of whatever ~/.config/hunk/config.toml happens to set.
+  // against built-in defaults instead of whatever the user's Hunk files happen to set.
   let isolatedConfigHome: string | undefined;
   function configHome() {
     isolatedConfigHome ??= makeTempDir("hunk-tuistory-config-");
     return isolatedConfigHome;
+  }
+
+  /** Isolate config and state while preserving explicit per-launch overrides. */
+  function launchEnvironment(optionsEnv?: Record<string, string | undefined>) {
+    const isolatedConfig = optionsEnv?.XDG_CONFIG_HOME ?? configHome();
+    const isolatedState = optionsEnv?.XDG_STATE_HOME ?? isolatedConfig;
+
+    return {
+      ...process.env,
+      XDG_CONFIG_HOME: isolatedConfig,
+      XDG_STATE_HOME: isolatedState,
+      HUNK_MCP_DISABLE: "1",
+      HUNK_DISABLE_UPDATE_NOTICE: "1",
+      ...optionsEnv,
+    };
   }
 
   /** Create an isolated Hunk config home for one launch-specific PTY scenario. */
@@ -494,6 +531,27 @@ export function createPtyHarness() {
     );
 
     return { dir, before, after, agentContext };
+  }
+
+  /** Build one hunk whose first change sits several lines above a later change. */
+  function createSpreadHunkFilePair() {
+    const dir = makeTempDir("hunk-tuistory-spread-hunk-");
+    const before = join(dir, "before.ts");
+    const after = join(dir, "after.ts");
+
+    const beforeLines = Array.from(
+      { length: 40 },
+      (_, index) => `export const line${index + 1} = ${index + 1};`,
+    );
+    const afterLines = [...beforeLines];
+    for (const line of [20, 21, 27]) {
+      afterLines[line - 1] = `export const line${line} = ${line * 100};`;
+    }
+
+    writeText(before, `${beforeLines.join("\n")}\n`);
+    writeText(after, `${afterLines.join("\n")}\n`);
+
+    return { dir, before, after };
   }
 
   function createAgentNavigationRepoFixture() {
@@ -825,6 +883,75 @@ end
     ]);
   }
 
+  /**
+   * Build a small review spanning three grammars whose second TypeScript hunk sits below the
+   * first screen, so a hunk-navigation key has a visible effect to time.
+   */
+  function createSmallMultiLanguageRepoFixture() {
+    const tsLines = Array.from({ length: 400 }, (_, index) => {
+      const line = index + 1;
+      return `export function service${line}(input: number): number {\n  return input + ${line};\n}`;
+    });
+    const tsAfter = [...tsLines];
+    tsAfter[4] = tsAfter[4]!.replace("input +", "input * 2 +");
+    tsAfter[140] = tsAfter[140]!.replace("input +", "input - ");
+    const mdLines = Array.from({ length: 40 }, (_, index) => `- Release note item ${index + 1}`);
+    const mdAfter = [...mdLines];
+    mdAfter[3] = "- Release note item 4 (revised)";
+    const tsxLines = Array.from(
+      { length: 300 },
+      (_, index) => `export const Row${index + 1} = () => <div className="row">${index + 1}</div>;`,
+    );
+    const tsxAfter = [...tsxLines];
+    tsxAfter[9] = 'export const Row10 = () => <div className="row wide">10</div>;';
+
+    return {
+      ...createGitRepoFixture([
+        { path: "notes.md", before: `${mdLines.join("\n")}\n`, after: `${mdAfter.join("\n")}\n` },
+        { path: "service.ts", before: `${tsLines.join("\n")}\n`, after: `${tsAfter.join("\n")}\n` },
+        { path: "View.tsx", before: `${tsxLines.join("\n")}\n`, after: `${tsxAfter.join("\n")}\n` },
+      ]),
+      firstPaintText: 'className="row wide"',
+      belowFoldText: "return input + 140;",
+    };
+  }
+
+  /**
+   * Build a binary file between two long text files.
+   *
+   * Each text file has more changed lines than a short terminal shows, so the binary file's
+   * "Binary file skipped" row is only on screen when the selection actually lands there.
+   */
+  function createBinaryNavigationRepoFixture() {
+    const textLines = (name: string, value: number) =>
+      Array.from(
+        { length: 30 },
+        (_unused, index) => `export const ${name}${index} = ${value};\n`,
+      ).join("");
+    return createGitRepoFixture([
+      { path: "alpha.ts", before: textLines("alpha", 1), after: textLines("alpha", 2) },
+      // NUL bytes make Git and Hunk treat the file as binary, so it has no hunks.
+      { path: "logo.png", before: "\u0000PNG before\u0001", after: "\u0000PNG after\u0002" },
+      { path: "zeta.ts", before: textLines("zeta", 1), after: textLines("zeta", 2) },
+    ]);
+  }
+
+  /**
+   * Build a working-tree change to one real PNG, from 24×12 blue to 32×20 green.
+   *
+   * Decodable images let a test assert the image preview's captions, which read dimensions from
+   * the exact bytes on each side.
+   */
+  function createImageRepoFixture() {
+    return createGitRepoFixture([
+      {
+        path: "assets/logo.png",
+        before: createTestPng(24, 12, [40, 90, 220]),
+        after: createTestPng(32, 20, [40, 200, 90]),
+      },
+    ]);
+  }
+
   function createTwoFileRepoFixture() {
     return createGitRepoFixture([
       {
@@ -864,6 +991,20 @@ end
         before: `export const short${index} = ${index};\n`,
         after: `export const short${index} = ${index + 10};\n`,
       })),
+    );
+  }
+
+  /** Build a repo with enough one-line files that the sidebar list overflows a short terminal. */
+  function createManyFileSidebarRepoFixture(count = 40) {
+    return createGitRepoFixture(
+      Array.from({ length: count }, (_, index) => {
+        const name = `file-${String(index).padStart(2, "0")}`;
+        return {
+          path: `src/${name}.ts`,
+          before: `export const ${name.replace("-", "")} = ${index};\n`,
+          after: `export const ${name.replace("-", "")} = ${index + 100};\n`,
+        };
+      }),
     );
   }
 
@@ -1210,24 +1351,10 @@ end
       cols: options.cols ?? 140,
       rows: options.rows ?? 24,
       waitForDataTimeout: 15_000,
-      env: {
-        ...process.env,
-        XDG_CONFIG_HOME: configHome(),
-        HUNK_MCP_DISABLE: "1",
-        HUNK_DISABLE_UPDATE_NOTICE: "1",
-        ...options.env,
-      },
+      env: launchEnvironment(options.env),
     };
 
-    if (!options.testTerminalResponder) {
-      return track(await tuistory.launchTerminal(launchOptions));
-    }
-
-    const session = track(new tuistory.Session(launchOptions));
-    session.subscribe((data) => options.testTerminalResponder?.(data, session));
-    await session.waitForData({ timeout: 15_000 });
-    await session.waitIdle();
-    return session;
+    return startTestTerminalSession(track, tuistory, launchOptions, options.testTerminalResponder);
   }
 
   /** Launch an arbitrary shell command inside the PTY for pipeline-style integration tests. */
@@ -1237,25 +1364,25 @@ end
     cols?: number;
     rows?: number;
     env?: Record<string, string | undefined>;
+    /** Answer terminal queries from the start, as `launchHunk` does. */
+    testTerminalResponder?: (data: string, session: Session) => void;
   }) {
-    const { launchTerminal } = await loadTuistory();
+    const tuistory = await loadTuistory();
 
-    const session = await launchTerminal({
-      command: "/bin/bash",
-      idleDelayMs: tuistoryIdleDelayMs,
-      args: ["-c", options.command],
-      cwd: options.cwd ?? repoRoot,
-      cols: options.cols ?? 140,
-      rows: options.rows ?? 24,
-      env: {
-        ...process.env,
-        XDG_CONFIG_HOME: configHome(),
-        HUNK_MCP_DISABLE: "1",
-        HUNK_DISABLE_UPDATE_NOTICE: "1",
-        ...options.env,
+    return startTestTerminalSession(
+      track,
+      tuistory,
+      {
+        command: "/bin/bash",
+        idleDelayMs: tuistoryIdleDelayMs,
+        args: ["-c", options.command],
+        cwd: options.cwd ?? repoRoot,
+        cols: options.cols ?? 140,
+        rows: options.rows ?? 24,
+        env: launchEnvironment(options.env),
       },
-    });
-    return track(session);
+      options.testTerminalResponder,
+    );
   }
 
   /**
@@ -1478,7 +1605,10 @@ end
     createConfigHome,
     createAgentFilePair,
     createAgentNavigationRepoFixture,
+    createBinaryNavigationRepoFixture,
+    createImageRepoFixture,
     createGapAnnotatedAgentFilePair,
+    createSpreadHunkFilePair,
     createBottomClampedRepoFixture,
     createCollapsedTopRepoFixture,
     createExpandableContextFilePair,
@@ -1486,6 +1616,7 @@ end
     createDeletionOnlyFilePair,
     createElixirHeredocRepoFixture,
     createFilterScenarioRepoFixtureTest,
+    createGitRepoFixture,
     createIsolatedConfigHome,
     createRepoExtensionFixture,
     createLinkedWorktreeWatchFixture,
@@ -1497,11 +1628,13 @@ end
     createNarrowHeaderTestRepoFixture,
     createPagerPatchFixture,
     createManyShortFileRepoFixture,
+    createManyFileSidebarRepoFixture,
     createPinnedHeaderRepoFixture,
     createRapidThemePreviewTestRepoFixture,
     createScrollableFilePair,
     createSearchRepoFixture,
     createSidebarJumpRepoFixture,
+    createSmallMultiLanguageRepoFixture,
     createTabbedFilePair,
     createTwoFileRepoFixture,
     createUnicodePathRepoFixture,

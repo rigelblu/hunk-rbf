@@ -12,7 +12,7 @@ import {
   fileLanguageRegistrationSnapshot,
   restoreFileLanguageRegistrations,
   type FileLanguageRegistrationSnapshot,
-} from "../../core/changeset/fileLanguage";
+} from "../../core/documents/fileLanguage";
 import type {
   RepositoryResult,
   NativeProvider,

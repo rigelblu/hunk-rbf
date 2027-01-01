@@ -1,6 +1,7 @@
 import type {
   ExtensionReviewDescriptor,
   ExtensionVcsHistoryChangedFiles,
+  ExtensionVcsStatusCapability,
   ExtensionVcsHistoryCommit,
   ExtensionVcsHistoryGraphStyle,
   ExtensionVcsHistoryInput,
@@ -116,6 +117,8 @@ export interface VcsPatchResult {
   untrackedPaths?: string[];
   /** Exact old/new content lookups, built from the result's `readFileSource`. */
   sourceFetcherBuilder?: BuildDiffFileOptions["sourceFetcherBuilder"];
+  /** Exact old/new byte lookups, built from the result's `readFileBytes`. */
+  byteFetcherBuilder?: BuildDiffFileOptions["byteFetcherBuilder"];
   /** Diff files built from the result's declarative `extraFiles` entries. */
   extraFiles?: DiffFile[];
 }
@@ -136,6 +139,7 @@ export interface VcsAdapter {
   history?: VcsHistoryCapability;
   /** Local history changes the provider can prepare and apply. Absent when it offers none. */
   mutations?: ExtensionVcsMutationCapability;
+  status?: ExtensionVcsStatusCapability;
   /** Detection order weight; higher is consulted first. See the public contract. */
   detectionPriority?: number;
 }

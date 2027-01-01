@@ -1,4 +1,16 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+
+/** Read the published series metadata that the browser must render, including prereleases. */
+function readTestChangelogSeries() {
+  const index = readFileSync(
+    new URL("../src/content/docs/changelog/index.md", import.meta.url),
+    "utf8",
+  );
+  return [...index.matchAll(/^## \[(Hunk \d+\.\d+)\]\(([^)]+)\)\r?\n\r?\n([^\r\n]+)/gm)].map(
+    ([, title, href, metadata]) => ({ title: title!, href: href!, metadata: metadata! }),
+  );
+}
 
 test("the changelog is reachable from the main navigation", async ({ page }, testInfo) => {
   await page.goto("/");
@@ -76,8 +88,13 @@ test("the previous stable series keeps its prerelease anchors and pinned install
 test("the current stable series publishes default install and update guidance", async ({
   page,
 }) => {
-  await page.goto("/changelog/0.23/");
-  await expect(page.getByRole("heading", { level: 3, name: "0.23.0", exact: true })).toBeVisible();
+  const latest = JSON.parse(
+    readFileSync(new URL("../releases/latest.json", import.meta.url), "utf8"),
+  ) as { minor: string; version: string };
+  await page.goto(`/changelog/${latest.minor}/`);
+  await expect(
+    page.getByRole("heading", { level: 3, name: latest.version, exact: true }),
+  ).toBeVisible();
   const installBlocks = page.locator(".sl-markdown-content pre");
   await expect(installBlocks.filter({ hasText: "curl -fsSL" })).toHaveCount(1);
   await expect(installBlocks.filter({ hasText: "hunk update" })).toHaveCount(1);
@@ -110,7 +127,21 @@ test("the index lists every series newest first and links each one", async ({ pa
     expect(major > nextMajor || (major === nextMajor && minor > nextMinor)).toBe(true);
   }
 
-  await expect(page.getByText(/^Prerelease ·/)).toHaveCount(0);
+  // The generated index can contain prerelease-only series ahead of the latest stable one.
+  // Generator unit tests own badge policy; this smoke test checks the published rendering.
+  const publishedSeries = readTestChangelogSeries();
+  expect(labels).toEqual(publishedSeries.map((series) => series.title));
+  for (const series of publishedSeries) {
+    await expect(
+      page
+        .getByRole("heading", { level: 2 })
+        .getByRole("link", { name: series.title, exact: true }),
+    ).toHaveAttribute("href", series.href);
+    await expect(page.getByText(series.metadata, { exact: true })).toHaveCount(1);
+  }
+  await expect(page.getByText(/^Prerelease ·/)).toHaveCount(
+    publishedSeries.filter((series) => series.metadata.startsWith("Prerelease ·")).length,
+  );
   await expect(page.getByText(/^Latest ·/)).toHaveCount(1);
 });
 

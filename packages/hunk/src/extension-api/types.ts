@@ -21,7 +21,10 @@
  * Extensions can branch on `hunk.apiVersion` so a newer Hunk can keep loading
  * older extensions without guessing at their expectations.
  */
-export const HUNK_EXTENSION_API_VERSION = 45;
+export const HUNK_EXTENSION_API_VERSION = 33;
+/** Version the fork-specific extension capabilities independently of upstream. */
+export const HUNK_RBF_EXTENSION_API_VERSION = 45;
+export type HunkRbfExtensionApiVersion = typeof HUNK_RBF_EXTENSION_API_VERSION;
 export type HunkExtensionApiVersion = typeof HUNK_EXTENSION_API_VERSION;
 
 export type ExtensionNotifyType = "info" | "warning" | "error";
@@ -428,6 +431,16 @@ export interface ExtensionFileViewInput {
    * not presented as a document because a patch is not an exact source file.
    */
   readDocument(side: ExtensionFileSide): Promise<string | null>;
+  /**
+   * Read one side's exact bytes, for content that is not text, such as an image.
+   *
+   * Works for binary files, which never have a document. Reads are lazy and
+   * deduplicated per file and side for this layout request, like
+   * `readDocument`. A missing side, a review source that cannot supply bytes,
+   * a read failure, or a resource-limit refusal resolves to `null`. Added in
+   * extension API version 33.
+   */
+  readBytes(side: ExtensionFileSide): Promise<Uint8Array | null>;
 }
 
 /** What an interactive file view's key handler did with one key. */
@@ -780,7 +793,7 @@ export interface ExtensionVcsShowInput {
   /**
    * The review was opened from a history action with `followsLogicalChange`, and `ref` is that
    * action's `revisionId`. Hunk never sets it for a revision named at the command line, and calls
-   * `watchSignature` with it only while the user has automatic refresh on. Added in API 39.
+   * `watchSignature` with it only while the user has automatic refresh on. Added in RBF API 39.
    */
   followsLogicalChange?: true;
   options: ExtensionVcsReviewOptions;
@@ -815,7 +828,7 @@ export interface ExtensionVcsHistoryCommit {
    *
    * It is a fact about marking, not a promise that typing them is enough: a divergent change needs
    * more. Omit it when the tool marks none. A whole number from 1 to the length of `displayId`;
-   * Hunk ignores anything else. Added in API 34.
+   * Hunk ignores anything else. Added in RBF API 34.
    */
   displayIdUniqueLength?: number;
   parentRevisionIds: string[];
@@ -848,21 +861,21 @@ export interface ExtensionVcsHistoryCommit {
    * emptiness. Providers omit it for a working copy whose edits they can't
    * know; the bundled JJ provider reports only `true` there, once it has checked
    * that workspace's files, and otherwise omits it. The provider owns the comparison semantics; this fact never changes the
-   * semantic subject or body. Added in API 30.
+   * semantic subject or body. Added in RBF API 30.
    */
   isEmpty?: boolean;
   /**
    * Whether the logical change has more than one visible version. `false` says this revision is its
    * only one. Omit it when unknown, or when this revision is itself a hidden, older version. This
-   * display fact never changes write identity. Added in API 37.
+   * display fact never changes write identity. Added in RBF API 37.
    */
   isDivergent?: boolean;
   /**
    * Whether this revision holds unresolved conflicts, as your tool last recorded it. Omit it when
-   * unknown. A display fact: Hunk writes it on the revision's row. Added in API 43.
+   * unknown. A display fact: Hunk writes it on the revision's row. Added in RBF API 43.
    */
   hasConflict?: boolean;
-  /** The provider refuses to rewrite this revision. `undefined` when the provider does not say. Added in API 33. */
+  /** The provider refuses to rewrite this revision. `undefined` when the provider does not say. Added in RBF API 33. */
   isImmutable?: boolean;
   /**
    * Optional provider-drawn graph fragment when a source returns native graph rows.
@@ -978,7 +991,7 @@ export interface ExtensionVcsHistorySource {
    * Answers for the repository state this source captured, and leaves out a revision it can't find.
    * Hunk also asks after the last page, when it has already called `close()`, so the method may
    * only depend on that state and on `signal`. Reading must not change the repository. Without the
-   * method, history has no file list. Added in API 44.
+   * method, history has no file list. Added in RBF API 44.
    */
   readChangedFiles?(
     revisionIds: readonly string[],
@@ -1039,7 +1052,7 @@ export type ExtensionVcsHistoryReviewAction =
        * Set it only when the provider's `revision-show` operation finds the newest version on every
        * load and implements `watchSignature`. Hunk then shows the newest version whenever the review
        * opens or reloads, and keeps it current while the user has automatic refresh on. Leave it out
-       * for a review that stays on one version. Added in API 39.
+       * for a review that stays on one version. Added in RBF API 39.
        */
       followsLogicalChange?: true;
     }
@@ -1106,9 +1119,157 @@ export interface ExtensionVcsHistoryCapability {
    * Hunk calls it when the user refreshes history by hand, and only then. Opening history and
    * automatic refresh stay read-only: files change under them that nobody asked to record. Throw
    * when the edits can't be recorded; history still refreshes, and says why they're missing.
-   * Leave it out when the provider's history shows no working copy. Added in API 40.
+   * Leave it out when the provider's history shows no working copy. Added in RBF API 40.
    */
   recordWorkingCopy?: (context: ExtensionVcsLoadContext) => void | Promise<void>;
+}
+
+/** Describe an observed fact without turning unavailable metadata into a clean result. */
+export type ExtensionVcsStatusFact<T> =
+  | { state: "ready"; value: T }
+  | { state: "unknown"; reason: string }
+  | { state: "error"; message: string };
+
+export type ExtensionVcsStatusPathState =
+  | "unchanged"
+  | "modified"
+  | "added"
+  | "deleted"
+  | "renamed"
+  | "copied"
+  | "type-changed"
+  | "unmerged"
+  | "untracked";
+
+/** Keep index and working-copy changes independent; providers without an index omit it. */
+export interface ExtensionVcsStatusPath {
+  path: string;
+  previousPath?: string;
+  index?: ExtensionVcsStatusPathState;
+  worktree: ExtensionVcsStatusPathState;
+  conflict: boolean;
+  submodule?: { commitChanged: boolean; trackedChanges: boolean; untrackedChanges: boolean };
+}
+
+export type ExtensionVcsStatusHead =
+  | { kind: "branch"; name: string; revisionId: string }
+  | { kind: "detached"; revisionId: string }
+  | { kind: "unborn"; name: string };
+
+/** Report only locally observable fetch metadata, never the status observation time. */
+export type ExtensionVcsStatusFetch = ExtensionVcsStatusFact<{
+  timestamp: string;
+  provenance: "local-fetch-head-mtime";
+}>;
+
+export type ExtensionVcsStatusUpstream =
+  | { kind: "none" | "detached" | "unborn" }
+  | { kind: "missing"; name: string }
+  | {
+      kind: "tracked";
+      name: string;
+      ahead: number;
+      behind: number;
+      fetch: ExtensionVcsStatusFetch;
+    };
+
+export type ExtensionVcsStatusOperation = "merge" | "rebase" | "cherry-pick" | "revert" | "bisect";
+
+/** Identify one worktree without changing the process cwd or launch extension authority. */
+export interface ExtensionVcsStatusWorktree {
+  id: string;
+  path: string;
+  /** Opaque same-repository identity shared by linked worktrees. */
+  repositoryId: string;
+}
+
+/** Contain a sibling failure to its own row; absent counts never mean clean. */
+export interface ExtensionVcsStatusWorktreeSummary {
+  worktree: ExtensionVcsStatusWorktree;
+  branch?: string;
+  detached: boolean;
+  bare: boolean;
+  locked?: string;
+  prunable?: string;
+  inspectable: boolean;
+  status:
+    | {
+        state: "ready";
+        observedAt: string;
+        changedPathCount: number;
+        conflictCount: number;
+        operations: ExtensionVcsStatusFact<ExtensionVcsStatusOperation[]>;
+      }
+    | { state: "unavailable" | "error"; message: string };
+}
+
+export interface ExtensionVcsStatusSiblings {
+  /** Unique worktree ids and paths, all sharing the inspected repositoryId. */
+  worktrees: ExtensionVcsStatusWorktreeSummary[];
+  /** More worktrees exist than the bounded scan returned. */
+  truncated: boolean;
+}
+
+/** Publish a bounded, JSON-safe current-worktree observation before optional sibling reads. */
+export interface ExtensionVcsStatusSnapshot {
+  schemaVersion: 1;
+  observedAt: string;
+  worktree: ExtensionVcsStatusWorktree;
+  /** Opaque source/target validation token, not a content attestation for a future live diff. */
+  token: string;
+  head: ExtensionVcsStatusHead;
+  upstream: ExtensionVcsStatusFact<ExtensionVcsStatusUpstream>;
+  operations: ExtensionVcsStatusFact<ExtensionVcsStatusOperation[]>;
+  paths: ExtensionVcsStatusPath[];
+  /** Unique destination paths, not overlapping index/worktree group totals. */
+  changedPathCount: number;
+  /**
+   * Offer only supported semantic ids: "staged" (index comparison) and "unstaged"
+   * (working-copy comparison). Labels are provider-owned. Providers without an
+   * index offer only "unstaged" and omit paths[].index; ids are not opaque.
+   */
+  reviewActions: { id: "staged" | "unstaged"; label: string }[];
+  siblings: ExtensionVcsStatusFact<ExtensionVcsStatusSiblings> | { state: "loading" };
+}
+
+/** Preserve full-comparison inputs without permitting status to narrow them to pathspecs. */
+export type ExtensionVcsStatusReviewInput =
+  | (Omit<Extract<ExtensionVcsDiffInput, { rangeEndpoints?: never }>, "pathspecs"> & {
+      pathspecs?: never;
+    })
+  | (Omit<
+      Extract<ExtensionVcsDiffInput, { rangeEndpoints: ExtensionVcsRangeEndpoints }>,
+      "pathspecs"
+    > & {
+      pathspecs?: never;
+    });
+
+/** Offer read-only status independently of history or any provider's index semantics. */
+export interface ExtensionVcsStatusCapability {
+  /** Reject outside-repository/no-worktree reads; never silently select a different provider. */
+  read(
+    input: { targetPath?: string },
+    context: ExtensionVcsLoadContext,
+  ): Promise<ExtensionVcsStatusSnapshot>;
+  /** Bound concurrency and return partial failures. The caller owns cancellation/generations. */
+  readSiblings(
+    snapshot: ExtensionVcsStatusSnapshot,
+    context: ExtensionVcsLoadContext,
+  ): Promise<ExtensionVcsStatusSiblings>;
+  /** Revalidate target/token and the offered semantic id; reject pathspecs, even an empty list. */
+  planReview(
+    snapshot: ExtensionVcsStatusSnapshot,
+    actionId: string,
+    context: ExtensionVcsLoadContext,
+  ): Promise<{
+    cwd: string;
+    input: ExtensionVcsStatusReviewInput;
+  }>;
+  /** Cover working-copy and shared/per-worktree metadata; hosts retain periodic polling. */
+  watchPlan?(
+    snapshot: ExtensionVcsStatusSnapshot,
+    context: ExtensionVcsLoadContext,
+  ): Promise<ExtensionVcsWatchPlan>;
 }
 
 /** Stash review request, as extension adapters receive it. */
@@ -1180,6 +1341,25 @@ export type ExtensionVcsFileSourceResult = string | null | ExtensionVcsFileSourc
 export type ExtensionVcsFileSourceReader = (
   request: ExtensionVcsFileSourceRequest,
 ) => Promise<ExtensionVcsFileSourceResult>;
+
+/** One raw-byte read result returned through the public adapter boundary. */
+export type ExtensionVcsFileBytesResult = Uint8Array | null | ExtensionVcsFileSourceTooLarge;
+
+/**
+ * Read one reviewed file's exact bytes on one side.
+ *
+ * The byte counterpart of `ExtensionVcsFileSourceReader`, for files whose content
+ * is not text: a file view drawing a changed image needs the image itself, which
+ * the patch never carries for a binary file. Unlike the text reader it is called
+ * for binary files too, and only when a file view asks, so an adapter that offers
+ * it does no extra work for reviews nobody previews. Return the bytes unchanged,
+ * `null` for a side with no content, and `{ kind: "too-large", maxBytes }` past
+ * the adapter's safety limit, exactly like the text reader. Hunk calls it at most
+ * once per file and side and caches the answer.
+ */
+export type ExtensionVcsFileBytesReader = (
+  request: ExtensionVcsFileSourceRequest,
+) => Promise<ExtensionVcsFileBytesResult>;
 
 /* -------------------------------------------------------------------------- */
 /* Extra reviewed files                                                        */
@@ -1261,6 +1441,14 @@ export interface ExtensionVcsPatchResult {
    * carries, which renders the same diff with less context available.
    */
   readFileSource?: ExtensionVcsFileSourceReader;
+  /**
+   * Exact old/new file bytes for the files in this result, including binary ones.
+   *
+   * Optional: without it `ExtensionFileViewInput.readBytes` resolves `null` for
+   * these files, so a byte-based file view such as the image preview keeps the
+   * raw diff. Added in extension API version 33.
+   */
+  readFileBytes?: ExtensionVcsFileBytesReader;
   /**
    * Opaque stable identity for source state not already represented by each file's patch.
    *
@@ -1357,7 +1545,7 @@ export interface ExtensionVcsOperations {
  * A provider that can change local history offers `mutations` on its adapter.
  * The host asks it to prepare a request, shows the user what would change, and
  * applies it once after a final check. Every type here is JSON-safe except the
- * execution handle the host passes to `apply`. Added in API 33.
+ * execution handle the host passes to `apply`. Added in RBF API 33.
  */
 
 /** Kinds of history change a provider may offer. */
@@ -1407,7 +1595,7 @@ export interface ExtensionVcsMutationRevision extends ExtensionVcsMutationRevisi
   bookmarks: ExtensionVcsMutationBookmark[];
 }
 
-/** Reads exact descriptions and binds literal captured input in API 35. */
+/** Reads exact descriptions and binds literal captured input in RBF API 35. */
 export type ExtensionVcsDescriptionReadSettlement =
   | {
       kind: "settled";
@@ -1548,7 +1736,7 @@ export interface ExtensionVcsMutationFacts {
   revisions: ExtensionVcsMutationRevision[];
   /**
    * For a `rebase` with a `scope`: every revision that moves, the sources and those in place already
-   * included, topmost first. A provider that answers `rebaseScopes` must fill it. Added in API 41.
+   * included, topmost first. A provider that answers `rebaseScopes` must fill it. Added in RBF API 41.
    */
   moved?: ExtensionVcsMutationRevision[];
   files: ExtensionVcsMutationFileState;
@@ -1619,7 +1807,7 @@ export type ExtensionVcsMutationRequest =
       /**
        * Absent: only the sources move. `descendants`: everything on top of them moves too, and a
        * source that descends from another one keeps its place in that stack. Hunk sends it only when
-       * `availability()` offers it. Added in API 41.
+       * `availability()` offers it. Added in RBF API 41.
        */
       scope?: "descendants";
     }
@@ -1629,7 +1817,7 @@ export type ExtensionVcsMutationRequest =
       /**
        * Put exactly these files of the source in the first part, without opening an editor. Both
        * parts keep the source's description. Absent: the user chooses in the provider's editor. Hunk
-       * sends it only when `availability()` offers it. Added in API 45.
+       * sends it only when `availability()` offers it. Added in RBF API 45.
        */
       files?: readonly [ExtensionVcsMutationFile, ...ExtensionVcsMutationFile[]];
     }
@@ -1824,9 +2012,9 @@ export interface ExtensionVcsMutationCapability {
     | {
         kind: "supported";
         kinds: ExtensionVcsMutationKind[];
-        /** Each `scope` a `rebase` request may carry. Absent: Hunk offers none. Added in API 41. */
+        /** Each `scope` a `rebase` request may carry. Absent: Hunk offers none. Added in RBF API 41. */
         rebaseScopes?: readonly "descendants"[];
-        /** What a `split` request may name. Absent: the provider's own editor only. Added in API 45. */
+        /** What a `split` request may name. Absent: the provider's own editor only. Added in RBF API 45. */
         splitScopes?: readonly "files"[];
         providerVersion: string;
       }
@@ -1860,8 +2048,10 @@ export interface ExtensionVcsAdapter {
   operations?: ExtensionVcsOperations;
   /** Optional static/interactive history enumeration capability. */
   history?: ExtensionVcsHistoryCapability;
-  /** Optional local history changes. API 33 adds mutations, API 34 adds targetless recovery, API 35 adds captured Describe. */
+  /** Optional local history changes. RBF API 33 adds mutations, RBF API 34 adds targetless recovery, RBF API 35 adds captured Describe. */
   mutations?: ExtensionVcsMutationCapability;
+  /** Optional read-only workspace status and sibling inspection capability. */
+  status?: ExtensionVcsStatusCapability;
   /**
    * Where this adapter sits in detection order; higher is consulted first.
    *
@@ -1964,7 +2154,8 @@ export interface ExtensionReviewNavigation {
  *
  * Actions stay valid for as long as the component is mounted.
  */
-export interface ExtensionPaneActions extends ExtensionReviewNavigation {
+export interface ExtensionPaneActions
+  extends ExtensionReviewNavigation, ExtensionReviewPresentationControls {
   /** Copy text through the terminal clipboard integration, returning false when unavailable. */
   copyText(text: string): boolean;
   /** Show one toast, attributed to the owning extension. */
@@ -2056,6 +2247,8 @@ export interface ExtensionPaneAvailabilityContext {
 export interface ExtensionPaneProps {
   /** Immutable review-source metadata, or null for ordinary reviews. */
   readonly review: ExtensionReviewDescriptor | null;
+  /** Opaque current review generation for generation-scoped presentation requests. */
+  readonly reviewGeneration: string | null;
   readonly files: readonly ExtensionDiffFile[];
   readonly selectedFileId: string | null;
   readonly selectedHunkIndex: number | null;
@@ -2358,13 +2551,16 @@ export interface ExtensionPaneControls {
    * resolve replacement slots; execute `hunk.view.toggleFilesPane` through
    * command controls for the active files role.
    *
-   * Opening a left/right pane (here, or via `toggle`) also reveals the sidebar
-   * area when it is hidden, so the open is never silent.
+   * Opening a left/right pane (here, or via `toggle`) reveals only its own
+   * edge when responsively hidden, without changing the opposite edge.
    */
   open(viewId: string): void;
   close(viewId: string): void;
   toggle(viewId: string): void;
+  /** Report the logical open preference, even when layout or availability hides the pane. */
   isOpen(viewId: string): boolean;
+  /** Report whether the pane occupies the current committed layout; stale controls return false. */
+  isVisible(viewId: string): boolean;
 }
 /** @deprecated Use ExtensionPaneControls. */
 export type ExtensionSidebarControls = ExtensionPaneControls;
@@ -2493,6 +2689,12 @@ export interface ExtensionReviewSelection {
    * these entries or `null`.
    */
   readonly files: readonly ExtensionDiffFile[];
+  /**
+   * The layout the review is currently rendering, after `auto` resolves to
+   * `"split"` or `"unified"` by width, so a command can order things the way
+   * the user sees them. Present even when `file` is `null`.
+   */
+  readonly layout: ExtensionCanonicalResolvedLayout;
 }
 
 /** One stable reviewed file in an authoritative extension snapshot. */
@@ -2573,8 +2775,32 @@ export interface ExtensionReviewSnapshot {
   readonly notes: readonly ExtensionReviewSnapshotNote[];
 }
 
+/** Runtime file and hunk targets retained by one transient extension presentation. */
+export interface ExtensionReviewPresentationScopeFile {
+  /** Runtime file identity valid only for `generation`. */
+  readonly fileId: string;
+  /** Hunk indexes in the file's canonical render order. */
+  readonly hunkIndexes: readonly number[];
+}
+
+/** One extension-owned, transient projection of the current review generation. */
+export interface ExtensionReviewPresentationScope {
+  /** Generation returned by `review.snapshot()`. */
+  readonly generation: string;
+  /** Files and hunks to retain in the host review presentation. */
+  readonly files: readonly ExtensionReviewPresentationScopeFile[];
+}
+
+/** Controls for one extension's generation-scoped presentation projection. */
+export interface ExtensionReviewPresentationControls {
+  /** Replace this extension's scope; returns false for stale or invalid targets. */
+  setPresentationScope(scope: ExtensionReviewPresentationScope): boolean;
+  /** Clear only this extension's owned scope. */
+  clearPresentationScope(): void;
+}
+
 /** Read the authoritative review while one extension command retains authority. */
-export interface ExtensionReviewControls {
+export interface ExtensionReviewControls extends ExtensionReviewPresentationControls {
   /**
    * Capture the current immutable review state, or return null after a reload or host teardown.
    * Call again before irreversible asynchronous work and compare generation plus stateRevision.
@@ -3096,6 +3322,8 @@ export type ExtensionEventHandler<Event extends ExtensionEventName = ExtensionEv
  */
 export interface HunkExtensionAPI {
   readonly apiVersion: HunkExtensionApiVersion;
+  /** Current Hunk RBF extension API generation. */
+  readonly rbfApiVersion: HunkRbfExtensionApiVersion;
   /** Configure host-level behavior for the review session loading this extension. */
   configureSession(options: ExtensionSessionOptions): void;
   /** Contribute one selectable theme. */

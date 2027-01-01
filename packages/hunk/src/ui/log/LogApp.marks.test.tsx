@@ -3203,7 +3203,7 @@ for (const width of [28, 80])
       expect(await f.key("enter")).toContain("/History subject");
       const selected = f.controller.getSnapshot().selected;
       await f.key("f10");
-      await f.click("Navigate");
+      await f.click(width === 28 ? "Nav" : "Navigate");
       // Wrap to the search actions using the existing scrollable menu at either width.
       await f.key("up");
       expect(await f.key("up")).toContain("Next match");
@@ -9173,7 +9173,7 @@ for (const width of [42, 80, 120])
       expect(f.controller.getSnapshot().marks).toHaveLength(0);
       expect(f.outcomes).toHaveLength(0);
       await f.key("f10");
-      await f.click("Navigate");
+      await f.click(width === 42 ? "Nav " : "Navigate");
       await f.key("escape");
       expect(f.outcomes).toHaveLength(0);
       await act(async () => f.setup.resize(28, 11));

@@ -29,7 +29,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { HistoryGraphRow } from "../../core/history/types";
+import { STATUS_COMMAND_NAMES } from "../../core/run/statusCommandCatalog";
 import { APP_COMMAND_NAMES } from "../../core/run/commandCatalog";
+import { DOCUMENT_COMMAND_NAMES } from "../../core/run/documentCommandCatalog";
 import type { PersistedViewPreferences } from "../../core/run/config";
 import type {
   ExtensionVcsHistoryCommit,
@@ -40,7 +42,12 @@ import { resolveExtensionSessionOptions } from "../../extensions/apply";
 import { HelpDialog } from "../components/chrome/HelpDialog";
 import { MenuBar } from "../components/chrome/MenuBar";
 import { MenuDropdown } from "../components/chrome/MenuDropdown";
-import type { AppMenus, MenuEntry } from "../components/chrome/menu";
+import {
+  responsiveActiveMenuSpec,
+  responsiveMenuSpecs,
+  type AppMenus,
+  type MenuEntry,
+} from "../components/chrome/menu";
 import { ThemeSelectorDialog } from "../components/chrome/ThemeSelectorDialog";
 import { CommitMetadataText } from "../components/CommitMetadataText";
 import { RevisionIdControl } from "../components/RevisionIdControl";
@@ -283,6 +290,7 @@ export function LogApp({
   previousInputs,
   claimInterrupt,
   mutationFlow,
+  returnToStatus = false,
 }: {
   controller: LogController;
   mutationFlow?: HistoryMutationFlowController;
@@ -307,6 +315,7 @@ export function LogApp({
   previousInputs?: PreviousInputs;
   /** Registers this surface's claim on raw-mode Ctrl-C, which would otherwise quit the session. */
   claimInterrupt?: (claim: () => boolean) => () => void;
+  returnToStatus?: boolean;
 }) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [localMutationFlow] = useState(
@@ -459,7 +468,11 @@ export function LogApp({
       ? wrapText(scopeText, Math.max(1, terminal.width - 2))
       : [];
   const inactiveHistoryCommandNames = useMemo(() => {
-    const names = new Set(APP_COMMAND_NAMES);
+    const names = new Set([
+      ...APP_COMMAND_NAMES,
+      ...DOCUMENT_COMMAND_NAMES,
+      ...STATUS_COMMAND_NAMES,
+    ]);
     for (const registered of buildSessionCommands(runtime.extensionSession.current.registry)) {
       names.add(`${registered.extensionId}.${registered.command.id}`);
     }
@@ -779,7 +792,7 @@ export function LogApp({
     },
     configPath: runtime.viewPreferencesConfigPath,
     pagerMode: false,
-    promptSaveViewPreferences: runtime.promptSaveViewPreferences,
+    promptSaveViewPreferences: runtime.promptSaveViewPreferences && !returnToStatus,
     transientViewPreferences: resolveExtensionSessionOptions(
       runtime.extensionSession.current.registry,
     ).transientViewPreferences,
@@ -1391,7 +1404,7 @@ export function LogApp({
     return {
       kind: "item",
       commandId: id,
-      label: command.title,
+      label: id === "hunk.app.quit" && returnToStatus ? "Back to status" : command.title,
       ...(command.keyLabels.length ? { hint: command.keyLabels.join(" / ") } : {}),
       disabled: command.isEnabled ? !command.isEnabled() : false,
       action: () => executeCommand(id),
@@ -2079,6 +2092,12 @@ export function LogApp({
       })}
     </box>
   ) : null;
+  const topTitle = `${sanitizeTerminalLine(basename(runtime.repoRoot))} · ${sanitizeTerminalLine(runtime.providerName)} history`;
+  const responsiveMenuLayout = responsiveMenuSpecs(historyMenuSpecs, terminal.width, topTitle);
+  const activeMenuSpec = menu.activeMenuId
+    ? (responsiveActiveMenuSpec(responsiveMenuLayout, menu.activeMenuId) ?? menu.activeMenuSpec)
+    : undefined;
+
   const renderMenuBar = (barTheme: AppTheme) => (
     <MenuBar
       activeMenuId={menu.activeMenuId}
@@ -2086,7 +2105,7 @@ export function LogApp({
       compact={terminal.width < 42}
       terminalWidth={terminal.width}
       theme={barTheme}
-      topTitle={`${sanitizeTerminalLine(basename(runtime.repoRoot))} · ${sanitizeTerminalLine(runtime.providerName)} history`}
+      topTitle={topTitle}
       onHoverMenu={(id) => {
         if (operations.isAdmitting()) return;
         if (menu.activeMenuId && !operations.hasCustomModal()) menu.openMenu(id);
@@ -2096,6 +2115,7 @@ export function LogApp({
       }}
     />
   );
+
   return (
     <box
       style={{
@@ -3042,15 +3062,13 @@ export function LogApp({
           {renderMenuBar(theme)}
         </box>
       ) : null}
-      {menu.activeMenuId && menu.activeMenuSpec ? (
+      {menu.activeMenuId && activeMenuSpec ? (
         <MenuDropdown
           activeMenuId={menu.activeMenuId}
           activeMenuEntries={menu.activeMenuEntries}
           activeMenuItemIndex={menu.activeMenuItemIndex}
           focusRequest={menu.menuFocusRequest}
-          activeMenuSpec={
-            historyMenuSpecs.find((spec) => spec.id === menu.activeMenuId) ?? menu.activeMenuSpec
-          }
+          activeMenuSpec={activeMenuSpec}
           activeMenuWidth={menu.activeMenuWidth}
           terminalHeight={terminal.height}
           terminalWidth={terminal.width}

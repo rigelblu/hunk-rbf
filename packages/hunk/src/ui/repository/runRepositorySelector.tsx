@@ -10,7 +10,7 @@ import {
   resolveSystemAppearanceMode,
   subscribeToSystemAppearanceMode,
 } from "../../core/theme/systemAppearance";
-import { runHunkSession } from "../session/runHunkSession";
+import { type RendererInput, runHunkSession } from "../session/runHunkSession";
 import { displayedThemeId, ThemeController } from "../theme/controller";
 import { trackLiveAppearance, type SystemAppearanceSources } from "../theme/liveAppearance";
 import { resolveTheme } from "../themes";
@@ -101,7 +101,7 @@ export async function runRepositorySelector(
   plan: RepositorySelectionPlan,
   controller: RepositorySelectionController,
   signal: AbortSignal,
-  controllingInput?: NodeJS.ReadStream,
+  controllingInput?: RendererInput,
   runSession: typeof runHunkSession = runHunkSession,
   appearance: SystemAppearanceSources = {
     resolveSystemAppearance: resolveSystemAppearanceMode,

@@ -34,6 +34,9 @@ import { parseExtensionReviewDescriptor } from "../../core/reviewDescriptor";
 import type { ExtensionSession } from "../../extensions/session";
 import type { ExtensionLoadResult } from "../../extensions/types";
 import { AppHost } from "../AppHost";
+import type { DocumentBrowserBootstrap } from "../../core/documents/bootstrap";
+import { DocumentApp } from "../documents/DocumentApp";
+import type { DocumentBrowserController } from "../documents/controller";
 import type { InteractiveHistoryRuntime } from "../history/types";
 import type { ViewPreferenceQuitScheduler } from "../hooks/useViewPreferenceQuitController";
 import { interactiveLogUsesColor } from "../log/colorPolicy";
@@ -48,7 +51,11 @@ import { trackLiveAppearance } from "../theme/liveAppearance";
 import { createTerminalProbeGate, watchTerminalColors } from "../theme/terminalColorWatcher";
 import { PreviousInputs } from "./previousInputs";
 import type { HunkSessionRenderContext } from "./runHunkSession";
+import { StatusApp, type StatusOutcome } from "../status/StatusApp";
+import type { StatusController } from "../status/controller";
+import type { StatusRuntime } from "../status/types";
 import { applySessionViewPreferences } from "./viewPreferences";
+import { createPreparationTransaction } from "./preparationTransaction";
 
 /** Bind private native discovery behind the existing app/session composition adapter. */
 export function createRepositoryDiscoveryServices(entrypoint: string | URL) {
@@ -144,6 +151,13 @@ export interface HistorySurfaceRoute {
   kind: "history";
   controller: LogController;
   runtime: InteractiveHistoryRuntime;
+  returnRoute?: StatusSurfaceRoute;
+}
+
+export interface StatusSurfaceRoute {
+  kind: "status";
+  controller: StatusController;
+  runtime: StatusRuntime;
 }
 
 export interface StandaloneReviewSurfaceRoute {
@@ -154,7 +168,17 @@ export interface StandaloneReviewSurfaceRoute {
   extensionSession: ExtensionSession;
 }
 
-export type HunkSurfaceRoute = HistorySurfaceRoute | StandaloneReviewSurfaceRoute;
+export interface DocumentSurfaceRoute {
+  kind: "documents";
+  bootstrap: DocumentBrowserBootstrap;
+  controller: DocumentBrowserController;
+}
+
+export type HunkSurfaceRoute =
+  | HistorySurfaceRoute
+  | StandaloneReviewSurfaceRoute
+  | DocumentSurfaceRoute
+  | StatusSurfaceRoute;
 
 /** Carry the selected checkout surface with its existing resource owners. */
 export interface PreparedRepositoryTarget {
@@ -165,12 +189,17 @@ export interface PreparedRepositoryTarget {
 
 interface ActiveReviewSurfaceRoute extends StandaloneReviewSurfaceRoute {
   extensionOwnership: "owned" | "borrowed";
-  quitBehavior: "return-to-history" | "quit-session";
+  quitBehavior: "return-to-caller" | "quit-session";
   mountMode: "initial" | "dynamic";
-  returnRoute?: HistorySurfaceRoute;
+  returnRoute?: HistorySurfaceRoute | StatusSurfaceRoute;
+  initialFilePath?: string;
 }
 
-type ActiveSurfaceRoute = HistorySurfaceRoute | ActiveReviewSurfaceRoute;
+type ActiveSurfaceRoute =
+  | StatusSurfaceRoute
+  | HistorySurfaceRoute
+  | ActiveReviewSurfaceRoute
+  | DocumentSurfaceRoute;
 
 /** Read the retained checkout without exporting or duplicating its review state. */
 export interface RepositoryHostControls {
@@ -260,10 +289,11 @@ function historyReviewDescriptor(
 }
 
 /**
- * Route retained history and fresh review surfaces inside one stable React root.
+ * Route retained status/history and fresh review surfaces inside one stable React root.
  *
- * History selections and standalone review startup converge here. The host owns route preparation
- * and review-surface disposal; `runHunkSession` retains terminal ownership, while `AppHost` retains
+ * Workspace inspection, history selections and standalone review startup converge here. The host owns route preparation
+ * and review-surface disposal, draining preparation and cleanup before exposing a caller.
+ * `runHunkSession` retains terminal ownership, while `AppHost` retains
  * review reload and extension-event commit ordering.
  */
 export function HunkSessionHost({
@@ -302,38 +332,35 @@ export function HunkSessionHost({
   const { activity, phase } = useSessionActivity();
   const renderer = useRenderer();
   const [probeGate] = useState(createTerminalProbeGate);
+  const statusFlows = useRef(new WeakMap<LogController, HistoryMutationFlowController>());
+  /** Keep the active history operation alive while its review owns the screen. */
+  const createMutationFlow = (history: HistorySurfaceRoute) =>
+    new HistoryMutationFlowController(
+      history.controller,
+      history.runtime.mutations && {
+        ...history.runtime.mutations,
+        apply: (handleId, signal) =>
+          history.runtime.mutations!.apply(handleId, signal, (invocation, abort, context) =>
+            runHistoryMutationInTerminal(invocation, abort, {
+              renderer,
+              probeGate,
+              run: (command, signal, interrupt) =>
+                runHandedOverMutationProcess(command, signal, interrupt, {
+                  env: context.nativeEnv,
+                  onUnsettled: context.onUnsettled,
+                }),
+              ...(context.requestKind === "describe-editor" ? { acknowledge: async () => {} } : {}),
+              onUnsettled: context.onUnsettled,
+              claimInterrupt,
+              onRestoreFailure: () => requestQuit(1),
+            }),
+          ),
+      },
+      () => activity.active,
+      history.runtime.destinationLookup,
+    );
   const [mutationFlow] = useState(() =>
-    initialRoute.kind === "history"
-      ? new HistoryMutationFlowController(
-          initialRoute.controller,
-          initialRoute.runtime.mutations && {
-            ...initialRoute.runtime.mutations,
-            apply: (handleId, signal) =>
-              initialRoute.runtime.mutations!.apply(
-                handleId,
-                signal,
-                (invocation, abort, context) =>
-                  runHistoryMutationInTerminal(invocation, abort, {
-                    renderer,
-                    probeGate,
-                    run: (command, signal, interrupt) =>
-                      runHandedOverMutationProcess(command, signal, interrupt, {
-                        env: context.nativeEnv,
-                        onUnsettled: context.onUnsettled,
-                      }),
-                    ...(context.requestKind === "describe-editor"
-                      ? { acknowledge: async () => {} }
-                      : {}),
-                    onUnsettled: context.onUnsettled,
-                    claimInterrupt,
-                    onRestoreFailure: () => requestQuit(1),
-                  }),
-              ),
-          },
-          () => activity.active,
-          initialRoute.runtime.destinationLookup,
-        )
-      : null,
+    initialRoute.kind === "history" ? createMutationFlow(initialRoute) : null,
   );
   const prepareReview = deps.prepareReview ?? prepareEmbeddedHistoryReview;
   const createReviewRuntime = deps.createReviewRuntime ?? createReviewSessionRuntime;
@@ -389,7 +416,7 @@ export function HunkSessionHost({
     [activity, phase, probeGate, renderer, themeController],
   );
   const [route, setRoute] = useState<ActiveSurfaceRoute>(() =>
-    initialRoute.kind === "history"
+    initialRoute.kind !== "review"
       ? initialRoute
       : {
           ...initialRoute,
@@ -414,10 +441,11 @@ export function HunkSessionHost({
   const routeRef = useRef(route);
   routeRef.current = route;
   const mountedRef = useRef(true);
-  const preparingRef = useRef(false);
-  const preparationControllerRef = useRef<AbortController | null>(null);
-  const preparationGenerationRef = useRef(0);
-  const preparationSettlementRef = useRef<Promise<void> | null>(null);
+  const [preparation] = useState(createPreparationTransaction);
+  const historyReturnRef = useRef<{
+    route: HistorySurfaceRoute;
+    settlement: Promise<void>;
+  } | null>(null);
   const nextInstanceRef = useRef(initialRoute.kind === "review" ? initialRoute.instanceId + 1 : 1);
   const quitRequestedRef = useRef(false);
   const shutdownPendingRef = useRef(false);
@@ -445,14 +473,10 @@ export function HunkSessionHost({
   useLayoutEffect(
     () =>
       activity.registerDrain(async () => {
-        preparationGenerationRef.current += 1;
-        preparationControllerRef.current?.abort(
-          new Error("Repository switch cancelled review preparation."),
-        );
-        await preparationSettlementRef.current;
+        await preparation.cancel(new Error("Repository switch cancelled review preparation."));
         if (initialRoute.kind === "history") await initialRoute.controller.quiesce();
       }),
-    [activity, initialRoute],
+    [activity, initialRoute, preparation],
   );
 
   useLayoutEffect(() => {
@@ -464,16 +488,23 @@ export function HunkSessionHost({
   }, [activity, phase, route]);
 
   useLayoutEffect(() => {
+    if (initialRoute.kind === "documents" || initialRoute.kind === "status") return;
+    const repositoryRoute = () => {
+      const current = routeRef.current;
+      if (current.kind === "documents" || current.kind === "status")
+        throw new Error("Documents have no repository session.");
+      return current;
+    };
     const controls: RepositoryHostControls = {
-      kind: () => routeRef.current.kind,
+      kind: () => repositoryRoute().kind,
       repoRoot: () => {
-        const current = routeRef.current;
+        const current = repositoryRoute();
         return current.kind === "history"
           ? current.runtime.repoRoot
           : current.bootstrap.reloadContext.repoRoot;
       },
       providerName: () => {
-        const current = routeRef.current;
+        const current = repositoryRoute();
         if (current.kind === "history") return current.runtime.providerName;
         const provider = current.bootstrap.input.options.vcs;
         return provider === "jj"
@@ -496,7 +527,7 @@ export function HunkSessionHost({
       historyAutoRefreshOverride: () => historyAutoRefreshOverrideRef.current,
       themeMode: () => themeController.themeMode ?? "dark",
       theme: () => {
-        const current = routeRef.current;
+        const current = repositoryRoute();
         const { customThemes, themeMode } = themeController.getSnapshot();
         const configured =
           current.kind === "history"
@@ -521,7 +552,7 @@ export function HunkSessionHost({
             : initialRoute.extensionSession
         ).shutdown();
         try {
-          await preparationSettlementRef.current;
+          await preparation.cancel();
           await mutationFlow?.shutdown();
           if (initialRoute.kind === "history") await initialRoute.controller.close();
         } finally {
@@ -531,38 +562,96 @@ export function HunkSessionHost({
     };
     onRepositoryControls?.(controls);
     return () => onRepositoryControls?.(null);
-  }, [initialRoute, mutationFlow, onRepositoryControls, stopReviewRuntime, themeController]);
+  }, [
+    initialRoute,
+    mutationFlow,
+    onRepositoryControls,
+    stopReviewRuntime,
+    themeController,
+    preparation,
+  ]);
+
+  const historyClosuresRef = useRef(new WeakMap<LogController, Promise<void>>());
+  /** Drain each status-owned history once across return, shutdown, preparation and unmount. */
+  const closeStatusHistory = useCallback((history: LogController, status: StatusController) => {
+    const previous = historyClosuresRef.current.get(history);
+    if (previous) return previous;
+    const closing = Promise.resolve()
+      .then(async () => {
+        try {
+          await statusFlows.current.get(history)?.shutdown();
+        } finally {
+          await history.close();
+        }
+      })
+      .catch((error) => {
+        status.setNotice(
+          `History cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    historyClosuresRef.current.set(history, closing);
+    return closing;
+  }, []);
 
   const completeQuit = useCallback(() => {
     if (quitRequestedRef.current) return;
     quitRequestedRef.current = true;
-    // Neither a review that's still opening nor a history change may hold the screen forever.
-    const stopped = Promise.all([preparationSettlementRef.current, mutationFlow?.shutdown()]);
+    const current = routeRef.current;
+    const history =
+      current.kind === "history"
+        ? current
+        : current.kind === "review" && current.returnRoute?.kind === "history"
+          ? current.returnRoute
+          : undefined;
+    const status =
+      current.kind === "status"
+        ? current
+        : (history?.returnRoute ??
+          (current.kind === "review" && current.returnRoute?.kind === "status"
+            ? current.returnRoute
+            : undefined));
+    const stopped = (async () => {
+      await Promise.all([
+        preparation.cancel(),
+        historyReturnRef.current?.settlement,
+        mutationFlow?.shutdown(),
+      ]);
+      if (history?.returnRoute)
+        await closeStatusHistory(history.controller, history.returnRoute.controller);
+      await status?.controller.close();
+    })();
     void withinQuitLimit(stopped, deps.quitLimitMs)
       .catch((error: unknown) => {
         if (error instanceof QuitUnfinishedError) onQuitPending?.(stopped);
+        else if (status) pendingExitCodeRef.current ??= 1;
       })
       .then(() => onQuit(pendingExitCodeRef.current));
-  }, [onQuit, onQuitPending, mutationFlow, deps.quitLimitMs]);
+  }, [onQuit, onQuitPending, mutationFlow, deps.quitLimitMs, preparation, closeStatusHistory]);
 
   const requestQuit = useCallback(
     (exitCode?: number) => {
       shutdownPendingRef.current = true;
       if (pendingExitCodeRef.current === undefined) pendingExitCodeRef.current = exitCode;
-      preparationGenerationRef.current += 1;
-      preparationControllerRef.current?.abort(
-        new Error("Hunk surface preparation was cancelled during shutdown."),
-      );
-      if (routeRef.current.kind === "history") completeQuit();
+      void preparation.cancel(new Error("Hunk surface preparation was cancelled during shutdown."));
+      const current = routeRef.current;
+      if (current.kind === "documents") {
+        void current.controller.close().then(completeQuit);
+      } else if (current.kind !== "review") {
+        completeQuit();
+      }
     },
-    [completeQuit],
+    [completeQuit, preparation],
   );
 
   const retireReview = useCallback(() => {
     const current = routeRef.current;
     if (current.kind !== "review") return;
     stopReviewRuntime(current.runtime);
-    if (externalQuitSignal.aborted || current.quitBehavior === "quit-session") {
+    if (
+      externalQuitSignal.aborted ||
+      shutdownPendingRef.current ||
+      current.quitBehavior === "quit-session"
+    ) {
       completeQuit();
       return;
     }
@@ -572,7 +661,7 @@ export function HunkSessionHost({
       return;
     }
     routeRef.current = returnRoute;
-    setHistoryReturnGeneration((generation) => generation + 1);
+    if (returnRoute.kind === "history") setHistoryReturnGeneration((generation) => generation + 1);
     setRoute(returnRoute);
   }, [completeQuit, externalQuitSignal, stopReviewRuntime, mutationFlow]);
 
@@ -580,16 +669,48 @@ export function HunkSessionHost({
     historyRoute: HistorySurfaceRoute,
     outcome: LogAppOutcome,
   ) => {
+    if (historyReturnRef.current?.route === historyRoute) {
+      await historyReturnRef.current.settlement;
+      return;
+    }
+    if (routeRef.current !== historyRoute) return;
     if (outcome.kind === "cancel-open-review") {
-      const settlement = preparationSettlementRef.current;
-      preparationGenerationRef.current += 1;
-      preparationControllerRef.current?.abort(
+      await preparation.cancel(
         new Error("Hunk review preparation was cancelled before a history quit decision."),
       );
-      await settlement;
       return;
     }
     if (outcome.kind === "quit") {
+      const status = historyRoute.returnRoute;
+      if (status && !externalQuitSignal.aborted && !shutdownPendingRef.current) {
+        // Claim return before any await. Closing Log cannot open another review, and status
+        // cannot observe provider work or cleanup still owned by the departing route.
+        const returning = {
+          route: historyRoute,
+          settlement: Promise.resolve(),
+        };
+        historyReturnRef.current = returning;
+        const drained = preparation.cancel();
+        returning.settlement = (async () => {
+          await Promise.all([
+            drained,
+            closeStatusHistory(historyRoute.controller, status.controller),
+          ]);
+          if (
+            !mountedRef.current ||
+            routeRef.current !== historyRoute ||
+            externalQuitSignal.aborted ||
+            shutdownPendingRef.current
+          )
+            return;
+          routeRef.current = status;
+          setRoute(status);
+        })().finally(() => {
+          if (historyReturnRef.current === returning) historyReturnRef.current = null;
+        });
+        await returning.settlement;
+        return;
+      }
       requestQuit(outcome.exitCode);
       return;
     }
@@ -598,21 +719,13 @@ export function HunkSessionHost({
       !mountedRef.current ||
       shutdownPendingRef.current ||
       externalQuitSignal.aborted ||
-      preparingRef.current ||
-      routeRef.current.kind !== "history"
+      preparation.pending ||
+      routeRef.current !== historyRoute
     ) {
       return;
     }
-    preparingRef.current = true;
-    let settlePreparation!: () => void;
-    const preparationSettlement = new Promise<void>((resolve) => {
-      settlePreparation = resolve;
-    });
-    preparationSettlementRef.current = preparationSettlement;
-    const generation = ++preparationGenerationRef.current;
-    const preparationController = new AbortController();
-    preparationControllerRef.current = preparationController;
-    const signal = AbortSignal.any([externalQuitSignal, preparationController.signal]);
+    const transaction = preparation.begin(externalQuitSignal);
+    const { signal } = transaction;
     const startupCwd = historyRoute.runtime.startupCwd ?? historyRoute.runtime.repoRoot;
     let plan: EmbeddedHistoryReview | undefined;
     try {
@@ -654,7 +767,21 @@ export function HunkSessionHost({
         themeId: themeController.sessionThemeId ?? historyRoute.runtime.cliThemeOverride,
         themeMode: themeController.themeMode ?? "dark",
       };
-      plan = await prepareReview(request, { signal });
+      if (historyRoute.returnRoute) {
+        const bootstrap = await historyRoute.returnRoute.runtime.prepareHistoryReview(
+          action,
+          historyRoute.runtime.repoRoot,
+          signal,
+          request.watch,
+        );
+        plan = {
+          bootstrap,
+          initialization,
+          borrowsExtensions:
+            bootstrap.extensions?.registry ===
+            historyRoute.runtime.extensionSession.current.registry,
+        };
+      } else plan = await prepareReview(request, { signal });
       // A followed change can get a new title and author, so its header comes from each load.
       const historyReview = follows
         ? undefined
@@ -670,7 +797,7 @@ export function HunkSessionHost({
       if (
         !activity.active ||
         !mountedRef.current ||
-        generation !== preparationGenerationRef.current ||
+        signal.aborted ||
         routeRef.current !== historyRoute
       ) {
         if (!plan.borrowsExtensions) {
@@ -688,9 +815,11 @@ export function HunkSessionHost({
         ...sessionViewPreferencesRef.current,
         theme: themeController.getSnapshot().themeId,
       });
-      const reviewRuntime = createReviewRuntime(reviewBootstrap, startupCwd, {
-        active: activity.active,
-      });
+      const reviewRuntime = createReviewRuntime(
+        reviewBootstrap,
+        historyRoute.returnRoute ? historyRoute.runtime.repoRoot : startupCwd,
+        { active: activity.active },
+      );
       themeController.replaceCustomThemes(plan.initialization.theme.customThemes);
       const reviewRoute: ActiveReviewSurfaceRoute = {
         kind: "review",
@@ -699,7 +828,7 @@ export function HunkSessionHost({
         runtime: reviewRuntime,
         extensionSession: historyRoute.runtime.extensionSession,
         extensionOwnership: "borrowed",
-        quitBehavior: "return-to-history",
+        quitBehavior: "return-to-caller",
         mountMode: "dynamic",
         returnRoute: historyRoute,
       };
@@ -718,16 +847,120 @@ export function HunkSessionHost({
       }
       if (!signal.aborted) throw error;
     } finally {
-      if (preparationControllerRef.current === preparationController) {
-        preparationControllerRef.current = null;
+      preparation.finish(transaction);
+    }
+  };
+
+  /** Prepare status child routes with launch-owned extensions and inspected-target source facts. */
+  const handleStatusOutcome = async (status: StatusSurfaceRoute, outcome: StatusOutcome) => {
+    if (outcome.kind === "cancel-prepare") {
+      await preparation.cancel();
+      return;
+    }
+    if (outcome.kind === "quit") {
+      requestQuit();
+      return;
+    }
+    if (
+      !mountedRef.current ||
+      shutdownPendingRef.current ||
+      externalQuitSignal.aborted ||
+      preparation.pending ||
+      historyReturnRef.current ||
+      routeRef.current !== status
+    )
+      return;
+    const transaction = preparation.begin(externalQuitSignal);
+    const { signal } = transaction;
+    let history: LogController | undefined;
+    let historyClosing: Promise<void> | undefined;
+    const cancelHistory = () => {
+      const closing = history;
+      if (!closing || historyClosing) return;
+      historyClosing = closeStatusHistory(closing, status.controller);
+    };
+    signal.addEventListener("abort", cancelHistory, { once: true });
+    try {
+      await status.controller.suspend();
+      signal.throwIfAborted();
+      const snapshot = status.controller.getSnapshot().snapshot;
+      if (outcome.kind === "open-log") {
+        const runtime = await status.runtime.openHistory(snapshot.worktree.path, signal);
+        history = new LogController(runtime);
+        if (signal.aborted) cancelHistory();
+        signal.throwIfAborted();
+        await history.loadMore();
+        signal.throwIfAborted();
+        if (!mountedRef.current || signal.aborted || routeRef.current !== status) return;
+        const next: HistorySurfaceRoute = {
+          kind: "history",
+          runtime,
+          controller: history,
+          returnRoute: status,
+        };
+        statusFlows.current.set(history, createMutationFlow(next));
+        setHistoryReturnGeneration(0);
+        routeRef.current = next;
+        setRoute(next);
+        history = undefined;
+      } else {
+        const action = await status.runtime.planReview(snapshot, outcome.actionId, signal);
+        signal.throwIfAborted();
+        // An explicit visible untracked row overrides the launch exclusion only for this full
+        // comparison; the effective input also survives AppHost manual/watch reloads.
+        const input =
+          outcome.filePath &&
+          snapshot.paths.some(
+            (path) => path.path === outcome.filePath && path.worktree === "untracked",
+          )
+            ? { ...action.input, options: { ...action.input.options, excludeUntracked: false } }
+            : action.input;
+        const bootstrap = await status.runtime.prepareReview(input, action.cwd, signal);
+        if (bootstrap.extensions?.registry !== status.runtime.extensionSession.current.registry) {
+          if (bootstrap.extensions) {
+            status.runtime.extensionSession.trackPrepared(bootstrap.extensions);
+            await status.runtime.extensionSession.retirePrepared(bootstrap.extensions);
+          }
+          throw new Error("An embedded review cannot replace the owning extension session.");
+        }
+        signal.throwIfAborted();
+        if (!mountedRef.current || signal.aborted || routeRef.current !== status) return;
+        const reviewBootstrap = applySessionViewPreferences(bootstrap, {
+          ...sessionViewPreferencesRef.current,
+          theme: themeController.getSnapshot().themeId,
+        });
+        const next: ActiveReviewSurfaceRoute = {
+          kind: "review",
+          instanceId: nextInstanceRef.current++,
+          bootstrap: reviewBootstrap,
+          runtime: createReviewRuntime(reviewBootstrap, action.cwd),
+          extensionSession: status.runtime.extensionSession,
+          extensionOwnership: "borrowed",
+          quitBehavior: "return-to-caller",
+          mountMode: "dynamic",
+          returnRoute: status,
+          initialFilePath: outcome.filePath,
+        };
+        routeRef.current = next;
+        setRoute(next);
       }
-      preparingRef.current = false;
-      if (preparationSettlementRef.current === preparationSettlement) {
-        preparationSettlementRef.current = null;
-      }
-      settlePreparation();
-      if (shutdownPendingRef.current && routeRef.current.kind === "history") {
-        completeQuit();
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    } finally {
+      signal.removeEventListener("abort", cancelHistory);
+      try {
+        cancelHistory();
+        await historyClosing;
+      } finally {
+        // Cleanup errors must never strand a cancelling caller or global shutdown.
+        preparation.finish(transaction);
+        if (
+          mountedRef.current &&
+          routeRef.current === status &&
+          !shutdownPendingRef.current &&
+          !externalQuitSignal.aborted
+        )
+          status.controller.resume();
       }
     }
   };
@@ -742,33 +975,59 @@ export function HunkSessionHost({
     return () => externalQuitSignal.removeEventListener("abort", requestExternalQuit);
   }, [externalQuitSignal, requestQuit]);
 
+  const activeHistory =
+    route.kind === "history"
+      ? route
+      : route.kind === "review" && route.returnRoute?.kind === "history"
+        ? route.returnRoute
+        : undefined;
+  const activeFlow =
+    mutationFlow ?? (activeHistory && statusFlows.current.get(activeHistory.controller));
+
   // The session sees raw Ctrl-C before review keys; an open receipt keeps the review alive.
   useEffect(
     () =>
       claimInterrupt?.(() => {
         if (routeRef.current.kind !== "review") return false;
-        const current = mutationFlow?.getSnapshot();
+        const current = activeFlow?.getSnapshot();
         if (current?.phase !== "result" || current.modal?.presentation !== "overlay") return false;
-        mutationFlow!.closeResult(current.attempt);
+        activeFlow!.closeResult(current.attempt);
         return true;
       }),
-    [claimInterrupt, mutationFlow],
+    [claimInterrupt, activeFlow],
   );
 
   useEffect(
     () => () => {
       mountedRef.current = false;
-      preparationGenerationRef.current += 1;
-      preparationControllerRef.current?.abort(
-        new Error("Hunk session host unmounted during surface preparation."),
-      );
+      void preparation.cancel(new Error("Hunk session host unmounted during surface preparation."));
       void mutationFlow?.shutdown();
       const current = routeRef.current;
       if (current.kind === "review") stopReviewRuntime(current.runtime);
+      const history =
+        current.kind === "history"
+          ? current
+          : current.kind === "review" && current.returnRoute?.kind === "history"
+            ? current.returnRoute
+            : undefined;
+      if (history?.returnRoute)
+        void closeStatusHistory(history.controller, history.returnRoute.controller);
       for (const runtime of failedReviewStopsRef.current) stopReviewRuntime(runtime);
     },
-    [stopReviewRuntime, mutationFlow],
+    [stopReviewRuntime, closeStatusHistory, preparation, mutationFlow],
   );
+
+  if (route.kind === "documents") {
+    return (
+      <DocumentApp
+        controller={route.controller}
+        themeController={themeController}
+        options={route.bootstrap.configured.input.options}
+        keybindings={route.bootstrap.configured.keybindings}
+        onQuit={() => requestQuit()}
+      />
+    );
+  }
 
   if (route.kind === "review") {
     return (
@@ -784,8 +1043,19 @@ export function HunkSessionHost({
         onFirstFrameReady={
           onFirstFrameReady ?? (route.mountMode === "dynamic" ? () => undefined : undefined)
         }
-        returnToHistory={route.quitBehavior === "return-to-history"}
-        historyMutationFlow={mutationFlow ?? undefined}
+        historyMutationFlow={activeFlow}
+        returnToSurface={route.returnRoute?.kind}
+        initialFilePath={route.initialFilePath}
+        retainLaunchConfig={
+          route.returnRoute?.kind === "status" ||
+          (route.returnRoute?.kind === "history" && Boolean(route.returnRoute.returnRoute))
+        }
+        sessionCustomThemes={
+          route.returnRoute?.kind === "status" ||
+          (route.returnRoute?.kind === "history" && route.returnRoute.returnRoute)
+            ? initialization.theme.customThemes
+            : undefined
+        }
         extensionSession={route.extensionSession}
         extensionOwnership={route.extensionOwnership}
         onRequestSessionShutdown={
@@ -800,11 +1070,24 @@ export function HunkSessionHost({
     );
   }
 
+  if (route.kind === "status")
+    return (
+      <StatusApp
+        controller={route.controller}
+        runtime={route.runtime}
+        themeController={themeController}
+        sessionViewPreferences={sessionViewPreferencesRef.current}
+        onOutcome={(outcome) => handleStatusOutcome(route, outcome)}
+        quitScheduler={deps.viewPreferenceQuitScheduler}
+      />
+    );
+
   return (
     <LogApp
       controller={route.controller}
-      {...(mutationFlow ? { mutationFlow } : {})}
+      mutationFlow={activeFlow}
       runtime={route.runtime}
+      returnToStatus={Boolean(route.returnRoute)}
       useColor={interactiveLogUsesColor(route.runtime.input.color, process.env)}
       onOutcome={(outcome) => handleHistoryOutcome(route, outcome)}
       quitScheduler={deps.viewPreferenceQuitScheduler}

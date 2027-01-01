@@ -21,7 +21,7 @@ export type ThemePreference = string | ThemePairPreference;
 export type ConfiguredCommonOptions = Omit<CommonOptions, "theme"> & {
   theme?: ThemePreference;
 };
-type WithConfiguredTheme<Input> = Input extends { options: CommonOptions }
+export type WithConfiguredTheme<Input> = Input extends { options: CommonOptions }
   ? Omit<Input, "options"> & { options: ConfiguredCommonOptions }
   : never;
 export type ConfiguredCliInput = WithConfiguredTheme<CliInput>;

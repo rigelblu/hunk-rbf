@@ -114,7 +114,7 @@ jjTest(
       await harness.waitForSnapshot(session, (text) => bothAtWidth(text, 80), 15_000);
       const chosen = commits.find((commit) => commit.empty)!;
       await session.click(chosen.displayId);
-      const review = await session.waitForText(/No files match the current filter/, {
+      const review = await session.waitForText(/No changes to review\./, {
         timeout: 10_000,
       });
       expect(review).toContain(`show ${chosen.id.slice(0, 6)}`);

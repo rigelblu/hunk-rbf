@@ -39,6 +39,56 @@ async function createTerminalConfirm() {
   };
 }
 
+/**
+ * Build the `hunk feedback` prompt, which reads its answer from the terminal rather than stdin.
+ *
+ * A piped message (`... | hunk feedback --file -`) leaves stdin to the pipe, so the answer comes
+ * from the controlling terminal behind stdout or stderr instead: the device `hunk pager` already
+ * uses. Piped stdin is never read as the answer. Returns undefined when no terminal can be opened,
+ * which the command treats as "cannot confirm".
+ */
+async function createFeedbackConfirm() {
+  const readline = await import("node:readline/promises");
+  if (process.stdin.isTTY) {
+    return async (question: string) => {
+      const prompt = readline.createInterface({ input: process.stdin, output: process.stderr });
+      try {
+        return ["y", "yes"].includes((await prompt.question(question)).trim().toLowerCase());
+      } finally {
+        prompt.close();
+      }
+    };
+  }
+
+  const probe = openControllingTerminal();
+  if (!probe) {
+    return undefined;
+  }
+  // Only proves a terminal exists; each prompt opens and closes its own handle.
+  probe.close();
+
+  return async (question: string) => {
+    const terminal = openControllingTerminal();
+    if (!terminal) return false;
+    const prompt = readline.createInterface({
+      input: terminal.stdin,
+      output: process.stderr,
+      terminal: false,
+    });
+    try {
+      process.stderr.write(question);
+      const answer = await new Promise<string>((resolve) => {
+        prompt.once("line", resolve);
+        prompt.once("close", () => resolve(""));
+      });
+      return ["y", "yes"].includes(answer.trim().toLowerCase());
+    } finally {
+      prompt.close();
+      terminal.close();
+    }
+  };
+}
+
 async function main(entrypoint: string | URL) {
   const startup = new AbortController();
   const readAgentContextStdin = createAgentContextStdinReader(
@@ -200,6 +250,27 @@ async function main(entrypoint: string | URL) {
           );
         }
 
+        if (startupPlan.kind === "feedback") {
+          const [{ runFeedbackCommand }, { resolveFeedbackEnabled }] = await Promise.all([
+            import("./core/feedback/runFeedbackCommand"),
+            import("./core/run/config"),
+          ]);
+          process.exit(
+            await runFeedbackCommand(startupPlan.input, {
+              stdout: (text) => writeStdout(text),
+              stderr: (text) => process.stderr.write(text),
+              feedbackEnabled: resolveFeedbackEnabled(),
+              confirm: await createFeedbackConfirm(),
+              // The form needs a real terminal on both sides; piped runs must pass a message instead.
+              openForm:
+                process.stdin.isTTY && process.stdout.isTTY
+                  ? async (initial) =>
+                      (await import("./ui/feedback/runFeedbackForm")).runFeedbackForm(initial)
+                  : undefined,
+            }),
+          );
+        }
+
         if (startupPlan.kind === "markup-guide") {
           const { runMarkupGuideCommand } = await import("./ui/lib/stml/cli");
           process.exit(runMarkupGuideCommand({ stdout: (text) => writeStdout(text) }));
@@ -215,6 +286,27 @@ async function main(entrypoint: string | URL) {
               readStdinText: () => new Response(Bun.stdin.stream()).text(),
             }),
           );
+        }
+
+        if (startupPlan.kind === "documents") {
+          const { runDocumentBrowser } = await import("./ui/documents/runDocumentBrowser");
+          await runDocumentBrowser(startupPlan.bootstrap);
+          return;
+        }
+
+        if (startupPlan.kind === "status-static") {
+          const { runStaticStatus } = await import("./ui/status/runStaticStatus");
+          await runStaticStatus(startupPlan.bootstrap);
+          return;
+        }
+
+        if (startupPlan.kind === "status-interactive") {
+          const { runInteractiveStatus } = await import("./ui/status/runInteractiveStatus");
+          await runInteractiveStatus(startupPlan.bootstrap, {
+            startupSignal: startup.signal,
+            onReady: ready,
+          });
+          return;
         }
 
         if (startupPlan.kind === "history-static") {
@@ -290,6 +382,14 @@ async function main(entrypoint: string | URL) {
         if (startupPlan.kind !== "app") {
           throw new Error("Unreachable startup plan.");
         }
+
+        // Compile grammars while OpenTUI loads.
+        const { warmHighlightWorkerForLaunch } =
+          await import("./ui/diff/worker/highlightWorkerWarmup");
+        warmHighlightWorkerForLaunch(
+          startupPlan.bootstrap.changeset.files,
+          startupPlan.initialization.theme,
+        );
 
         // OpenTUI stays behind the interactive plan so headless commands never materialize its embedded
         // native library. The shared interactive runner owns the highlighting worker and terminal until

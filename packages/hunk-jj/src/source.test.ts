@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readJjFileSource } from "./source";
+import { readJjFileBytes, readJjFileSource } from "./source";
 
 const tempDirs: string[] = [];
 
@@ -62,25 +62,30 @@ const jjTest = Bun.which("jj") ? test : test.skip;
 const unixJjTest = Bun.which("jj") && process.platform !== "win32" ? test : test.skip;
 
 describe("Jujutsu source reading", () => {
-  jjTest("reads exact commit contents through `jj file show`", async () => {
-    const repoRoot = createTempJjRepo("hunk-source-jj-");
-    const filePath = "-note [exact] file.txt";
-    writeFileSync(join(repoRoot, filePath), "first revision\n");
-    writeFileSync(join(repoRoot, "-note e file.txt"), "glob decoy\n");
-    jj(repoRoot, "commit", "-m", "first");
-    const firstCommitId = jj(repoRoot, "log", "--no-graph", "-r", "@-", "-T", "commit_id");
+  // Repository setup plus seven jj launches can exceed Bun's 5s default on Windows runners.
+  jjTest(
+    "reads exact commit contents through `jj file show`",
+    async () => {
+      const repoRoot = createTempJjRepo("hunk-source-jj-");
+      const filePath = "-note [exact] file.txt";
+      writeFileSync(join(repoRoot, filePath), "first revision\n");
+      writeFileSync(join(repoRoot, "-note e file.txt"), "glob decoy\n");
+      jj(repoRoot, "commit", "-m", "first");
+      const firstCommitId = jj(repoRoot, "log", "--no-graph", "-r", "@-", "-T", "commit_id");
 
-    writeFileSync(join(repoRoot, filePath), "second revision\n");
-    jj(repoRoot, "commit", "-m", "second");
-    const secondCommitId = jj(repoRoot, "log", "--no-graph", "-r", "@-", "-T", "commit_id");
+      writeFileSync(join(repoRoot, filePath), "second revision\n");
+      jj(repoRoot, "commit", "-m", "second");
+      const secondCommitId = jj(repoRoot, "log", "--no-graph", "-r", "@-", "-T", "commit_id");
 
-    await expect(
-      readJjFileSource({ repoRoot, commitId: firstCommitId, path: filePath }),
-    ).resolves.toBe("first revision\n");
-    await expect(
-      readJjFileSource({ repoRoot, commitId: secondCommitId, path: filePath }),
-    ).resolves.toBe("second revision\n");
-  });
+      await expect(
+        readJjFileSource({ repoRoot, commitId: firstCommitId, path: filePath }),
+      ).resolves.toBe("first revision\n");
+      await expect(
+        readJjFileSource({ repoRoot, commitId: secondCommitId, path: filePath }),
+      ).resolves.toBe("second revision\n");
+    },
+    process.platform === "win32" ? 20_000 : 5_000,
+  );
 
   unixJjTest("reads Unix filenames containing backslashes", async () => {
     const repoRoot = createTempJjRepo("hunk-source-jj-backslash-");
@@ -237,5 +242,54 @@ describe("Jujutsu source reading", () => {
     expect(loggedErrors).toHaveLength(1);
     expect(String(loggedErrors[0]?.[0])).toContain("0123456789abcdef:note.txt");
     expect(String(loggedErrors[0]?.[0])).toContain(repoRoot);
+  });
+});
+
+describe("Jujutsu byte reading", () => {
+  // Not valid UTF-8, so any text decoding along the way would corrupt it.
+  const imageBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe]);
+
+  jjTest(
+    "reads a binary file's exact bytes from a commit",
+    async () => {
+      const repoRoot = createTempJjRepo("hunk-bytes-jj-");
+      writeFileSync(join(repoRoot, "icon.png"), imageBytes);
+      jj(repoRoot, "commit", "-m", "image");
+      const commitId = jj(repoRoot, "log", "--no-graph", "-r", "@-", "-T", "commit_id");
+
+      await expect(readJjFileBytes({ repoRoot, commitId, path: "icon.png" })).resolves.toEqual(
+        imageBytes,
+      );
+      await expect(
+        readJjFileBytes({ repoRoot, commitId, path: "icon.png" }, { maxBytes: 3 }),
+      ).resolves.toEqual({ kind: "too-large", maxBytes: 3 });
+    },
+    process.platform === "win32" ? 20_000 : 5_000,
+  );
+
+  test("returns the command's stdout bytes without decoding them", async () => {
+    const originalSpawn = Bun.spawn;
+    const mutableBun = Bun as unknown as { spawn: typeof Bun.spawn };
+    mutableBun.spawn = (() =>
+      originalSpawn(
+        [
+          process.execPath,
+          "--eval",
+          "process.stdout.write(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe]))",
+        ],
+        { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+      )) as unknown as typeof Bun.spawn;
+
+    try {
+      await expect(
+        readJjFileBytes({
+          repoRoot: process.cwd(),
+          commitId: "0123456789abcdef",
+          path: "icon.png",
+        }),
+      ).resolves.toEqual(imageBytes);
+    } finally {
+      mutableBun.spawn = originalSpawn;
+    }
   });
 });

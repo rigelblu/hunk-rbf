@@ -1,6 +1,7 @@
 import { dirname, isAbsolute, resolve } from "node:path";
 import {
   HUNK_EXTENSION_API_VERSION,
+  HUNK_RBF_EXTENSION_API_VERSION,
   type ChangesetTransform,
   type ExtensionCliCommand,
   type ExtensionCliCommandHandler,
@@ -25,8 +26,10 @@ import {
   type ExtensionVcsAdapter,
   type HunkExtensionAPI,
 } from "./types";
+import type { ExtensionPaneProps, ExtensionSidebarComponent } from "../extension-api/types";
 import { parseKeyChord, toKeyChordList } from "../lib/commandKeys";
 import { toUserFacingError } from "../core/run/errors";
+import { toInternalVcsStatus } from "./vcsStatus";
 import { toInternalVcsPatchResult } from "./vcsPatchResult";
 import type {
   ExtensionVcsFileChangeType,
@@ -136,6 +139,27 @@ function assertNonEmptyString(value: unknown, message: string) {
 /** Report whether one value is a plain object rather than an array or null. */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Mount a deprecated sidebar view through the pane contract. Legacy views were
+ * promised a mutable `files` array, so each render gets a shallow copy rather
+ * than the host's frozen projection; pane-only fields are intentionally omitted.
+ */
+function legacySidebarPaneComponent(
+  component: ExtensionSidebarComponent,
+): ExtensionPane["component"] {
+  return function LegacySidebarView(props: ExtensionPaneProps) {
+    return component({
+      files: [...props.files],
+      selectedFileId: props.selectedFileId,
+      selectedHunkIndex: props.selectedHunkIndex,
+      width: props.width,
+      theme: props.theme,
+      keybindings: props.keybindings,
+      actions: props.actions,
+    });
+  };
 }
 
 /** Report whether one value is promise-like, so async factories can be awaited. */
@@ -1123,6 +1147,7 @@ export function toInternalVcsAdapter(
     "operations",
     "history",
     "mutations",
+    "status",
     "detect",
     "detectionPriority",
   ]);
@@ -1140,7 +1165,12 @@ export function toInternalVcsAdapter(
 
   const internalOperations: Record<string, VcsOperation<VcsReviewInput>> = {};
   for (const [kind, operation] of Object.entries(operations ?? {})) {
-    if (isPlainObject(operation) && typeof operation.load === "function") {
+    if (
+      isPlainObject(operation) &&
+      typeof operation.load === "function" &&
+      (operation.watchSignature === undefined || typeof operation.watchSignature === "function") &&
+      (operation.watchPlan === undefined || typeof operation.watchPlan === "function")
+    ) {
       internalOperations[kind] = toInternalVcsOperation(
         operation as unknown as ExtensionVcsOperation<VcsReviewInput>,
       );
@@ -1237,6 +1267,7 @@ export function toInternalVcsAdapter(
     },
     operations: internalOperations,
     ...(mutations && { mutations }),
+    status: toInternalVcsStatus(adapterFields.status),
     ...(history && {
       history: {
         ...(acceptsExpression && { acceptsExpression: true as const }),
@@ -1596,6 +1627,7 @@ export function createExtensionApi(
 
   const api: HunkExtensionAPI = {
     apiVersion: HUNK_EXTENSION_API_VERSION,
+    rbfApiVersion: HUNK_RBF_EXTENSION_API_VERSION,
     config,
     events,
     configureSession(options: ExtensionSessionOptions) {
@@ -1731,6 +1763,9 @@ export function createExtensionApi(
           `registerSidebarView placement must be "left" or "right", got "${String(view.placement)}".`,
         );
       }
+      if (typeof view.component !== "function") {
+        throw new Error("registerSidebarView requires a view with a component function.");
+      }
       api.registerPane({
         id: view.id,
         ...(view.title ? { title: view.title } : {}),
@@ -1738,7 +1773,7 @@ export function createExtensionApi(
         width: defaultExtensionPaneSize("left"),
         defaultOpen: view.defaultOpen,
         replaces: view.replacesDefault ? "hunk:files" : undefined,
-        component: view.component as unknown as ExtensionPane["component"],
+        component: legacySidebarPaneComponent(view.component),
       });
     },
     registerFileView(view: ExtensionFileView) {

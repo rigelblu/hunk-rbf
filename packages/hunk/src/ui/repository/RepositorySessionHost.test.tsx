@@ -97,7 +97,7 @@ for (const longNames of [false, true]) {
     let prepares = 0;
     let crashTarget = false;
     const quits: (number | undefined)[] = [];
-    Object.defineProperty(target.route.bootstrap.input.options, "fast", {
+    Object.defineProperty(target.route.bootstrap.input.options, "experimental", {
       get: () => {
         if (crashTarget) throw new Error("alpha crashed after the switch");
         return false;
@@ -371,7 +371,7 @@ for (const lateFailure of [false, true]) {
       releaseValidation = resolve;
     });
     if (lateFailure)
-      Object.defineProperty(target.route.bootstrap.input.options, "fast", {
+      Object.defineProperty(target.route.bootstrap.input.options, "experimental", {
         get: () => {
           if (breakTarget) throw new Error("target first render failed");
           return false;

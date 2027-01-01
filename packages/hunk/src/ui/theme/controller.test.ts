@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { CliRenderEvents } from "@opentui/core";
+import { CliRenderEvents, RendererControlState } from "@opentui/core";
 import {
   FALLBACK_TERMINAL_COLORS,
   getDetectedTerminalColors,
@@ -30,6 +30,11 @@ function createTestThemeRenderer(initialMode: "light" | "dark" | null = null) {
 
   const renderer = {
     themeMode: initialMode,
+    isDestroyed: false,
+    controlState: RendererControlState.EXPLICIT_STARTED,
+    subscribeOsc() {
+      return () => {};
+    },
     cacheClears: 0,
     on(event: string, listener: (...args: any[]) => void) {
       emitter.on(event, listener);

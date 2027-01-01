@@ -9,6 +9,7 @@ import {
   persistedViewPreferencesFromOptions,
   resolveConfiguredCliInput,
   resolveExtensionBootstrapConfig,
+  resolveFeedbackEnabled,
   saveGlobalViewPreferences,
   saveViewPreferencesPromptPreference,
 } from "./config";
@@ -561,27 +562,6 @@ describe("config resolution", () => {
     });
   });
 
-  test("keeps fast highlighting launch-only instead of reading it from config", () => {
-    const home = createTempDir("hunk-config-fast-home-");
-    const repo = createTempDir("hunk-config-fast-repo-");
-    createRepo(repo);
-
-    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
-    writeFileSync(join(home, ".config", "hunk", "config.toml"), "fast = true");
-
-    const configured = resolveConfiguredCliInput(createPatchPagerInput(), {
-      cwd: repo,
-      env: { HOME: home },
-    });
-    const launched = resolveConfiguredCliInput(createPatchPagerInput({ fast: true }), {
-      cwd: repo,
-      env: { HOME: home },
-    });
-
-    expect(configured.input.options.fast).toBe(false);
-    expect(launched.input.options.fast).toBe(true);
-  });
-
   test("reads the current-line style from config and lets CLI flags outrank it", () => {
     const home = createTempDir("hunk-config-home-");
     const repo = createTempDir("hunk-config-repo-");
@@ -682,6 +662,34 @@ describe("config resolution", () => {
     }
   });
 
+  test("defaults auto split minimum width to 160, reads configured values, and rejects invalid ones", () => {
+    const home = createTempDir("hunk-config-auto-split-width-home-");
+    const repo = createTempDir("hunk-config-auto-split-width-repo-");
+    createRepo(repo);
+
+    const input = createPatchPagerInput();
+    const env = { HOME: home };
+    expect(
+      resolveConfiguredCliInput(input, { cwd: repo, env }).input.options.autoSplitMinWidth,
+    ).toBe(160);
+
+    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
+    writeFileSync(join(home, ".config", "hunk", "config.toml"), "auto_split_min_width = 180\n");
+    expect(
+      resolveConfiguredCliInput(input, { cwd: repo, env }).input.options.autoSplitMinWidth,
+    ).toBe(180);
+
+    for (const invalid of ["0", "-1", "150.5", '"200"']) {
+      writeFileSync(
+        join(home, ".config", "hunk", "config.toml"),
+        `auto_split_min_width = ${invalid}\n`,
+      );
+      expect(() => resolveConfiguredCliInput(input, { cwd: repo, env })).toThrow(
+        /auto_split_min_width/,
+      );
+    }
+  });
+
   test("defaults file and hunk gaps and rejects invalid configured values", () => {
     const home = createTempDir("hunk-config-gap-home-");
     const repo = createTempDir("hunk-config-gap-repo-");
@@ -712,6 +720,41 @@ describe("config resolution", () => {
       writeFileSync(join(home, ".config", "hunk", "config.toml"), `${key} = ${invalid}\n`);
       expect(() => resolveConfiguredCliInput(input, { cwd: repo, env: { HOME: home } })).toThrow(
         new RegExp(key),
+      );
+    }
+  });
+
+  test("defaults scroll off and rejects invalid configured values", () => {
+    const home = createTempDir("hunk-config-scrolloff-home-");
+    const repo = createTempDir("hunk-config-scrolloff-repo-");
+    createRepo(repo);
+
+    const input = createPatchPagerInput();
+    const resolved = resolveConfiguredCliInput(input, { cwd: repo, env: { HOME: home } }).input
+      .options;
+    expect(resolved.scrollOff).toBe(5);
+
+    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
+    writeFileSync(join(home, ".config", "hunk", "config.toml"), "scroll_off = 5\n");
+    const configured = resolveConfiguredCliInput(input, { cwd: repo, env: { HOME: home } }).input
+      .options;
+    expect(configured.scrollOff).toBe(5);
+
+    const disabled = resolveConfiguredCliInput(
+      { ...input, options: { ...input.options, scrollOff: 0 } },
+      { cwd: repo, env: { HOME: home } },
+    ).input.options;
+    expect(disabled.scrollOff).toBe(0);
+
+    writeFileSync(join(home, ".config", "hunk", "config.toml"), "scroll_off = 0\n");
+    expect(
+      resolveConfiguredCliInput(input, { cwd: repo, env: { HOME: home } }).input.options.scrollOff,
+    ).toBe(0);
+
+    for (const invalid of ["-1", "41", '"5"']) {
+      writeFileSync(join(home, ".config", "hunk", "config.toml"), `scroll_off = ${invalid}\n`);
+      expect(() => resolveConfiguredCliInput(input, { cwd: repo, env: { HOME: home } })).toThrow(
+        /scroll_off/,
       );
     }
   });
@@ -1672,6 +1715,7 @@ describe("config resolution", () => {
         "tab_width = 8",
         "file_gap = 3",
         "hunk_gap = 1",
+        "scroll_off = 5",
         "wheel_scroll_lines = 4",
         "wrap_lines = true",
         "menu_bar = false",
@@ -1704,6 +1748,7 @@ describe("config resolution", () => {
     expect(bootstrap.initialTabWidth).toBe(8);
     expect(bootstrap.initialFileGap).toBe(3);
     expect(bootstrap.initialHunkGap).toBe(1);
+    expect(bootstrap.initialScrollOff).toBe(5);
     expect(bootstrap.initialWheelScrollLines).toBe(4);
     expect(bootstrap.initialWrapLines).toBe(true);
     expect(bootstrap.initialShowMenuBar).toBe(false);
@@ -1899,6 +1944,31 @@ describe("extension configuration", () => {
     expect(
       resolved.startupNotices?.some((notice) => notice.message.includes("hunk.app.refresh")),
     ).toBe(true);
+  });
+
+  test("lets either config layer turn feedback off but neither force it on", () => {
+    const home = createTempDir("hunk-config-home-");
+    const repo = createTempDir("hunk-config-repo-");
+    createRepo(repo);
+    mkdirSync(join(home, ".config", "hunk"), { recursive: true });
+    mkdirSync(join(repo, ".hunk"), { recursive: true });
+    const userConfig = join(home, ".config", "hunk", "config.toml");
+    const repoConfig = join(repo, ".hunk", "config.toml");
+    const resolve = () => resolveFeedbackEnabled({ cwd: repo, env: { HOME: home } });
+
+    expect(resolve()).toBe(true);
+
+    writeFileSync(userConfig, "[feedback]\nenabled = false\n");
+    writeFileSync(repoConfig, "[feedback]\nenabled = true\n");
+    expect(resolve()).toBe(false);
+
+    writeFileSync(userConfig, "[feedback]\nenabled = true\n");
+    writeFileSync(repoConfig, "[feedback]\nenabled = false\n");
+    expect(resolve()).toBe(false);
+    expect(
+      resolveConfiguredCliInput(createPatchPagerInput(), { cwd: repo, env: { HOME: home } })
+        .feedbackEnabled,
+    ).toBe(false);
   });
 
   test("lets repo config disable extensions and --no-extensions win over both layers", () => {

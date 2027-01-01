@@ -18,6 +18,8 @@ export async function runAbortableCommand(
     signal,
     terminationGraceMs = DEFAULT_TERMINATION_GRACE_MS,
     stdin,
+    maxOutputBytes,
+    timeoutMs,
     strictUtf8 = false,
     requireSettlement = false,
     onSpawn,
@@ -29,6 +31,10 @@ export async function runAbortableCommand(
     terminationGraceMs?: number;
     /** Literal bytes for a provider's nonintegrating preview; omission preserves ignored stdin. */
     stdin?: Uint8Array;
+    /** Bound combined stdout/stderr bytes; exceeding this rejects after reaping the child. */
+    maxOutputBytes?: number;
+    timeoutMs?: number;
+    /** Refuse undecodable machine paths instead of replacing their bytes with U+FFFD. */
     strictUtf8?: boolean;
     /** Require process-group closure before treating this read as settled. */
     requireSettlement?: boolean;
@@ -38,6 +44,11 @@ export async function runAbortableCommand(
   },
 ): Promise<AsyncCommandResult> {
   signal?.throwIfAborted();
+  for (const value of [maxOutputBytes, timeoutMs]) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
+      throw new Error("Command bounds must be positive integers.");
+    }
+  }
   const ownsProcessGroup = process.platform !== "win32";
   const proc = Bun.spawn(command, {
     cwd,
@@ -49,9 +60,6 @@ export async function runAbortableCommand(
   });
 
   onSpawn?.(proc.pid);
-  // Collect streams immediately so a child cannot block on a full output pipe.
-  const stdoutTask = new Response(proc.stdout).arrayBuffer();
-  const stderrTask = new Response(proc.stderr).arrayBuffer();
   const inputTask = (async () => {
     if (stdin === undefined || !proc.stdin) return;
     try {
@@ -113,6 +121,42 @@ export async function runAbortableCommand(
   // Close the race between the pre-spawn check and listener registration.
   if (signal?.aborted) abort();
 
+  let failure: Error | undefined;
+  let outputBytes = 0;
+  const timeout =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          failure ??= new Error(`Command exceeded ${timeoutMs}ms timeout.`);
+          abort();
+        }, timeoutMs);
+  /** Drain terminated pipes without retaining output beyond the shared byte budget. */
+  const collect = async (stream: ReadableStream<Uint8Array>) => {
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        outputBytes += value.byteLength;
+        if (maxOutputBytes !== undefined && outputBytes > maxOutputBytes) {
+          failure ??= new Error(`Command exceeded ${maxOutputBytes} output bytes.`);
+          abort();
+        }
+        if (!failure) chunks.push(value);
+      }
+      return Buffer.concat(chunks);
+    } catch (error) {
+      abort();
+      throw error;
+    } finally {
+      reader.releaseLock();
+    }
+  };
+  const stdoutTask = collect(proc.stdout);
+  const stderrTask = collect(proc.stderr);
+  // Observe stream failures immediately while waiting for the process group to settle.
+  const streams = Promise.allSettled([stdoutTask, stderrTask]);
   try {
     const exitCode = await proc.exited;
     if (requireSettlement && ownsProcessGroup) {
@@ -122,24 +166,21 @@ export async function runAbortableCommand(
     await inputTask;
     resourcesClosed = !requireSettlement || ownsProcessGroup;
     signal?.throwIfAborted();
-    const decode = (bytes: ArrayBuffer) =>
-      strictUtf8 ? decodeStrictUtf8(new Uint8Array(bytes)) : new TextDecoder().decode(bytes);
+    if (failure) throw failure;
+    const decode = (bytes: Uint8Array) =>
+      strictUtf8 ? decodeStrictUtf8(bytes) : new TextDecoder().decode(bytes);
     return { stdout: decode(stdoutBytes), stderr: decode(stderrBytes), exitCode };
   } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
     throw error;
   } finally {
     signal?.removeEventListener("abort", abort);
+    if (timeout) clearTimeout(timeout);
+    // Keep escalation live until both pipes and the process are reaped, including read errors.
+    await Promise.allSettled([streams, inputTask, proc.exited]);
     if (killTimer) clearTimeout(killTimer);
-    // `proc.exited` also reaps a child terminated during stream collection. Windows
-    // tree-kill helpers are awaited as well so cancellation leaves no owned processes.
-    await Promise.allSettled([
-      proc.exited,
-      stdoutTask,
-      stderrTask,
-      inputTask,
-      ...treeTerminationTasks,
-    ]);
+    // Windows tree-kill helpers may have been added by escalation while reaping.
+    await Promise.all(treeTerminationTasks);
     // Cancellation still needs positive group closure; a timeout or an exited leader is insufficient.
     if (requireSettlement && ownsProcessGroup && !resourcesClosed) {
       try {

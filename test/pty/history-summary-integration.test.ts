@@ -304,7 +304,7 @@ for (const region of ["subject", "revision-id"] as const)
       await session.waitForText("Keep editing");
       await session.click(/d Discard/);
       if (region === "revision-id") {
-        await session.waitForText("No files match the current filter.", { timeout: 20_000 });
+        await session.waitForText("No changes to review.", { timeout: 20_000 });
         await session.press("q");
         await session.waitForText("ancestor context");
       } else
@@ -862,7 +862,7 @@ nativeTest(
     expect(repo.operation()).toBe(before);
     expect(await session.text()).toContain("Esc Dismiss");
     await session.press("enter");
-    await session.waitForText("No files match the current filter.", { timeout: 20_000 });
+    await session.waitForText("No changes to review.", { timeout: 20_000 });
     await session.press("q");
     await session.waitForText("third");
     await session.press("q");

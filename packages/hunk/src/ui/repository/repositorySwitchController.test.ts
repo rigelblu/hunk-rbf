@@ -19,7 +19,7 @@ import {
   fileLanguageRegistrationSnapshot,
   replaceExtensionFileLanguages,
   restoreFileLanguageRegistrations,
-} from "../../core/changeset/fileLanguage";
+} from "../../core/documents/fileLanguage";
 import type { DiscoveryWorkerMessage } from "../../app/repositoryDiscovery/types";
 import type { RepositoryHostControls } from "../session/HunkSessionHost";
 import { SessionActivity } from "../session/sessionActivity";

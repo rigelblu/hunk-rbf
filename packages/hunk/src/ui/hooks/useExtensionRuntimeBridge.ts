@@ -16,9 +16,12 @@ import type { AppBootstrap } from "../../core/bootstrap";
 import type { DiffFile } from "../../core/changeset/model";
 import type { ReviewState } from "../../core/review/state";
 import type {
+  ExtensionCanonicalResolvedLayout,
   ExtensionCommandControls,
   ExtensionReviewControls,
   ExtensionReviewNavigation,
+  ExtensionReviewPresentationControls,
+  ExtensionReviewPresentationScope,
   ExtensionReviewSelection,
 } from "../../extension-api/types";
 import { toReadOnlyFileViews } from "../../extensions/events";
@@ -48,7 +51,9 @@ export interface ExtensionRuntimeBridge {
   /** Build live navigation whose targets are resolved after awaited extension work. */
   createNavigation: (extensionId: string) => ExtensionReviewNavigation;
   /** Mint a review snapshot reader owned by the current review generation. */
-  createReviewControls: () => ExtensionReviewControls;
+  createReviewControls: (extensionId: string) => ExtensionReviewControls;
+  /** Mint transient presentation controls owned by one extension and generation. */
+  createPresentationControls: (extensionId: string) => ExtensionReviewPresentationControls;
   /** Read public file views for the latest committed review. */
   getCommittedFileViews: () => ReturnType<typeof toReadOnlyFileViews>;
   /** Project public file views for the render currently in progress. */
@@ -72,6 +77,7 @@ interface ReviewSnapshotProducer {
 
 interface SelectionInputs {
   files: readonly DiffFile[];
+  getLayout: () => ExtensionCanonicalResolvedLayout;
   getSelection: () => { fileId: string | null; hunkIndex: number | null };
   getActiveLineCursor: () => Pick<LineCursor, "fileId" | "hunkIndex" | "target"> | null;
 }
@@ -88,15 +94,22 @@ export function useExtensionRuntimeBridge({
   files,
   getActiveLineCursor,
   getSelection,
+  getLayout,
   reviewGeneration,
   reviewProducer,
+  createPresentationControls = () => ({
+    setPresentationScope: () => false,
+    clearPresentationScope: () => undefined,
+  }),
 }: {
   extensions?: ExtensionLoadResult;
   files: readonly DiffFile[];
   getActiveLineCursor: SelectionInputs["getActiveLineCursor"];
   getSelection: SelectionInputs["getSelection"];
+  getLayout: () => ExtensionCanonicalResolvedLayout;
   reviewGeneration: AppBootstrap;
   reviewProducer?: ReviewSnapshotProducer;
+  createPresentationControls?: (extensionId: string) => ExtensionReviewPresentationControls;
 }): ExtensionRuntimeBridge {
   const { activity } = useSessionActivity();
   const appAliveRef = useRef(false);
@@ -104,6 +117,7 @@ export function useExtensionRuntimeBridge({
   const activeReviewGenerationRef = useRef(reviewGeneration);
   const committedSelectionRef = useRef<SelectionInputs>({
     files,
+    getLayout,
     getSelection,
     getActiveLineCursor,
   });
@@ -130,13 +144,13 @@ export function useExtensionRuntimeBridge({
     appAliveRef.current = true;
     activeRegistryRef.current = extensions?.registry;
     activeReviewGenerationRef.current = reviewGeneration;
-    committedSelectionRef.current = { files, getSelection, getActiveLineCursor };
+    committedSelectionRef.current = { files, getLayout, getSelection, getActiveLineCursor };
 
     return () => {
       // Layout cleanup closes the hard-remount window before the parent can publish a successor.
       appAliveRef.current = false;
     };
-  }, [extensions?.registry, files, getActiveLineCursor, getSelection, reviewGeneration]);
+  }, [extensions?.registry, files, getActiveLineCursor, getLayout, getSelection, reviewGeneration]);
 
   const getCommittedFileViews = useCallback(
     () => projectFileViews(committedSelectionRef.current.files),
@@ -175,6 +189,7 @@ export function useExtensionRuntimeBridge({
     const { fileId, hunkIndex } = current.getSelection();
     return buildExtensionReviewSelection({
       files: projectFileViews(current.files),
+      layout: current.getLayout(),
       selectedFileId: fileId,
       selectedHunkIndex: hunkIndex,
       lineCursor: current.getActiveLineCursor(),
@@ -185,11 +200,12 @@ export function useExtensionRuntimeBridge({
     const { fileId, hunkIndex } = getSelection();
     return buildExtensionReviewSelection({
       files: projectFileViews(files),
+      layout: getLayout(),
       selectedFileId: fileId,
       selectedHunkIndex: hunkIndex,
       lineCursor: getActiveLineCursor(),
     });
-  }, [files, getActiveLineCursor, getSelection, projectFileViews]);
+  }, [files, getActiveLineCursor, getLayout, getSelection, projectFileViews]);
 
   const getSelectedFileId = useCallback(
     () => committedSelectionRef.current.getSelection().fileId,
@@ -215,17 +231,27 @@ export function useExtensionRuntimeBridge({
   );
 
   // Read snapshots only while the captured review generation is still current.
-  const createReviewControls = useCallback(() => {
-    const lease = createReviewCapabilityLease();
-    return Object.freeze({
-      snapshot() {
-        if (!lease.isLive()) return null;
-        const positioned = reviewProducer?.getPositionedReviewState();
-        if (!positioned) return null;
-        return buildExtensionReviewSnapshot(positioned.generation, positioned.state);
-      },
-    });
-  }, [createReviewCapabilityLease, reviewProducer]);
+  const createReviewControls = useCallback(
+    (extensionId: string) => {
+      const lease = createReviewCapabilityLease();
+      const presentation = createPresentationControls(extensionId);
+      return Object.freeze({
+        snapshot() {
+          if (!lease.isLive()) return null;
+          const positioned = reviewProducer?.getPositionedReviewState();
+          if (!positioned) return null;
+          return buildExtensionReviewSnapshot(positioned.generation, positioned.state);
+        },
+        setPresentationScope(scope: ExtensionReviewPresentationScope) {
+          return lease.isLive() && presentation.setPresentationScope(scope);
+        },
+        clearPresentationScope() {
+          if (lease.isLive()) presentation.clearPresentationScope();
+        },
+      });
+    },
+    [createPresentationControls, createReviewCapabilityLease, reviewProducer],
+  );
 
   // Publish App-owned commands and navigation only after their render commits.
   const commitBindings = useCallback(
@@ -241,6 +267,7 @@ export function useExtensionRuntimeBridge({
     createReviewCapabilityLease,
     createNavigation,
     createReviewControls,
+    createPresentationControls,
     getCommittedFileViews,
     getRenderFileViews,
     getSelection: getPublicSelection,

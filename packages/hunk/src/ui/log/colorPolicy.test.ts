@@ -3,7 +3,7 @@ import {
   TEST_DARK_HISTORY_THEME,
   TEST_LIGHT_HISTORY_THEME,
 } from "../../../../../test/helpers/history-theme";
-import { resolveTheme } from "../themes";
+import { resolveTheme, withTransparentSurfaces } from "../themes";
 import { BUNDLED_SHIKI_THEME_IDS } from "../../core/theme/catalog";
 import {
   ANSI_COLOR_INDEX,
@@ -338,4 +338,11 @@ test("a color around the list changes only for the surface that needs it", () =>
     expect(contrastRatio(readableThemeOn(mixed, surface).accent, surface)).toBeGreaterThanOrEqual(
       4.5,
     );
+});
+
+test("monochrome status/history retain the shared transparent surface derivation", () => {
+  const neutral = monochromeLogTheme(withTransparentSurfaces(resolveTheme("nord", null)), "dark");
+  expect(neutral.background).toBe("transparent");
+  expect(neutral.panel).toBe("transparent");
+  expect(neutral.text).toBe("#ffffff");
 });
