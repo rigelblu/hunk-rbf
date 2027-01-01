@@ -1,3 +1,8 @@
+import { createTestVcsAppBootstrap } from "../../../../test/helpers/app-bootstrap";
+import { createTestDiffFile, lines } from "../../../../test/helpers/diff-helpers";
+import { readTestBrowserTheme } from "../../../../test/helpers/browser-theme";
+import { ReviewProducer } from "../app/review/producer";
+import { ThemeController } from "./theme/controller";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -176,12 +181,17 @@ describe("review metadata reloads", () => {
         () => setup.captureCharFrame().includes("OPEN · #123 · Metadata pane"),
         "the delegated review pane to mount",
       );
-      expect(setup.captureCharFrame().split("\n")[3]).toContain("─");
+      const lines = setup.captureCharFrame().split("\n");
+      // Menu, the pane's own leading rule, two metadata rows, then exactly one shared divider.
+      expect(lines[1]).toContain("─");
+      expect(lines[2]).toContain("OPEN · #123 · Metadata pane");
+      expect(lines[4]).toContain("─");
+      expect(lines[5]).not.toContain("─");
 
-      await act(async () => setup.mockMouse.click(50, 1));
+      await act(async () => setup.mockMouse.click(50, 2));
       await flushUntil(
         setup,
-        () => setup.captureCharFrame().split("\n")[3]?.includes("━") === true,
+        () => setup.captureCharFrame().split("\n")[4]?.includes("━") === true,
         "the fixed pane separator to activate",
       );
     } finally {
@@ -407,4 +417,41 @@ describe("review metadata reloads", () => {
       rmSync(fixture.directory, { recursive: true, force: true });
     }
   });
+});
+
+test("opening a browser after an appearance change uses the current theme pair member", async () => {
+  const files = [
+    createTestDiffFile({ id: "a", path: "a.ts", before: lines("a"), after: lines("b") }),
+  ];
+  const bootstrap = createTestVcsAppBootstrap({ files, initialTheme: "catppuccin-latte" });
+  bootstrap.configuredThemePreference = { light: "catppuccin-latte", dark: "nord" };
+  bootstrap.initialThemeMode = "light";
+  const producer = new ReviewProducer({ files, sourceLabel: bootstrap.changeset.sourceLabel });
+  const controller = new ThemeController({
+    initialTheme: bootstrap.initialTheme,
+    initialThemeMode: "light",
+  });
+  const setup = await testRender(
+    <AppHost bootstrap={bootstrap} reviewProducer={producer} themeController={controller} />,
+    { width: 120, height: 20 },
+  );
+  try {
+    await act(async () => {
+      await setup.renderOnce();
+    });
+    const revision = producer.getSharedStateRevision()!;
+    await act(async () => {
+      controller.reportSystemThemeMode("dark");
+      await setup.renderOnce();
+    });
+    expect(await readTestBrowserTheme(producer)).toBe("nord");
+    expect(producer.getSharedStateRevision()).toBeGreaterThan(revision);
+    await act(async () => {
+      controller.reportSystemThemeMode("light");
+      await setup.renderOnce();
+    });
+    expect(await readTestBrowserTheme(producer)).toBe("catppuccin-latte");
+  } finally {
+    await act(async () => setup.renderer.destroy());
+  }
 });

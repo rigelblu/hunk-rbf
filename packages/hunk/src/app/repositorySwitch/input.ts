@@ -1,4 +1,5 @@
 /** Build fresh repository inputs from launch authority without carrying old review content. */
+import type { AppBootstrap } from "../../core/bootstrap";
 import type {
   CliInput,
   CommonOptions,
@@ -78,4 +79,30 @@ export function repositorySwitchHistoryInput(
     extensionPaths: [...(context.options.extensionPaths ?? [])],
     extensionSelectionOverrides: context.options.extensionSelectionOverrides,
   };
+}
+
+/**
+ * Keep experimental, extension and explicit theme choices when switching after resume.
+ * The saved input mixes other typed flags with configuration, so a restart drops both
+ * for the next repository.
+ */
+export function captureResumedRepositoryLaunch(
+  { input, reloadContext, cliThemeOverride }: AppBootstrap,
+  entrypoint: string | URL,
+) {
+  const { experimental, extensions, extensionPaths, extensionSelectionOverrides } = input.options;
+  return captureRepositoryLaunch(
+    {
+      ...input,
+      options: {
+        experimental,
+        extensions,
+        extensionPaths,
+        extensionSelectionOverrides,
+        ...(cliThemeOverride ? { theme: cliThemeOverride } : {}),
+      },
+    },
+    reloadContext.cwd,
+    entrypoint,
+  );
 }

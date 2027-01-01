@@ -41,6 +41,13 @@ Rules worth knowing:
   extension modes have had their normal ownership. Without a selection, Escape
   remains available to extension commands because clear-selection is unbound.
 
+The [browser review](https://hunk.dev/docs/workflows/browser-review/) (`hunk diff --web`) answers to the same
+command ids and reads the same `[keybindings]` table, except chords that use Ctrl, Cmd, Alt,
+Tab, or a function key: those stay with the browser. `hunk.app.openInBrowser` (File menu, unbound)
+opens the current terminal review there. The page adds its own `hunk.web.*` commands, listed in its
+command palette, among them `hunk.web.toggleViewed` (`V`, mark the selected file viewed) and
+`hunk.web.toggleHideViewed` (unbound, hide viewed files in that browser).
+
 Chords are `ctrl`, `alt`/`option`, `cmd`/`meta`, and `shift` joined with `+`
 around a base key: a character (`"y"`, `"["`), an uppercase letter for its
 shifted form (`"G"`), or a named key (`"tab"`, `"pageup"`, `"left"`, `"f2"`).
@@ -152,6 +159,7 @@ Review and shared commands:
 | `hunk.app.openAgentSkill`                      | Show agent skill                               | _(none)_                     |
 | `hunk.app.switchRepository`                    | Switch repository                              | `ctrl+o`                     |
 | `hunk.app.openFeedback`                        | Send feedback                                  | _(none)_                     |
+| `hunk.app.openInBrowser`                       | Open in browser                                | _(none)_                     |
 | `hunk.app.quit`                                | Quit                                           | `q`                          |
 | `hunk.app.refresh`                             | Refresh the review                             | `r`                          |
 | `hunk.app.toggleFocusArea`                     | Switch focus between files and filter          | `tab`                        |
@@ -161,6 +169,7 @@ Review and shared commands:
 | `hunk.review.alignCurrentLineCenter`           | Center current line in viewport                | _(none)_                     |
 | `hunk.review.alignCurrentLineTop`              | Align current line to viewport top             | _(none)_                     |
 | `hunk.review.clearSelection`                   | Clear the active visual selection              | _(none)_                     |
+| `hunk.review.copySelectedHunk`                 | Copy the selected hunk                         | `Y`                          |
 | `hunk.review.copySelection`                    | Copy the active visual selection               | `y`                          |
 | `hunk.review.deleteActiveNote`                 | Delete active review note                      | `D`                          |
 | `hunk.review.editActiveNote`                   | Edit active review note                        | `E`                          |
@@ -290,3 +299,15 @@ During Rebase destination choice, F opens Find in the same dock. Typing edits it
 Clean Squash/Abandon completion shows a persistent nonblocking notice of how many revisions were squashed or abandoned (after abandoning your working copy, it adds "(including unsaved edits)" when the abandon also took edits that history wasn't showing yet): ordinary history keys work immediately, and Esc Dismiss consumes only dismissal. No saved-result command or viewer is provided. Refusals and attention results stay inline with their actual error text, Esc Close, and r Retry refresh when needed. PgUp/PgDn or the mouse wheel scroll overflowing messages while Esc Close and necessary refresh actions remain visible. After Close, Ctrl+R / File > Refresh history still retries unresolved refresh/cleanup without repeating the mutation. Old history stays labelled out of date and new mutations stay blocked until recovery succeeds. Jujutsu owns final-description handling and opens its configured editor only when its native command requires it.
 
 In history, `u` asks about Undo and `r` about Redo; `Enter` runs the one asked. While Hunk prepares the question or the question shows, `u` and `r` do nothing, so holding either one opens one question and runs nothing. `Ctrl+R` refreshes history; `Ctrl+U` moves up half a page. These bindings are configurable, and menus/help show effective keys. Open editors and dialogs own their input; explicitly displayed `r Retry refresh` and `r Review unresolved` keep their contextual actions. Review-surface `u` still moves up half a page.
+
+## In the browser review page
+
+The browser page answers to the same command ids and default chords. It leaves every chord
+that uses Ctrl, Cmd, or Alt, Tab, and the function keys to the browser, so `ctrl+d` and
+`ctrl+u` do nothing there (`d` and `u` still page), and it ignores keys typed into a field.
+A symbol typed through AltGr or Option (`]` on German and Nordic layouts) counts as the
+character, so `[` `]` `{` `}` navigate there too. A focused control keeps its own keys (Space on
+a checkbox, the scroll keys in the side panel), and toggles such as `V` ignore key auto-repeat.
+It does not read `[keybindings]` yet; the host's resolved keymap reaches it with the shared
+review state. Which commands the page implements is listed in
+[`web-review-client.md`](web-review-client.md#commands-and-keyboard).

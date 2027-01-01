@@ -1,3 +1,4 @@
+import { createTestHostClient } from "../../../../test/helpers/session-host-client";
 import { createTwoFilesPatch } from "diff";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -329,6 +330,7 @@ describe("live review opened from history", () => {
   ) {
     let failure: Error | undefined;
     let gate: ReturnType<typeof createTestDeferred<void>> | undefined;
+    const revisions: Array<{ ref?: string; followsLogicalChange?: true }> = [];
     let loads = 0;
     const signature = () => {
       if (failure) throw failure;
@@ -363,7 +365,8 @@ describe("live review opened from history", () => {
           detectionPriority: 10_000,
           operations: {
             "revision-show": {
-              async load() {
+              async load({ ref, followsLogicalChange }) {
+                revisions.push({ ref, followsLogicalChange });
                 loads += 1;
                 signature();
                 const patchText = Object.entries(files)
@@ -403,9 +406,11 @@ describe("live review opened from history", () => {
     const watch = createWatchTestRuntime();
     delete watch.runtime.getSignature;
     if (watchPlan) delete watch.runtime.resolvePlan;
+    const broker = createTestHostClient();
     const setup = await testRender(
       <AppHost
         bootstrap={bootstrap}
+        hostClient={broker.hostClient}
         returnToHistory={returnToHistory}
         watchRuntime={watch.runtime}
       />,
@@ -413,9 +418,11 @@ describe("live review opened from history", () => {
     );
     await flush(setup);
     const live = {
+      broker,
       setup,
       frame: () => setup.captureCharFrame(),
       status: () => setup.captureCharFrame().trimEnd().split("\n").at(-1)!.trimEnd(),
+      revisions,
       loads: () => loads,
       change(next: Record<string, string[]>) {
         files = next;
@@ -455,6 +462,52 @@ describe("live review opened from history", () => {
     };
     return live;
   }
+
+  test("browser refresh preserves an unfinished terminal note in a live review", async () => {
+    const live = await openLiveTestReview({ "a.ts": ["first"], "b.ts": ["x"] });
+    try {
+      await live.press("c");
+      await live.press("half a thought");
+      expect(live.frame()).toContain("half a thought");
+      live.change({ "b.ts": ["x"] });
+
+      const loads = live.loads();
+      let result: unknown;
+      await act(async () => {
+        result = await live.broker.dispatchCommand({
+          type: "command",
+          requestId: "r",
+          command: "refresh_review",
+          input: { sessionId: "session-1" },
+        });
+      });
+      await flush(live.setup);
+      expect(live.frame()).toContain("half a thought");
+      expect(live.loads()).toBe(loads);
+      expect(result).toMatchObject({
+        ok: false,
+        code: "refresh-in-use",
+        message: "The review is in use in the terminal.",
+      });
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("the session keeps following the history revision across watched reloads", async () => {
+    const live = await openLiveTestReview({ "a.ts": ["before"] });
+    try {
+      live.change({ "a.ts": ["after"] });
+      await live.check();
+      await flushUntil(live.setup, () => live.frame().includes("after"), "the revised patch");
+      expect(live.revisions).toEqual([
+        { ref: "change", followsLogicalChange: true },
+        { ref: "change", followsLogicalChange: true },
+      ]);
+    } finally {
+      await live.close();
+    }
+  });
 
   test("says it is live, and when something new last came", async () => {
     const live = await openLiveTestReview({ "a.ts": ["first"] });

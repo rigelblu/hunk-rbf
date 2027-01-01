@@ -313,8 +313,8 @@ async function check(featureCommits: string[]): Promise<CheckResult> {
     Object.entries(statics).map(async ([script, name]) => {
       const result = await runCheck(["run", script]);
       if (result.code === 0) return;
-      const said = lines(result.out).filter((line) => /error|×|✘|→|╭/.test(line));
-      failures.push(`${name}:\n${said.slice(0, 40).join("\n")}`);
+      const said = lines(result.out).filter((line) => !line.startsWith("$ "));
+      failures.push(`${name}:\n${said.slice(0, 60).join("\n")}`);
     }),
   );
 

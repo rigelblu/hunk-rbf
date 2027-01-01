@@ -1,7 +1,9 @@
+import { createTestVcsAppBootstrap } from "../../../../../test/helpers/app-bootstrap";
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import {
   captureRepositoryLaunch,
+  captureResumedRepositoryLaunch,
   repositorySwitchHistoryInput,
   repositorySwitchOptions,
   repositorySwitchReviewInput,
@@ -80,4 +82,17 @@ describe("repository switch launch inputs", () => {
       captureRepositoryLaunch({ kind: "help", text: "help" }, resolve("launch"), "entry.ts"),
     ).toBeUndefined();
   });
+});
+
+test("switching after resume leaves configured VCS, theme and watch with the old repository", () => {
+  const bootstrap = createTestVcsAppBootstrap({
+    files: [],
+    vcsOptions: { vcs: "git", theme: "nord", watch: true, extensions: false, experimental: true },
+  });
+  const launch = captureResumedRepositoryLaunch(bootstrap, "entry.ts");
+  expect(launch?.options).toEqual({ extensions: false, experimental: true });
+  expect(
+    captureResumedRepositoryLaunch({ ...bootstrap, cliThemeOverride: "dracula" }, "entry.ts")
+      ?.options.theme,
+  ).toBe("dracula");
 });

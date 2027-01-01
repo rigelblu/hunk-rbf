@@ -678,10 +678,11 @@ jjTest(
       session.writeRaw("\r");
       await harness.waitForSnapshot(
         session,
+        // "two" is above "five" until the undone list shows, and a running Undo takes no keys.
         (text) =>
           repo.operation() !== afterMove &&
           !text.includes("Enter Undo") &&
-          text.indexOf("five") < text.indexOf("four"),
+          text.indexOf("five") < text.indexOf("two"),
         15_000,
       );
       expect(repo.shape()).toEqual(BASE);

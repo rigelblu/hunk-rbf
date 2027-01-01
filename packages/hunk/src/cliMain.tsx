@@ -1,4 +1,8 @@
-import { captureRepositoryLaunch } from "./app/repositorySwitch/input";
+import { formatDiffLineMetadataHandshake } from "./core/process/diffLineMetadata";
+import {
+  captureRepositoryLaunch,
+  captureResumedRepositoryLaunch,
+} from "./app/repositorySwitch/input";
 import { parseCli } from "./app/cli";
 import { openControllingTerminal } from "./core/process/terminal";
 import { createAgentContextStdinReader } from "./app/repositoryDiscovery/input";
@@ -89,7 +93,7 @@ async function createFeedbackConfirm() {
   };
 }
 
-async function main(entrypoint: string | URL) {
+async function main(entrypoint: string | URL, programResumeToken?: string) {
   const startup = new AbortController();
   const readAgentContextStdin = createAgentContextStdinReader(
     () => Bun.stdin.stream(),
@@ -335,9 +339,10 @@ async function main(entrypoint: string | URL) {
 
         if (startupPlan.kind === "passthrough") {
           writeStdout(
-            sanitizeTerminalText(startupPlan.text, {
-              preserveAnsiStyle: startupPlan.preserveColor,
-            }),
+            (startupPlan.diffLineMetadata ? formatDiffLineMetadataHandshake() : "") +
+              sanitizeTerminalText(startupPlan.text, {
+                preserveAnsiStyle: startupPlan.preserveColor,
+              }),
           );
           process.exit(0);
         }
@@ -347,6 +352,7 @@ async function main(entrypoint: string | URL) {
           writeStdout(
             await renderStaticDiffPager(startupPlan.text, startupPlan.options, {
               customThemes: startupPlan.customThemes,
+              diffLineMetadata: startupPlan.diffLineMetadata === true,
               stderr: process.stderr,
             }),
           );
@@ -379,6 +385,17 @@ async function main(entrypoint: string | URL) {
           process.exit(0);
         }
 
+        if (startupPlan.kind === "web") {
+          // No OpenTUI and no highlight worker: a headless review renders nothing in this process.
+          const { runHeadlessReview } = await import("./app/session/headlessReviewRunner");
+          ready();
+          process.exit(
+            await runHeadlessReview(
+              startupPlan.bootstrap as Parameters<typeof runHeadlessReview>[0],
+            ),
+          );
+        }
+
         if (startupPlan.kind !== "app") {
           throw new Error("Unreachable startup plan.");
         }
@@ -395,13 +412,19 @@ async function main(entrypoint: string | URL) {
         // native library. The shared interactive runner owns the highlighting worker and terminal until
         // the mounted surface acknowledges graceful shutdown.
         const { runInteractiveApp } = await import("./ui/runInteractiveApp");
-        await runInteractiveApp(startupPlan, {
-          startupSignal: startup.signal,
-          onReady: ready,
-          repositoryLaunch: repositoryLaunch
-            ? { ...repositoryLaunch, searchFolder: recovery?.cwd }
-            : undefined,
-        });
+        const reviewLaunch = startupPlan.resumed
+          ? captureResumedRepositoryLaunch(startupPlan.bootstrap, entrypoint)
+          : repositoryLaunch;
+        await runInteractiveApp(
+          { ...startupPlan, programResumeToken },
+          {
+            startupSignal: startup.signal,
+            onReady: ready,
+            repositoryLaunch: reviewLaunch
+              ? { ...reviewLaunch, searchFolder: recovery?.cwd }
+              : undefined,
+          },
+        );
         return;
       } catch (error) {
         if (startup.signal.aborted) throw error;
@@ -426,8 +449,8 @@ async function main(entrypoint: string | URL) {
 }
 
 /** Dispatch a CLI invocation from the source or self-contained compiled worker-aware entrypoint. */
-export async function runCli(entrypoint: string | URL) {
-  const outcome = await main(entrypoint).catch(reportCliFailure);
+export async function runCli(entrypoint: string | URL, programResumeToken?: string) {
+  const outcome = await main(entrypoint, programResumeToken).catch(reportCliFailure);
   // Bun can retain a blocking custom-tty read after stream.destroy(). Cancellation has already
   // joined application cleanup and restored the terminal in main; terminate that native read now.
   if (outcome) {
