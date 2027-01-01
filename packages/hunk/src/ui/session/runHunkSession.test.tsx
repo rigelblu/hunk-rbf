@@ -1,3 +1,8 @@
+import { EventEmitter } from "node:events";
+import {
+  claimJobControlInterrupt,
+  installJobControlInterruptSupport,
+} from "../../core/process/jobControl";
 import { describe, expect, mock, test } from "bun:test";
 import type { CliRenderer } from "@opentui/core";
 import type { createRoot } from "@opentui/react";
@@ -116,6 +121,57 @@ describe("runHunkSession", () => {
     expect(events).toEqual(["render"]);
     finish?.();
     expect(await running).toBe(143);
+  });
+
+  test("Ctrl+C handles a selection, then a history cancel, then the session quit", async () => {
+    const { deps, renderer } = createTestDeps([]);
+    const keys = new EventEmitter();
+    Object.assign(renderer, { keyInput: keys });
+    deps.installInterrupt = installJobControlInterruptSupport;
+    let selected = true;
+    let cancelled = false;
+    const release = claimJobControlInterrupt(renderer, () => {
+      if (!selected) return false;
+      selected = false;
+      return true;
+    });
+    let context!: Parameters<Parameters<typeof runHunkSession>[0]["render"]>[0];
+    const running = runHunkSession(
+      {
+        stdin,
+        stdout,
+        useMouse: true,
+        signals: [],
+        interruptExitCode: 130,
+        render(value) {
+          context = value;
+          return null;
+        },
+      },
+      deps,
+    );
+    await Promise.resolve();
+
+    const cancel = context.claimInterrupt(() => (cancelled = true));
+    const interrupt = () =>
+      keys.emit("keypress", {
+        name: "c",
+        ctrl: true,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    interrupt();
+    expect(selected).toBe(false);
+    expect(cancelled).toBe(false);
+    interrupt();
+    expect(cancelled).toBe(true);
+    expect(context.externalQuitSignal.aborted).toBe(false);
+    cancel();
+    release();
+    interrupt();
+    expect(context.externalQuitSignal.aborted).toBe(true);
+    context.finish();
+    expect(await running).toBe(130);
   });
 
   test("raw-mode Ctrl-C goes to the newest claim that takes it, and requests a quit only when none does", async () => {

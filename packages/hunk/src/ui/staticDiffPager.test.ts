@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { contrastRatio } from "./lib/color";
+import stringWidth from "string-width";
 import { renderStaticDiffPager } from "./staticDiffPager";
 
 function stripAnsi(text: string) {
@@ -184,6 +185,26 @@ describe("static diff pager", () => {
     expect(changedLine).toContain("▌1 - const value = 1;");
     expect(changedLine).toContain("▌1 + const value = 2;");
     expect(plain).not.toContain("▌  1 +  const value = 2;");
+  });
+
+  test("clips split rows at a wide glyph instead of drawing the next highlighted span", async () => {
+    const wide = "漢".repeat(60);
+    const patchText = `diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-old ${wide}|a\n-old 👍🏻|\n+new ${wide}|b\n+new 👍🏽|\n`;
+
+    const plain = stripAnsi(
+      await renderStaticDiffPager(
+        patchText,
+        { mode: "split" },
+        { terminalColumns: 81, stderr: { write: () => true } },
+      ),
+    );
+    const lines = plain.split("\n");
+    const clipped = lines.find((line) => line.includes("漢"))!;
+    const emoji = lines.find((line) => line.includes("👍🏻"))!;
+
+    expect(clipped).not.toMatch(/漢[|ab]/);
+    expect(stringWidth(clipped)).toBe(81);
+    expect(stringWidth(emoji)).toBe(81);
   });
 
   test("preserves redirected split lines without padding every row to the longest line", async () => {

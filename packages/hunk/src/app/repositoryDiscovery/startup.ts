@@ -1,5 +1,6 @@
 /** Adapt only native CLI startup; embedded, delegated and existing repository contexts keep their owners. */
 import { resolve } from "node:path";
+import { isInsideBareRepository } from "@hunk/git/discovery-marker";
 import type { CliInput, HistoryCommandInput } from "../../core/run/commandInputs";
 import { collectSessionCustomThemes } from "../../core/theme/customThemes";
 import { detectVcs, extendVcsCatalog } from "../../core/vcs";
@@ -28,6 +29,9 @@ export function repositorySelectionPlan(
     resolveExtensionVcsAdapters(resolved.extensions.registry, baseCatalog).adapters,
   );
   if (detectVcs(cwd, catalog)) return;
+  // A bare repository has commits to show but no working tree, so only a plain `diff` needs another.
+  const readsCommits = input.kind !== "vcs" || Boolean(input.range || input.rangeEndpoints);
+  if (explicit !== "jj" && readsCommits && isInsideBareRepository(cwd)) return;
   return {
     kind: "repository-selection",
     input,

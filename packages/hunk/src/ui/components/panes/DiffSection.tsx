@@ -49,6 +49,8 @@ interface DiffSectionProps {
   themeSurfaces?: ThemeRenderSurfaces;
   visibleAgentNotes: VisibleAgentNote[];
   visibleBodyBounds?: VisibleBodyBounds;
+  /** When set, code rows outside these file-local bounds keep what they last showed. */
+  redrawBodyBounds?: VisibleBodyBounds;
   viewWidth: number;
   hoverActive?: boolean;
   hoverClearSignal?: number;
@@ -92,6 +94,7 @@ function DiffSectionComponent({
   themeSurfaces,
   visibleAgentNotes,
   visibleBodyBounds,
+  redrawBodyBounds,
   viewWidth,
   hoverActive = true,
   hoverClearSignal = 0,
@@ -170,9 +173,12 @@ function DiffSectionComponent({
               hunkSpans: file.metadata.hunks,
               lineNumberDigits: 1,
               plannedRows: [],
+              lineStopIdentity: "",
+              noteStopIdentity: "",
               rowBounds: [],
               rowBoundsByKey: new Map(),
               rowBoundsByStableKey: new Map(),
+              rowLayoutIdentity: "",
             }
           }
           cursorHighlight={cursorHighlight}
@@ -217,6 +223,7 @@ function DiffSectionComponent({
           // The parent review stream owns scrolling across files.
           scrollable={false}
           visibleBodyBounds={visibleBodyBounds}
+          redrawBodyBounds={redrawBodyBounds}
         />
       )}
     </box>
@@ -264,6 +271,7 @@ export const DiffSection = memo(DiffSectionComponent, (previous, next) => {
     previous.themeSurfaces === next.themeSurfaces &&
     previous.visibleAgentNotes === next.visibleAgentNotes &&
     previous.visibleBodyBounds === next.visibleBodyBounds &&
+    previous.redrawBodyBounds === next.redrawBodyBounds &&
     previous.viewWidth === next.viewWidth
   );
 });

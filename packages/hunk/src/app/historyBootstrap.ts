@@ -1,3 +1,5 @@
+import { relative, resolve, sep } from "node:path";
+import { resolveCanonicalPath } from "../core/run/paths";
 import type {
   CommonOptions,
   HistoryCommandInput,
@@ -157,6 +159,28 @@ export async function prepareHistoryExtensions({
   });
 }
 
+/** Spell plain launch paths from the repository root; undefined when one only means something in `cwd`. */
+function anchorHistoryPathspecs(
+  pathspecs: readonly string[] | undefined,
+  cwd: string,
+  repoRoot: string,
+) {
+  if (!pathspecs?.length) return undefined;
+  const root = resolveCanonicalPath(repoRoot);
+  const from = resolveCanonicalPath(cwd);
+  const anchored = pathspecs.map((path) =>
+    /^[A-Za-z0-9_./-]+$/.test(path) ? relative(root, resolve(from, path)) || "." : undefined,
+  );
+  const spelled = anchored.map((path) => path?.replaceAll(sep, "/"));
+  // The launch folder's own name joins the path here, so it has to be plain too.
+  return spelled.every(
+    (path): path is string =>
+      path !== undefined && (path === "." || /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(path)),
+  )
+    ? spelled
+    : undefined;
+}
+
 /** Resolve configured/user VCS adapters and open the selected history capability. */
 export async function loadHistoryBootstrap({
   input,
@@ -254,6 +278,8 @@ export async function loadHistoryBootstrap({
     configuredRevset && !initialHistoryInput
       ? `Configured history_revset is unavailable for ${sanitizeTerminalLine(adapter.name)}; using its default history.`
       : undefined;
+  const rootPathspecs = anchorHistoryPathspecs(input.pathspecs, cwd, repoRoot);
+  const historyPathspecs = rootPathspecs ?? input.pathspecs;
   const launchHistoryInput: ExtensionVcsHistoryInput = initialHistoryInput ?? {
     ...(input.revision ? { revision: input.revision } : {}),
     ...(input.all ? { all: true } : {}),
@@ -263,7 +289,7 @@ export async function loadHistoryBootstrap({
     ...(input.grep !== undefined ? { grep: input.grep } : {}),
     ...(input.since !== undefined ? { since: input.since } : {}),
     ...(input.until !== undefined ? { until: input.until } : {}),
-    ...(input.pathspecs ? { pathspecs: [...input.pathspecs] } : {}),
+    ...(historyPathspecs ? { pathspecs: [...historyPathspecs] } : {}),
   };
   // The query refresh and watch use: the launch input until a custom expression is accepted.
   let acceptedHistoryInput: ExtensionVcsHistoryInput = launchHistoryInput;
@@ -290,10 +316,13 @@ export async function loadHistoryBootstrap({
     : undefined;
   const nativeRead = <T>(start: () => Promise<T>) => (admission ? admission.run(start) : start());
   const guardSource = (opened: VcsHistorySource) => admission?.guardSource(opened) ?? opened;
+  // The provider resolves relative pathspecs, so those need the launch directory. Without any, the
+  // root keeps refresh working after a branch switch removes the launch directory.
+  const historyCwd = input.pathspecs?.length && !rootPathspecs ? cwd : repoRoot;
   const openSource = (signal?: AbortSignal) =>
     nativeRead(async () =>
       guardSource(
-        await openVcsHistory(adapter, acceptedHistoryInput, { cwd: repoRoot, signal }, catalog),
+        await openVcsHistory(adapter, acceptedHistoryInput, { cwd: historyCwd, signal }, catalog),
       ),
     );
   let source: VcsHistorySource;
@@ -367,7 +396,7 @@ export async function loadHistoryBootstrap({
               await openVcsHistory(
                 adapter,
                 historyInputFor(target),
-                { cwd: repoRoot, signal },
+                { cwd: historyCwd, signal },
                 catalog,
               ),
             ),
@@ -452,7 +481,7 @@ export async function loadHistoryBootstrap({
     ...(adapter.history?.watchSignature && {
       historyWatchSignature: (signal?: AbortSignal) =>
         nativeRead(async () =>
-          getVcsHistoryWatchSignature(adapter, acceptedHistoryInput, { cwd: repoRoot, signal }),
+          getVcsHistoryWatchSignature(adapter, acceptedHistoryInput, { cwd: historyCwd, signal }),
         ),
       planHistoryWatch: () =>
         getVcsHistoryWatchPlan(adapter, acceptedHistoryInput, { cwd: repoRoot })!,

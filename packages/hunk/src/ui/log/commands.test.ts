@@ -103,6 +103,13 @@ function matchCommand(
 }
 
 describe("history command authority", () => {
+  test("history distinguishes Ctrl+J from both spellings of Enter", () => {
+    const bindings = { "hunk.history.undo": "ctrl+j", "hunk.history.openSelection": "return" };
+    expect(matchCommand(key("return", "\r"), bindings)).toBe("hunk.history.openSelection");
+    expect(matchCommand(key("enter", "\r"), bindings)).toBe("hunk.history.openSelection");
+    expect(matchCommand(key("linefeed", "\n"), bindings)).toBe("hunk.history.undo");
+  });
+
   test("drives keyboard dispatch, canonical menu identity, and help from resolved bindings", () => {
     expect(matchCommand(key("down", ""))).toBe("hunk.history.nextCommit");
     expect(matchCommand(key("down", "", false, true))).toBe("hunk.history.extendNext");
@@ -663,4 +670,11 @@ test("editSummary, editDescription, and toggleRevisionSelection stay enabled dur
       queryTransitionPending: true,
     }),
   ).toBe(false);
+});
+
+test("history resolves Undo, Redo and New with the stricter chord parser", () => {
+  expect(matchCommand(key("u"))).toBe("hunk.history.undo");
+  expect(matchCommand(key("r"))).toBe("hunk.history.redo");
+  expect(matchCommand(key("n"))).toBe("hunk.history.create");
+  expect(matchCommand(key("n", "\x0e", true))).toBe("hunk.history.create");
 });

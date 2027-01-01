@@ -515,3 +515,32 @@ describe("useThemeSelectorController", () => {
     }
   });
 });
+
+test("warming adjacent previews follows macOS until a keyboard pick wins", async () => {
+  const harness = await renderThemeSelectorController({
+    initialTheme: "nord",
+    initialThemeMode: "dark",
+    configuredThemePreference: { light: "github-light-default", dark: "nord" },
+    transparentBackground: true,
+    onTransientNotice: noNotice,
+  });
+  try {
+    await act(async () => harness.controller.openThemeSelector());
+    const next = harness.controller.adjacentThemes[0]!.id;
+    await act(async () => harness.controller.moveThemeSelector(1));
+    expect(harness.controller.baseTheme.id).toBe(next);
+    await act(async () => harness.themeController.reportSystemThemeMode("light"));
+    await act(async () => harness.controller.closeThemeSelector());
+    expect(harness.controller.baseTheme.id).toBe("github-light-default");
+    expect(harness.controller.adjacentThemes).toHaveLength(0);
+
+    await act(async () => harness.controller.openThemeSelector());
+    const index = harness.controller.themeSelectorItems.findIndex((item) => item.id === "dracula");
+    await act(async () => harness.controller.previewThemeSelectorItem(index));
+    await act(async () => harness.controller.acceptThemeSelector());
+    await act(async () => harness.themeController.reportSystemThemeMode("dark"));
+    expect(harness.controller.baseTheme.id).toBe("dracula");
+  } finally {
+    await destroyController(harness.setup);
+  }
+});

@@ -1,7 +1,11 @@
 import { useSessionActivity } from "../session/useSessionActivity";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { computeWatchSignature } from "../../core/watch/signature";
-import { startInputWatch, type WatchedInputRuntime } from "../../core/watch/inputWatch";
+import {
+  startInputWatch,
+  type InputWatch,
+  type WatchedInputRuntime,
+} from "../../core/watch/inputWatch";
 import type { ReloadContext } from "../../core/bootstrap";
 import type { CliInput } from "../../core/run/commandInputs";
 
@@ -20,7 +24,10 @@ export interface WatchedInputObserver {
 
 const defaultRuntime: WatchedInputRuntime = {};
 
-/** Arm the shared input watch for the mounted input and re-arm it when the input changes. */
+/**
+ * Arm the shared input watch for the mounted input and re-arm it after every reload. The running
+ * watch is handed to the next arming rather than closed first, so a reload can keep its observer.
+ */
 export function useWatchedInput({
   enabled,
   input,
@@ -41,12 +48,15 @@ export function useWatchedInput({
   runtime?: WatchedInputRuntime;
 }) {
   const { activity } = useSessionActivity();
-  const controllers = useRef(new Set<{ close(): void }>());
+  const watchRef = useRef<InputWatch | undefined>(undefined);
+  const unchanged = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const settlements = useRef(new Set<Promise<unknown>>());
   useLayoutEffect(
     () =>
       activity.registerDrain(async () => {
-        for (const controller of controllers.current) controller.close();
+        watchRef.current?.close();
+        watchRef.current = undefined;
+        clearTimeout(unchanged.current);
         while (settlements.current.size) await Promise.allSettled(settlements.current);
       }),
     [activity],
@@ -69,57 +79,72 @@ export function useWatchedInput({
   const observerRef = useRef(observer);
   observerRef.current = observer;
 
-  useEffect(() => {
-    if (!enabled) return;
-
+  // Keep the tracked runtime stable so an unchanged plan can reuse its observer.
+  const trackedRuntime = useMemo<WatchedInputRuntime>(() => {
     const getSignature = runtime.getSignature ?? computeWatchSignature;
-    let unchanged: ReturnType<typeof setTimeout> | undefined;
-    const controller = startInputWatch({
-      input,
-      reloadContext,
-      runtime: {
-        ...runtime,
-        async getSignature(input, context) {
-          try {
-            const signature = await track(() => getSignature(input, context));
-            // A changed check calls refresh before this timer fires.
-            if (observerRef.current)
-              unchanged = setTimeout(() => {
-                if (!context.signal?.aborted) observerRef.current?.unchanged();
-              }, 0);
-            return signature;
-          } catch (error) {
-            if (!context.signal?.aborted) observerRef.current?.failed(error);
-            throw error;
-          }
-        },
-      },
-      onReloadPending: () => {
-        if (activity.active) pendingRef.current?.();
-      },
-      async refresh() {
-        clearTimeout(unchanged);
+    return {
+      ...runtime,
+      async getSignature(input, context) {
         try {
-          return await track(() => refreshRef.current());
+          const signature = await track(() => getSignature(input, context));
+          // A changed check calls refresh before this timer fires.
+          if (observerRef.current)
+            unchanged.current = setTimeout(() => {
+              if (!context.signal?.aborted) observerRef.current?.unchanged();
+            }, 0);
+          return signature;
         } catch (error) {
-          observerRef.current?.failed(error);
+          if (!context.signal?.aborted) observerRef.current?.failed(error);
           throw error;
         }
       },
-      reportError(error, stage) {
-        if (stage === "plan") {
-          if (observerRef.current) observerRef.current.failed(error);
-          else console.error("Failed to initialize watch mode.", error);
-        } else if (!observerRef.current)
-          console.error("Failed to auto-reload the current diff.", error);
-      },
-    });
-    if (!controller) return;
-    controllers.current.add(controller);
-    return () => {
-      controller.close();
-      clearTimeout(unchanged);
-      controllers.current.delete(controller);
     };
-  }, [activity, enabled, input, reloadContext, runtime]);
+  }, [activity, runtime]);
+
+  useEffect(() => {
+    if (!enabled) {
+      clearTimeout(unchanged.current);
+      watchRef.current?.close();
+      watchRef.current = undefined;
+      return;
+    }
+
+    watchRef.current = startInputWatch(
+      {
+        input,
+        reloadContext,
+        runtime: trackedRuntime,
+        onReloadPending: () => {
+          if (activity.active) pendingRef.current?.();
+        },
+        async refresh() {
+          clearTimeout(unchanged.current);
+          try {
+            return await track(() => refreshRef.current());
+          } catch (error) {
+            observerRef.current?.failed(error);
+            throw error;
+          }
+        },
+        reportError(error, stage) {
+          if (stage === "plan") {
+            if (observerRef.current) observerRef.current.failed(error);
+            else console.error("Failed to initialize watch mode.", error);
+          } else if (!observerRef.current)
+            console.error("Failed to auto-reload the current diff.", error);
+        },
+      },
+      watchRef.current,
+    );
+  }, [activity, enabled, input, reloadContext, trackedRuntime]);
+
+  // Only unmounting ends the watch; the effect above replaces it between reloads.
+  useEffect(
+    () => () => {
+      clearTimeout(unchanged.current);
+      watchRef.current?.close();
+      watchRef.current = undefined;
+    },
+    [],
+  );
 }

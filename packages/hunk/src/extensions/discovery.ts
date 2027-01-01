@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { INSTALLED_EXTENSIONS_DIR_NAME, resolveGlobalExtensionsDir } from "../core/run/paths";
+import {
+  INSTALLED_EXTENSIONS_DIR_NAME,
+  resolveCanonicalPath,
+  resolveGlobalExtensionsDir,
+} from "../core/run/paths";
 import { findProjectRootCandidate } from "../core/process/projectRoot";
 import { deriveExtensionId, type ExtensionCandidate, type ExtensionOrigin } from "./types";
 
@@ -66,6 +70,11 @@ function readSortedDirEntries(dir: string) {
   } catch {
     return [];
   }
+}
+
+/** Return whether one scanned entry is a directory, following a symlink to its target. */
+function isDirectoryEntry(dir: string, entry: fs.Dirent) {
+  return entry.isDirectory() || (entry.isSymbolicLink() && isDirectory(join(dir, entry.name)));
 }
 
 /**
@@ -232,7 +241,7 @@ function scanExtensionsDir(dir: string): DiscoveredExtensionEntry[] {
   for (const entry of readSortedDirEntries(dir)) {
     const entryPath = join(dir, entry.name);
 
-    if (entry.isDirectory()) {
+    if (isDirectoryEntry(dir, entry)) {
       entries.push(...resolveFolderExtensionEntries(entryPath));
       continue;
     }
@@ -276,7 +285,7 @@ export function directoryContainsExtensionEntries(dir: string) {
   }
 
   return readSortedDirEntries(dir).some((entry) => {
-    if (entry.isDirectory()) {
+    if (isDirectoryEntry(dir, entry)) {
       return (readExtensionManifest(join(dir, entry.name))?.entryPaths?.length ?? 0) > 0;
     }
 
@@ -299,7 +308,7 @@ function scanInstalledExtensionsRoot(root: string): DiscoveredExtensionEntry[] {
   for (const entry of readSortedDirEntries(root)) {
     // Dot-prefixed directories are the installer's own workspace (staging
     // clones, promotion backups) and must never load as extensions.
-    if (!entry.isDirectory() || entry.name.startsWith(".")) {
+    if (entry.name.startsWith(".") || !isDirectoryEntry(root, entry)) {
       continue;
     }
 
@@ -415,11 +424,13 @@ export function discoverExtensions(options: DiscoverExtensionsOptions = {}): Ext
     const sorted = [...group.entries].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
 
     for (const entry of sorted) {
-      if (seenPaths.has(entry.path)) {
+      // A linked checkout can also be named directly, and one file must load only once.
+      const canonicalPath = resolveCanonicalPath(entry.path);
+      if (seenPaths.has(canonicalPath)) {
         continue;
       }
 
-      seenPaths.add(entry.path);
+      seenPaths.add(canonicalPath);
       candidates.push({
         id: entry.id,
         path: entry.path,

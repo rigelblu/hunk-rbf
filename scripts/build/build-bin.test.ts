@@ -29,7 +29,11 @@ describe("compileCommand", () => {
       "build",
       "--compile",
       "--no-compile-autoload-bunfig",
+      "--no-compile-autoload-dotenv",
       "--compile-autoload-package-json",
+      "--bytecode",
+      "--format=esm",
+      "--bytecode-depth=0",
       "--define",
       'process.env.NODE_ENV="production"',
       path.join("/src", "main.tsx"),
@@ -37,6 +41,26 @@ describe("compileCommand", () => {
       "--outfile",
       "/dist/hunk",
     ]);
+  });
+
+  test("embeds bytecode as ESM so the entrypoint keeps its top-level await", () => {
+    const command = compileCommand({ ...base, target: "bun-linux-x64-baseline" });
+
+    // `--bytecode` alone switches the bundle to CommonJS, which rejects top-level await.
+    expect(command).toContain("--bytecode");
+    expect(command).toContain("--format=esm");
+    // Deeper levels grow the binary by about a tenth; the top level alone costs about 1%.
+    expect(command).toContain("--bytecode-depth=0");
+  });
+
+  test("target builds isolate startup files and retain extension resolution and worker entrypoints", () => {
+    const command = compileCommand({ ...base, target: "bun-linux-x64-baseline" });
+
+    expect(command).toContain("--no-compile-autoload-bunfig");
+    expect(command).toContain("--no-compile-autoload-dotenv");
+    expect(command).toContain("--compile-autoload-package-json");
+    expect(command).toContain(path.join(base.sourceRoot, "main.tsx"));
+    expect(command).toContain(path.join(base.sourceRoot, "highlightWorkerEntry.ts"));
   });
 
   test("passes the compile target ahead of the entrypoints", () => {
@@ -57,7 +81,11 @@ describe("compileCommand", () => {
       "build",
       "--compile",
       "--no-compile-autoload-bunfig",
+      "--no-compile-autoload-dotenv",
       "--compile-autoload-package-json",
+      "--bytecode",
+      "--format=esm",
+      "--bytecode-depth=0",
       "--define",
       'process.env.NODE_ENV="production"',
       `--asset=${archive}`,

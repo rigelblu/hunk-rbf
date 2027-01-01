@@ -26,6 +26,8 @@ const EMPTY_EPOCHS: LineHighlightEpochState = new Map();
 interface CacheEntry {
   file: DiffFile;
   registered: RegisteredLineHighlighter;
+  /** The epoch these marks were derived at; a later `ctx.highlights.refresh` supersedes them. */
+  epoch: number;
   /** `null` when the highlighter answered "no marks" or failed for this file. */
   marks: readonly ValidatedLineHighlight[] | null;
 }
@@ -69,26 +71,6 @@ function retainActiveResults(
       entries.delete(key);
     }
   }
-}
-
-/**
- * Remove superseded epoch variants for one file/registration before consulting the cache.
- *
- * A variant is one epoch of the same derivation, so this is what retires the
- * results a `ctx.highlights.refresh` invalidated.
- */
-function selectCacheVariant(
-  entries: Map<string, CacheEntry>,
-  cacheKey: string,
-  file: DiffFile,
-  registered: RegisteredLineHighlighter,
-) {
-  for (const [key, entry] of entries) {
-    if (key !== cacheKey && entry.file.id === file.id && entry.registered === registered) {
-      entries.delete(key);
-    }
-  }
-  return entries.get(cacheKey);
 }
 
 /**
@@ -196,6 +178,7 @@ export function useLineHighlights({
   useEffect(() => {
     if (highlighters.length === 0) {
       cache.current.clear();
+      mergedByFile.current.clear();
       setResolved((current) => (current.size > 0 ? new Map() : current));
       return;
     }
@@ -233,6 +216,11 @@ export function useLineHighlights({
       flushScheduled = false;
       if (!active || pending.size === 0) return;
       const updates = [...pending];
+      // Retire the merge only when its removal is submitted. If a reload cancels this
+      // microtask the replacement generation must still be able to remove the old marks.
+      for (const [fileId, entry] of updates) {
+        if (entry === null) mergedByFile.current.delete(fileId);
+      }
       pending.clear();
       setResolved((current) => {
         let next: Map<string, ResolvedEntry> | undefined;
@@ -262,6 +250,9 @@ export function useLineHighlights({
 
     /** Queue one file's marks, or `null` to retire what it published before. */
     const publish = (fileId: string, entry: ResolvedEntry | null) => {
+      // An idle search returns no marks for every file. Avoid scheduling a React update
+      // per batch when there was never anything to clear.
+      if (entry === null && !mergedByFile.current.has(fileId)) return;
       pending.set(fileId, entry);
       if (flushScheduled) return;
       flushScheduled = true;
@@ -315,11 +306,14 @@ export function useLineHighlights({
 
       for (const registered of highlighters) {
         const key = registeredLineHighlighterKey(registered);
-        const cacheKey = `${file.id}\u0000${key}\u0000${scopedEpoch(epochs, key, file.id)}`;
-        const cached = selectCacheVariant(cache.current, cacheKey, file, registered);
+        // The epoch stays out of the key, so a fresh result replaces the one it supersedes and no
+        // lookup has to search the whole review for stale ones.
+        const cacheKey = `${file.id}\u0000${key}`;
+        const epoch = scopedEpoch(epochs, key, file.id);
+        const cached = cache.current.get(cacheKey);
         // A registration-aware cache hit bypasses extension code entirely.
         // A reload replaces the registration object and invalidates it.
-        if (cached?.file === file && cached.registered === registered) {
+        if (cached?.file === file && cached.registered === registered && cached.epoch === epoch) {
           accept(registered, cached.marks);
           continue;
         }
@@ -335,7 +329,7 @@ export function useLineHighlights({
               `${file.id}:${validation.issue}`,
               `${attribution} ${validation.issue} for ${file.path} • marks dropped`,
             );
-            cache.current.set(cacheKey, { file, registered, marks: null });
+            cache.current.set(cacheKey, { file, registered, epoch, marks: null });
             accept(registered, null);
             continue;
           }
@@ -348,7 +342,7 @@ export function useLineHighlights({
             );
           }
           const marks = validation.marks.length > 0 ? validation.marks : null;
-          cache.current.set(cacheKey, { file, registered, marks });
+          cache.current.set(cacheKey, { file, registered, epoch, marks });
           accept(registered, marks);
         } catch {
           if (controller.signal.aborted || !active) return;
@@ -357,13 +351,12 @@ export function useLineHighlights({
             `${file.id}:highlight`,
             `${attribution} failed highlighting ${file.path} • marks dropped`,
           );
-          cache.current.set(cacheKey, { file, registered, marks: null });
+          cache.current.set(cacheKey, { file, registered, epoch, marks: null });
           accept(registered, null);
         }
       }
 
       if (!parts.some((part) => part !== null && part.length > 0)) {
-        mergedByFile.current.delete(file.id);
         publish(file.id, null);
         return;
       }

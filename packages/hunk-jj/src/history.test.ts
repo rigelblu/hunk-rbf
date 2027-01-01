@@ -2,6 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -742,6 +743,21 @@ printf 'se\\0\\0true\\0false\\0b\\0false\\0'
         });
       }
     }
+  });
+
+  jjTest("resolves a relative fileset against the launch directory, as `jj log` does", async () => {
+    const repo = createJjOnlyTestRepo();
+    mkdirSync(join(repo, "nested"));
+    writeFileSync(join(repo, "nested", "README.md"), "nested\n");
+    jj(repo, "commit", "-m", "Nested file");
+    writeFileSync(join(repo, "README.md"), "root\n");
+    jj(repo, "commit", "-m", "Root file");
+
+    const source = await openJjHistory({ pathspecs: ["README.md"] }, { cwd: join(repo, "nested") });
+    const page = await source.read({ limit: 10 });
+    await source.close();
+
+    expect(page.commits.map((commit) => commit.subject)).toEqual(["Nested file"]);
   });
 
   jjTest("streams bounded child-before-parent pages from a JJ-only repository", async () => {

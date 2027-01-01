@@ -199,6 +199,8 @@ export interface StartupDeps {
   terminalThemeMode?: "dark" | "light";
   /** Cancel provider-backed startup for an abandoned embedded surface. */
   signal?: AbortSignal;
+  /** Called when a review for this terminal starts loading, so its UI can load at the same time. */
+  onInteractiveReviewLoading?: () => void;
   /** Borrow the owning history session's already-loaded extension authority. */
   borrowedExtensionLoad?: import("../extensions/types").ExtensionLoadResult;
 }
@@ -481,6 +483,14 @@ export async function prepareStartupPlan(
 
   if (parsedCliInput.kind === "extension-cli" || parsedCliInput.kind === "resume") {
     throw new Error("Unreachable extension CLI delegation state.");
+  }
+
+  if (parsedCliInput.kind === "open" && parsedCliInput.options.web) {
+    const openInput = parsedCliInput;
+    parsedCliInput = await whileStartupOwnsExtensions(async () => {
+      const { resolveOpenWebInput } = await import("./openWebInput");
+      return await resolveOpenWebInput(openInput, startupCwd);
+    });
   }
 
   if (parsedCliInput.kind === "open") {
@@ -885,6 +895,8 @@ export async function prepareStartupPlan(
       return { ...selection, theme: { ...selection.theme, initialThemeMode } };
     }
   }
+
+  if (stdoutIsTTY && !headlessWeb) deps.onInteractiveReviewLoading?.();
 
   let preparedSession: SessionBootstrapResult;
   try {

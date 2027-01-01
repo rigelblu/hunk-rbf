@@ -16,14 +16,35 @@ import {
   revalidateRepository,
 } from "./app/repositoryDiscovery/controller";
 import { pagePlainText } from "./core/process/pager";
+import { explainNativeLibraryError } from "./core/process/nativeLibraryError";
 import { reportCliFailure } from "./core/process/quitLimit";
 import { writeStdout } from "./core/process/stdout";
 import { prepareStartupPlan } from "./app/startup";
 import { sanitizeTerminalLine, sanitizeTerminalText } from "./lib/terminalText";
-import { serveSessionBrokerDaemon } from "./session/broker/brokerServer";
-import { runSessionCommand } from "./session/agent/commands";
-import { DaemonBuildMismatchError } from "./session/agent/errors";
-import { stringifyJson } from "./session/agent/cliClient";
+
+/**
+ * How long a review's loader has the thread to itself before UI modules start to load.
+ *
+ * Evaluating them blocks the event loop for longer than Git needs to start, so going first would
+ * hold back the subprocesses this overlap is meant to hide behind.
+ */
+const INTERACTIVE_PRELOAD_DELAY_MS = 35;
+
+/**
+ * Load the interactive app while its changeset loads.
+ *
+ * Runs only once startup has settled on an interactive review. Failures are left for the real
+ * imports below, which report them.
+ */
+function preloadInteractiveReview() {
+  import("./highlightWorkerClient")
+    .then(({ startHighlightWorker }) => startHighlightWorker())
+    .catch(() => {});
+  // Unreferenced, so a load that fails at once is not held open for modules nobody will use.
+  setTimeout(() => {
+    import("./ui/runInteractiveApp").catch(() => {});
+  }, INTERACTIVE_PRELOAD_DELAY_MS).unref();
+}
 
 /**
  * Build a yes/no prompt for commands that must confirm destructive work. A confirmation needs a
@@ -133,6 +154,7 @@ async function main(entrypoint: string | URL, programResumeToken?: string) {
       parseCliImpl: (argv) =>
         argv === process.argv ? Promise.resolve(originalInput) : parseCli(argv),
       allowRepositoryDiscovery: true,
+      onInteractiveReviewLoading: preloadInteractiveReview,
       signal: ownsStartupSignals ? startup.signal : undefined,
       readAgentContextStdin: ownsStartupSignals ? readAgentContextStdin : undefined,
       openControllingTerminalImpl: borrowedTerminal ? () => borrowedTerminal : undefined,
@@ -184,6 +206,7 @@ async function main(entrypoint: string | URL, programResumeToken?: string) {
             parseCliImpl: async () => input,
             cwd: selection.target.canonicalPath,
             repositorySelectionResolved: true,
+            onInteractiveReviewLoading: preloadInteractiveReview,
             readAgentContextStdin,
             openControllingTerminalImpl: borrowedTerminal ? () => borrowedTerminal : undefined,
             signal: startup.signal,
@@ -202,6 +225,7 @@ async function main(entrypoint: string | URL, programResumeToken?: string) {
         }
 
         if (startupPlan.kind === "daemon-serve") {
+          const { serveSessionBrokerDaemon } = await import("./session/broker/brokerServer");
           const server = await serveSessionBrokerDaemon();
           await server.stopped;
           return;
@@ -219,6 +243,13 @@ async function main(entrypoint: string | URL, programResumeToken?: string) {
         }
 
         if (startupPlan.kind === "session-command") {
+          // Leave session wire schemas unloaded for other commands.
+          const [{ runSessionCommand }, { DaemonBuildMismatchError }, { stringifyJson }] =
+            await Promise.all([
+              import("./session/agent/commands"),
+              import("./session/agent/errors"),
+              import("./session/agent/cliClient"),
+            ]);
           try {
             writeStdout(await runSessionCommand(startupPlan.input));
           } catch (error) {
@@ -450,7 +481,9 @@ async function main(entrypoint: string | URL, programResumeToken?: string) {
 
 /** Dispatch a CLI invocation from the source or self-contained compiled worker-aware entrypoint. */
 export async function runCli(entrypoint: string | URL, programResumeToken?: string) {
-  const outcome = await main(entrypoint, programResumeToken).catch(reportCliFailure);
+  const outcome = await main(entrypoint, programResumeToken).catch((error) =>
+    reportCliFailure(explainNativeLibraryError(error)),
+  );
   // Bun can retain a blocking custom-tty read after stream.destroy(). Cancellation has already
   // joined application cleanup and restored the terminal in main; terminate that native read now.
   if (outcome) {

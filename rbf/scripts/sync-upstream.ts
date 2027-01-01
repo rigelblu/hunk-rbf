@@ -133,6 +133,16 @@ function bun() {
   return fail(`This step needs Bun ${pinned}. Put it in $SYNC_BUNS/${pinned}/bun.`);
 }
 
+/** Collects what a process prints, readable before its output has ended. */
+function collectOutput(stream: ReadableStream<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let text = "";
+  const done = (async () => {
+    for await (const chunk of stream) text += decoder.decode(chunk, { stream: true });
+  })();
+  return { done, text: () => text };
+}
+
 /** Runs a check with the pinned Bun first on the path, and stops it at its limit. */
 async function runCheck(args: string[], limit = 600_000) {
   const environment = testEnvironment();
@@ -148,14 +158,14 @@ async function runCheck(args: string[], limit = 600_000) {
     cutOff = true;
     child.kill("SIGKILL");
   }, limit);
-  const [out, error] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
+  const printed = [collectOutput(child.stdout), collectOutput(child.stderr)];
   const code = await child.exited;
+  // A server that a test left behind holds the output open, so don't wait for its end.
+  await Promise.race([Promise.all(printed.map((each) => each.done)), Bun.sleep(5_000)]);
+  const [out, error] = printed.map((each) => each.text());
   clearTimeout(timer);
   rmSync(environment.HOME, { recursive: true, force: true });
-  return { code, out: out + error, cutOff };
+  return { code, out: `${out}${error}`, cutOff };
 }
 
 function conflictedFiles() {

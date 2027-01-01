@@ -18,6 +18,7 @@ import {
 } from "../../core/process/terminal";
 import { installJsxDevRuntimeFallback } from "../../lib/reactJsxDevRuntime";
 import { disposeHighlightWorker } from "../diff/worker";
+import { setHalfwidthSoundMarksShareCell } from "../lib/text";
 import { rendererRawWriter } from "../theme/terminalColorWatcher";
 
 type Renderer = Awaited<ReturnType<typeof createCliRenderer>>;
@@ -241,6 +242,8 @@ export async function runHunkSession(
       },
     });
     options.startupSignal?.throwIfAborted();
+    // OpenTUI counts code points in tmux, Terminal.app, and similar terminals, graphemes elsewhere.
+    setHalfwidthSoundMarksShareCell(renderer.widthMethod === "unicode");
     // OpenTUI's root error boundary paints an uncaught render error through `jsxDEV`.
     installJsxDevRuntimeFallback();
     root = createReactRoot(renderer);

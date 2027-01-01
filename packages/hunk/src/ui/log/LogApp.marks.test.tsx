@@ -869,6 +869,7 @@ test("Abandon's question has no band with color off", async () => {
 });
 
 for (const [name, sourceSubject, lines] of [
+  ["UTF-8 text", "café 東京", ['Abandon 11111111 "café 東京"?']],
   ["no description", "(no description set)", ["Abandon 11111111 (no description set)?"]],
   ["quotes in its title", 'say "hi"', ['Abandon 11111111 "say "hi""?']],
   [
@@ -3187,6 +3188,23 @@ test("minimum Squash places its heading above history and keeps destination and 
       lines.findIndex((line) => line.includes("Into ")),
     );
     expect(ready).toContain("22222222");
+  } finally {
+    await f.close();
+  }
+});
+
+test("history redraws the summary operation after each key", async () => {
+  const f = await createTestOperationHistory(100, 24, 3, false, 0, {
+    sourceSubject: "Summary",
+    sourceIndex: 1,
+  });
+  configureTestReadOnlySummary(f, "Summary");
+  try {
+    await f.key("down");
+    await f.key("i");
+    for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
+    expect(await f.key("x")).toContain("Summaryx");
+    expect(await f.key("y")).toContain("Summaryxy");
   } finally {
     await f.close();
   }
@@ -5991,6 +6009,21 @@ for (const width of [60, 80, 120])
         await f.close();
       }
     });
+
+test("history and the summary editor preserve UTF-8 messages", async () => {
+  const sourceSubject = "café 東京";
+  const f = await createTestOperationHistory(100, 24, 3, false, 0, { sourceSubject });
+  configureTestReadOnlySummary(f, `${sourceSubject}\n\nRésumé`);
+  try {
+    expect(await f.frame()).toContain(sourceSubject);
+    await f.key("i");
+    for (let i = 0; i < 20 && !f.flow.getSnapshot().summary?.draft; i++) await f.frame();
+    expect(await f.key("x")).toContain(`${sourceSubject}x`);
+    expect(f.flow.getSnapshot().summary?.draft?.suffix).toBe("\n\nRésumé");
+  } finally {
+    await f.close();
+  }
+});
 
 test("highlight-only summary focus does not invent a mark", async () => {
   const f = await createTestOperationHistory(80, 24, 3);
@@ -9836,3 +9869,17 @@ test("m during an automatic refresh that keeps re-running finishes instead of wa
     await f.close();
   }
 }, 30_000);
+
+test("Abandon redraws its target on each history step", async () => {
+  const f = await createTestAbandonBand("nord");
+  try {
+    await f.key("a");
+    expect(f.bandRows()).toEqual(['Abandon 11111111 "History subject 0"?']);
+    await f.key("down");
+    expect(f.bandRows()).toEqual(['Abandon 22222222 "History subject 1"?']);
+    await f.key("up");
+    expect(f.bandRows()).toEqual(['Abandon 11111111 "History subject 0"?']);
+  } finally {
+    await f.close();
+  }
+});

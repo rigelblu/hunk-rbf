@@ -27,6 +27,7 @@ import {
 } from "./reviewGap";
 import { DEFAULT_SCROLL_OFF, MAX_SCROLL_OFF, MIN_SCROLL_OFF, validateScrollOff } from "./scrollOff";
 import { DEFAULT_TAB_WIDTH, validateTabWidth } from "./tabWidth";
+import { setTopLevelTomlValue } from "./tomlEdit";
 import { DEFAULT_WHEEL_SCROLL_LINES, validateWheelScrollLines } from "./wheelScrollLines";
 import { canReloadInput } from "./inputReload";
 import { findProjectRootCandidate } from "../process/projectRoot";
@@ -277,74 +278,6 @@ function serializeTomlPreferenceValue(value: string | boolean) {
   }
 
   return JSON.stringify(value);
-}
-
-/** Drop a `[key]` table's header and values. Comments on their own lines and other tables stay. */
-function removeTomlTable(lines: readonly string[], keyPattern: string) {
-  const header = new RegExp(`^\\s*\\[\\s*${keyPattern}\\s*\\]\\s*(#.*)?$`);
-  let inside = false;
-  return lines.filter((line) => {
-    if (/^\s*\[/.test(line)) inside = header.test(line);
-    return !inside || /^\s*#/.test(line);
-  });
-}
-
-/**
- * Update one top-level TOML key while preserving sections and unrelated comments. A key spelled as a
- * table, `[key]` or `key.member = …`, gives way to the one value, because TOML refuses both at once.
- * `holdsTable` says the key's value is a table now, so a `[key]` section may have to go.
- *
- * It reads lines, not TOML, so text inside a multi-line string can fool it. `saveTopLevelValues`
- * checks the result.
- */
-function upsertTopLevelTomlValue(
-  source: string,
-  key: string,
-  value: string | boolean,
-  holdsTable: boolean,
-) {
-  const keyPattern = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  let lines = source.length > 0 ? source.split("\n") : [];
-  const serialized = serializeTomlPreferenceValue(value);
-  const assignment = `${key} = ${serialized}`;
-  const findFirstTable = () => {
-    const index = lines.findIndex((line) => /^\s*\[/.test(line));
-    return index < 0 ? lines.length : index;
-  };
-  let firstTableIndex = findFirstTable();
-  const setsKey = new RegExp(`^\\s*${keyPattern}\\s*[.=]`);
-
-  const isAssignment = (line: string, index: number) =>
-    index < firstTableIndex && setsKey.test(line);
-  const assignedAt = lines.findIndex(isAssignment);
-  if (assignedAt >= 0) {
-    const updated = lines
-      .map((line, index) => (index === assignedAt ? assignment : line))
-      .filter((line, index) => index === assignedAt || !isAssignment(line, index));
-    return `${updated.join("\n").replace(/\n*$/, "")}\n`;
-  }
-
-  if (holdsTable) {
-    lines = removeTomlTable(lines, keyPattern);
-    firstTableIndex = findFirstTable();
-  }
-
-  let insertAt = firstTableIndex;
-  // A comment right above the first table belongs to that table.
-  while (firstTableIndex < lines.length && insertAt > 0 && /^\s*#/.test(lines[insertAt - 1]!)) {
-    insertAt -= 1;
-  }
-  const hasTableSpacer = insertAt > 0 && lines[insertAt - 1] === "";
-  if (hasTableSpacer) {
-    insertAt -= 1;
-  }
-  lines.splice(
-    insertAt,
-    0,
-    assignment,
-    ...(hasTableSpacer || insertAt === lines.length ? [] : [""]),
-  );
-  return `${lines.join("\n").replace(/\n*$/, "")}\n`;
 }
 
 /** Accept only the current-line styles the review stream can draw. */
@@ -1437,8 +1370,10 @@ function resolveConfigLayer(
 ): ConfiguredCommonOptions {
   let resolved = readConfigPreferences(source, { includeUserOnly });
 
+  // A complete file served by `hunk open --web` is loaded as a file input but configured as `open`.
+  const command = input.kind === "diff" && input.wholeFileLabel !== undefined ? "open" : input.kind;
   const commandSection =
-    includeCommandConfig && CONFIG_COMMAND_SECTIONS[input.kind] ? source[input.kind] : undefined;
+    includeCommandConfig && CONFIG_COMMAND_SECTIONS[command] ? source[command] : undefined;
   if (isRecord(commandSection)) {
     resolved = mergeOptions(
       resolved,
@@ -1540,7 +1475,16 @@ function saveTopLevelValues(configPath: string, values: Record<string, string | 
   const lineEnding = source.includes("\r\n") ? "\r\n" : "\n";
   let nextSource = source.replaceAll("\r\n", "\n");
   for (const [key, value] of Object.entries(values)) {
-    nextSource = upsertTopLevelTomlValue(nextSource, key, value, isRecord(previous[key]));
+    nextSource = setTopLevelTomlValue(
+      nextSource,
+      key,
+      serializeTomlPreferenceValue(value),
+      key === "theme" &&
+        isRecord(previous.theme) &&
+        typeof previous.theme.light === "string" &&
+        typeof previous.theme.dark === "string" &&
+        Object.keys(previous.theme).length === 2,
+    );
   }
   nextSource = nextSource.replaceAll("\n", lineEnding);
 
@@ -1554,6 +1498,9 @@ function saveTopLevelValues(configPath: string, values: Record<string, string | 
   fs.mkdirSync(dirname(configPath), { recursive: true });
   fs.writeFileSync(configPath, nextSource);
 }
+
+/** Prompt text for a preference with no value; unquoted, so it never equals a serialized string. */
+const UNSET_PREFERENCE_VALUE = "unset";
 
 /** One view preference the quit prompt would rewrite, as TOML assignment text. */
 export interface ViewPreferenceChange {
@@ -1582,8 +1529,11 @@ export function diffPersistedViewPreferences(
     changes.push({
       configKey: key.configKey,
       previousValue:
-        previousValue === undefined ? "unset" : serializeTomlPreferenceValue(previousValue),
-      nextValue: nextValue === undefined ? "unset" : serializeTomlPreferenceValue(nextValue),
+        previousValue === undefined
+          ? UNSET_PREFERENCE_VALUE
+          : serializeTomlPreferenceValue(previousValue),
+      nextValue:
+        nextValue === undefined ? UNSET_PREFERENCE_VALUE : serializeTomlPreferenceValue(nextValue),
     });
   }
 
@@ -1591,14 +1541,14 @@ export function diffPersistedViewPreferences(
 }
 
 /**
- * Persist the view preferences that differ from `previous` to the selected Hunk config file.
+ * Persist the view-preference changes the reader accepted to the selected Hunk config file.
  *
- * Unchanged keys keep whatever the file says. A session knows its launch theme only as one id, so
- * writing it back would replace a configured light and dark pair.
+ * Takes the diff the quit prompt showed rather than a full snapshot: the other preferences may
+ * come from one-off CLI flags or from another config layer, and writing them here would turn them
+ * into permanent settings, or copy a personal theme into a shared repository config.
  */
 export function saveGlobalViewPreferences(
-  previous: PersistedViewPreferences,
-  next: PersistedViewPreferences,
+  changes: readonly ViewPreferenceChange[],
   {
     configPath: configuredPath,
     env = process.env,
@@ -1606,9 +1556,11 @@ export function saveGlobalViewPreferences(
 ) {
   const configPath = resolveWritableConfigPath(configuredPath, env);
   const values: Record<string, string | boolean> = {};
-  for (const key of PERSISTED_VIEW_PREFERENCE_KEYS) {
-    const value = key.value(next);
-    if (value !== undefined && value !== key.value(previous)) values[key.configKey] = value;
+  for (const change of changes) {
+    // The prompt serializes strings and booleans as JSON. Validate the saved TOML against their values.
+    if (change.nextValue !== UNSET_PREFERENCE_VALUE) {
+      values[change.configKey] = JSON.parse(change.nextValue);
+    }
   }
 
   saveTopLevelValues(configPath, values);
