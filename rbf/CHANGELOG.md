@@ -6,6 +6,32 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.35.0 (2027-01-01)
+
+Upstream Hunk 0.26.0-beta.1 is in, with everything Hunk RBF adds. It's the second of three steps to 0.27.0.
+
+## 🟠⋯ 🚨 Breaking Changes for Technical Users
+
+- 2027-01-01 - feat (technical) | `Y` and the command name `resume` belong to Hunk now. An extension that binds `Y` loses that key, and one can no longer add a command called `resume`. Move `hunk.review.copySelectedHunk` off `Y` in your keybindings to free it (#hk-212)
+
+## 🟠⋯ Added for End Users
+
+- 2027-01-01 - feat (ux) | review a diff in your browser with `hunk diff --web`, or open a running review there with File > Open in browser. It has the keys and the theme of your terminal, and follows macOS between light and dark (#hk-212)
+- 2027-01-01 - feat (ux) | copy the selected hunk with `Y` (#hk-212)
+- 2027-01-01 - feat (ux) | get your review back after the terminal restarts, in a terminal that supports it (#hk-212)
+
+## 🟠⋯ Fixed for End Users
+
+- 2027-01-01 - fix (perf) | reload a long-running review without it using more memory each time (#hk-212)
+- 2027-01-01 - fix (ux) | the line above a revision's title is back. 0.34.0 had lost it (#hk-212)
+- 2027-01-01 - fix (ux) | `jj status` and other short output print and exit when Hunk is jj's pager (#hk-212)
+- 2027-01-01 - fix (ux) | a review that is too large for the session service says so (#hk-212)
+
+## 🟠⋯ Added for Technical Users
+
+- 2027-01-01 - feat (technical) | choose where Hunk keeps its session files with `HUNK_RUNTIME_DIR` (#hk-212)
+- 2027-01-01 - feat (technical) | stage hunks in LazyGit 0.66 or later with Hunk as its pager (#hk-212)
+
 # 🔵⋯ v0.34.0 (2027-01-01)
 
 Upstream Hunk 0.25.0 is in, with everything Hunk RBF adds. It's the first of three steps to 0.27.0.
