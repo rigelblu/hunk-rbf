@@ -54,16 +54,16 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 ```text
 $ hunk --version
-hunk 0.26.0-beta.1 (Hunk RBF 0.35.0)
+hunk 0.27.0 (Hunk RBF 0.36.0)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
 
 If one source is malformed, only that value reads `0.0.0-unknown`. The other still shows its real version, and neither ever substitutes for the other.
 
-## 🟠⋯ Local release 0.35.0
+## 🟠⋯ Local release 0.36.0
 
-Hunk RBF `0.35.0` holds everything on `main`, and upstream Hunk 0.26.0-beta.1. `hunk diff --web` opens a review in your browser, and **Y** copies the selected hunk. `hunk open` shows whole files and folders, and a review shows changed images with **i**. Stepping through a review keeps five rows clear around the current line; `scroll_off = 0` turns that off. Everything Hunk RBF adds works as before. The last row of history names the keys that work right now. History is easier to read, in the colors of your theme, with change IDs and bookmarks in a bright magenta. Selected revisions have a colored `✓`. **l** in JJ history shows which files a revision changed, a second **l** goes into them to select some, and **s** splits the selected ones off. Your own working copy says `(empty)` in a repository made before jj 0.38 and after its folder was moved, too. History says in red which revisions have conflicts, your working copy too, and Abandon's question names the unsaved files and the conflicts that come with it. `0.24.0` was the first release cut from `main` since `0.17.0`; `0.18.0` to `0.23.0` were local releases. `rbf/CHANGELOG.md` lists what changed.
+Hunk RBF `0.36.0` holds everything on `main`, and upstream Hunk 0.27.0. Large reviews open and move faster, a file renamed in JJ shows as renamed, and **Ctrl+C** copies while text is selected. `hunk diff --web` opens a review in your browser, and **Y** copies the selected hunk. `hunk open` shows whole files and folders, and a review shows changed images with **i**. Stepping through a review keeps five rows clear around the current line; `scroll_off = 0` turns that off. Everything Hunk RBF adds works as before. The last row of history names the keys that work right now. History is easier to read, in the colors of your theme, with change IDs and bookmarks in a bright magenta. Selected revisions have a colored `✓`. **l** in JJ history shows which files a revision changed, a second **l** goes into them to select some, and **s** splits the selected ones off. Your own working copy says `(empty)` in a repository made before jj 0.38 and after its folder was moved, too. History says in red which revisions have conflicts, your working copy too, and Abandon's question names the unsaved files and the conflicts that come with it. `0.24.0` was the first release cut from `main` since `0.17.0`; `0.18.0` to `0.23.0` were local releases. `rbf/CHANGELOG.md` lists what changed.
 
 Hunk windows that are open during the install keep the version they started with. After this one, close every Hunk window, run `hunk daemon restart`, then open them again. Until then `hunk session` doesn't see the new windows, because the session service speaks a newer version.
 

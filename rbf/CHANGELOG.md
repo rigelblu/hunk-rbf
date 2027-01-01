@@ -6,6 +6,40 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.36.0 (2027-01-01)
+
+Upstream Hunk 0.27.0 is in, with everything Hunk RBF adds. It's the last of three steps, and Hunk RBF is level with upstream's newest release.
+
+## 🟠⋯ 🚨 Breaking Changes for End Users
+
+- 2027-01-01 - feat (ux) | `Ctrl+C` copies while text is selected in a review, and clears the selection. It used to quit (#hk-212)
+- 2027-01-01 - fix (technical) | Hunk no longer reads `.env` and `bunfig.toml` from the folder you start it in (#hk-212)
+
+## 🟠⋯ Added for End Users
+
+- 2027-01-01 - feat (ux) | open a whole file in your browser with `hunk open <file> --web`, and write notes on any line (#hk-212)
+- 2027-01-01 - feat (ux) | copy the selected hunk with `Y` in the browser too, and see `+` and `-` there beside changed lines (#hk-212)
+
+## 🟠⋯ Changed for End Users
+
+- 2027-01-01 - improve (perf) | open large reviews sooner, and move, search, resize and preview themes in them with less waiting (#hk-212)
+- 2027-01-01 - improve (ux) | quitting saves only the settings that its question lists, and leaves your light and dark pair alone (#hk-212)
+- 2027-01-01 - improve (ux) | a refresh waits while you write a note, and keeps the note beside its code when lines move (#hk-212)
+- 2027-01-01 - improve (ux) | a hunk's header names its function once, not twice (#hk-212)
+
+## 🟠⋯ Fixed for End Users
+
+- 2027-01-01 - fix (ux) | see a file renamed in JJ as a rename, with its old name (#hk-212)
+- 2027-01-01 - fix (ux) | see the right history with `hunk log -- <path>` from a subfolder, also after an operation removes that folder (#hk-212)
+- 2027-01-01 - fix (ux) | open a review when an untracked file can't be read. Hunk used to stop with an error (#hk-212)
+- 2027-01-01 - fix (ux) | copy the whole line when it runs past the edge of the window (#hk-212)
+- 2027-01-01 - fix (ux) | files stay drawn in the browser after a fast scroll (#hk-212)
+
+## 🟠⋯ Changed for Technical Users
+
+- 2027-01-01 - feat (technical) | `return` and `enter` are one key in `[keybindings]`, and `ctrl+j` and `cmd` keys work in more terminals (#hk-212)
+- 2027-01-01 - fix (technical) | `hunk session reload` keeps the review open when it would discard a draft note (#hk-212)
+
 # 🔵⋯ v0.35.0 (2027-01-01)
 
 Upstream Hunk 0.26.0-beta.1 is in, with everything Hunk RBF adds. It's the second of three steps to 0.27.0.
