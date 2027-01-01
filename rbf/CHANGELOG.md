@@ -6,6 +6,8 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+# 🔵⋯ v0.34.0 (2027-01-01)
+
 Upstream Hunk 0.25.0 is in, with everything Hunk RBF adds. It's the first of three steps to 0.27.0.
 
 ## 🟠⋯ 🚨 Breaking Changes for End Users
