@@ -2,12 +2,15 @@ import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command, Option } from "commander";
 import {
+  CURSOR_LINE_VALUES,
   isLayoutModeInput,
+  LAYOUT_MODE_VALUES,
   normalizeLayoutModeInput,
   type CliInput,
   type CommonOptions,
   type CursorLine,
   type ExtensionManageCommandInput,
+  type FeedbackCommandInput,
   type HelpCommandInput,
   type LayoutMode,
   type PagerCommandInput,
@@ -28,6 +31,8 @@ import {
 } from "../core/install/selfUpdate";
 import {
   BUNDLED_SKILL_NAMES,
+  DEFAULT_BUNDLED_SKILL_NAME,
+  readBundledSkillDocument,
   resolveBundledSkillName,
   resolveBundledSkillPath,
   type BundledSkillName,
@@ -55,7 +60,9 @@ import {
   HIGHLIGHT_RANGE_MESSAGE,
   RELOAD_SEPARATOR_MESSAGE,
 } from "../session/agent/errors";
+import { COMPLETION_SHELLS, renderShellCompletion } from "./shellCompletion";
 import { DEFAULT_FILE_GAP, DEFAULT_HUNK_GAP, parseReviewGap } from "../core/run/reviewGap";
+import { DEFAULT_SCROLL_OFF, parseScrollOff } from "../core/run/scrollOff";
 import { DEFAULT_TAB_WIDTH, parseTabWidth } from "../core/run/tabWidth";
 import {
   formatCliVersionLine,
@@ -82,8 +89,10 @@ export interface CliReferenceOption {
     | "fileGap"
     | "hunkGap"
     | "wheelScrollLines"
+    | "scrollOff"
     | "collect";
   readonly defaultValue?: string;
+  readonly values?: readonly string[];
   /** Default applied directly by Commander (as opposed to a config-resolved default). */
   readonly commanderDefault?: string;
   readonly hidden?: boolean;
@@ -110,11 +119,17 @@ export interface CliReferenceCommand {
 
 /** Review flags registered on every full-screen review command. */
 export const COMMON_REVIEW_OPTIONS = [
-  { flag: "--mode <mode>", description: "layout mode: auto, split, unified", parse: "layout" },
+  {
+    flag: "--mode <mode>",
+    description: "layout mode: auto, split, unified",
+    parse: "layout",
+    values: LAYOUT_MODE_VALUES,
+  },
   {
     flag: "--cursor-line <style>",
     description: "current-line marker: row, number, off",
     parse: "cursorLine",
+    values: CURSOR_LINE_VALUES,
   },
   { flag: "--theme <theme>", description: "named theme override" },
   {
@@ -126,10 +141,6 @@ export const COMMON_REVIEW_OPTIONS = [
   AUXILIARY_AGENT_OPTIONS.agentContext,
   { flag: "--pager", description: "use pager-style chrome" },
   AUXILIARY_AGENT_OPTIONS.experimental,
-  {
-    flag: "--fast",
-    description: "experimentally offload eligible syntax highlighting",
-  },
   { flag: "--line-numbers", description: "show line numbers" },
   { flag: "--no-line-numbers", description: "hide line numbers" },
   {
@@ -155,6 +166,12 @@ export const COMMON_REVIEW_OPTIONS = [
     description: "rows per wheel event: auto or 1-10",
     parse: "wheelScrollLines",
     defaultValue: DEFAULT_WHEEL_SCROLL_LINES,
+  },
+  {
+    flag: "--scroll-off <rows>",
+    description: "rows the current line keeps clear of the viewport edge: 0-40",
+    parse: "scrollOff",
+    defaultValue: String(DEFAULT_SCROLL_OFF),
   },
   { flag: "--wrap", description: "wrap long diff lines" },
   { flag: "--no-wrap", description: "truncate long diff lines to one row" },
@@ -208,6 +225,25 @@ const DIFF_OPTIONS = [
 
 /** Non-session command tree consumed by the parser and generated reference. */
 export const CLI_REFERENCE_COMMANDS = {
+  open: {
+    path: "open",
+    summary: "view a complete file or browse a directory",
+    synopsis: ["hunk open [path]"],
+    options: [
+      { flag: "--theme <theme>", description: "named theme override" },
+      { flag: "--line-numbers", description: "show line numbers" },
+      { flag: "--no-line-numbers", description: "hide line numbers" },
+      { flag: "--sidebar", description: "show the directory tree" },
+      { flag: "--no-sidebar", description: "hide the directory tree" },
+      { flag: "--wrap", description: "wrap long document lines" },
+      { flag: "--no-wrap", description: "keep long document lines on one row" },
+      { flag: "-x, --tab-width <columns>", description: "tab stop width: 1-16", parse: "tabWidth" },
+    ],
+    details: [
+      "Defaults to the current directory. Reads are lazy and the browser refreshes automatically.",
+      "Press i to show hidden and Git-ignored entries. Symlinks are displayed but not followed.",
+    ],
+  },
   diff: {
     path: "diff",
     summary: "review diffs or compare two concrete files",
@@ -232,12 +268,38 @@ export const CLI_REFERENCE_COMMANDS = {
     commonReviewOptions: true,
     watch: true,
   },
+  status: {
+    path: "status",
+    summary: "inspect the current workspace and sibling worktrees",
+    synopsis: ["hunk status [--static | --json]"],
+    details: [
+      "Terminals open live workspace status; redirects receive one static snapshot.",
+      "Enter inspects a row; S/U review staged/working-tree changes; L opens Log; Q returns or quits.",
+      "F10 opens menus, T chooses a theme, R refreshes, and W expands other worktrees.",
+      "--json emits the versioned status snapshot without paging or terminal color.",
+      "Status never fetches or modifies the repository; providers without status report unsupported.",
+    ],
+    options: [
+      ...COMMON_REVIEW_OPTIONS.filter(
+        (option) =>
+          option.flag !== "--pager" &&
+          option.flag !== AUXILIARY_AGENT_OPTIONS.agentContext.flag &&
+          option.flag !== "--vcs <id>",
+      ),
+      { flag: "--vcs <id>", description: "select a VCS status provider" },
+      { flag: "--static", description: "print one snapshot, paging when needed" },
+      { flag: "--json", description: "emit a version 1 JSON snapshot" },
+      {
+        flag: "--color <mode>",
+        description: "color output: auto, always, never",
+        commanderDefault: "auto",
+      },
+    ],
+  },
   log: {
     path: "log",
-    // Release preparation enables this when an installable build contains history browsing.
-    publicDocs: false,
-    summary: "browse an attractive repository history",
-    synopsis: ["hunk log [revision-expression] [-- <pathspec...>]"],
+    summary: "browse repository history",
+    synopsis: ["hunk log [target] [-- <pathspec...>]"],
     details: [
       "A terminal opens the responsive browser; pipes and redirects receive static output.",
       "Use --static to force static output, paging when it exceeds the terminal.",
@@ -315,6 +377,15 @@ export const CLI_REFERENCE_COMMANDS = {
     commonReviewOptions: true,
     watch: true,
   },
+  completion: {
+    path: "completion",
+    summary: "print a shell completion script",
+    synopsis: [`hunk completion <${COMPLETION_SHELLS.join("|")}>`],
+    details: [
+      'Load it into the current shell with `source <(hunk completion zsh)` or `eval "$(hunk completion bash)"`, and add that line to your shell startup file to keep it.',
+      "For Zsh, initialize completion with `autoload -Uz compinit; compinit` before loading the script, unless your shell framework already does so.",
+    ],
+  },
   "markup-render": {
     path: "markup render",
     summary: "preview experimental STML markup as terminal text",
@@ -341,13 +412,22 @@ export const CLI_REFERENCE_COMMANDS = {
     summary: "print a bundled Hunk skill path",
     synopsis: ["hunk skill path [name]"],
   },
+  "skill-show": {
+    path: "skill show",
+    summary: "print a bundled Hunk skill",
+    synopsis: ["hunk skill show [name]"],
+    details: [
+      "Prints the full SKILL.md shipped with the installed Hunk version. Pointer skills installed with `npx skills add modem-dev/hunk` run this command to load their instructions, so the text always matches the installed CLI.",
+    ],
+  },
   "extension-install": {
     path: "extension install",
-    summary: "install a shared extension from a git repository",
+    summary: "install a shared extension from Git or npm",
     synopsis: [
       "hunk extension install <owner>/<repo>[@ref]",
       "hunk extension install git:<host>/<path>[@ref]",
       "hunk extension install <git-url or local path>[@ref]",
+      "hunk extension install npm:<package>[@version-or-range-or-tag]",
     ],
     aliases: ["hunk ext install"],
     options: [
@@ -365,7 +445,7 @@ export const CLI_REFERENCE_COMMANDS = {
   },
   "extension-update": {
     path: "extension update",
-    summary: "re-clone managed extension installs from their recorded sources",
+    summary: "update managed extension installs from their recorded sources",
     synopsis: ["hunk extension update [name]"],
     aliases: ["hunk ext update"],
   },
@@ -387,11 +467,40 @@ export const CLI_REFERENCE_COMMANDS = {
       {
         flag: "--method <method>",
         description: `install method instead of the detected one: ${UPDATE_METHOD_VALUES.join(", ")}`,
+        values: UPDATE_METHOD_VALUES,
       },
       {
         flag: "--check",
         description: "report the installed and available versions without installing",
       },
+    ],
+  },
+  feedback: {
+    path: "feedback",
+    summary: "send feedback to the Hunk team at Modem, after showing exactly what is sent",
+    synopsis: [
+      "hunk feedback [message...]",
+      "hunk feedback --file <path|->",
+      "hunk feedback --dry-run [message...]",
+    ],
+    details: [
+      "Prints what will be sent and where, then asks before sending. Nothing reaches Modem until you confirm: cancelling, `--dry-run`, and a run that cannot be confirmed make no request. With no message in a terminal, opens the feedback form instead.",
+      "The answer to the prompt is read from the terminal, not stdin, so a piped message can still be confirmed at the keyboard. Without a terminal, pass `--skip-confirm` to send.",
+      "Agents: run this only when the user asked for it or agreed to the exact message. Show them the `--dry-run` output before passing `--skip-confirm`.",
+    ],
+    options: [
+      { flag: "-m, --message <text>", description: "message text instead of the positional words" },
+      { flag: "-F, --file <path>", description: "read the message from a file, or stdin with -" },
+      { flag: "--email <address>", description: "optional reply address, sent only if given" },
+      {
+        flag: "--dry-run",
+        description: "print exactly what would be sent, then exit without sending",
+      },
+      {
+        flag: "--skip-confirm",
+        description: "send without the confirmation prompt (required without a terminal)",
+      },
+      { flag: "--json", description: "print the result as JSON" },
     ],
   },
   "daemon-serve": {
@@ -510,12 +619,12 @@ function buildCommonOptions(
     pager?: boolean;
     watch?: boolean;
     experimental?: boolean;
-    fast?: boolean;
     transparentBackground?: boolean;
     tabWidth?: number;
     fileGap?: number;
     hunkGap?: number;
     wheelScrollLines?: WheelScrollLines;
+    scrollOff?: number;
     extension?: string[];
   },
   argv: string[],
@@ -533,7 +642,6 @@ function buildCommonOptions(
       options.experimental || hasPrefixedReviewFlag(argv, AUXILIARY_AGENT_OPTIONS.experimental.flag)
         ? true
         : undefined,
-    fast: options.fast || hasPrefixedReviewFlag(argv, "--fast") ? true : undefined,
     excludeUntracked: resolveBooleanFlag(
       argv,
       AUXILIARY_AGENT_OPTIONS.excludeUntracked.flag,
@@ -544,6 +652,7 @@ function buildCommonOptions(
     fileGap: options.fileGap,
     hunkGap: options.hunkGap,
     wheelScrollLines: options.wheelScrollLines,
+    scrollOff: options.scrollOff,
     wrapLines: resolveBooleanFlag(argv, "--wrap", "--no-wrap"),
     hunkHeaders: resolveBooleanFlag(argv, "--hunk-headers", "--no-hunk-headers"),
     sidebar: resolveBooleanFlag(argv, "--sidebar", "--no-sidebar"),
@@ -577,6 +686,8 @@ function applyReferenceOption(command: Command, option: CliReferenceOption) {
     commanderOption.argParser((value: string) => parseReviewGap(value, "hunk gap"));
   } else if (option.parse === "wheelScrollLines") {
     commanderOption.argParser(parseWheelScrollLines);
+  } else if (option.parse === "scrollOff") {
+    commanderOption.argParser(parseScrollOff);
   } else if (option.parse === "collect") {
     commanderOption.argParser(collectRepeatedValue);
   }
@@ -623,14 +734,26 @@ function renderBundledSkillPath(name?: BundledSkillName) {
 /** Build the `hunk skill` help text. */
 function renderSkillHelp() {
   return [
-    "Usage: hunk skill path [name]",
+    "Usage:",
+    "  hunk skill show [skill]",
+    "  hunk skill path [skill]",
     "",
-    "Print a bundled Hunk skill path.",
-    "Load or symlink that file in your coding agent to keep it in sync across Hunk upgrades.",
+    "Teach a coding agent how to drive Hunk.",
+    "",
+    "Install skills with: npx skills add modem-dev/hunk -g --skill hunk-review",
+    "The pointer loads instructions from the installed CLI, so they match its version.",
+    "",
+    "show     print the bundled skill for agents that load instructions on demand.",
+    "path     print the bundled skill's path for agents that load or symlink files.",
     "",
     "Skills:",
     `  hunk-review (default, "review")   review a live Hunk session with \`hunk session\` commands`,
     `  hunk-extensions ("extensions")    build extensions against the hunkdiff/extension API`,
+    "",
+    "Examples:",
+    "  npx skills add modem-dev/hunk -g --skill hunk-review",
+    "  npx skills add modem-dev/hunk --skill hunk-extensions -a claude-code",
+    "  hunk skill show hunk-extensions",
     "",
   ].join("\n");
 }
@@ -643,12 +766,14 @@ function renderCliHelp() {
     "Desktop-inspired terminal diff viewer for agent-authored changesets.",
     "",
     "Commands:",
+    "  hunk open [path]                       view a file or browse a directory",
     "  hunk diff [target] [-- <pathspec...>]   review working tree changes or compare against a target",
     "  hunk diff <from> <to>                   compare two revisions",
     "  hunk diff --staged [-- <pathspec...>]   review staged changes",
     "  hunk diff --files <left> <right>        compare two concrete files",
     "  hunk show [target] [-- <pathspec...>]   review the last commit or a given target",
-    "  hunk log [target] [-- <pathspec...>]    browse an attractive repository history",
+    "  hunk status [--static | --json]          inspect this workspace and sibling worktrees",
+    "  hunk log [target] [-- <pathspec...>]    browse repository history",
     "  hunk gh <pr|commit|compare>             review changes hosted on GitHub",
     "  hunk stash show [ref]                   review a stash entry (git only)",
     "  hunk patch [file]                       review a patch file or stdin",
@@ -657,9 +782,12 @@ function renderCliHelp() {
     "  hunk session <subcommand>               inspect or control a live Hunk session",
     "  hunk markup render (<file> | -)         preview experimental STML note markup",
     "  hunk markup guide                       print the experimental STML authoring guide",
+    "  hunk skill show [name]                  print a bundled Hunk skill",
     "  hunk skill path [name]                  print a bundled Hunk skill path",
     "  hunk extension <subcommand>             install and manage shared extensions",
     "  hunk update [version]                   update Hunk with the package manager that installed it",
+    "  hunk feedback [message...]              send feedback to the Hunk team, after confirming it",
+    `  hunk completion <${COMPLETION_SHELLS.join("|")}>              print a shell completion script`,
     "  hunk daemon serve                       run the local Hunk session daemon",
     "  hunk daemon status                      report the daemon's build and attached windows",
     "  hunk daemon restart                     replace the daemon with one from this build",
@@ -668,7 +796,6 @@ function renderCliHelp() {
     "  -h, --help                              show help",
     "  -v, --version                           show version",
     "  --experimental                          enable experimental review features (currently STML)",
-    "  --fast                                  review working tree with experimental fast highlighting",
     "",
     "Common review options:",
     "  --mode <mode>                           layout mode: auto, split, unified",
@@ -1131,7 +1258,7 @@ async function parseHistoryCommand(
 ): Promise<ParsedCliInput> {
   const { commandTokens, pathspecs } = splitPathspecArgs(tokens);
   const command = createCliReferenceCommand("log")
-    .argument("[revision]")
+    .argument("[target]")
     // Accept the former opt-in spelling during migration without presenting two experiences.
     .addOption(new Option("--interactive").hideHelp());
   let revision: string | undefined;
@@ -1183,6 +1310,29 @@ async function parseHistoryCommand(
     extensionsEnabled: extensionsEnabled && options.extensions !== false,
     extensionPaths,
     ...(extensionSelectionOverrides.length > 0 ? { extensionSelectionOverrides } : {}),
+  };
+}
+
+/** Parse status through the shared launch-option grammar without accepting revision inputs. */
+async function parseStatusCommand(tokens: string[], argv: string[]): Promise<ParsedCliInput> {
+  const command = createCliReferenceCommand("status");
+  let options: Record<string, unknown> = {};
+  command.action((parsed: Record<string, unknown>) => {
+    options = parsed;
+  });
+  if (tokens.includes("--help") || tokens.includes("-h")) {
+    return { kind: "help", text: `${command.helpInformation().trimEnd()}\n` };
+  }
+  await parseStandaloneCommand(command, tokens);
+  if (options.color !== "auto" && options.color !== "always" && options.color !== "never") {
+    throw new Error(`Invalid color mode: ${String(options.color)}`);
+  }
+  return {
+    kind: "status",
+    static: Boolean(options.static),
+    json: Boolean(options.json),
+    color: options.color,
+    options: buildCommonOptions(options, argv),
   };
 }
 
@@ -1283,7 +1433,10 @@ function requireReloadableCliInput(input: ParsedCliInput): CliInput {
     input.kind === "extension-manage" ||
     input.kind === "extension-cli" ||
     input.kind === "history" ||
-    input.kind === "update"
+    input.kind === "open" ||
+    input.kind === "status" ||
+    input.kind === "update" ||
+    input.kind === "feedback"
   ) {
     throw new Error(
       "Session reload requires a Hunk review command after --, such as `diff` or `show`.",
@@ -2014,7 +2167,51 @@ async function parseMarkupCommand(tokens: string[]): Promise<ParsedCliInput> {
   throw new Error("Supported markup subcommands are render and guide.");
 }
 
-/** Parse `hunk skill ...` for bundled skill discovery commands. */
+function parseCompletionCommand(tokens: string[]): HelpCommandInput {
+  if (tokens.includes("--help") || tokens.includes("-h")) {
+    const command = createCliReferenceCommand("completion").argument(
+      "<shell>",
+      `shell to complete for: ${COMPLETION_SHELLS.join(", ")}`,
+    );
+    return { kind: "help", text: `${command.helpInformation().trimEnd()}\n` };
+  }
+
+  const shell = COMPLETION_SHELLS.find((name) => name === tokens[0]);
+  if (!shell || tokens.length > 1) {
+    throw new Error(`Usage: hunk completion <${COMPLETION_SHELLS.join("|")}>`);
+  }
+
+  return {
+    kind: "help",
+    text: renderShellCompletion(shell, {
+      commands: CLI_REFERENCE_COMMANDS,
+      commonReviewOptions: COMMON_REVIEW_OPTIONS,
+      watchOption: WATCH_OPTION,
+    }),
+  };
+}
+
+/** Resolve the optional bundled skill name given to a `hunk skill` subcommand. */
+function resolveSkillCommandName(subcommand: string, rest: string[]) {
+  if (rest.length > 1) {
+    throw new Error(`\`hunk skill ${subcommand}\` accepts at most one skill name.`);
+  }
+
+  const [requestedName] = rest;
+  if (requestedName === undefined) {
+    return DEFAULT_BUNDLED_SKILL_NAME;
+  }
+
+  const name = resolveBundledSkillName(requestedName);
+  if (!name) {
+    throw new Error(
+      `Unknown skill "${requestedName}". Bundled skills are ${BUNDLED_SKILL_NAMES.join(" and ")}.`,
+    );
+  }
+  return name;
+}
+
+/** Parse `hunk skill ...` to print a bundled skill's text or path. */
 async function parseSkillCommand(tokens: string[]): Promise<HelpCommandInput> {
   const [subcommand, ...rest] = tokens;
   if (!subcommand || subcommand === "--help" || subcommand === "-h") {
@@ -2024,8 +2221,8 @@ async function parseSkillCommand(tokens: string[]): Promise<HelpCommandInput> {
     };
   }
 
-  if (subcommand !== "path") {
-    throw new Error("Only `hunk skill path` is supported.");
+  if (subcommand !== "path" && subcommand !== "show") {
+    throw new Error("Supported skill subcommands are show and path.");
   }
 
   if (rest.includes("--help") || rest.includes("-h")) {
@@ -2035,25 +2232,10 @@ async function parseSkillCommand(tokens: string[]): Promise<HelpCommandInput> {
     };
   }
 
-  if (rest.length > 1) {
-    throw new Error("`hunk skill path` accepts at most one skill name.");
-  }
-
-  const [requestedName] = rest;
-  if (requestedName === undefined) {
-    return { kind: "help", text: renderBundledSkillPath() };
-  }
-
-  const name = resolveBundledSkillName(requestedName);
-  if (!name) {
-    throw new Error(
-      `Unknown skill "${requestedName}". Bundled skills are ${BUNDLED_SKILL_NAMES.join(" and ")}.`,
-    );
-  }
-
+  const name = resolveSkillCommandName(subcommand, rest);
   return {
     kind: "help",
-    text: renderBundledSkillPath(name),
+    text: subcommand === "show" ? readBundledSkillDocument(name) : renderBundledSkillPath(name),
   };
 }
 
@@ -2066,12 +2248,15 @@ const EXTENSION_MANAGE_HELP = [
   "",
   "Install and manage shared extensions. `hunk ext` is an alias for `hunk extension`.",
   "",
-  "install  clone an extension repository into Hunk's managed install directory;",
+  "install  install a Git or npm extension into Hunk's managed install directory;",
   "         sources are <owner>/<repo>[@ref], git:<host>/<path>[@ref], a git URL,",
-  "         or a local path. Installed extensions run with your full user",
-  "         permissions — only install repositories you trust.",
+  "         a local path, or npm:<package>[@version-or-range-or-tag]. Scoped npm",
+  "         packages are supported. npm requires Node.js/npm; lifecycle scripts",
+  "         are disabled. Extensions run with your full user permissions —",
+  "         only install sources you trust.",
   "list     show every managed install with its version, commit, and source",
-  "update   re-clone one managed install (or all of them) from its source",
+  "update   refresh one managed install (or all of them) from its source",
+  "         npm packages accept npm:<package> as their update/remove name",
   "remove   delete one managed install and its record",
   "",
   "Find community extensions by browsing the hunk-extension topic on GitHub:",
@@ -2211,6 +2396,68 @@ async function parseUpdateCommand(
   };
 }
 
+/** Parse `hunk feedback`. Usage conflicts fail here; message validation waits for the run. */
+async function parseFeedbackCommand(
+  tokens: string[],
+): Promise<FeedbackCommandInput | HelpCommandInput> {
+  const command = createCliReferenceCommand("feedback").argument(
+    "[message...]",
+    "message text; quote it or pass the words as separate arguments",
+  );
+
+  let parsedWords: string[] = [];
+  let parsedOptions: {
+    message?: string;
+    file?: string;
+    email?: string;
+    dryRun?: boolean;
+    skipConfirm?: boolean;
+    json?: boolean;
+  } = {};
+
+  command.action((words: string[], options: typeof parsedOptions) => {
+    parsedWords = words;
+    parsedOptions = options;
+  });
+
+  if (tokens.includes("--help") || tokens.includes("-h")) {
+    return {
+      kind: "help",
+      text:
+        [
+          command.helpInformation().trimEnd(),
+          "",
+          ...CLI_REFERENCE_COMMANDS.feedback.details,
+          "",
+          "Examples:",
+          '  hunk feedback "Split view loses my place when I resize"',
+          "  hunk feedback --dry-run --email ada@example.com Thanks for Hunk",
+          "  git log -1 --format=%B | hunk feedback --file -",
+        ].join("\n") + "\n",
+    };
+  }
+
+  await parseStandaloneCommand(command, tokens);
+
+  const positional = parsedWords.length > 0 ? parsedWords.join(" ") : undefined;
+  const sources = [positional, parsedOptions.message, parsedOptions.file].filter(
+    (source) => source !== undefined,
+  );
+  if (sources.length > 1) {
+    throw new Error("Pass the feedback message one way: as words, with --message, or with --file.");
+  }
+
+  return {
+    kind: "feedback",
+    message: positional ?? parsedOptions.message,
+    file: parsedOptions.file,
+    email: parsedOptions.email,
+    dryRun: parsedOptions.dryRun ?? false,
+    skipConfirm: parsedOptions.skipConfirm ?? false,
+    output: resolveJsonOutput(parsedOptions),
+  };
+}
+
 /** Build the help text for one daemon control subcommand from its reference entry. */
 function renderDaemonControlHelp(command: "daemon-status" | "daemon-restart") {
   const reference = CLI_REFERENCE_COMMANDS[command];
@@ -2347,7 +2594,7 @@ async function parseStashCommand(
 }
 
 const REVIEW_COMMAND_NAMES = new Set(["diff", "show", "patch", "pager", "difftool", "stash"]);
-const EXTENSION_AWARE_COMMAND_NAMES = new Set([...REVIEW_COMMAND_NAMES, "log"]);
+const EXTENSION_AWARE_COMMAND_NAMES = new Set([...REVIEW_COMMAND_NAMES, "log", "status"]);
 
 interface LeadingCliFlags {
   args: string[];
@@ -2361,7 +2608,6 @@ interface LeadingCliFlags {
 /** Return whether a token is another host flag rather than an extension path value. */
 function isLeadingHostFlag(token: string) {
   return (
-    token === "--fast" ||
     token === AUXILIARY_AGENT_OPTIONS.experimental.flag ||
     token === "--no-extensions" ||
     token === "--extension" ||
@@ -2411,7 +2657,7 @@ function parseLeadingCliFlags(rawArgs: string[]): LeadingCliFlags {
 
   while (index < rawArgs.length) {
     const token = rawArgs[index];
-    if (token === "--fast" || token === AUXILIARY_AGENT_OPTIONS.experimental.flag) {
+    if (token === AUXILIARY_AGENT_OPTIONS.experimental.flag) {
       prefixedReviewFlags.push(token);
       index += 1;
       continue;
@@ -2498,9 +2744,7 @@ export async function parseCli(argv: string[]): Promise<ParsedCliInput> {
     extensionFlagTokens,
     prefixedReviewFlags,
   } = leading;
-  const prefixedFast = prefixedReviewFlags.includes("--fast");
-  const [explicitCommandName, ...rest] = args;
-  const commandName = explicitCommandName ?? (prefixedFast ? "diff" : undefined);
+  const [commandName, ...rest] = args;
 
   if (!commandName || commandName === "help" || commandName === "--help" || commandName === "-h") {
     return { kind: "help", text: renderCliHelp() };
@@ -2510,19 +2754,17 @@ export async function parseCli(argv: string[]): Promise<ParsedCliInput> {
     return { kind: "help", text: renderCliVersion() };
   }
 
-  // `hunk --fast` is shorthand for `hunk diff --fast`, so options and targets following the
-  // launch flag belong to the diff parser unless they explicitly name another Hunk command.
-  if (prefixedFast && explicitCommandName && !isBuiltInCliCommandName(explicitCommandName)) {
-    return parseDiffCommand([...extensionFlagTokens, ...args], argv);
-  }
-
-  if (prefixedReviewFlags.length > 0 && !REVIEW_COMMAND_NAMES.has(commandName)) {
+  if (
+    prefixedReviewFlags.length > 0 &&
+    !REVIEW_COMMAND_NAMES.has(commandName) &&
+    commandName !== "status"
+  ) {
     throw new Error(`\`${prefixedReviewFlags[0]}\` must be used with a Hunk review command.`);
   }
 
   // Only review commands and extension CLI commands consume the leading bootstrap flags. The
   // remaining built-ins never load extensions, so accepting the flags there would silently
-  // discard them; refuse the invocation the way a misplaced `--fast` is refused.
+  // discard them; refuse the invocation the way a misplaced `--experimental` is refused.
   if (
     extensionFlagTokens.length > 0 &&
     isBuiltInCliCommandName(commandName) &&
@@ -2537,10 +2779,30 @@ export async function parseCli(argv: string[]): Promise<ParsedCliInput> {
   // Host bootstrap options must stay before a review command's `--` pathspec separator.
   const reviewRest = [...extensionFlagTokens, ...rest];
   switch (commandName) {
+    case "open": {
+      const command = createCliReferenceCommand("open").argument(
+        "[path]",
+        "file or directory",
+        ".",
+      );
+      if (rest.includes("--help") || rest.includes("-h")) {
+        return { kind: "help", text: `${command.helpInformation().trimEnd()}\n` };
+      }
+      let path = ".";
+      let options: Record<string, unknown> = {};
+      command.action((value: string, flags: Record<string, unknown>) => {
+        path = value;
+        options = flags;
+      });
+      await parseStandaloneCommand(command, rest);
+      return { kind: "open", path, options: buildCommonOptions(options, argv) };
+    }
     case "diff":
       return parseDiffCommand(reviewRest, argv);
     case "show":
       return parseShowCommand(reviewRest, argv);
+    case "status":
+      return parseStatusCommand(reviewRest, argv);
     case "log":
       return parseHistoryCommand(reviewRest, extensionsEnabled);
     case "patch":
@@ -2563,6 +2825,10 @@ export async function parseCli(argv: string[]): Promise<ParsedCliInput> {
       return parseExtensionCommand(rest);
     case "update":
       return parseUpdateCommand(rest);
+    case "feedback":
+      return parseFeedbackCommand(rest);
+    case "completion":
+      return parseCompletionCommand(rest);
     case "daemon":
     case "mcp":
       return parseDaemonCommand(rest);

@@ -321,7 +321,7 @@ describe("filter escape clearing (PTY)", () => {
     });
 
     try {
-      await session.waitForText(/View\s+Navigate\s+Agent\s+Help/, { timeout: 15_000 });
+      await session.waitForText(/View\s+Nav\s+Agent\s+\?/, { timeout: 15_000 });
 
       // Initially files are present in the review stream and summary-match.ts note is visible
       const initial80 = await session.text({ immediate: true });

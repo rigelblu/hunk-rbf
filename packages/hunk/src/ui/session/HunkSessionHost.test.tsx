@@ -25,7 +25,7 @@ import { captureRepositoryLaunch } from "../../app/repositorySwitch/input";
 import {
   fileLanguageRegistrationSnapshot,
   restoreFileLanguageRegistrations,
-} from "../../core/changeset/fileLanguage";
+} from "../../core/documents/fileLanguage";
 import { persistedViewPreferencesFromOptions } from "../../core/run/config";
 import type { TerminalThemeMode } from "../../core/theme/detection";
 import { setDetectedTerminalColors } from "../../core/theme/terminalColors";
@@ -673,7 +673,7 @@ test("shares committed themes across history and repeated review surfaces", asyn
 
     await act(async () => setup.mockInput.pressEnter());
     await settle(setup);
-    // The unconfigured default `github-dark-default` is selected; one step down lands on `github-dark-dimmed`.
+    // One step down from GitHub Dark Default selects the next bundled GitHub theme.
     expect(requests[0]?.themeId).toBe("github-dark-dimmed");
 
     await act(async () => setup.mockInput.typeText("t"));
@@ -1122,24 +1122,26 @@ test("opens a review in the mode a tmux palette switch gave after a terminal rep
     />,
     { width: 100, height: 20 },
   );
-  let background = "#000000";
-  setup.renderer.clearPaletteCache = () => undefined;
-  setup.renderer.getPalette = (async () => ({
-    defaultForeground: background === "#000000" ? "#ffffff" : "#000000",
-    defaultBackground: background,
-    palette: [],
-  })) as never;
+  // Answer the live probe through the same OSC parser as a tmux pane.
+  const answerPalette = (background: string, foreground: string) => {
+    const ansi = Array.from({ length: 16 }, (_, index) => `\x1b]4;${index};#888888\x07`).join("");
+    setup.renderer.stdin.emit(
+      "data",
+      Buffer.from(`\x1b]10;${foreground}\x07\x1b]11;${background}\x07${ansi}`),
+    );
+  };
   try {
     await setup.renderOnce();
     await act(async () => {
       setup.renderer.emit(CliRenderEvents.THEME_MODE, "dark");
       await Bun.sleep(150);
+      answerPalette("#000000", "#ffffff");
     });
 
-    background = "#ffffff";
     await act(async () => {
       process.emit("SIGWINCH");
       await Bun.sleep(150);
+      answerPalette("#ffffff", "#000000");
     });
     await act(async () => setup.mockInput.pressEnter());
     await settle(setup);

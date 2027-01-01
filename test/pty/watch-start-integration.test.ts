@@ -273,19 +273,16 @@ test.skipIf(process.platform === "win32")(
               forcedTermination = true;
             }
           }
-          // Signal termination can resolve exited while leaving the numeric exitCode null.
-          const exited = await Promise.race([
-            child.exited.then(() => true),
-            Bun.sleep(500).then(() => false),
-          ]);
-          expect(exited).toBeTrue();
+          const exit = await Promise.race([child.exited, Bun.sleep(500)]);
+          // Signal exits leave exitCode null; the settled exit promise also proves
+          // that a forced SIGKILL terminated and reaped the child.
+          expect(exit).toBeNumber();
           // Verified mounted interaction plus ordinary shutdown joins the repository's watch work.
           // Early or forced exit cannot attest detached provider cleanup, so retain its fixture.
-          const exitCode = await child.exited;
           if (
             !interactionVerified ||
             forcedTermination ||
-            exitCode !== 0 ||
+            exit !== 0 ||
             child.signalCode !== null
           ) {
             childCleanupFailure = { error: new Error("Watch repository shutdown is unconfirmed.") };

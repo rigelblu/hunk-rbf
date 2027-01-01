@@ -69,6 +69,7 @@ describe("app command catalog", () => {
       "hunk.app.switchRepository",
       "hunk.app.quit",
       "hunk.app.openAgentSkill",
+      "hunk.app.openFeedback",
       "hunk.app.refresh",
       "hunk.review.editSelectedFile",
     ]);
@@ -127,6 +128,9 @@ describe("app command catalog", () => {
     ).toBeUndefined();
     expect(
       lowerAppCommandToReviewIntent(entry("hunk.app.quit"), { count: 1, state }),
+    ).toBeUndefined();
+    expect(
+      lowerAppCommandToReviewIntent(entry("hunk.review.saveNote"), { count: 1, state }),
     ).toBeUndefined();
   });
 

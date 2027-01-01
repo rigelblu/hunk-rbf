@@ -54,7 +54,7 @@ Startup discovery applies to interactive repository-backed `log`, `diff` and `sh
 
 ```text
 $ hunk --version
-hunk 0.23.0 (Hunk RBF 0.33.4)
+hunk 0.25.0 (Hunk RBF 0.33.4)
 ```
 
 The first number is the upstream Hunk release this fork is built against. The parenthetical is the fork's own release. They advance independently, so neither is "ahead" of the other — quote the whole line in a bug report and it says exactly which build you have.
@@ -107,6 +107,32 @@ One known consequence: the upstream `install.sh` already-current check reduces t
 - The fork release version lives in `rbf/RBF_VERSION`
 - The upstream package version lives in `packages/hunk/package.json`, which upstream owns for its packaging and synchronization
 - Local fork releases update `rbf/RBF_VERSION` and `rbf/CHANGELOG.md` together without rewriting upstream release metadata
+
+# 🔵⋯ Take in upstream's releases
+
+`rbf/scripts/sync-upstream.ts` merges upstream one change at a time. It stops where a change collides with ours or fails a check, and it remembers where it was.
+
+Work in a copy of the repository made for the sync, never in the one you use. Every step is a JJ operation there, and would sit in reach of your Undo.
+
+```sh
+bun rbf/scripts/sync-upstream.ts start 2 --from v0.25.0 --to v0.26.0 --ledger ~/sync
+bun rbf/scripts/sync-upstream.ts next     # merge on to the next collision
+bun rbf/scripts/sync-upstream.ts status   # where we are
+```
+
+1. `next` stops and writes `.sync/step.md`: what upstream changed, where it collides, and which of our features are there.
+2. Settle it in the files. Write in `.sync/note.md` what you kept of each side.
+3. `next` again. It checks types, module boundaries, lint, the tests near the change, and that no test of either side is gone or changed without a line in the note. Then it goes on.
+
+`serve` answers `.sync/check` for a builder in a sandbox that can't run JJ. `main <commit>` takes our own new commits in. `land <commit>` makes the finished part one merge commit, and refuses if it would undo something on `main`.
+
+**Ours stays.** Where both sides can't hold, the fork's behavior wins, and the note says what of upstream's was left out.
+
+**Merge the pull request with a merge commit, never by rebase.** Otherwise Git forgets that we have upstream's commits, and the next sync meets every old collision again:
+
+```sh
+gh pr merge <number> --repo rigelblu/hunk-rbf --merge
+```
 
 # 🔵⋯ Scroll and move through history
 

@@ -103,7 +103,7 @@ export async function runHandedOverMutationProcess(
     outcome = {
       ...outcome,
       exitCode: proc.signalCode ? null : exitCode,
-      signal: proc.signalCode ?? null,
+      signal: proc.signalCode?.toString() ?? null,
       wasInterrupted: interrupted,
     };
   };
@@ -159,7 +159,7 @@ export async function runHandedOverMutationProcess(
     outcome = {
       ...outcome,
       exitCode: proc.signalCode ? null : exitCode,
-      signal: proc.signalCode ?? null,
+      signal: proc.signalCode?.toString() ?? null,
       wasInterrupted: interrupted,
     };
   } catch (error) {

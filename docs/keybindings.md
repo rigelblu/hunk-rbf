@@ -151,10 +151,12 @@ Review and shared commands:
 | ---------------------------------------------- | ---------------------------------------------- | ---------------------------- |
 | `hunk.app.openAgentSkill`                      | Show agent skill                               | _(none)_                     |
 | `hunk.app.switchRepository`                    | Switch repository                              | `ctrl+o`                     |
+| `hunk.app.openFeedback`                        | Send feedback                                  | _(none)_                     |
 | `hunk.app.quit`                                | Quit                                           | `q`                          |
 | `hunk.app.refresh`                             | Refresh the review                             | `r`                          |
 | `hunk.app.toggleFocusArea`                     | Switch focus between files and filter          | `tab`                        |
 | `hunk.app.toggleHelp`                          | Toggle help                                    | `?`                          |
+| `hunk.imagePreview.toggle`                     | Toggle image preview                           | `i`                          |
 | `hunk.review.alignCurrentLineBottom`           | Align current line to viewport bottom          | _(none)_                     |
 | `hunk.review.alignCurrentLineCenter`           | Center current line in viewport                | _(none)_                     |
 | `hunk.review.alignCurrentLineTop`              | Align current line to viewport top             | _(none)_                     |
@@ -181,6 +183,7 @@ Review and shared commands:
 | `hunk.review.previousHunk`                     | Previous hunk                                  | `[`                          |
 | `hunk.review.previousNote`                     | Previous review note                           | _(none)_                     |
 | `hunk.review.replyToActiveNote`                | Reply to active review note                    | `R`                          |
+| `hunk.review.saveNote`                         | Save a draft review note                       | `ctrl+s`                     |
 | `hunk.review.scrollCodeLeft`                   | Scroll code left (shifted scrolls fast)        | `left`, `shift+left`         |
 | `hunk.review.scrollCodeRight`                  | Scroll code right (shifted scrolls fast)       | `right`, `shift+right`       |
 | `hunk.review.startNote`                        | Add a review note                              | `c`                          |
@@ -236,10 +239,17 @@ invoke these same public `hunk.*` commands.
 Routing precedence is host prompts and dialogs, menus/overlays, focused text
 inputs, an interactive file-view mode, a session extension keyboard mode, then
 the command table and focused review widget. Keys that belong to a dialog,
-menu, or focused text input — `Esc`, `Enter`, `Ctrl-S` while writing a note —
-are part of those widgets rather than commands, and are not remappable. Escape
-is also the reserved exit from each active extension mode, so an extension
-cannot trap the keyboard.
+menu, or focused text input — `Esc`, `Enter` — are part of those widgets rather
+than commands, and are not remappable. The note composer's save shortcut is the
+command `hunk.review.saveNote` (default `ctrl+s`) and is remappable; while the
+composer is focused it still wins over the command table, using the resolved
+chord. Escape is also the reserved exit from each active extension mode, so an
+extension cannot trap the keyboard.
+
+```toml
+[keybindings]
+"hunk.review.saveNote" = "ctrl+enter"   # Zellij-friendly; default is ctrl+s
+```
 
 `[keybindings]` is read from your user config only — never from a repository's
 `.hunk/config.toml`. Which keys do what is a property of your keyboard and your

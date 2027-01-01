@@ -10,7 +10,7 @@ import type {
 import {
   documentHighlightRunsForLine,
   loadDocumentHighlight,
-} from "../../diff/documentHighlightService";
+} from "../../syntax/documentHighlightService";
 import { cursorLineHighlightBg } from "../../diff/rowStyle";
 import { measureFileViewGeometry } from "../../fileViews/geometry";
 import { validateFileViewLayout } from "../../fileViews/layout";
@@ -160,7 +160,6 @@ describe("FileView custom rows", () => {
       path: file.path,
       language: "typescript",
       theme,
-      offloadLargeDiff: false,
     });
     const syntaxForeground = documentHighlightRunsForLine(highlighted, 0).find((run) => run.fg)?.fg;
     expect(syntaxForeground).toBeDefined();
@@ -275,7 +274,6 @@ describe("FileView custom rows", () => {
       path: file.path,
       language: "typescript",
       theme,
-      offloadLargeDiff: false,
     });
 
     for (const syntax of [false, true]) {
@@ -455,7 +453,6 @@ describe("FileView custom rows", () => {
           path: file.path,
           language: "typescript",
           theme,
-          offloadLargeDiff: false,
         }),
       ),
     );
@@ -538,14 +535,12 @@ describe("FileView custom rows", () => {
         path: file.path,
         language: "typescript",
         theme,
-        offloadLargeDiff: false,
       }),
       loadDocumentHighlight({
         text: rightText,
         path: file.path,
         language: "typescript",
         theme,
-        offloadLargeDiff: false,
       }),
     ]);
     const leftColor = documentHighlightRunsForLine(leftResult, 0).find(
@@ -717,7 +712,7 @@ describe("FileView custom rows", () => {
         frame.indexOf("BOUND PRESENTATION"),
       );
       expect(
-        setup.renderer.root.findDescendantById(reviewRowId("inline-note:note:file-view:bound:0")),
+        setup.renderer.root.findDescendantById(reviewRowId("inline-note:note:file-view:bound")),
       ).not.toBeNull();
     } finally {
       await act(async () => setup.renderer.destroy());
@@ -1000,7 +995,7 @@ describe("FileView custom rows", () => {
       await act(async () => setup.renderOnce());
       expect(
         setup.renderer.root.findDescendantById(
-          reviewRowId("inline-note:windowed-note:file-view:row-500:0"),
+          reviewRowId("inline-note:windowed-note:file-view:row-500"),
         ),
       ).not.toBeNull();
       expect(new Set(mounted)).toEqual(new Set([500, 501, 502, 503]));
@@ -1083,7 +1078,6 @@ describe("FileView custom rows", () => {
       path: file.path,
       language: "typescript",
       theme,
-      offloadLargeDiff: false,
     });
     const syntaxForeground = documentHighlightRunsForLine(highlighted, 0).find((run) => run.fg)?.fg;
     expect(syntaxForeground).toBeDefined();

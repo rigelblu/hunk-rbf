@@ -4,6 +4,7 @@ import type {
   MouseEvent as TuiMouseEvent,
   ScrollBoxRenderable,
 } from "@opentui/core";
+import { MouseButton } from "@opentui/core";
 import { flushSync, useRenderer, useTerminalDimensions } from "@opentui/react";
 import {
   Suspense,
@@ -18,8 +19,13 @@ import {
 } from "react";
 import type { ReviewStore } from "../core/review/store";
 import type { PersistedViewPreferences } from "../core/run/config";
+import { STATUS_COMMAND_NAMES } from "../core/run/statusCommandCatalog";
 import { HISTORY_COMMAND_NAMES } from "../core/run/historyCommandCatalog";
-import type { ExtensionReviewReloadResult } from "../extension-api/types";
+import { DOCUMENT_COMMAND_NAMES } from "../core/run/documentCommandCatalog";
+import type {
+  ExtensionCanonicalResolvedLayout,
+  ExtensionReviewReloadResult,
+} from "../extension-api/types";
 import { experimentalFeatureEnabled, resolveExperimentalDiffFiles } from "../core/run/experimental";
 import { DEFAULT_FILE_GAP, DEFAULT_HUNK_GAP } from "../core/run/reviewGap";
 import { DEFAULT_TAB_WIDTH } from "../core/run/tabWidth";
@@ -33,11 +39,7 @@ import {
 } from "../core/review/selectors";
 import type { CliInput, CursorLine, LayoutMode } from "../core/run/commandInputs";
 import { sanitizeTerminalLine } from "../lib/terminalText";
-import {
-  resolveExtensionFileViews,
-  resolveExtensionKeyboardModes,
-  resolveExtensionSessionOptions,
-} from "../extensions/apply";
+import { resolveExtensionKeyboardModes, resolveExtensionSessionOptions } from "../extensions/apply";
 import { projectExtensionReviewNotes } from "../extensions/reviewSnapshot";
 import type { ExtensionNotifyType, ExtensionLoadResult } from "../extensions/types";
 import type { ReviewProducer } from "../app/review/producer";
@@ -48,6 +50,7 @@ import type { ReloadedSessionResult, ReloadSessionOptions } from "../session/typ
 import { HelpDialog } from "./components/chrome/HelpDialog";
 import { MenuDropdown } from "./components/chrome/MenuDropdown";
 import { MenuBar } from "./components/chrome/MenuBar";
+import { responsiveActiveMenuSpec, responsiveMenuSpecs } from "./components/chrome/menu";
 import { ConfirmDialog, confirmDialogHeight } from "./components/chrome/ConfirmDialog";
 import { ExtensionDialog } from "./components/chrome/ExtensionDialog";
 import { ViewPreferenceQuitDialog } from "./components/chrome/ViewPreferenceQuitDialog";
@@ -68,6 +71,7 @@ import { useExtensionDialogController } from "./hooks/useExtensionDialogControll
 import { useExtensionEventContextProvider } from "./hooks/useExtensionEventContextProvider";
 import { useExtensionNotifications } from "./hooks/useExtensionNotifications";
 import { useExtensionPaneController } from "./hooks/useExtensionPaneController";
+import { useExtensionPresentationScope } from "./hooks/useExtensionPresentationScope";
 import { useExtensionReviewEvents } from "./hooks/useExtensionReviewEvents";
 import {
   useExtensionRuntimeBindings,
@@ -83,6 +87,10 @@ import { useHunkSessionBridge } from "./hooks/useHunkSessionBridge";
 import { useMenuController } from "./hooks/useMenuController";
 import { usePaneSlideAnimation } from "./hooks/usePaneSlideAnimation";
 import { useThemeSelectorController } from "./hooks/useThemeSelectorController";
+import {
+  useFeedbackFormController,
+  type SendFeedbackImpl,
+} from "./hooks/useFeedbackFormController";
 import { useTimedNotice } from "./hooks/useTimedNotice";
 import { useUserNoteComposer } from "./hooks/useUserNoteComposer";
 import { useTerminalReview, type AgentNoteGeometrySnapshot } from "./hooks/useTerminalReview";
@@ -103,6 +111,7 @@ import { buildExtensionAppCommands, extensionCommandKeyDefaults } from "./lib/ex
 import { createExtensionReviewReloadControls } from "./lib/extensionReviewReload";
 import {
   buildSessionCommands,
+  buildSessionFileViews,
   buildSessionLineHighlighters,
   isBundledExtensionId,
 } from "./lib/sessionRegistrations";
@@ -125,8 +134,9 @@ import { HUNK_FILES_PANE_KEY } from "../extensions/extensionIds";
 import { maxFileHeaderStatsWidth } from "./lib/fileHeader";
 import { setMouseCapture } from "./lib/mouseCapture";
 import { openSelectedFileInEditor } from "./lib/openInEditor";
-import { resolveResponsiveLayout } from "./lib/responsive";
+import { resolveResponsiveLayout, resolveResponsiveViewport } from "./lib/responsive";
 import type { WorkspaceRefreshRequest } from "./currentReviewRefresh";
+import { useActivePaneController } from "./hooks/useActivePaneController";
 import { ThemeController } from "./theme/controller";
 import {
   createExtensionPromptControls,
@@ -150,6 +160,9 @@ const FAST_CODE_HORIZONTAL_SCROLL_COLUMNS = 8;
 
 const LazyAgentSkillDialog = lazy(async () => ({
   default: (await import("./components/chrome/AgentSkillDialog")).AgentSkillDialog,
+}));
+const LazyFeedbackDialog = lazy(async () => ({
+  default: (await import("./components/chrome/FeedbackDialog")).FeedbackDialog,
 }));
 const LazyThemeSelectorDialog = lazy(async () => ({
   default: (await import("./components/chrome/ThemeSelectorDialog")).ThemeSelectorDialog,
@@ -183,10 +196,12 @@ export function App({
   reviewProducer,
   runWorkspaceWrite,
   themeController,
-  returnToHistory = process.env.HUNK_RETURN_TO_HISTORY === "1",
+  initialFilePath,
+  returnToSurface = process.env.HUNK_RETURN_TO_HISTORY === "1" ? "history" : undefined,
   historyMutationFlow,
   watchRuntime,
   workspaceFileWriter,
+  sendFeedback,
 }: {
   bootstrap: AppBootstrap;
   /** Whether this surface may replace the session-owned extension registry. */
@@ -220,12 +235,16 @@ export function App({
   runWorkspaceWrite: WorkspaceWriteRunner;
   /** Session-owned committed theme state shared across routed surfaces. */
   themeController?: ThemeController;
-  /** Present quit as returning to the owning history surface. */
-  returnToHistory?: boolean;
+  /** Present quit as returning to the owning status or history surface. */
+  returnToSurface?: "history" | "status";
+  /** Reveal a launch-selected path within the full comparison, only on first mount. */
+  initialFilePath?: string;
   /** Borrow the session's retained result without owning its mutation lifecycle. */
   historyMutationFlow?: HistoryMutationFlowController;
   watchRuntime?: WatchedInputRuntime;
   workspaceFileWriter?: WorkspaceFileWriter;
+  /** Send a confirmed feedback submission. Tests inject one; the default loads the real sender. */
+  sendFeedback?: SendFeedbackImpl;
 }) {
   const SIDEBAR_MIN_WIDTH = 22;
   const DIFF_MIN_WIDTH = 48;
@@ -244,17 +263,28 @@ export function App({
     () => resolveExperimentalDiffFiles(bootstrap.changeset.files, bootstrap.input.options),
     [bootstrap.changeset.files, bootstrap.input.options.experimental],
   );
+  const extensions = bootstrap.extensions as ExtensionLoadResult | undefined;
   // App computes layout geometry below this hook call, so the controller reads
   // the current values through a ref instead of a render-time parameter.
   const noteGeometryRef = useRef<AgentNoteGeometrySnapshot | null>(null);
   const [lineCursors, setLineCursors] = useState<LineCursor[]>([]);
   const [reviewVerticalStops, setReviewVerticalStops] = useState<ReviewVerticalStop[]>([]);
+  const getReviewGeneration = useCallback(
+    () => reviewProducer?.getPositionedReviewState()?.generation ?? null,
+    [reviewProducer],
+  );
+  const presentationScope = useExtensionPresentationScope({
+    extensions,
+    files: reviewFiles,
+    getGeneration: getReviewGeneration,
+  });
   const review = useTerminalReview({
     files: reviewFiles,
     initialShowAgentNotes: bootstrap.initialShowAgentNotes ?? false,
     lineCursors,
     reviewVerticalStops,
     noteGeometry: noteGeometryRef,
+    presentationScope: presentationScope.scope,
     sourceLabel: bootstrap.changeset.sourceLabel,
     stmlEnabled,
   });
@@ -262,6 +292,13 @@ export function App({
     onReviewStoreChange?.(review.store);
     return () => onReviewStoreChange?.(null);
   }, [onReviewStoreChange, review.store]);
+  const initialNavigationApplied = useRef(false);
+  useEffect(() => {
+    if (initialNavigationApplied.current) return;
+    initialNavigationApplied.current = true;
+    const file = reviewFiles.find((file) => file.path === initialFilePath);
+    if (file) review.selectFile(file.id, { alignFileHeaderTop: true });
+  }, [initialFilePath, reviewFiles, review.selectFile]);
   // The producer plans brokered actions against the store this controller owns, so a
   // remote action and a key press reach the same state through the same intent path.
   // AppHost detaches the previous store while committing a reload; this child layout
@@ -303,7 +340,12 @@ export function App({
   const [historyWorkspaceNames] = useState(() => bootstrap.input.options.historyWorkspaceNames);
   const [showHelp, setShowHelp] = useState(false);
   const [showAgentSkill, setShowAgentSkill] = useState(false);
+  const feedbackEnabled = bootstrap.feedbackEnabled ?? true;
+  const feedback = useFeedbackFormController({ enabled: feedbackEnabled, sendFeedback });
   const [storedFocusArea, setFocusArea] = useState<StoredFocusArea>("files");
+  // Bumped when printable input is held for a draft editor that has not mounted
+  // yet, so the flush retries after every commit that could have mounted it.
+  const [draftInputRevision, setDraftInputRevision] = useState(0);
   const { text: sessionNoticeText, show: showSessionNotice } = useTimedNotice(4_000);
   // Keep an incompatible-daemon notice until the broker reconnects; timed notices must not clear it.
   const [daemonNoticeText, setDaemonNoticeText] = useState<string | null>(null);
@@ -316,7 +358,6 @@ export function App({
   const filterPromptOpen =
     statusLineState.prompt !== null && statusLineState.prompt.id === filterPromptIdRef.current;
   const focusArea: FocusArea = filterPromptOpen ? "filter" : storedFocusArea;
-  const extensions = bootstrap.extensions as ExtensionLoadResult | undefined;
   const pendingTrustRepoRoot = extensions?.pendingTrustRepoRoot;
   const extensionToast = useExtensionNotifications(extensions?.notifications);
   const [ownedThemeController] = useState(
@@ -405,10 +446,9 @@ export function App({
     () => (cursorLine === "off" ? null : review.lineCursor),
     [cursorLine, review.lineCursor],
   );
-  const sessionFileViews = useMemo(
-    () => (extensions ? resolveExtensionFileViews(extensions.registry).views : []),
-    [extensions],
-  );
+  // Bundled file views compose ahead of the user registry's, so Hunk's own image preview is
+  // offered under `--no-extensions` too.
+  const sessionFileViews = useMemo(() => buildSessionFileViews(extensions?.registry), [extensions]);
   const sessionKeyboardModes = useMemo(
     () => (extensions ? resolveExtensionKeyboardModes(extensions.registry).modes : []),
     [extensions],
@@ -430,18 +470,23 @@ export function App({
     () => (cursorLine === "off" ? null : review.getLineCursor()),
     [cursorLine, review.getLineCursor],
   );
+  const resolvedLayoutRef = useRef<ExtensionCanonicalResolvedLayout>("unified");
+  const getResolvedLayout = useCallback(() => resolvedLayoutRef.current, []);
   const extensionRuntime = useExtensionRuntimeBridge({
     extensions,
     files: filteredFiles,
     getActiveLineCursor: getActiveExtensionLineCursor,
     getSelection: review.getSelection,
+    getLayout: getResolvedLayout,
     reviewGeneration: bootstrap,
     reviewProducer,
+    createPresentationControls: presentationScope.createControls,
   });
   const {
     commandControls: extensionCommandControls,
     createNavigation: createExtensionNavigation,
     createReviewCapabilityLease,
+    createPresentationControls: createExtensionPresentationControls,
     createReviewControls: createExtensionReviewControls,
     getCommittedFileViews: getExtensionFileViews,
     getRenderFileViews: getRenderExtensionFileViews,
@@ -451,9 +496,9 @@ export function App({
   } = extensionRuntime;
   const jumpToFile = useCallback(
     (fileId: string, options?: { alignFileHeaderTop?: boolean }) => {
-      review.selectFile(fileId, { alignFileHeaderTop: options?.alignFileHeaderTop });
+      review.selectVisibleFile(fileId, { alignFileHeaderTop: options?.alignFileHeaderTop });
     },
-    [review.selectFile],
+    [review.selectVisibleFile],
   );
 
   const openAgentNotes = useCallback(() => {
@@ -474,7 +519,7 @@ export function App({
     configPath: bootstrap.viewPreferencesConfigPath,
     pagerMode,
     promptSaveViewPreferences:
-      bootstrap.input.options.promptSaveViewPreferences !== false && !returnToHistory,
+      bootstrap.input.options.promptSaveViewPreferences !== false && !returnToSurface,
     transientViewPreferences: extensionSessionOptions.transientViewPreferences,
     onQuit,
     showNotice: showSessionNotice,
@@ -547,8 +592,7 @@ export function App({
 
   const bodyPadding = pagerMode ? 0 : BODY_PADDING;
   const bodyWidth = Math.max(0, terminal.width - bodyPadding);
-  const responsiveLayout = resolveResponsiveLayout(layoutMode, terminal.width);
-  const resolvedLayout = responsiveLayout.layout;
+  const responsiveShowsSidebar = resolveResponsiveViewport(terminal.width) !== "tight";
   const canForceShowSidebar =
     bodyWidth >= SIDEBAR_MIN_WIDTH + EXTENSION_PANE_DIVIDER_SIZE + DIFF_MIN_WIDTH;
   // Derive host contributions from current state so filters and notices cannot go stale.
@@ -618,7 +662,7 @@ export function App({
     minReviewWidth: DIFF_MIN_WIDTH,
     notifyWarning: showPaneWarning,
     pagerMode,
-    responsiveShowsSidebar: responsiveLayout.showSidebar,
+    responsiveShowsSidebar,
   });
 
   const { animating: paneLayoutAnimating, layout: presentedPaneLayout } = usePaneSlideAnimation({
@@ -629,6 +673,13 @@ export function App({
     paneLayoutSettled,
     resizing: resizingPaneKey !== null,
   });
+
+  const visiblePaneKeys = useMemo(
+    () => paneLayout.panes.map(({ pane }) => pane.key),
+    [paneLayout.panes],
+  );
+  const { activePaneKey, activatePane, activateReview, paneSurfaceRef, reviewSurfaceRef } =
+    useActivePaneController({ renderer, visiblePaneKeys });
 
   useEffect(() => {
     if (resizingPaneKey === null) {
@@ -753,7 +804,11 @@ export function App({
           ...builtinCommandKeyDefaults(),
           ...extensionCommandKeyDefaults(registeredExtensionCommands),
         ],
-        inactiveCommandNames: HISTORY_COMMAND_NAMES,
+        inactiveCommandNames: new Set([
+          ...HISTORY_COMMAND_NAMES,
+          ...DOCUMENT_COMMAND_NAMES,
+          ...STATUS_COMMAND_NAMES,
+        ]),
         userBindings: bootstrap.keybindings,
       }),
     [bootstrap.keybindings, registeredExtensionCommands],
@@ -763,7 +818,10 @@ export function App({
     () =>
       buildExtensionAppCommands({
         registered: registeredExtensionCommands,
-        builtins: builtinCommandMatchProbes(resolvedCommandKeys),
+        // Save note is inactive without a draft, and a focused draft handles its keys first.
+        builtins: builtinCommandMatchProbes(resolvedCommandKeys).filter(
+          (c) => c.id !== "hunk.review.saveNote",
+        ),
         resolvedKeys: resolvedCommandKeys,
         runCommand: runExtensionCommand,
       }),
@@ -825,6 +883,19 @@ export function App({
     );
   }, [keymap, showSessionNotice]);
 
+  const diffPaneWidth = presentedPaneLayout.reviewBounds.width;
+  const diffPaneHeight = presentedPaneLayout.reviewBounds.height;
+  // Diff content leaves two outer columns: the first carries the annotation range rail and the
+  // second remains safety space beside the pane edge. Neither belongs to copy or wrap geometry.
+  const diffContentWidth = Math.max(0, diffPaneWidth - 2);
+  // Use the presented bounds so pane toggles, drags, and animations share rendering geometry.
+  const resolvedLayout = resolveResponsiveLayout(
+    layoutMode,
+    diffContentWidth,
+    bootstrap.input.options.autoSplitMinWidth,
+  );
+  resolvedLayoutRef.current = resolvedLayout;
+
   const reviewNotes = useMemo(
     () => projectExtensionReviewNotes(review.store.getSnapshot()),
     [review.stateRevision, review.store],
@@ -842,11 +913,6 @@ export function App({
       selectedHunkIndex,
       themeId,
     });
-  const diffPaneWidth = presentedPaneLayout.reviewBounds.width;
-  const diffPaneHeight = presentedPaneLayout.reviewBounds.height;
-  // Diff content leaves two outer columns: the first carries the annotation range rail and the
-  // second remains safety space beside the pane edge. Neither belongs to copy or wrap geometry.
-  const diffContentWidth = Math.max(0, diffPaneWidth - 2);
   // Publish the live note geometry for daemon-driven markup validation; the
   // note markup width mirrors what AgentInlineNote lays STML out at.
   noteGeometryRef.current = { layout: resolvedLayout, width: diffContentWidth };
@@ -1099,7 +1165,7 @@ export function App({
   const isInteractionActiveRef = useRef(false);
   // History turns `watch` on only for a review that follows its change.
   const liveReviewStatus = useLiveReviewStatus({
-    enabled: returnToHistory && bootstrap.input.options.watch === true,
+    enabled: returnToSurface === "history" && bootstrap.input.options.watch === true,
     content: bootstrap,
     store: statusLineStore,
   });
@@ -1143,17 +1209,19 @@ export function App({
     showNotice: showSessionNotice,
   });
 
-  const triggerEditSelectedFile = useCallback(() => {
+  const triggerEditSelectedFile = useCallback(async () => {
     const basePath = isVcsReviewInput(bootstrap.input)
       ? bootstrap.changeset.sourceLabel
       : undefined;
-    const message = openSelectedFileInEditor({
+    const message = await openSelectedFileInEditor({
       basePath,
       file: selectedFile,
       lineCursor: activeLineCursor,
       renderer,
       selectedHunk: review.selectedHunk,
     });
+
+    if (renderer.isDestroyed) return;
 
     if (message) {
       showSessionNotice(message);
@@ -1246,14 +1314,30 @@ export function App({
       },
       onSelectHunk: (fileId: string, hunkIndex: number) => {
         focusFiles();
-        review.selectHunk(fileId, hunkIndex);
+        review.selectVisibleHunk(fileId, hunkIndex);
       },
       onRevealLine: (fileId: string, side: "old" | "new", line: number) => {
         focusFiles();
         return review.revealLine(fileId, side, line);
       },
     }),
-    [focusFiles, jumpToFile, review.revealLine, review.selectHunk],
+    [focusFiles, jumpToFile, review.revealLine, review.selectVisibleHunk],
+  );
+
+  /** Report whether the host filter prompt owns typing, read live from the store. */
+  const isFilterPromptOpen = useCallback(() => {
+    const promptId = filterPromptIdRef.current;
+    return promptId !== null && statusLineStore.getSnapshot().prompt?.id === promptId;
+  }, [statusLineStore]);
+
+  /** Append printable input to the filter prompt's value before its input has mounted. */
+  const queueFilterInput = useCallback(
+    (text: string) => {
+      const prompt = statusLineStore.getSnapshot().prompt;
+      if (!prompt || prompt.id !== filterPromptIdRef.current) return;
+      statusLineStore.updatePromptValue(prompt.id, prompt.value + text);
+    },
+    [statusLineStore],
   );
 
   /** Toggle keyboard focus between the file list and the file filter. */
@@ -1282,16 +1366,20 @@ export function App({
     blurDraftNote,
     cancelDraftNote,
     focusDraftNote,
+    isDraftFocusPending,
     onActiveAddNoteAffordanceChange,
+    queueDraftInput,
     saveDraftNote,
     startUserNote,
     startUserNoteEdit,
     startUserNoteReply,
+    takePendingDraftInput,
     updateDraftNote,
   } = useUserNoteComposer({
     draftNote: review.draftNote,
     keyboardCursorEnabled: cursorLine !== "off",
     getLineCursor: review.getLineCursor,
+    getActiveNoteTarget: review.getActiveNoteTarget,
     startDraft: review.startUserNote,
     startEdit: review.startUserNoteEdit,
     startReply: review.startUserNoteReply,
@@ -1306,11 +1394,55 @@ export function App({
     publishEvent: publishNoteEvent,
   });
 
+  /**
+   * Deliver printable input held while the draft editor was still mounting.
+   *
+   * Nothing happens until the note editor owns the keyboard: the held input
+   * belongs at the caret, so it is inserted there and the editor's own
+   * content-change path keeps the semantic draft and its listeners in step.
+   */
+  const flushPendingDraftInput = useCallback(() => {
+    if (focusArea !== "note") return;
+    const editor = renderer.currentFocusedEditor;
+    if (!editor) return;
+    const pendingInput = takePendingDraftInput();
+    if (pendingInput.length > 0) {
+      editor.editBuffer.insertText(pendingInput);
+    }
+  }, [focusArea, renderer, takePendingDraftInput]);
+
+  /** Hand the keyboard to the mounted draft editor after delivering held input. */
+  const focusMountedDraftNote = useCallback(() => {
+    flushPendingDraftInput();
+    focusDraftNote();
+  }, [flushPendingDraftInput, focusDraftNote]);
+
+  /** Hold one printable character for the mounting editor, retrying after its commit. */
+  const queuePendingDraftInput = useCallback(
+    (text: string) => {
+      queueDraftInput(text);
+      setDraftInputRevision((revision) => revision + 1);
+    },
+    [queueDraftInput],
+  );
+
+  useEffect(() => {
+    if (draftInputRevision === 0) return;
+    flushPendingDraftInput();
+  }, [draftInputRevision, flushPendingDraftInput]);
+
   const reviewSnapshot = review.store.getSnapshot();
   const activeNoteId = selectActiveStoredReviewNote(reviewSnapshot)?.note.id;
   const activeEditableNoteId = selectActiveEditableReviewNoteId(reviewSnapshot);
   const activeReplyableNoteId = selectActiveReplyableReviewNoteId(reviewSnapshot);
   const activeRemovableNote = selectActiveRemovableReviewNote(reviewSnapshot);
+
+  // The current line owns implicit comment targeting. A hover affordance armed at an
+  // earlier pointer position retires whenever the cursor moves, so stepping or scrolling
+  // cannot leave a stale hover target between the visible highlight and the next note.
+  useEffect(() => {
+    onActiveAddNoteAffordanceChange(null);
+  }, [onActiveAddNoteAffordanceChange, review.lineCursor]);
 
   // One dispatch table for every app-level shortcut: the built-in commands
   // over App's live callbacks, then extension commands, so built-ins always
@@ -1338,6 +1470,10 @@ export function App({
         canDeleteActiveNote: activeRemovableNote !== undefined && review.draftNote === null,
         canEditActiveNote: activeEditableNoteId !== undefined && review.draftNote === null,
         canReplyToActiveNote: activeReplyableNoteId !== undefined && review.draftNote === null,
+        get canSaveDraftNote() {
+          // Same-chunk saves can arrive before React commits the new draft.
+          return review.draftNote !== null || isDraftFocusPending();
+        },
         canRefreshCurrentInput,
         alignCurrentLine,
         applyFilePresentationToAllMatching,
@@ -1359,6 +1495,7 @@ export function App({
         moveSelection: review.moveSelection,
         moveNoteCursor: review.moveNoteCursor,
         openAgentSkill,
+        openFeedback: feedbackEnabled ? feedback.open : undefined,
         openThemeSelector,
         requestQuit,
         switchRepository: onSwitchRepository ? requestRepositorySwitch : undefined,
@@ -1375,6 +1512,7 @@ export function App({
         startUserNote: () => {
           if (!selectionActionsRef.current?.comment()) startUserNote();
         },
+        saveDraftNote: () => saveDraftNote(renderer.currentFocusedEditor?.plainText),
         toggleAgentNotes,
         toggleCopyDecorations,
         toggleFocusArea,
@@ -1388,8 +1526,8 @@ export function App({
         triggerEditSelectedFile,
         triggerRefreshCurrentInput,
       }).map((command) =>
-        returnToHistory && command.id === "hunk.app.quit"
-          ? { ...command, title: "Back to history" }
+        returnToSurface && command.id === "hunk.app.quit"
+          ? { ...command, title: `Back to ${returnToSurface}` }
           : command,
       ),
       ...extensionAppCommands.commands,
@@ -1410,6 +1548,7 @@ export function App({
     () => ({ delete: deleteNoteKeyLabel, edit: editNoteKeyLabel, reply: replyNoteKeyLabel }),
     [deleteNoteKeyLabel, editNoteKeyLabel, replyNoteKeyLabel],
   );
+  const draftSaveKeyLabel = findAppCommandById(appCommands, "hunk.review.saveNote")?.keyLabels[0];
   useExtensionRuntimeBindings({
     commands: appCommands,
     navigation: extensionNavigationBindings,
@@ -1465,7 +1604,6 @@ export function App({
     activeMenuEntries,
     activeMenuId,
     activeMenuItemIndex,
-    activeMenuSpec,
     activeMenuWidth,
     menuFocusRequest,
     activateCurrentMenuItem,
@@ -1504,6 +1642,7 @@ export function App({
     closeAgentSkill,
     closeHelp,
     closeMenu,
+    handleFeedbackKey: feedback.handleKey,
     acceptThemeSelector,
     cancelDraftNote,
     closeThemeSelector,
@@ -1521,9 +1660,14 @@ export function App({
     exitFileViewMode,
     sendFileViewModeKey,
     isKeyboardModeActive,
+    isDraftFocusPending,
+    queueDraftInput: queuePendingDraftInput,
+    flushDraftInput: flushPendingDraftInput,
     exitKeyboardMode,
     sendKeyboardModeKey,
     focusArea,
+    isFilterPromptOpen,
+    queueFilterInput,
     promptActive: statusLineState.prompt !== null,
     moveMenuItem,
     moveThemeSelector,
@@ -1533,7 +1677,6 @@ export function App({
     discardViewPreferencesAndQuit,
     neverAskToSaveViewPreferencesAndQuit,
     closeSaveConfigPrompt,
-    saveDraftNote,
     showAgentSkill,
     showHelp,
     switchMenu,
@@ -1562,6 +1705,10 @@ export function App({
     0,
   );
   const topTitle = `${sanitizeTerminalLine(bootstrap.changeset.title)}  ${changedFileCount} ${changedFileLabel}  +${totalAdditions}  -${totalDeletions}`;
+  const responsiveMenuLayout = responsiveMenuSpecs(menuSpecs, terminal.width, topTitle);
+  const activeMenuSpec = activeMenuId
+    ? responsiveActiveMenuSpec(responsiveMenuLayout, activeMenuId)
+    : undefined;
   const diffHeaderStatsWidth = maxFileHeaderStatsWidth(filteredFiles);
   const diffHeaderLabelWidth = Math.max(0, diffContentWidth - diffHeaderStatsWidth - 1);
   const diffSeparatorWidth = Math.max(0, diffContentWidth - 2);
@@ -1574,6 +1721,7 @@ export function App({
     return (
       <box
         key={pane.key}
+        ref={paneSurfaceRef(pane.key)}
         style={{
           position: "absolute",
           left: bodyPadding / 2 + bounds.x,
@@ -1585,6 +1733,7 @@ export function App({
         <ExtensionPaneHost
           registered={pane.registered}
           review={bootstrap.review ?? null}
+          reviewGeneration={getReviewGeneration()}
           files={filteredFiles}
           fileViews={getRenderExtensionFileViews()}
           selectedFileId={selection.file?.id ?? null}
@@ -1597,6 +1746,7 @@ export function App({
           showTopChrome={showMenuBar}
           keybindings={paneKeybindings}
           notify={(message, type) => extensions?.context.notify(message, type)}
+          presentation={createExtensionPresentationControls(pane.registered.extensionId)}
           onCopyText={(text) => {
             if (
               !renderer.isOsc52Supported?.() ||
@@ -1615,14 +1765,20 @@ export function App({
           }}
           onSelectHunk={(fileId, hunkIndex) => {
             focusFiles();
-            review.selectHunk(fileId, hunkIndex);
+            review.selectVisibleHunk(fileId, hunkIndex);
           }}
           onRevealLine={(fileId, side, line) => {
             focusFiles();
             return review.revealLine(fileId, side, line);
           }}
+          onActivateSurface={activatePane}
           onRenderFailure={
-            pane.key === HUNK_FILES_PANE_KEY ? undefined : () => reportPaneRenderFailure(pane)
+            pane.key === HUNK_FILES_PANE_KEY
+              ? undefined
+              : () => {
+                  presentationScope.clearExtensionScope(pane.registered.extensionId);
+                  reportPaneRenderFailure(pane);
+                }
           }
         />
       </box>
@@ -1633,6 +1789,7 @@ export function App({
   // so a fast motion or a sidebar projection swap cannot transfer the gesture to a transient row.
   const beginCapturedPaneResize = (planned: PlannedPane, event: TuiMouseEvent) => {
     if (!beginPaneResize(planned, event)) return;
+    activatePane(planned.pane.key);
     if (paneResizeCaptureRef.current) {
       setMouseCapture(renderer, paneResizeCaptureRef.current);
     }
@@ -1640,7 +1797,7 @@ export function App({
   };
 
   const renderDivider = (planned: PlannedPane) =>
-    planned.divider && !paneLayoutAnimating ? (
+    !paneLayoutAnimating ? (
       <box
         key={`${planned.pane.key}:divider`}
         style={{
@@ -1655,7 +1812,9 @@ export function App({
           orientation={planned.divider.width === 1 ? "vertical" : "horizontal"}
           width={planned.divider.width}
           height={planned.divider.height}
+          isActive={activePaneKey === planned.pane.key}
           isResizing={resizingPaneKey === planned.pane.key}
+          resizable={planned.resizable}
           theme={activeTheme}
           onMouseDown={(event) => beginCapturedPaneResize(planned, event)}
           onMouseDrag={updatePaneResize}
@@ -1721,6 +1880,10 @@ export function App({
         {presentedPaneLayout.panes.map(renderPane)}
         {presentedPaneLayout.panes.map(renderDivider)}
         <box
+          ref={reviewSurfaceRef}
+          onMouseDown={(event) => {
+            if (event.button === MouseButton.LEFT) activateReview();
+          }}
           style={{
             position: "absolute",
             left: bodyPadding / 2 + presentedPaneLayout.reviewBounds.x,
@@ -1741,10 +1904,16 @@ export function App({
             fileViews={fileViewLayouts}
             content={bootstrap.changeset}
             files={filteredFiles}
+            emptyStateMessage={
+              reviewFiles.length === 0
+                ? "No changes to review."
+                : "No files match the current filter."
+            }
+            visibleHunkIndexesByFileId={review.visibleHunkIndexesByFileId}
             semanticFileIdentities={semanticFileIdentities}
-            offloadLargeDiff={bootstrap.input.options.fast === true}
             lineHighlights={paintedLineHighlights}
             pagerMode={pagerMode}
+            scrollFocused={pagerMode && focusArea === "files"}
             screenTop={diffPaneScreenTop}
             showTopChrome={showMenuBar}
             skipInitialIntermediateRender={Boolean(onFirstFrameReady)}
@@ -1767,6 +1936,7 @@ export function App({
             tabWidth={tabWidth}
             fileGap={fileGap}
             hunkGap={hunkGap}
+            scrollOff={bootstrap.initialScrollOff}
             wheelScrollLines={bootstrap.initialWheelScrollLines}
             wrapLines={wrapLines}
             wrapToggleScrollTop={wrapToggleScrollTopRef.current}
@@ -1790,15 +1960,17 @@ export function App({
             onRemoveLiveNote={review.removeLiveComment}
             onRemoveUserNote={review.removeUserNote}
             onSaveDraftNote={saveDraftNote}
+            draftSaveKeyLabel={draftSaveKeyLabel}
             onStartUserNoteAtHunk={startUserNote}
             onUpdateDraftNote={updateDraftNote}
             onBlurDraftNote={blurDraftNote}
             onCancelDraftNote={cancelDraftNote}
-            onFocusDraftNote={focusDraftNote}
+            onFocusDraftNote={focusMountedDraftNote}
             onScrollCodeHorizontally={(delta) => {
               scrollCodeHorizontally(delta * FAST_CODE_HORIZONTAL_SCROLL_COLUMNS);
             }}
             onCopyFeedback={showTransientNotice}
+            onActivateSurface={activateReview}
             onFileViewRowFailure={reportFileViewRowFailure}
             onSelectFile={jumpToFile}
             onToggleGap={review.toggleGap}
@@ -1867,6 +2039,17 @@ export function App({
             theme={baseTheme}
             onClose={closeAgentSkill}
             onCopyPrompt={copyAgentSkillPrompt}
+          />
+        </Suspense>
+      ) : null}
+
+      {feedback.isOpen ? (
+        <Suspense fallback={null}>
+          <LazyFeedbackDialog
+            controller={feedback}
+            terminalHeight={terminal.height}
+            terminalWidth={terminal.width}
+            theme={baseTheme}
           />
         </Suspense>
       ) : null}

@@ -1859,6 +1859,86 @@ describe("App interactions", () => {
     }
   });
 
+  test("live agent reply keeps an open reply draft accepting input", async () => {
+    const dir = mkdtempSync(join(process.cwd(), ".hunk-session-live-reply-"));
+    const left = join(dir, "before.ts");
+    const right = join(dir, "after.ts");
+    writeFileSync(left, "export const answer = 41;\n");
+    writeFileSync(right, "export const answer = 42;\n");
+
+    const bootstrap = await loadAppBootstrap({
+      kind: "diff",
+      left,
+      right,
+      options: { mode: "unified" },
+    });
+    const { dispatchCommand, hostClient } = createMockHostClient();
+    const setup = await testRender(<AppHost bootstrap={bootstrap} hostClient={hostClient} />, {
+      width: 160,
+      height: 30,
+    });
+
+    try {
+      await flush(setup);
+
+      let rootId = "";
+      await act(async () => {
+        const result = (await dispatchCommand({
+          type: "command",
+          requestId: "comment-root",
+          command: "comment",
+          input: {
+            sessionId: "session-1",
+            filePath: "after.ts",
+            side: "new",
+            line: 1,
+            summary: "ROOT1196",
+            reveal: true,
+          },
+        })) as { commentId: string };
+        rootId = result.commentId;
+      });
+      const rootFrame = await waitForFrame(setup, (frame) => frame.includes("ROOT1196"));
+      const rootLines = rootFrame.split("\n");
+      const rootY = rootLines.findIndex((line) => line.includes("ROOT1196"));
+
+      await act(async () => {
+        await setup.mockMouse.click(rootLines[rootY]!.indexOf("ROOT1196"), rootY);
+      });
+      await flush(setup);
+      await act(async () => {
+        await setup.mockInput.typeText("R");
+      });
+      await flush(setup);
+      await act(async () => {
+        await setup.mockInput.typeText("DRAFT");
+      });
+      await waitForFrame(setup, (frame) => frame.includes("DRAFT"));
+
+      // The live reply lands ahead of the open draft in the same thread.
+      await act(async () => {
+        await dispatchCommand({
+          type: "command",
+          requestId: "comment-reply",
+          command: "comment",
+          input: { sessionId: "session-1", replyTo: rootId, summary: "LIVE1196", reveal: false },
+        });
+      });
+      await waitForFrame(setup, (frame) => frame.includes("LIVE1196"));
+
+      await act(async () => {
+        await setup.mockInput.typeText("AFTER");
+      });
+      const frame = await waitForFrame(setup, (current) => current.includes("DRAFTAFTER"));
+      expect(frame).toContain("DRAFTAFTER");
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+
   test("session reload cannot opt a normal launch into experimental STML", async () => {
     const dir = mkdtempSync(join(process.cwd(), ".hunk-session-experimental-reload-"));
     const left = join(dir, "before.ts");
@@ -2957,6 +3037,25 @@ describe("App interactions", () => {
     }
   });
 
+  test("an empty loaded review does not claim that a filter hid its files", async () => {
+    const bootstrap = createBootstrap();
+    bootstrap.changeset = { ...bootstrap.changeset, files: [] };
+    const setup = await testRender(<AppHost bootstrap={bootstrap} />, {
+      width: 120,
+      height: 24,
+    });
+
+    try {
+      await flush(setup);
+      expect(setup.captureCharFrame()).toContain("No changes to review.");
+      expect(setup.captureCharFrame()).not.toContain("current filter");
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+    }
+  });
+
   test("filter focus accepts typed input and narrows the visible file set", async () => {
     const setup = await testRender(<AppHost bootstrap={createBootstrap()} />, {
       width: 240,
@@ -2979,6 +3078,40 @@ describe("App interactions", () => {
       expect(frame).toContain("filter:");
       expect(frame).toContain("zzz");
       expect(frame).toContain("No files match the current filter.");
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+    }
+  });
+
+  test("typing in the same input chunk as Tab fills the filter instead of running shortcuts", async () => {
+    const setup = await testRender(<AppHost bootstrap={createBootstrap()} />, {
+      width: 240,
+      height: 24,
+    });
+
+    try {
+      await flush(setup);
+
+      // Tab and the text arrive together, before any render can mount the filter input;
+      // `t` would otherwise open the theme selector.
+      await act(async () => {
+        await setup.mockInput.typeText("\ttzz");
+      });
+      await flush(setup);
+
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain("filter: tzz");
+      expect(frame).toContain("No files match the current filter.");
+      expect(frame).not.toContain("Theme");
+
+      // Once mounted, the input continues after the held text.
+      await act(async () => {
+        await setup.mockInput.typeText("x");
+      });
+      await flush(setup);
+      expect(setup.captureCharFrame()).toContain("filter: tzzx");
     } finally {
       await act(async () => {
         setup.renderer.destroy();
@@ -3665,6 +3798,64 @@ describe("App interactions", () => {
       expect(activeRow).toBe(initialActiveRow + 8);
       expect(draftRow).toBe(activeRow + 1);
       expect(followingRow).toBeGreaterThan(followingRowBefore);
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+    }
+  });
+
+  test("stepping the cursor retires a stale hover before the next draft opens", async () => {
+    const setup = await testRender(
+      <AppHost bootstrap={createLineScrollBootstrap(false, "unified")} />,
+      {
+        width: 120,
+        height: 26,
+      },
+    );
+
+    try {
+      await flush(setup);
+      await act(async () => {
+        await Bun.sleep(60);
+        await setup.renderOnce();
+      });
+
+      // Hover the row showing line02 so its add-note affordance arms.
+      const frame = setup.captureCharFrame();
+      const hover = frame
+        .split("\n")
+        .map((line, index) => [index, line] as const)
+        .find(([, line]) => line.includes("export const line02 = 2;"));
+      expect(hover).toBeDefined();
+      await act(async () => {
+        await setup.mockMouse.moveTo(10, hover![0]);
+        await setup.renderOnce();
+      });
+      await waitForFrame(setup, (next) => next.includes("[+]"));
+
+      // Step the cursor down several lines; the pointer stays where it was.
+      await act(async () => {
+        await setup.mockInput.pressKeys(["\x1b[B", "\x1b[B", "\x1b[B"]);
+      });
+      await flush(setup);
+      await act(async () => {
+        await Bun.sleep(60);
+        await setup.renderOnce();
+      });
+
+      // The draft must anchor at the stepped cursor, not the stale hover row.
+      await act(async () => {
+        await setup.mockInput.pressKey("c");
+      });
+      await flush(setup);
+      await act(async () => {
+        await Bun.sleep(60);
+        await setup.renderOnce();
+      });
+
+      const withDraft = setup.captureCharFrame();
+      expect(withDraft).toMatch(/Draft note.*L4/);
     } finally {
       await act(async () => {
         setup.renderer.destroy();

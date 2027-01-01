@@ -6,12 +6,12 @@ import { ReviewProducer } from "../app/review/producer";
 import { reviewDescriptorAfterReload, reviewDescriptorResourceCwd } from "../app/delegatedReview";
 import { loadConfiguredSessionBootstrap } from "../app/sessionBootstrap";
 import { getBundledVcsCatalog } from "../app/vcsCatalog";
-import { restoreFileLanguageRegistrations } from "../core/changeset/fileLanguage";
-import { resolveConfiguredCliInput } from "../core/run/config";
+import { restoreFileLanguageRegistrations } from "../core/documents/fileLanguage";
+import { persistedViewPreferencesFromOptions, resolveConfiguredCliInput } from "../core/run/config";
 import { resolveRuntimeCliInput } from "../core/process/terminal";
 import type { StartupNotice } from "../core/process/startupNotice";
 import type { AppBootstrap } from "../core/bootstrap";
-import type { CliInput } from "../core/run/commandInputs";
+import type { CliInput, CommonOptions } from "../core/run/commandInputs";
 import type { ExtensionReviewReloadResult } from "../extension-api/types";
 import type { ExtensionLoadResult } from "../extensions/types";
 import {
@@ -36,6 +36,7 @@ import {
 } from "../app/session/reloadBounds";
 import type { HunkSessionBrokerClient } from "../session/broker/brokerClient";
 import type { ReloadSessionOptions } from "../session/types";
+import type { SendFeedbackImpl } from "./hooks/useFeedbackFormController";
 import { App } from "./App";
 import type { WorkspaceRefreshRequest } from "./currentReviewRefresh";
 import { ReviewReloadHeldError } from "./reviewReloadHeld";
@@ -51,6 +52,7 @@ import { trackLiveAppearance } from "./theme/liveAppearance";
 import type { ReviewStore } from "../core/review/store";
 import type { PersistedViewPreferences } from "../core/run/config";
 import type { HistoryMutationFlowController } from "./log/HistoryMutationFlowController";
+import { applySessionViewPreferences } from "./session/viewPreferences";
 
 /** Build the stable refusal returned once quit becomes terminal for reload coordination. */
 function reloadRefusedDuringShutdown() {
@@ -63,7 +65,19 @@ function describeExtensionReloadFailure(error: unknown) {
   return `Failed to reload the current review: ${detail}`;
 }
 
-/** Keep one live Hunk app mounted while allowing daemon-driven session reloads. */
+/** Keep absent CLI flags from clearing a retained effective option, including explicit false values. */
+function definedReviewOptions(options: CommonOptions): CommonOptions {
+  return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
+}
+
+/**
+ * Rebuild the mounted review for broker, watch, manual and post-write refreshes.
+ *
+ * The host serializes loading, extension adoption and broker/content/React commit ordering.
+ * Status-owned reviews retain launch config and live preferences independently of source cwd;
+ * ordinary reviews rediscover config. App retains interaction state during soft reloads, and
+ * the reload commit gate keeps quit wholly before or after publication and adoption.
+ */
 export function AppHost({
   bootstrap,
   externalQuitSignal,
@@ -76,6 +90,10 @@ export function AppHost({
   onSwitchRepository,
   returnToHistory = false,
   historyMutationFlow,
+  returnToSurface = returnToHistory ? "history" : undefined,
+  initialFilePath,
+  sessionCustomThemes,
+  retainLaunchConfig = false,
   extensionSession,
   extensionOwnership,
   onRequestSessionShutdown,
@@ -86,6 +104,7 @@ export function AppHost({
   themeController,
   watchRuntime,
   workspaceFileWriter,
+  sendFeedback,
   bunVersion = Bun.version,
 }: {
   bootstrap: AppBootstrap;
@@ -107,6 +126,14 @@ export function AppHost({
   returnToHistory?: boolean;
   /** Retained session history result, available only to reviews opened from history. */
   historyMutationFlow?: HistoryMutationFlowController;
+  /** Present quit as returning to an owning status or history surface. */
+  returnToSurface?: "history" | "status";
+  /** Reveal a launch-selected path within the full comparison, only on first mount. */
+  initialFilePath?: string;
+  /** Keep the owning session's custom palettes across source-target reloads. */
+  sessionCustomThemes?: AppBootstrap["customThemes"];
+  /** Reload source content without rediscovering a status-owned session's launch configuration. */
+  retainLaunchConfig?: boolean;
   /** Session authority shared by every routed surface in this process. */
   extensionSession: ExtensionSession;
   /** Whether this surface may ask the session to adopt a replacement registry. */
@@ -128,6 +155,8 @@ export function AppHost({
   themeController?: ThemeController;
   watchRuntime?: WatchedInputRuntime;
   workspaceFileWriter?: WorkspaceFileWriter;
+  /** Send a confirmed feedback submission; tests inject one so they never reach Modem. */
+  sendFeedback?: SendFeedbackImpl;
   /** Runtime identity injection for reload compatibility tests. */
   bunVersion?: string;
 }) {
@@ -160,6 +189,17 @@ export function AppHost({
   const extensionLifecycleEnabled = initialBootstrap.extensions !== undefined;
   const [activeBootstrap, setActiveBootstrap] = useState(initialBootstrap);
   const activeBootstrapRef = useRef(initialBootstrap);
+  const [launchBootstrap] = useState(initialBootstrap);
+  const sessionPreferencesRef = useRef(
+    persistedViewPreferencesFromOptions(initialBootstrap.input.options),
+  );
+  const retainViewPreferences = useCallback(
+    (preferences: PersistedViewPreferences) => {
+      sessionPreferencesRef.current = preferences;
+      onViewPreferencesChange?.(preferences);
+    },
+    [onViewPreferencesChange],
+  );
   const reviewIdentityRef = useRef({
     input: initialBootstrap.input,
     cwd: reviewDescriptorResourceCwd(
@@ -183,7 +223,6 @@ export function AppHost({
   // Experimental capabilities are launch authority: remote/watch reloads may replace content,
   // but opting in or out requires starting a new Hunk process.
   const launchExperimental = initialBootstrap.input.options.experimental === true;
-  const launchFast = initialBootstrap.input.options.fast === true;
   // Extension authority is launch authority for the same reason. A reload command
   // names *content* to reopen — `hunk session reload <id> -- diff` — and is parsed
   // fresh, so it carries none of the extension flags the session was launched
@@ -308,16 +347,23 @@ export function AppHost({
 
       const currentBootstrap = activeBootstrapRef.current;
 
-      // Re-run the same startup normalization pipeline used on first launch so reloads honor
-      // runtime defaults and config layering instead of assuming `nextInput` is already final.
-      // `sourcePath` matters for daemon-driven reloads that ask Hunk to reopen content from a
-      // different working directory than the process originally started in.
+      // Ordinary reviews rediscover config; status-owned reviews retain launch authority.
+      // Caller options still override the effective baseline, while sourcePath independently
+      // chooses the content cwd. Live preferences also seed bare broker reloads.
       const runtimeInput = resolveRuntimeCliInput({
         ...nextInput,
         options: {
-          ...nextInput.options,
+          ...(retainLaunchConfig
+            ? applySessionViewPreferences(
+                { ...launchBootstrap, input: reviewIdentityRef.current.input },
+                {
+                  ...sessionPreferencesRef.current,
+                  theme: activeThemeController.getSnapshot().themeId,
+                },
+              ).input.options
+            : {}),
+          ...(retainLaunchConfig ? definedReviewOptions(nextInput.options) : nextInput.options),
           experimental: launchExperimental,
-          fast: launchFast,
           extensions: launchExtensionsEnabled,
           extensionPaths: launchExtensionPaths,
           extensionSelectionOverrides: launchExtensionSelectionOverrides,
@@ -349,10 +395,26 @@ export function AppHost({
         ? resolveExtensionVcsAdapters(currentExtensions.registry, baseVcsCatalog).adapters
         : [];
       const discoveryCatalog = extendVcsCatalog(baseVcsCatalog, currentAdapters);
-      let configured = resolveConfiguredCliInput(configInput, {
-        cwd,
-        vcsCatalog: discoveryCatalog,
-      });
+      let configured = retainLaunchConfig
+        ? {
+            input: {
+              ...runtimeInput,
+              options: {
+                ...runtimeInput.options,
+                theme: nextCliThemeOverride ?? launchBootstrap.configuredThemePreference,
+              },
+            },
+            customThemes: [...(sessionCustomThemes ?? launchBootstrap.customThemes ?? [])],
+            // Borrowed reviews never rediscover extension selection; the owner supplies it below.
+            extensions: { enabled: false, paths: [], repoPaths: [], extensionConfigs: {} },
+            keybindings: launchBootstrap.keybindings ?? {},
+            feedbackEnabled: launchBootstrap.feedbackEnabled ?? true,
+            explicitVcsId: runtimeInput.options.vcs,
+            historyAutoRefreshUserLevel: false,
+            viewPreferencesConfigPath: launchBootstrap.viewPreferencesConfigPath,
+            startupNotices: launchBootstrap.startupNotices,
+          }
+        : resolveConfiguredCliInput(configInput, { cwd, vcsCatalog: discoveryCatalog });
       if (configured.input.options.watch) {
         assertReliableWatchRuntime(bunVersion);
       }
@@ -400,6 +462,7 @@ export function AppHost({
           cwd,
           extensions,
           initialThemeMode: activeThemeController.themeMode,
+          sessionCustomThemes,
           loadAtCwd: true,
           baseVcsCatalog,
         });
@@ -544,11 +607,13 @@ export function AppHost({
     [
       extensionLifecycleEnabled,
       extensionOwnership,
+      sessionCustomThemes,
+      retainLaunchConfig,
+      launchBootstrap,
       activeExtensionSession,
       activeThemeController,
       hostClient,
       launchExperimental,
-      launchFast,
       launchExtensionsEnabled,
       launchExtensionPaths,
       launchExtensionSelectionOverrides,
@@ -715,10 +780,11 @@ export function AppHost({
       noticeText={startupNoticeText}
       onQuit={quitAfterShutdownEvent}
       onFirstFrameReady={onFirstFrameReady}
-      onViewPreferencesChange={onViewPreferencesChange}
+      onViewPreferencesChange={retainViewPreferences}
+      returnToSurface={returnToSurface}
+      initialFilePath={initialFilePath}
       onReviewStoreChange={onReviewStoreChange}
       onSwitchRepository={onSwitchRepository}
-      returnToHistory={returnToHistory}
       historyMutationFlow={historyMutationFlow}
       onRegisterWorkspaceRefreshRequest={registerWorkspaceRefreshRequest}
       onReloadSession={reloadSession}
@@ -729,6 +795,7 @@ export function AppHost({
       themeController={activeThemeController}
       watchRuntime={watchRuntime}
       workspaceFileWriter={workspaceFileWriter}
+      sendFeedback={sendFeedback}
     />
   );
 }

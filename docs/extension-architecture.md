@@ -21,8 +21,8 @@ API object and registry collection (`packages/hunk/src/extensions/runExtension.t
   `packages/hunk/src/extensions/default/vcs/index.ts`; the app composition root
   (`app/vcsCatalog.ts`) loads them synchronously before config resolution, so backends exist
   without making core import the extension host. `default/ui/index.ts` is deliberately not part of
-  that list: the UI loads its bundled files pane, delegated review-info panes, and content search
-  registrations through `runExtensionFactory`, once per process. The private `packages/hunk-gh`
+  that list: the UI loads its bundled files pane, delegated review-info panes, content search, and
+  image preview registrations through `runExtensionFactory`, once per process. The private `packages/hunk-gh`
   workspace registers `hunk gh` through `default/core/index.ts` into each session-owned extension
   registry, so a delegated temporary patch follows the same shutdown lifetime as that session.
 
@@ -49,6 +49,42 @@ reserved ids (`hunk`, plus the base catalog's bundled backend ids), ids outside
 unsplittable), and the later of two sources claiming one id; each refusal is a
 load issue and costs only that extension. The rules themselves are stated in
 `packages/hunk/src/extensions/extensionIds.ts`.
+
+## Managed Git and npm installation
+
+`extensions/manage/source.ts` parses Git/local-checkout and npm specifications;
+`install.ts` owns staging, validation, promotion/rollback, and management operations
+for both backends. Existing untagged install records normalize as Git records.
+Git acquisition retains clone/ref and dependency behavior. `manage/npm.ts` invokes
+npm with scripts and automatic peer installation disabled, leaving registry,
+authentication, integrity checks, and dependency resolution to the package manager.
+npm locates the launch project's configuration with `npm prefix`; a temporary staging
+`.npmrc` preserves project/user/environment precedence while install runs from the
+launch directory to preserve relative configuration paths. The copy is removed before
+validation or promotion, including failed acquisitions, so project credentials are not
+persisted in the workspace.
+Local-mode and safety policy apply through both CLI flags and case/separator-normalized npm
+environment configuration so child npm processes cannot inherit conflicting settings.
+A randomized, non-existent script-shell path fails closed if npm attempts a hook
+anyway; this covers Git `prepare` behavior in npm versions that ignore suppression.
+
+Each npm install owns an isolated workspace containing its package and dependencies
+in their normal `node_modules` layout. A generated workspace-root `hunk` manifest
+points to the installed package's validated entries and retains its API requirement,
+so `discovery.ts` needs no registry-specific semantics and never scans dependencies.
+The runtime source hook uses Bun's compiler to preserve CommonJS exports as ESM when
+helpers require host modules; compiler-generated host require calls become static
+virtual imports so their lazy factories settle before helper evaluation. Dependencies
+stay external rather than being bundled into a parallel module graph.
+`manage/workspace.ts` recognizes package entries owned by npm records, including
+aliased paths; `hostRuntimeModules.ts` scopes host-import rewriting to their complete
+isolated module workspace so hoisted helpers can consume host peers. Neighboring
+installs, unrecorded folders, and Git source scopes are not widened.
+The single-entry ID derives from a bounded package-name prefix and full SHA-256;
+multiple entries follow existing manifest identity/order rules. CLI package aliases
+resolve to that storage name; updates persist the requested selector and resolved
+version separately. npm acquisition and validation failures clean staging and leave
+the previous directory and record untouched.
 
 ## One registry model, separate composition paths
 
@@ -106,6 +142,20 @@ render inside the app's React tree with working hooks. The module header
 documents why the obvious alternatives don't work (process-wide specifier
 claims break the host's lazy imports; the loaders resolve lazily so headless
 commands never pay OpenTUI's native-library extraction).
+
+The rewrite reads transpiled syntax and lexical scopes, so documentation strings,
+member calls, and locally bound `require` functions stay unchanged. Other bare
+package references resolve through `installedPackageResolution.ts` against the
+importer's real filesystem directory, including nested/subpath exports and
+Bun/Node import-versus-require conditions. Reachable ESM dependency files receive
+file-scoped hooks too, including relative helpers outside the entry directory;
+unrelated files and native CommonJS packages are not claimed by those hooks.
+Resolution failures do not fall back to the compiled loader, which can bypass
+blocked exports. Failed dynamic imports and runtime `require` calls target lazy
+failure modules so the extension can catch the error when the operation executes.
+The asynchronous source hook still cannot serve synchronous `require()` of
+JavaScript/CommonJS source; this change does not introduce a second evaluator
+to work around it.
 
 ## Four-edge pane system
 
@@ -389,14 +439,14 @@ immutable revision and parent identities, structured decorations, and the declar
 for a selected item. The host treats those ids as opaque and never constructs provider revision
 syntax or decides root/merge comparison semantics. History pages remain child-before-parent across
 the full cursor, including page boundaries; the extension conversion boundary validates that
-ordering before core or UI consumes it. API 31 also accepts optional immutable source scope
+ordering before core or UI consumes it. RBF API 31 also accepts optional immutable source scope
 and attested direct cutoff-parent identities through that conversion boundary. The provider
 classifies those edges; core plans temporary cutoff slots and their final compaction, and
 static/interactive surfaces consume that geometry. Scope becomes public with accepted rows,
 not during preparation. Real review parents remain unchanged, and hidden cutoff identities
 never enter the next-page lane checkpoint. These history facts do not extend the session wire.
 
-API 32 adds a second history input kind, `{ kind: "expression", expression, maxCount? }`, behind the
+RBF API 32 adds a second history input kind, `{ kind: "expression", expression, maxCount? }`, behind the
 optional `acceptsExpression` flag on the provider's history capability. The extension conversion
 boundary (`parseHistoryInput` in `packages/hunk/src/extensions/runExtension.ts`) is the only gate.
 It rebuilds every history input from one read of its fields for `open`, `watchSignature` and
@@ -411,7 +461,7 @@ direct ancestry without enabling range review. These facts do not extend the ses
 
 ### Repository recovery
 
-API 34 adds targetless Undo/Redo to the existing optional mutation capability. The Commit menu
+RBF API 34 adds targetless Undo/Redo to the existing optional mutation capability. The Commit menu
 enters `HistoryMutationFlowController` without revision-source selection. The coordinator keeps
 its one-command lifecycle; pure JJ recovery kinds word the preview/verdict, and `mutationRunner`
 owns native reads, private full target/restored-state proof, file guards and independent readback.

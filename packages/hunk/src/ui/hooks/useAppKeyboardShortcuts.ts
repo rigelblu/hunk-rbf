@@ -12,12 +12,18 @@ import {
   dispatchAppCommand,
   executeAppCommand,
   isCommandEnabled,
+  findAppCommandById,
   type AppCommand,
   verticalCommandDirection,
 } from "../lib/appCommands";
 import type { ExtensionDialogRequest } from "../lib/extensionDialogs";
 import { toExtensionKeyEvent } from "../lib/extensionKeyEvent";
-import { isEscapeKey, isSaveDraftNoteKey } from "../lib/keyboard";
+import {
+  isEscapeKey,
+  matchesSaveDraftNoteCommand,
+  noteComposerSaveOwner,
+  printableKeyText,
+} from "../lib/keyboard";
 import { routeKeyOwnership, type KeyOwner } from "../lib/keyRouting";
 import { handleViewPreferenceQuitPromptKey } from "../lib/viewPreferenceQuitKeys";
 
@@ -30,6 +36,8 @@ export interface UseAppKeyboardShortcutsOptions {
   allowMenuWhileDraft?: boolean;
   activateCurrentMenuItem: () => void;
   closeAgentSkill: () => void;
+  /** Route keys to the feedback form while it is open; `"notMine"` when it is closed. */
+  handleFeedbackKey?: (key: KeyEvent) => KeyOwner;
   closeHelp: () => void;
   closeMenu: () => void;
   acceptThemeSelector: () => void;
@@ -64,11 +72,21 @@ export interface UseAppKeyboardShortcutsOptions {
   sendFileViewModeKey: (key: ExtensionKeyEvent) => ExtensionFileViewModeKeyResult;
   /** Whether a session-scoped extension keyboard mode currently owns review keys. */
   isKeyboardModeActive: () => boolean;
+  /** Whether a draft note editor is still mounting and has not taken focus yet. */
+  isDraftFocusPending: () => boolean;
+  /** Hold printable input for that draft instead of dispatching it as commands. */
+  queueDraftInput: (text: string) => void;
+  /** Deliver held input once the mounted draft editor owns the keyboard. */
+  flushDraftInput: () => void;
   /** Leave the active session keyboard mode. */
   exitKeyboardMode: () => void;
   /** Offer one key to the active session keyboard mode. */
   sendKeyboardModeKey: (key: ExtensionKeyEvent) => ExtensionKeyboardModeKeyResult;
   focusArea: FocusArea;
+  /** Whether the host filter prompt owns typing, including before its input has rendered. */
+  isFilterPromptOpen: () => boolean;
+  /** Append printable input to the filter prompt while its input is still mounting. */
+  queueFilterInput: (text: string) => void;
   /** Whether a status-line prompt (the host filter or an extension's) currently owns typing. */
   promptActive: boolean;
   moveMenuItem: (delta: number) => void;
@@ -79,7 +97,6 @@ export interface UseAppKeyboardShortcutsOptions {
   discardViewPreferencesAndQuit: () => void;
   neverAskToSaveViewPreferencesAndQuit: () => void;
   closeSaveConfigPrompt: () => void;
-  saveDraftNote: (editorBody?: string) => void;
   showAgentSkill: boolean;
   showHelp: boolean;
   switchMenu: (delta: number) => void;
@@ -111,6 +128,7 @@ export function useAppKeyboardShortcuts({
   getActiveMenuId,
   activateCurrentMenuItem,
   closeAgentSkill,
+  handleFeedbackKey,
   closeHelp,
   closeMenu,
   acceptThemeSelector,
@@ -131,9 +149,14 @@ export function useAppKeyboardShortcuts({
   exitFileViewMode,
   sendFileViewModeKey,
   isKeyboardModeActive,
+  isDraftFocusPending,
+  queueDraftInput,
+  flushDraftInput,
   exitKeyboardMode,
   sendKeyboardModeKey,
   focusArea,
+  isFilterPromptOpen,
+  queueFilterInput,
   promptActive,
   moveMenuItem,
   moveThemeSelector,
@@ -143,7 +166,6 @@ export function useAppKeyboardShortcuts({
   discardViewPreferencesAndQuit,
   neverAskToSaveViewPreferencesAndQuit,
   closeSaveConfigPrompt,
-  saveDraftNote,
   showAgentSkill,
   showHelp,
   switchMenu,
@@ -158,6 +180,8 @@ export function useAppKeyboardShortcuts({
   const focusAreaRef = useRef(focusArea);
   const promptActiveRef = useRef(promptActive);
   const showAgentSkillRef = useRef(showAgentSkill);
+  const handleFeedbackKeyRef = useRef(handleFeedbackKey);
+  handleFeedbackKeyRef.current = handleFeedbackKey;
   const showHelpRef = useRef(showHelp);
   const saveConfigPromptOpenRef = useRef(saveConfigPromptOpen);
   const themeSelectorOpenRef = useRef(themeSelectorOpen);
@@ -169,8 +193,13 @@ export function useAppKeyboardShortcuts({
   const exitFileViewModeRef = useRef(exitFileViewMode);
   const sendFileViewModeKeyRef = useRef(sendFileViewModeKey);
   const isKeyboardModeActiveRef = useRef(isKeyboardModeActive);
+  const isDraftFocusPendingRef = useRef(isDraftFocusPending);
+  const queueDraftInputRef = useRef(queueDraftInput);
+  const flushDraftInputRef = useRef(flushDraftInput);
   const exitKeyboardModeRef = useRef(exitKeyboardMode);
   const sendKeyboardModeKeyRef = useRef(sendKeyboardModeKey);
+  const isFilterPromptOpenRef = useRef(isFilterPromptOpen);
+  const queueFilterInputRef = useRef(queueFilterInput);
   // These three close over live dialog state (the highlighted option, the typed
   // text), so they are read through refs rather than captured once.
   const acceptExtensionDialogRef = useRef(acceptExtensionDialog);
@@ -192,8 +221,13 @@ export function useAppKeyboardShortcuts({
   exitFileViewModeRef.current = exitFileViewMode;
   sendFileViewModeKeyRef.current = sendFileViewModeKey;
   isKeyboardModeActiveRef.current = isKeyboardModeActive;
+  isDraftFocusPendingRef.current = isDraftFocusPending;
+  queueDraftInputRef.current = queueDraftInput;
+  flushDraftInputRef.current = flushDraftInput;
   exitKeyboardModeRef.current = exitKeyboardMode;
   sendKeyboardModeKeyRef.current = sendKeyboardModeKey;
+  isFilterPromptOpenRef.current = isFilterPromptOpen;
+  queueFilterInputRef.current = queueFilterInput;
   acceptExtensionDialogRef.current = acceptExtensionDialog;
   cancelExtensionDialogRef.current = cancelExtensionDialog;
   moveExtensionDialogSelectionRef.current = moveExtensionDialogSelection;
@@ -246,6 +280,15 @@ export function useAppKeyboardShortcuts({
 
     return "mine";
   };
+
+  /**
+   * Own every key while the feedback form is open.
+   *
+   * Text goes to its focused input as `"focused"`, and its escape hatches (Escape, Ctrl-S, Tab)
+   * are the form's own, so no keystroke typed into feedback can run a review command.
+   */
+  const handleFeedbackFormShortcut = (key: KeyEvent): KeyOwner =>
+    handleFeedbackKeyRef.current?.(key) ?? "notMine";
 
   /**
    * Own keys while overlays (agent skill or help dialog) are mounted.
@@ -506,12 +549,16 @@ export function useAppKeyboardShortcuts({
    *
    * Both inputs receive their characters through OpenTUI's renderable path,
    * which consuming would cut off — so plain typing is `"focused"`, and only
-   * the inputs' explicit escape hatches (Tab out of the filter, Escape/Ctrl-S
-   * on a draft) are acted on here and owned as `"mine"`. The prompt's own
-   * Escape handling lives on the input, which clears first and closes second.
+   * the inputs' explicit escape hatches (Tab out of the filter, Escape on a
+   * draft, and the resolved save-note chord) are acted on here and owned as
+   * `"mine"`.
+   * The prompt's own Escape handling lives on the input, which clears first
+   * and closes second.
    */
   const handleFocusedInputShortcut = (key: KeyEvent): KeyOwner => {
-    if (focusAreaRef.current === "filter") {
+    // Asked live rather than from the last render: Tab opens the filter synchronously,
+    // and the rest of the same input chunk must already be its text.
+    if (isFilterPromptOpenRef.current()) {
       // Deliberately no modifier check: Shift+Tab toggles focus exactly like
       // Tab, in both its CSI-u and legacy backtab encodings.
       if (key.name === "tab") {
@@ -520,6 +567,13 @@ export function useAppKeyboardShortcuts({
         if (!executeAppCommand(commandsRef.current, "hunk.app.toggleFocusArea")) {
           toggleFocusArea();
         }
+        return "mine";
+      }
+
+      // Until a render mounts the input, hold typed text in the prompt value it mounts with.
+      if (focusAreaRef.current !== "filter") {
+        const text = printableKeyText(key);
+        if (text !== undefined) queueFilterInputRef.current(text);
         return "mine";
       }
 
@@ -532,11 +586,35 @@ export function useAppKeyboardShortcuts({
       return "focused";
     }
 
+    // React may commit note focus before the windowed editor mounts. Until a
+    // real editor is focused, this transition owns keys in either focus state.
+    if (isDraftFocusPendingRef.current() && !renderer.currentFocusedEditor) {
+      if (isEscapeKey(key)) {
+        cancelDraftNote();
+        return "mine";
+      }
+      const save = findAppCommandById(commandsRef.current, "hunk.review.saveNote");
+      const saveOwner = noteComposerSaveOwner(save?.keys ?? [], key, () =>
+        executeAppCommand(commandsRef.current, "hunk.review.saveNote"),
+      );
+      if (saveOwner) return saveOwner;
+
+      const text = printableKeyText(key);
+      if (text !== undefined) queueDraftInputRef.current(text);
+      return "mine";
+    }
+
     if (focusAreaRef.current !== "note") {
-      // Extension panes can mount the same OpenTUI editors Hunk uses. The
-      // renderer is the live focus authority for those inputs, which do not
-      // participate in App's host-only focus-area state.
+      // Extension panes also own editors outside the host focus-area state.
       return renderer.currentFocusedEditor ? "focused" : "notMine";
+    }
+
+    // The draft editor owns the keyboard now, so input held for it during the
+    // transition is delivered first and this key lands after it. One input
+    // chunk's keys are routed before any render answers, which is why the
+    // delivery also happens here rather than only after a commit.
+    if (isDraftFocusPendingRef.current()) {
+      flushDraftInputRef.current();
     }
 
     if (isEscapeKey(key)) {
@@ -544,9 +622,12 @@ export function useAppKeyboardShortcuts({
       return "mine";
     }
 
-    if (isSaveDraftNoteKey(key)) {
-      saveDraftNote(renderer.currentFocusedEditor?.plainText);
-      return "mine";
+    const save = findAppCommandById(commandsRef.current, "hunk.review.saveNote");
+    const saveOwner = noteComposerSaveOwner(save?.keys ?? [], key, () =>
+      executeAppCommand(commandsRef.current, "hunk.review.saveNote"),
+    );
+    if (saveOwner) {
+      return saveOwner;
     }
 
     // Everything else is the note draft's text, including keys that double as
@@ -644,6 +725,7 @@ export function useAppKeyboardShortcuts({
         handleExtensionTrustPromptShortcut,
         handleSaveConfigPromptShortcut,
         handleExtensionDialogShortcut,
+        handleFeedbackFormShortcut,
         handleMenuToggleShortcut,
         handleDialogShortcut,
         handleThemeSelectorShortcut,
@@ -661,7 +743,14 @@ export function useAppKeyboardShortcuts({
     const hostAccelerator = key.ctrl || key.meta || key.option || /^f\d+$/.test(key.name);
     if (
       hostAccelerator &&
-      !(focusAreaRef.current === "note" && (isSaveDraftNoteKey(key) || isEscapeKey(key))) &&
+      !(
+        focusAreaRef.current === "note" &&
+        (isEscapeKey(key) ||
+          matchesSaveDraftNoteCommand(
+            findAppCommandById(commandsRef.current, "hunk.review.saveNote")?.keys ?? [],
+            key,
+          ))
+      ) &&
       !isFileViewModeActiveRef.current() &&
       !isKeyboardModeActiveRef.current() &&
       dispatchAppCommand(

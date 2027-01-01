@@ -35,7 +35,6 @@ export function captureRepositoryLaunch(
   delete options.excludeUntracked;
   delete options.historyRevset;
   options.experimental = options.experimental === true;
-  options.fast = options.fast === true;
   return {
     invocationCwd,
     entrypoint,

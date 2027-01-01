@@ -1,5 +1,13 @@
-/** Id of the built-in theme drawn from the terminal's own colors. */
+/** Id of the opt-in built-in theme drawn from the terminal's own colors. */
 export const TERMINAL_THEME_ID = "terminal";
+
+/**
+ * Return whether a requested theme id depends on what the terminal looks like:
+ * the terminal-colors theme itself and `auto` light/dark selection.
+ */
+export function themeFollowsTerminal(themeId: string | undefined) {
+  return themeId === TERMINAL_THEME_ID || themeId === "auto";
+}
 
 /**
  * The colors the controlling terminal reports for its default foreground, background, and

@@ -71,7 +71,16 @@ avoiding ids already claimed by other entries in the manifest.
 
 Because the manifest is a real `package.json`, a folder extension may depend on
 npm packages: declare them, install them into the folder's own `node_modules`,
-and imports resolve from the entry file the way they do in any other package.
+and import them from the extension. This also works in the compiled Hunk binary;
+package lookup follows the importing file and honors package export conditions
+and subpaths, including transitive ES module dependencies outside the entry's
+source directory. Optional dynamic imports can still catch missing-package or
+blocked-export errors at execution time.
+
+Use ES module imports (`import ... from "package"` or `await import("package")`)
+for source dependencies. Synchronous `require()` of JavaScript/CommonJS files
+handled by Hunk's asynchronous source-loading hook is not supported. Resolving
+the correct `require` export does not remove that existing Bun limitation.
 
 The `hunk` field may also state the minimum extension API version the folder
 needs:
@@ -94,6 +103,11 @@ you depend on something recent (the current version is exported as
 as `hunk.apiVersion`). The standard `name`, `version`, and `description` fields
 are how tooling and humans identify a shared extension, so fill them in on
 anything you publish.
+
+Hunk RBF checks the upstream and fork requirements independently before loading.
+For example, `{"hunk":{"apiVersion":30,"rbfApiVersion":45}}` requires both.
+Omit either minimum when you do not depend on it. Hunk ignores malformed
+values and refuses a folder if either valid minimum exceeds the host version.
 
 Pointing `--extension` or `[extensions] paths` straight at a directory works
 either way: a directory that is itself a folder extension loads as that one
@@ -130,11 +144,11 @@ repository's own README.
 
 ## Sharing and installing extensions
 
-Extensions are shared as plain git repositories — there is no registry to
-publish to. `hunk extension install` clones one into a managed directory
-(`~/.config/hunk/extensions/installed/<repo-name>/`), verifies it actually
-contains an extension, installs its npm dependencies when it declares any, and
-records the source and resolved commit:
+Extensions can be shared as Git repositories or npm packages.
+`hunk extension install` installs either source into a managed directory under
+`~/.config/hunk/extensions/installed/`, validates its extension entries, and
+records the requested source plus its resolved Git commit or npm version.
+Git and local-checkout sources keep the repository name as their install directory:
 
 ```bash
 hunk extension install acme/hunk-word-diff          # GitHub shorthand
@@ -142,18 +156,47 @@ hunk extension install acme/hunk-word-diff@v1.2.0   # pin a tag, branch, or comm
 hunk extension install git:codeberg.org/acme/ext    # any host; https:// is assumed
 hunk extension install https://github.com/acme/hunk-word-diff.git
 hunk extension install ~/dev/hunk-word-diff         # a local checkout, for testing
+hunk extension install npm:@acme/hunk-word-diff     # npm latest
+hunk extension install npm:@acme/hunk-word-diff@1.2.0
+hunk extension install 'npm:@acme/hunk-word-diff@^1.2.0'
+hunk extension install npm:@acme/hunk-word-diff@next
 ```
 
 Managed installs load through the global source group — same origin, same
 precedence, no trust prompt — because installing one is the explicit consent:
 the install asks for confirmation (or `--yes`) after stating that extensions
-run with your full user permissions. Only install repositories you trust.
+run with your full user permissions. Only install sources you trust.
 
-`hunk extension list` shows every managed install with its version, commit, and
-source. `hunk extension update [name]` re-clones one install (or all of them)
-from its recorded source — an install pinned with `@ref` stays at that ref
-until you re-install with a different one. `hunk extension remove <name>`
-deletes the install and its record. Managed installs never collide with
+npm installs require Node.js and npm on PATH and honor normal npm registry and
+credential configuration, including the launch project's `.npmrc`, user/global
+configuration, and environment overrides. Project credentials are forwarded only
+during acquisition, not saved into the managed install. Hunk forces local managed
+installation even if npm is
+configured globally. Each package has an isolated dependency workspace, and its
+hoisted helpers receive the same host APIs and React instance as the entry.
+Installation disables lifecycle scripts and automatic peer installation; publish
+ready-to-load entries, and declare host-provided packages as peers or development
+dependencies rather than runtime dependencies. Packages requiring install-time
+builds or native dependency scripts are not supported automatically. If npm tries
+to run a hook despite script suppression (including Git dependency `prepare`
+hooks in some npm versions), Hunk blocks the script and fails the staged install
+without replacing the previous version.
+
+`hunk extension list` shows every managed install with its resolved version or
+commit and requested source. `hunk extension update [name]` refreshes one install
+(or all of them) from its recorded source. Git `@ref` pins keep their ref;
+exact npm versions stay pinned, while ranges and tags are resolved again.
+`hunk extension remove <name>` deletes the install and its record.
+For npm packages, use the name shown by `list`, such as
+`hunk extension update npm:@acme/hunk-word-diff` or
+`hunk extension remove npm:@acme/hunk-word-diff`.
+
+npm directories and single-entry extension IDs use a stable `npm-` name containing
+a readable package-name prefix and its SHA-256 digest. This distinguishes scopes
+and punctuation, stays filesystem-safe, and does not change with the version.
+Use that ID in `[extension.<id>]` configuration; multi-entry manifests retain the
+existing entry-derived IDs. Failed acquisition or validation leaves the previous
+install intact. Managed installs never collide with
 extensions you copied into `~/.config/hunk/extensions/` by hand, and the
 installer refuses to overwrite an unmanaged directory of the same name.
 
@@ -187,6 +230,11 @@ To publish one:
    against `website/src/data/extensions.ts` also lists it on
    <https://hunk.dev/extensions>.
 
+For npm publishing, the package must explicitly declare `hunk.extensions`.
+Every declared entry must be a shipped file inside the package; check `npm pack
+--dry-run` to verify the tarball includes the entries and their local imports.
+Publish with `npm publish`; users can then install `npm:<package-name>`.
+
 Before publishing, exercise the exact layout users will install:
 `hunk extension install /path/to/your/checkout` installs from a local
 repository, and `hunk diff --extension /path/to/your/checkout` loads it for one
@@ -196,15 +244,17 @@ run without installing anything.
 
 Every VCS backend Hunk ships — **Git, Jujutsu, and Sapling** — is an extension,
 and so are **`hunk gh` GitHub review commands**, the **built-in file-navigation pane**, the commit
-and change-request info panes, and the **`/` content search** (`hunk.search.find` / `next` /
-`previous`, with its match marks and status-row report). Provider implementations live in the private
+and change-request info panes, the **`/` content search** (`hunk.search.find` / `next` /
+`previous`, with its match marks and status-row report), and the **image preview** file view
+(`hunk.imagePreview.toggle` on `i`), which draws a changed image before and after from
+`input.readBytes`. Provider implementations live in the private
 `packages/hunk-{git,jj,sapling}` workspaces and are statically imported by
 `packages/hunk/src/extensions/default/vcs/index.ts`. The GitHub command implementation lives in
 `packages/hunk-gh` and loads through `packages/hunk/src/extensions/default/core/`; bundled UI
 registrations live under `packages/hunk/src/extensions/default/ui/`. All register through the same
 `hunk.registerVcsAdapter`, `hunk.registerCliCommand`, `hunk.registerPane`,
-`hunk.registerCommand`, and `hunk.registerLineHighlighter` contract documented here, and their commands, highlighters, and
-panes are composed ahead of yours; there is no private registration path.
+`hunk.registerCommand`, `hunk.registerFileView`, and `hunk.registerLineHighlighter` contract documented here, and their
+commands, file views, highlighters, and panes are composed ahead of yours; there is no private registration path.
 
 Git exercises exact file sources, skipped-too-large placeholders, untracked files, watch plans,
 and structured failures through the public adapter contract. Its package and boundary tests keep
@@ -310,11 +360,25 @@ borrowed registry; extension replacement remains an operation of the owning
 workspace. A true owner-driven extension-registry reload creates a new instance
 and retires the replaced instance at that explicit ownership boundary.
 
+### `hunk.rbfApiVersion`
+
+Hunk RBF exports `HUNK_RBF_EXTENSION_API_VERSION` (currently `45`).
+RBF API 45 adds split by file. RBF API 38 removes `skipEmptied` from rebase,
+so an emptied revision stays in history. RBF API 37 adds native divergence.
+RBF API 32 adds expression input behind `acceptsExpression` and `source.expression`.
+RBF API 31 adds history scope and direct cutoff parents. RBF API 30 adds
+`isEmpty` and RBF API 29 adds history watch hooks.
+
 ### `hunk.apiVersion`
 
-The API generation this Hunk speaks (currently `38`). Branch on it if you want
-one file to support several Hunk versions. Version 38 removes `skipEmptied` from a `rebase` mutation request, so a revision the move empties stays in history, as in JJ. Version 37 adds optional native-divergence history metadata. Version 32 adds provider-language expression history input behind the `acceptsExpression` capability flag, plus `source.expression`; version 31 adds optional history scope and direct cutoff-parent facts; version 30 adds optional `isEmpty` history metadata; version 29 adds optional history-watch hooks; version 28 adds host-owned syntax highlighting for
-file-view code documents; version 27 adds `ctx.selection.files`, the visible files in review order;
+The API generation this Hunk speaks (currently `33`). Branch on it if you want
+one file to support several Hunk versions. Version 33 adds `readBytes` to file-view inputs and
+optional `readFileBytes` to VCS patch results; version 32 adds `ctx.selection.layout`, the resolved
+split or unified layout; version 31 adds optional read-only workspace status,
+sibling inspection and status review planning; version 30 adds the opaque current review generation
+in pane props; version 29 adds generation-scoped extension review presentation scopes; version 28
+adds host-owned syntax highlighting for file-view code documents;
+version 27 adds `ctx.selection.files`, the visible files in review order;
 version 26 adds the status line (`ctx.statusLine` items and `ctx.prompts.line()` inline prompts);
 version 25 adds Promise-returning watch signatures and watch cancellation; version 24 adds review
 metadata to VCS patch results and short display revisions to commit descriptors; version 23 adds
@@ -425,7 +489,7 @@ hunk: Unknown command: nosuchthing
 
 Extension commands available here:
 hunk cli-tools <status|review> [args...] — Demonstrate extension-provided CLI workflows
-hunk gh <pr|commit|compare> <target> [--repo <owner/repo>] — Review GitHub-hosted changes
+hunk gh <pr|commit|compare> <target> [--repo <[host/]owner/repo>] — Review GitHub-hosted changes
 ```
 
 Both fields are collapsed to one sanitized line, so an extension cannot forge
@@ -508,6 +572,66 @@ those two reserved extensions are skipped with a notice.
 This API selects a language already available to Pierre/Shiki. It does not load a new syntax
 grammar; an unknown language remains plain text.
 
+### Workspace status capability
+
+API version 31 adds optional `ExtensionVcsAdapter.status`, independent of `history` and
+review operations. Providers without it report unsupported for `hunk status`; detection never
+falls back from a native JJ/Sapling workspace to Git status semantics. The bundled Git provider
+implements the capability in `packages/hunk-git/src/status.ts`.
+
+- `read({ targetPath? }, context)` returns an `ExtensionVcsStatusSnapshot` with `schemaVersion: 1`.
+  `context.cwd` is the launch repository authority; a target may inspect only that repository's
+  worktrees. A missing repository/worktree rejects. No process-wide cwd change, extension loading,
+  fetch, checkout, staging or other mutation belongs in this capability.
+- `readSiblings(snapshot, context)` returns bounded same-repository summaries. Worktree ids and
+  paths must each be unique. Every row must share the inspected `repositoryId`; a row matching
+  the current worktree's id or path must match both. These checks also apply to embedded
+  `siblings: { state: "ready", value }` snapshots. Return an unavailable/error row, not zero
+  changes, when a sibling cannot be read. The initial snapshot can publish
+  `siblings: { state: "loading" }` before this slower scan completes.
+- `reviewActions` supports only the semantic ids `staged` (index comparison) and `unstaged`
+  (working-copy comparison), each at most once; ids are not opaque. Labels are provider-owned.
+  A provider without an index offers only `unstaged`, with a suitable label such as "Working
+  copy changes", and omits `paths[].index`. It need not invent Git staging semantics.
+- `planReview(snapshot, actionId, context)` revalidates source/target identity and the opaque
+  snapshot token, then returns `{ cwd, input: ExtensionVcsStatusReviewInput }` for a full
+  comparison. This exported input type retains the exclusive `range` / `rangeEndpoints`
+  variants but excludes pathspecs. The boundary explicitly rejects a `pathspecs` field, even an
+  empty list or `undefined`, rather than silently stripping it. `cwd` must retain the inspected
+  worktree path and `input.staged` must agree with the offered semantic action id. The UI passes
+  only a provider-offered id; it does not construct revision expressions or narrow the comparison
+  to a selected file. A live working tree can still change after planning; the token is not
+  content attestation.
+- Optional async `watchPlan(snapshot, context)` uses the existing watch-plan vocabulary for
+  worktree and shared/per-worktree metadata. Hosts keep periodic polling for missed events,
+  serialize/coalesce refreshes, cancel superseded reads and reject late generations.
+
+Every asynchronous operation receives `context.signal` and must honor cancellation, bound its
+I/O, and reap subprocesses. Status results allow at most 20,000 unique changed paths and 100
+sibling rows. The defensive review-action collection limit is 32, but the supported ids permit
+at most two unique actions. Ready operation arrays allow five entries. Watch plans allow 256
+targets, four sources per target, and 20,000 ignored roots or entries per target. Each result
+also has a 40,000-entry aggregate collection budget, counting nested arrays and outer rows/targets,
+and an 8 MiB aggregate UTF-8 text budget across normalized fields. The boundary preflights collection
+lengths before Zod traverses array elements and checks text before publishing copied results. Oversized results fail
+explicitly; providers returning bounded sibling lists set `truncated`. Fields marked unknown/error
+must not become clean, aligned, or zero-count results. The extension boundary validates and copies
+snapshots before publishing them. Paths retain literal Unicode, tabs and newlines for
+navigation/JSON; renderers escape control characters.
+Providers without an index omit `paths[].index` rather than inventing Git staging states.
+
+`changedPathCount` counts unique destination paths, including rename destinations and untracked
+files. A partially staged path appears once with independent index/worktree states. Submodule
+commit/tracked/untracked changes and conflicts stay explicit. No summed numstat is presented as
+a net change; detailed comparisons belong in the existing diff view.
+
+Fetch timestamps are optional facts with provenance, not observation timestamps. Git retains the
+inspected worktree's local `FETCH_HEAD` mtime with `local-fetch-head-mtime` provenance in structured
+facts: it is not authoritative for the named upstream and may describe a different remote or a
+manually modified file. Human output therefore omits age; `(last fetched 18m ago)` may appear only
+when provenance supports that claim. Hunk never fetches to populate it. Missing/unreadable metadata
+remains unknown/error. See [workspace status](status.md) for command and scan policy.
+
 ### `hunk.registerVcsAdapter(adapter)`
 
 Contribute an additional VCS backend. This is the same call Hunk's own bundled
@@ -586,7 +710,7 @@ adapter. Add a `revision-show` operation for `revision-show` actions and a `work
 operation that accepts `rangeEndpoints` for `revision-range` actions before advertising interactive
 opening. Otherwise Enter reports that the corresponding review operation is unsupported.
 
-API version 39 adds the optional `followsLogicalChange: true` on a `revision-show` action from
+RBF API 39 adds the optional `followsLogicalChange: true` on a `revision-show` action from
 `planReview`. Set it when `revisionId` names a logical change that later edits rewrite, like a jj
 change ID, instead of one immutable commit. Your `revision-show` operation must then resolve that ID
 to its newest version on every load, and implement `watchSignature`. The input of both then carries
@@ -595,7 +719,7 @@ review when the signature changes, and only while the user has history auto-refr
 line of an error from either appears in the review's status row, so keep it under 40 characters.
 Leave the field out, and the review stays on the revision it was opened with.
 
-API version 32 adds expression history input. A history provider that sets
+RBF API 32 adds expression history input. A history provider that sets
 `acceptsExpression: true` on its `history` capability receives
 `{ kind: "expression", expression, maxCount? }` at `open`, `watchSignature` and `watchPlan`. The
 expression is the complete set of revisions in the provider's own language. The provider adds no
@@ -661,9 +785,9 @@ must be omitted or a safe integer of at least 0.
 `ExtensionVcsHistoryInput` is now a union of `ExtensionVcsLegacyHistoryInput` and
 `ExtensionVcsExpressionHistoryInput`. An `interface X extends ExtensionVcsHistoryInput` no longer
 compiles; use an intersection type instead. Extensions requiring this contract should declare
-`{ "hunk": { "apiVersion": 32 } }`.
+`{ "hunk": { "rbfApiVersion": 32 } }`.
 
-API version 31 adds optional `source.scope` and `commit.graphCutoffParentRevisionIds`.
+RBF API 31 adds optional `source.scope` and `commit.graphCutoffParentRevisionIds`.
 Scope is either `{ kind: "bounded", boundaryRevisionId }` or
 `{ kind: "fallback", reason: "unavailable" | "ambiguous" }`. Resolve it once when opening
 the source, using the same immutable repository snapshot as its records. Hunk copies and
@@ -676,12 +800,12 @@ Keep real review parents intact; do not classify roots, unloaded pages, ordinary
 graph lanes as cutoffs. Explicit `graphParentRevisionIds` must not include cutoff parents.
 The shared graph planner terminates each cutoff locally and keeps it out of subsequent
 page checkpoints. Sources omitting both new fields retain their existing behavior.
-Extensions requiring these facts should declare `{ "hunk": { "apiVersion": 31 } }`;
+Extensions requiring these facts should declare `{ "hunk": { "rbfApiVersion": 31 } }`;
 extensions supporting earlier hosts can branch on `hunk.apiVersion`.
 
-API version 29 adds optional
+RBF API 29 adds optional
 `history.watchPlan(input, context)` and `history.watchSignature(input, context)` hooks. Extensions
-that require these hooks should declare `{ "hunk": { "apiVersion": 29 } }`; an extension that
+that require these hooks should declare `{ "hunk": { "rbfApiVersion": 29 } }`; an extension that
 supports older Hunk versions can branch on `hunk.apiVersion`. The signature is required for automatic
 refresh; the event plan is optional and omitting it uses signature polling. Hunk calls `watchPlan`
 without a `context.signal`; `watchSignature` receives one, which Hunk aborts when the log session
@@ -697,7 +821,7 @@ Hunk checks what both hooks return. `watchSignature` must give a string, or a pr
 `sources` are the published names. For a wrong plan Hunk says which target broke which rule, and
 polls instead. A wrong signature counts as a failed check.
 
-API version 40 adds the optional `history.recordWorkingCopy(context)`. Implement it when your backend
+RBF API 40 adds the optional `history.recordWorkingCopy(context)`. Implement it when your backend
 shows files edited in the working copy only after a command records them, as jj does. Hunk calls it
 when the user refreshes history by hand, right before it opens the new source, and at no other time:
 opening history and automatic refresh must write nothing. Throw a `HunkExtensionUserError` when the
@@ -726,7 +850,7 @@ quoting keeps jj's quotes (`"a@b"`). A local bookmark or tag label can end with 
 with a tracked remote copy) or `??` (conflicted), as jj prints them, and `??` wins. A remote copy's
 label can end with `??`, never `*`.
 
-API version 30 adds optional `isEmpty?: boolean` history metadata. Detect the field by presence,
+RBF API 30 adds optional `isEmpty?: boolean` history metadata. Detect the field by presence,
 not by API version: `true` means the provider knows the revision contributes no changes; `false`
 means known nonempty; `undefined` means unknown. The provider owns comparison semantics, and omits
 the field for a working copy whose edits it can't know. The bundled JJ provider sets `true` on
@@ -735,7 +859,7 @@ values and uses the fact only for display titles; semantic subjects, bodies, and
 unchanged. JJ reports whole-revision emptiness against auto-merged parents, independently of
 first-parent or path-filtered review views. Git leaves the field omitted.
 
-API version 37 adds optional `isDivergent?: boolean` history metadata. `true` means the provider
+RBF API 37 adds optional `isDivergent?: boolean` history metadata. `true` means the provider
 knows this logical change has multiple native versions; `false` means known nondivergent; omission
 leaves the fact unknown. Hunk snapshots and validates this optional Boolean for each returned page.
 The marker is display metadata and never enters the semantic subject/body or editor value.
@@ -746,7 +870,7 @@ as `kkkkkkkk/0`. Offsets can change after repository operations. Keep the raw `l
 physical `revisionId` separate: Hunk still keys selection/review/copy and mutation targets by exact
 revision identity. Showing a divergent version says nothing about whether it can be edited.
 
-API version 44 adds optional `readChangedFiles(revisionIds, { limitPerRevision, signal })` to a history source.
+RBF API 44 adds optional `readChangedFiles(revisionIds, { limitPerRevision, signal })` to a history source.
 It names the files each of those revisions changed, in path order, as the revision's review would. History
 shows them under the highlighted revision when the user presses `l`. Return one entry per revision with
 `total` (every changed file), `files` (at most `limitPerRevision`, each with its `path`, `changeType`, a
@@ -757,13 +881,13 @@ repository state the source captured, and never change the repository. It asks f
 alone, then for its neighbors together, one question at a time, and aborts `signal` when an action opens.
 Without the method the history has no file list. The bundled JJ provider has it; Git doesn't yet.
 
-API version 43 adds optional `hasConflict?: boolean` history metadata: whether the revision holds unresolved
+RBF API 43 adds optional `hasConflict?: boolean` history metadata: whether the revision holds unresolved
 conflicts, as your tool last recorded it. Hunk writes `(conflict)` before the title of a revision that has
 them, after `(empty)` and `(divergent)`. In the graph your provider draws, a row ends its first line in
 `conflict` instead, unless the window is too narrow for the word there. Omission leaves the fact unknown
 and draws nothing. The bundled JJ provider reports it for every revision, working copies included.
 
-API version 34 adds optional `displayIdUniqueLength?: number` history metadata: how many leading
+RBF API 34 adds optional `displayIdUniqueLength?: number` history metadata: how many leading
 characters of `displayId` your tool marks as the unique part. Hunk draws those bold and never works
 the number out itself. It describes marking only, not a promise that typing those characters names one
 revision (a divergent change needs more). Send a whole number from 1 to the length of `displayId`, or
@@ -783,10 +907,10 @@ reports it as unsupported. Jujutsu supplies commit/change identities, bookmarks,
 and native merge-review semantics without routing through a colocated Git repository. Third-party
 adapters use exactly the same contract.
 
-### Local history mutations (API 33; recovery added in API 34)
+### Local history mutations (RBF API 33; recovery added in RBF API 34)
 
 An adapter may provide an optional `mutations: ExtensionVcsMutationCapability` alongside
-`history`. Adapters without it keep read-only history. API 33 also adds optional
+`history`. Adapters without it keep read-only history. RBF API 33 also adds optional
 `isImmutable?: boolean` to `ExtensionVcsHistoryCommit`; omit it when the provider cannot
 supply that metadata. Import the `ExtensionVcsMutation*` types from `hunkdiff/extension`.
 This capability grants local history changes; it adds no remote publication authority.
@@ -809,12 +933,12 @@ The capability has four methods:
 - `dispose(handleId)` discards an unused preparation and may return a promise. It runs on
   cancellation and superseded/late preparations too; retain no durable draft or handle store.
 
-`ExtensionVcsMutationRequest` covers Abandon, Create, Edit, Squash, Rebase, Split, Undo, Redo and captured Describe. API 34
+`ExtensionVcsMutationRequest` covers Abandon, Create, Edit, Squash, Rebase, Split, Undo, Redo and captured Describe. RBF API 34
 adds the provider-selected `{ kind: "undo" }` and `{ kind: "redo" }` branches. They name no
 revision or caller-supplied operation; `facts.revisions` is empty. Advertise them only when
 the provider implements recovery. Unsupported providers retain their unavailable reason. A `rebase` request may name several `sources`, topmost first. Move all of them or refuse: a provider that can move only one must refuse the others.
 
-API version 41 lets a `rebase` move everything on top of its sources too. Hunk shows **s With descendants**
+RBF API 41 lets a `rebase` move everything on top of its sources too. Hunk shows **s With descendants**
 only when `availability()` answers `rebaseScopes: ["descendants"]` beside `kinds`; leave the field out and
 nothing changes for your users. A provider that answers it has two more things to do:
 
@@ -826,7 +950,7 @@ nothing changes for your users. A provider that answers it has two more things t
   `<< move >>` rows from it, and says how many of them the view leaves out. Read it from the repository, not
   from the rows, and refuse a destination that is in it.
 
-API version 45 lets a `split` name files. Hunk sends `files` only when `availability()` answers
+RBF API 45 lets a `split` name files. Hunk sends `files` only when `availability()` answers
 `splitScopes: ["files"]` beside `kinds`; without it, **s** in a revision's files says that this history can't
 split by files. A provider that answers it has to do this for a request with `files`:
 
@@ -874,9 +998,9 @@ clears it; unresolved refresh/cleanup recovery remains available without replayi
 Refresh and terminal-restoration failures remain separate. No cross-process lock, automatic rollback or atomic exclusion
 of other writers is promised. Use the generated extension reference for the complete type shapes.
 
-### Captured descriptions (API 35)
+### Captured descriptions (RBF API 35)
 
-API 35 adds `describe` to the local mutation request union and the optional
+RBF API 35 adds `describe` to the local mutation request union and the optional
 `mutations.descriptions` reader. Existing providers may omit that reader. Describe
 contains the selected exact revision, an opaque original observation ID and the
 complete literal description; an empty string means clear. The host freezes this
@@ -914,9 +1038,9 @@ matching text alone cannot prove completion. Actual dispatch preserves the user'
 JJ configuration; read/preview signing remains disabled. Only the measured macOS
 JJ 0.47.1 and 0.48.0 profiles have local native proof; other Unix configurations remain unproved.
 
-### Editor-written descriptions (API 36)
+### Editor-written descriptions (RBF API 36)
 
-API 36 adds `describe-editor` to the mutation request union: the user writes the whole description in
+RBF API 36 adds `describe-editor` to the mutation request union: the user writes the whole description in
 your tool's own editor. The request names the revision and the original observation ID, and carries no
 text. Hunk never treats that as clearing the description.
 
@@ -928,9 +1052,9 @@ text. Hunk never treats that as clearing the description.
 
 The bundled JJ provider offers it on the same profiles as Describe: macOS and JJ 0.47.1 or 0.48.0.
 
-### Making a revision the working copy (API 42)
+### Making a revision the working copy (RBF API 42)
 
-API 42 adds `{ kind: "edit", source }`: make that exact revision the working copy, so that edits to files
+RBF API 42 adds `{ kind: "edit", source }`: make that exact revision the working copy, so that edits to files
 change it. `e` runs it at once, without a question, so your provider has to be sure.
 
 - Refuse a revision that is the working copy of another workspace, an immutable one, and one your
@@ -942,7 +1066,7 @@ change it. `e` runs it at once, without a question, so your provider has to be s
   the revision is, this one included. An empty list means that there is only one workspace. Leave it
   out when your tool can't say: Hunk then can't warn that another workspace has the revision
 - Offer it by listing `edit` in `availability().kinds`, as the bundled JJ provider does. Extensions that
-  need it should declare `{ "hunk": { "apiVersion": 42 } }`
+  need it should declare `{ "hunk": { "rbfApiVersion": 42 } }`
 
 ### Provider-native history graph
 
@@ -993,6 +1117,7 @@ optional, and each optional field buys one thing. API version 24 adds `review`:
 | `review`         | commit or comparison context above a revision-backed review        |
 | `untrackedPaths` | files your VCS calls unknown, synthesized into added-file diffs    |
 | `readFileSource` | exact whole-file contents, for context expansion and highlighting  |
+| `readFileBytes`  | exact file bytes, binary files included, for byte-based file views |
 | `sourceCacheKey` | stable source-snapshot identity for highlight reuse across reloads |
 | `extraFiles`     | files reviewed outside the patch, including skipped placeholders   |
 
@@ -1142,6 +1267,24 @@ it when source state outside the patch changes. Omit it when the adapter cannot 
 stable identity and Hunk will invalidate conservatively. Leaving
 `readFileSource` off is fine: Hunk falls back to the content the patch itself carries,
 which renders the same diff with less context available.
+
+`readFileBytes` (API version 33) is the byte counterpart, for files whose content is
+not text. It takes the same request and answers the same way — bytes, `null` for a
+side with no content, or `{ kind: "too-large", maxBytes }` — but it **is** called for
+binary files, and only when a file view asks through `input.readBytes`, such as the
+bundled image preview drawing a changed PNG. Return the stored bytes unchanged:
+
+```ts
+readFileBytes: async ({ path, previousPath, changeType, side }) => {
+  if (side === "old") {
+    return changeType === "new" ? null : hgCatBytes(oldRev, previousPath ?? path);
+  }
+  return changeType === "deleted" ? null : hgCatBytes(newRev, path);
+},
+```
+
+Hunk caches each side's answer like `readFileSource`'s. Without `readFileBytes`, byte
+reads resolve `null` and those files keep the raw diff.
 
 #### Files outside the patch
 
@@ -1333,6 +1476,7 @@ The component receives fresh props as the app changes:
 | Prop                | What it is                                                                                                                                                                |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `review`            | immutable review-source metadata (`change-request`, `commit`, or `comparison`), or `null` for ordinary reviews                                                            |
+| `reviewGeneration`  | opaque current generation string for `actions.setPresentationScope`, or `null` before the review settles                                                                  |
 | `files`             | the visible reviewed files, review-stream order, filtered, frozen views (each carries `changeType`, `statsTruncated`, and `hunks` summaries beside the usual file fields) |
 | `selectedFileId`    | the selected file, or `null`                                                                                                                                              |
 | `selectedHunkIndex` | the selected hunk within that file, or `null`                                                                                                                             |
@@ -1354,7 +1498,28 @@ stream scrolls, selection updates, and the `selection_changed` event fires
 exactly as if the user had clicked a built-in row. `actions.copyText(text)` uses the terminal's
 OSC 52 clipboard integration and returns `false` when unavailable. Extensions that call it or read
 `theme.copyAction` should declare `"hunk": { "apiVersion": 20 }` in their manifest. `actions.notify(message,
-type?)` shows a toast attributed to your extension. An action given a file id
+type?)` shows a toast attributed to your extension. To scope from a pane mouse
+handler, use `props.reviewGeneration` as the scope's `generation` and the
+visible file `id` plus hunk indexes as its targets:
+
+```ts
+import type { ExtensionPaneProps } from "hunkdiff/extension";
+
+/** Focus the first hunk of the first visible file from a pane action. */
+export function focusFirstHunk(props: ExtensionPaneProps): boolean {
+  const file = props.files[0];
+  const targetHunk = file?.hunks?.[0];
+  if (!props.reviewGeneration || !file || !targetHunk) return false;
+
+  return props.actions.setPresentationScope({
+    generation: props.reviewGeneration,
+    files: [{ fileId: file.id, hunkIndexes: [targetHunk.index] }],
+  });
+}
+```
+
+Guard the call when `reviewGeneration` is `null`; the host rejects stale or malformed
+requests. An action given a file id
 that is not currently visible is refused with a warning rather than corrupting
 the selection. A pane's `actions` carry the same navigation methods a command
 handler's [`ctx.navigation`](#navigating-the-review) does, with the same
@@ -1667,7 +1832,7 @@ export default function (hunk: HunkExtensionAPI) {
 ```
 
 `layout` receives one readonly input containing `file`, `width`, `signal`,
-`changes`, and `readDocument`. `input.file` is the same frozen public
+`changes`, `readDocument`, and `readBytes`. `input.file` is the same frozen public
 `ExtensionDiffFile` panes receive. `input.changes` exposes typed added and
 removed ranges without Pierre metadata;
 complete old/new hunk ranges remain available through `input.file.hunks`.
@@ -1675,6 +1840,13 @@ complete old/new hunk ranges remain available through `input.file.hunks`.
 text or `null` when that side is absent, unavailable, too large, or fails to
 load. Never treat `null` as an exception: return `null` from `layout` to keep
 raw diff active.
+
+`readBytes("old" | "new")` (API version 33) reads the side's exact bytes instead, for
+content that is not text, and works for binary files, which never have a document.
+It is lazy and cached the same way and resolves `null` under the same conditions,
+including a review source whose adapter does not implement `readFileBytes`. Hunk's
+bundled **Image preview** view is built on it: on a changed PNG, JPEG, GIF, or WebP,
+press `i` to draw the before and after images inline.
 
 Layouts use an omitted tone for ordinary text and generic symbolic tones
 (`muted`, `accent`, `accent-muted`, `syntax`, `added`, `removed`) plus optional
@@ -2190,10 +2362,24 @@ plus `ctx.panes`, the controls for opening panes:
   registrations directly; they do not resolve a replacement slot. To toggle
   whichever pane currently owns the files role,
   call `ctx.commands.execute("hunk.view.toggleFilesPane")`. Opening a left/right
-  pane also reveals the sidebar area when responsive layout has hidden it;
-  top/bottom pane state is independent of that area.
+  pane also reveals its own edge when responsive layout has hidden it, without
+  revealing the opposite edge or changing other panes' logical open preferences.
+  Top/bottom pane state is independent of the side edges.
 - `ctx.panes.isOpen(paneId)` reports the logical open preference, including
-  while availability or terminal bounds temporarily omit the pane.
+  while availability or terminal bounds temporarily omit the pane. `toggle()`
+  toggles this logical preference.
+- `ctx.panes.isVisible(paneId)` reports whether the pane occupies the current
+  committed layout, accounting for responsive hiding, availability, failures,
+  and terminal bounds. Unknown panes and stale controls return `false`.
+  To toggle rendered visibility without touching other panes:
+
+  ```ts
+  if (ctx.panes.isVisible("guide")) ctx.panes.close("guide");
+  else ctx.panes.open("guide");
+  ```
+
+  Opening still respects availability and minimum review dimensions; it cannot
+  force a pane to render when there is insufficient room.
 
 `ctx.selection` is where the review was pointing when the command fired — the
 same selection a pane component sees in its props, so a command never has to
@@ -2227,9 +2413,10 @@ context row, and can be passed directly to `navigation.revealLine`.
 views a pane's `files` prop carries — so a command that works across the whole
 review (a content search, a bulk action) reads its corpus here instead of
 shadow-tracking `changeset_loaded`; `selection.file` is one of its entries or
-`null`. The values are captured when the command fires: a handler that awaits
-still sees the selection it was run from, not wherever the user navigated to
-meanwhile.
+`null`. `selection.layout` is the resolved `"split"` or `"unified"` layout the review is
+rendering, so a command can order things as the user sees them. The values are captured when the
+command fires: a handler that awaits still sees the selection it was run from, not wherever the
+user navigated to meanwhile.
 
 `ctx.commands` invokes Hunk's documented semantic commands through the exact same live command
 table used by the keyboard, menus, and help:
@@ -2268,8 +2455,33 @@ session keyboard modes. See [Session keyboard modes](#session-keyboard-modes).
 #### Reading the authoritative review
 
 `ctx.review.snapshot()` returns a deeply immutable projection of the shared
-ReviewStore, or `null` after this command's review generation has been retired.
-It contains the opaque producer `generation`, the store's `stateRevision`, every
+ReviewStore, or `null` after this command's review generation has been retired. The same
+`ctx.review` object can set or clear a transient presentation scope for the current generation;
+the host intersects scopes from active extensions and applies the result after the user's file
+filter without changing canonical review state. Each scope names files by `fileId` and the
+zero-based `hunkIndexes` to retain:
+
+```ts
+import type { HunkExtensionAPI } from "hunkdiff/extension";
+
+export default function (hunk: HunkExtensionAPI) {
+  hunk.registerCommand({ id: "focus-first", title: "Focus first hunk" }, (ctx) => {
+    const review = ctx.review.snapshot();
+    const file = ctx.selection.files[0];
+    const targetHunk = file?.hunks?.[0];
+    if (!review || !file || !targetHunk) return;
+
+    ctx.review.setPresentationScope({
+      generation: review.generation,
+      files: [{ fileId: file.id, hunkIndexes: [targetHunk.index] }],
+    });
+  });
+}
+```
+
+The scope is rejected when its generation, file ids, or hunk indexes are stale. Clear it with
+`ctx.review.clearPresentationScope()`; reloads, extension retirement, and failed commands clear
+owned scopes automatically. It contains the opaque producer `generation`, the store's `stateRevision`, every
 file in authoritative review/sidebar order, and every saved live or reviewer
 note. Files carry their stable `fileKey`, transient `runtimeId`, content identity,
 paths, stats, and flags; notes carry their complete resolved old/new anchor,
@@ -2599,8 +2811,9 @@ identity for existing handlers and `canonicalCommandId` names the replacement. E
 may still have detached async work in flight; this event observes the accepted user action, not
 promise settlement. Listen for ids rather than key chords so behavior follows the user's live
 `[keybindings]` table. Browser/session actions lower to shared review intents rather than terminal
-commands and do not emit this event. Modal widget keys such as Escape, Enter, note-editor Ctrl-S,
-and F10 menu navigation are also not commands.
+commands and do not emit this event. Modal widget keys such as Escape, Enter,
+and F10 menu navigation are also not commands. The note composer's save shortcut
+is `hunk.review.saveNote` and does emit this event.
 
 `session_reload`'s `reason` is `"watch"` (the watcher saw the source change),
 `"daemon"` (an agent command through the session broker), `"extension"` (an

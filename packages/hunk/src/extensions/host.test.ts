@@ -12,6 +12,7 @@ import { createExtensionNotificationHub } from "./notifications";
 import {
   deriveExtensionId,
   HUNK_EXTENSION_API_VERSION,
+  HUNK_RBF_EXTENSION_API_VERSION,
   type ExtensionCandidate,
   type ExtensionFactory,
   type ExtensionOrigin,
@@ -659,6 +660,43 @@ export default function (hunk: { registerSidebarView: (view: unknown) => void })
 });
 
 describe("manifest api version gating", () => {
+  test("checks both manifest API requirements independently before loading", async () => {
+    const apiVersion = HUNK_EXTENSION_API_VERSION;
+    const rbfApiVersion = HUNK_RBF_EXTENSION_API_VERSION;
+    const legacy = `needs extension API 45; this Hunk RBF has ${apiVersion} (RBF API ${rbfApiVersion}). Made for Hunk RBF? State "rbfApiVersion": 45 instead.`;
+    const future = `needs extension API 46; this Hunk RBF has ${apiVersion} (RBF API ${rbfApiVersion}).`;
+    const fork = `needs RBF extension API 46; this Hunk RBF has ${rbfApiVersion} (extension API ${apiVersion}).`;
+    for (const [hunk, refusal] of [
+      [{}, undefined],
+      [{ apiVersion }, undefined],
+      [{ rbfApiVersion }, undefined],
+      [{ apiVersion, rbfApiVersion }, undefined],
+      [{ apiVersion: 46.5, rbfApiVersion: "46" }, undefined],
+      [{ apiVersion: 45 }, legacy],
+      [{ apiVersion: 46, rbfApiVersion }, future],
+      [{ apiVersion, rbfApiVersion: 46 }, fork],
+      [{ apiVersion: "46", rbfApiVersion: 46, extensions: ["./index.ts"] }, fork],
+      [{ apiVersion: 46, rbfApiVersion: 46.5 }, future],
+    ] as const) {
+      const cwd = createTempDir("hunk-api-");
+      const folder = join(cwd, "demo");
+      const path = writeTestFile(folder, "index.ts", "export default () => {};");
+      writeTestFile(folder, "package.json", JSON.stringify({ hunk }));
+      const candidates = discoverExtensions({
+        cwd,
+        repoRoot: undefined,
+        globalExtensionsDir: undefined,
+        flagPaths: [folder],
+        env: {},
+      });
+      const result = await loadExtensions({ candidates, cwd });
+      expect(result.issues.map((issue) => issue.message)).toEqual(
+        refusal ? [`${path} ${refusal}`] : [],
+      );
+      expect(result.loaded).toHaveLength(refusal ? 0 : 1);
+    }
+  });
+
   test("refuses a candidate requiring a newer extension API without importing it", async () => {
     const dir = createTempDir("hunk-host-api-gate-");
     // A syntax error proves refusal happens before the module is ever imported.
@@ -675,8 +713,9 @@ describe("manifest api version gating", () => {
     expect(result.loaded).toHaveLength(0);
     expect(result.issues).toHaveLength(1);
     expect(result.issues[0]?.extensionId).toBe("future");
-    expect(result.issues[0]?.message).toContain("requires Hunk extension API v999");
-    expect(result.issues[0]?.message).toContain("upgrade Hunk");
+    expect(result.issues[0]?.message).toBe(
+      `${path} needs extension API 999; this Hunk RBF has ${HUNK_EXTENSION_API_VERSION} (RBF API ${HUNK_RBF_EXTENSION_API_VERSION}).`,
+    );
   });
 
   test("loads a candidate whose requirement matches the current extension API", async () => {

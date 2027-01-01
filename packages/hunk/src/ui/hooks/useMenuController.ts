@@ -59,7 +59,7 @@ export function useMenuController(menus: AppMenus, onOpen?: (menuId: MenuId) => 
   };
 
   const toggleMenu = (menuId: MenuId) => {
-    if (openMenuId === menuId) {
+    if (liveMenuId.current === menuId) {
       closeMenu();
       return;
     }

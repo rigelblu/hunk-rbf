@@ -48,6 +48,101 @@ describe("static diff pager", () => {
     expect(output).not.toContain("\x1b[?1049h");
   });
 
+  test("renders Git combined conflict diffs instead of reporting an empty review", async () => {
+    const patchText = [
+      "diff --cc notes.txt",
+      "index 0459513,a7453f0..0000000",
+      "--- a/notes.txt",
+      "+++ b/notes.txt",
+      "@@@ -1,1 -1,1 +1,5 @@@",
+      "++<<<<<<< HEAD",
+      " +upstream",
+      "++=======",
+      "+ feature",
+      "++>>>>>>> topic",
+      "",
+    ].join("\n");
+
+    const plain = stripAnsi(await renderStaticDiffPager(patchText));
+
+    expect(plain).toContain("notes.txt modified +4 -0");
+    expect(plain).toContain("<<<<<<< HEAD");
+    expect(plain).toContain("upstream");
+    expect(plain).toContain("feature");
+    expect(plain).not.toContain("No files match the current filter.");
+  });
+
+  test("renders partially resolved combined conflicts without parent-only deletions", async () => {
+    const patchText = [
+      "diff --cc notes.txt",
+      "index 1111111,2222222..0000000",
+      "--- a/notes.txt",
+      "+++ b/notes.txt",
+      "@@@ -1,3 -1,3 +1,3 @@@",
+      "- main",
+      " -topic",
+      "++resolved",
+      "  common",
+      "  tail",
+      "",
+    ].join("\n");
+
+    const plain = stripAnsi(await renderStaticDiffPager(patchText));
+
+    expect(plain).toContain("notes.txt modified +1 -1");
+    expect(plain).toContain("resolved");
+    expect(plain).not.toContain("topic");
+    expect(plain).not.toContain("No files match the current filter.");
+  });
+
+  test("renders binary combined conflicts as binary file metadata", async () => {
+    const patchText = [
+      "diff --cc data.bin",
+      "index ff69e82,fdd5296..0000000",
+      "Binary files differ",
+      "",
+    ].join("\n");
+
+    const plain = stripAnsi(await renderStaticDiffPager(patchText));
+
+    expect(plain).toContain("data.bin modified +0 -0");
+    expect(plain).toContain("No textual changes.");
+    expect(plain).not.toContain("No files match the current filter.");
+  });
+
+  test.each(["a/data.bin", "b/data.bin"])(
+    "renders the exact combined binary path %s",
+    async (path) => {
+      const plain = stripAnsi(
+        await renderStaticDiffPager(
+          `diff --cc ${path}\nindex 1111111,2222222..0000000\nBinary files differ\n`,
+        ),
+      );
+      expect(plain).toContain(`${path} modified +0 -0`);
+    },
+  );
+
+  test.each([
+    ["a/notes.txt", "a/notes.txt"],
+    ["i/a/notes.txt", "w/a/notes.txt"],
+  ])("renders combined path prefixes %s / %s", async (oldPath, newPath) => {
+    const plain = stripAnsi(
+      await renderStaticDiffPager(
+        [
+          "diff --cc a/notes.txt",
+          `--- ${oldPath}`,
+          `+++ ${newPath}`,
+          "@@@ -1 -1 +1 @@@",
+          "--old",
+          "++new",
+          "",
+        ].join("\n"),
+      ),
+    );
+    expect(plain).toContain("a/notes.txt modified +1 -1");
+    expect(plain).toContain("new");
+  });
+
   test("honors configured hidden line numbers and hunk headers", async () => {
     const patchText =
       "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-const value = 1;\n+const value = 2;\n";
@@ -246,7 +341,7 @@ describe("static diff pager", () => {
   });
 
   test("falls back to original text with a diagnostic when the patch cannot be parsed", async () => {
-    const text = "diff --git incomplete\n";
+    const text = "not a patch\n";
     let warning = "";
 
     await expect(
@@ -287,8 +382,28 @@ describe("static diff pager", () => {
     expectNoUnsafeTerminalControls(output);
   });
 
-  test("does not pass terminal controls through parsed file paths or hunk headers", async () => {
+  test("does not pass terminal controls through malformed file placeholders", async () => {
     const payload = `${OSC52_CLIPBOARD}${CSI_CLEAR_SCREEN}${DCS_PAYLOAD}${APC_PAYLOAD}${PM_PAYLOAD}${SOS_PAYLOAD}\x07\rspoof\bhidden\x1b`;
+    const patchText = [
+      `diff --git a/evil${payload}.ts b/evil${payload}.ts`,
+      `--- a/evil${payload}.ts`,
+      `+++ b/evil${payload}.ts`,
+      `@@ -1 +1 @@ ${payload}`,
+      "-const value = 1;",
+      "+const value = 2;",
+      "",
+    ].join("\n");
+
+    const output = stripIntentionalAnsi(await renderStaticDiffPager(patchText));
+
+    expect(output).toContain("evil");
+    expect(output).toContain("No textual changes.");
+    expectNoUnsafeTerminalControls(output);
+  });
+
+  test("does not pass terminal controls through parsed file paths or hunk headers", async () => {
+    // Keep the header parseable so this checks rendered hunks, not a skipped-file placeholder.
+    const payload = `${OSC52_CLIPBOARD}${CSI_CLEAR_SCREEN}${DCS_PAYLOAD}${APC_PAYLOAD}${PM_PAYLOAD}${SOS_PAYLOAD}`;
     const patchText = [
       `diff --git a/evil${payload}.ts b/evil${payload}.ts`,
       `--- a/evil${payload}.ts`,

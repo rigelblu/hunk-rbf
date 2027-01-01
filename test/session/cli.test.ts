@@ -4,16 +4,18 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupTestConfigHomes, createTestConfigHome } from "../helpers/config-home";
-import { removeTestDirectory } from "../helpers/filesystem";
+import { createTestRuntimeDir } from "../helpers/runtime-dir";
 
 const repoRoot = process.cwd();
 const sourceEntrypoint = join(repoRoot, "packages/hunk/src/main.tsx");
 // Spawned hunk processes must assert built-in defaults, not the developer's ambient user config.
 const testConfigHome = createTestConfigHome();
-const testRuntimeDir = mkdtempSync(join(tmpdir(), "hunk-session-cli-runtime-"));
+const { path: testRuntimeDir, cleanup: cleanupTestRuntimeDir } = createTestRuntimeDir(
+  "hunk-session-cli-runtime-",
+);
 
 afterAll(cleanupTestConfigHomes);
-afterAll(() => removeTestDirectory(testRuntimeDir));
+afterAll(cleanupTestRuntimeDir);
 const tempDirs: string[] = [];
 /** Check for the util-linux `script` interface these Unix-only terminal tests require. */
 function supportsControllableScript() {
@@ -464,6 +466,81 @@ sessionDescribe("session CLI integration", () => {
           files: [{ path: fixture.afterName }],
         },
       });
+    } finally {
+      await cleanupHunkSession(session, fixture, port);
+    }
+  }, 20_000);
+
+  test("reload away from a noted file keeps the session and brings the note back with the file", async () => {
+    const port = await reserveLoopbackPort();
+    const fixture = createFixtureFiles(
+      "reload-retire",
+      ["export const alpha = 1;"],
+      ["export const alpha = 2;"],
+    );
+    mkdirSync(join(fixture.dir, ".git"));
+    const otherBefore = join(fixture.dir, "reload-other-before.ts");
+    const otherAfter = join(fixture.dir, "reload-other-after.ts");
+    writeFileSync(otherBefore, "export const other = 1;\n");
+    writeFileSync(otherAfter, "export const other = 2;\n");
+    const session = spawnHunkSession(fixture, port);
+
+    try {
+      const listed = await waitForRegisteredSessions(port);
+      const sessionId = listed[0]!.sessionId;
+
+      const comment = runSessionCli(
+        [
+          "comment",
+          "add",
+          sessionId,
+          "--file",
+          fixture.afterName,
+          "--new-line",
+          "1",
+          "--summary",
+          "Alpha note",
+          "--json",
+        ],
+        port,
+      );
+      expect(comment.proc.exitCode).toBe(0);
+      expect(comment.stderr).toBe("");
+
+      // The new diff leaves out the noted file, so the note stays in the window's store only.
+      const away = runSessionCli(
+        ["reload", sessionId, "--json", "--", "diff", "--files", otherBefore, otherAfter],
+        port,
+      );
+      expect(away.stderr).toBe("");
+      expect(away.proc.exitCode).toBe(0);
+
+      const listedAway = runSessionCli(["list", "--json"], port);
+      expect(listedAway.proc.exitCode).toBe(0);
+      expect(
+        (JSON.parse(listedAway.stdout) as SessionListJson).sessions.map((entry) => entry.sessionId),
+      ).toEqual([sessionId]);
+
+      const back = runSessionCli(
+        ["reload", sessionId, "--json", "--", "diff", "--files", fixture.before, fixture.after],
+        port,
+      );
+      expect(back.stderr).toBe("");
+      expect(back.proc.exitCode).toBe(0);
+
+      const returned = await waitUntil("note back on its file", () => {
+        const listedComments = runSessionCli(["comment", "list", sessionId, "--json"], port);
+        if (listedComments.proc.exitCode !== 0) {
+          return null;
+        }
+        const parsed = JSON.parse(listedComments.stdout) as {
+          comments?: Array<{ summary?: string; filePath?: string }>;
+        };
+        return parsed.comments?.some((entry) => entry.summary === "Alpha note") ? parsed : null;
+      });
+      expect(returned.comments).toMatchObject([
+        { summary: "Alpha note", filePath: fixture.afterName },
+      ]);
     } finally {
       await cleanupHunkSession(session, fixture, port);
     }

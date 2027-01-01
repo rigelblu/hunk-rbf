@@ -320,7 +320,7 @@ export async function runCapturedMutationCommand(
       });
     return outcome({
       exitCode: proc.signalCode ? null : exitCode,
-      signal: proc.signalCode ?? null,
+      signal: proc.signalCode?.toString() ?? null,
       wasInterrupted,
       terminalRestored: !cleanupFailure,
       ...(inputOutcome

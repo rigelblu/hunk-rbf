@@ -105,7 +105,7 @@ function createNativeSquashTestRepo(
       return {
         started: true,
         exitCode: proc.exitCode,
-        signal: proc.signalCode ?? null,
+        signal: proc.signalCode?.toString() ?? null,
         wasInterrupted: false,
         terminal: invocation.terminal,
         terminalRestored: true,

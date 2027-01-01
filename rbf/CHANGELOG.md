@@ -6,6 +6,43 @@ Fork releases use the version in `rbf/RBF_VERSION`; upstream release history rem
 
 # 🔵⋯ [Unreleased]
 
+Upstream Hunk 0.25.0 is in, with everything Hunk RBF adds. It's the first of three steps to 0.27.0.
+
+## 🟠⋯ 🚨 Breaking Changes for End Users
+
+- 2026-12-31 - feat (ux) | stepping through a review keeps five rows clear above and below the current line. `scroll_off = 0` in your config turns it off (#hk-212)
+- 2026-12-31 - feat (ux) | `auto` layout shows two columns only when the diff itself has 160 columns. `auto_split_min_width` changes that. `split` and `unified` stay as they are (#hk-212)
+- 2026-12-31 - chore | `--fast` is gone. It had stopped doing anything (#hk-212)
+
+## 🟠⋯ 🚨 Breaking Changes for Technical Users
+
+- 2026-12-31 - feat (technical) | an extension asks for what the fork added with `rbfApiVersion`, 45 today. `apiVersion` is upstream's number now, 33. An extension that asks for more than Hunk has is refused, with both numbers (#hk-212, #hk-127)
+
+## 🟠⋯ Added for End Users
+
+- 2026-12-31 - feat (ux) | read a whole file, or browse a folder, with `hunk open`, in your theme (#hk-212)
+- 2026-12-31 - feat (ux) | see changed PNG, JPEG, GIF and WebP files in a review with `i` (#hk-212)
+- 2026-12-31 - feat (ux) | see a Git repository's changed files and other worktrees with `hunk status`. In a JJ repository it names `hunk log` instead (#hk-212)
+- 2026-12-31 - feat | complete Hunk's commands in your shell: `hunk completion zsh` and `hunk completion bash` print the script (#hk-212)
+
+## 🟠⋯ Changed for End Users
+
+- 2026-12-31 - improve (ux) | `n` and `N` stop at every match of a search in a review, not once per hunk (#hk-212)
+- 2026-12-31 - improve (ux) | on a narrow window the menu names get shorter before the title is cut: `Nav`, `?` (#hk-212)
+- 2026-12-31 - improve (perf) | press the first key in a review without waiting for its colors (#hk-212)
+
+## 🟠⋯ Fixed for End Users
+
+- 2026-12-31 - fix (perf) | leave `hunk diff --watch` open for long without it keeping every earlier review in memory (#hk-212)
+- 2026-12-31 - fix (ux) | an empty revision says "No changes to review." It used to blame a filter (#hk-212)
+- 2026-12-31 - fix (ux) | keep what you type right after opening a note, or after `Tab` into the filter (#hk-212)
+- 2026-12-31 - fix | see a merge's or a rebase's conflicts in `git diff` through Hunk (#hk-212)
+
+## 🟠⋯ Changed for Builders
+
+- 2026-12-31 - chore (technical) | take upstream's releases in one change at a time with `rbf/scripts/sync-upstream.ts`, and keep the next sync small: each part lands as a merge commit. `rbf/scripts/upstream-sync.sh`, which rebased the fork, is gone (#hk-212)
+- 2026-12-31 - chore (technical) | build with Bun 1.4.4 (#hk-212)
+
 # 🔵⋯ v0.33.4 (2026-12-31)
 
 Change IDs and bookmarks in history have one bright magenta, from the first moment it opens.

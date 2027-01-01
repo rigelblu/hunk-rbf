@@ -14,10 +14,12 @@ import { resolve as resolvePath } from "node:path";
 import { findSidecarFileContext, loadSidecarContext } from "./sidecar";
 import { createSkippedBinaryMetadata, isProbablyBinaryFile } from "./binary";
 import { buildDiffFile, type BuildDiffFileOptions, type DiffFileSourceContext } from "./diffFile";
-import { createFileSourceFetcher, type FileSourceSpec } from "./fileSource";
+import { createFileByteFetcher, createFileSourceFetcher, type FileSourceSpec } from "./fileSource";
 import { changesetFromPatch } from "./fromPatch";
 
+import { HunkUserError } from "../run/errors";
 import { DEFAULT_FILE_GAP, DEFAULT_HUNK_GAP } from "../run/reviewGap";
+import { DEFAULT_SCROLL_OFF } from "../run/scrollOff";
 import { DEFAULT_TAB_WIDTH } from "../run/tabWidth";
 import { DEFAULT_WHEEL_SCROLL_LINES } from "../run/wheelScrollLines";
 import {
@@ -155,6 +157,11 @@ function buildBinaryFileDiffChangeset(
         {
           previousPath: basename(input.left),
           isBinary: true,
+          byteFetcherBuilder: () =>
+            createFileByteFetcher({
+              old: { kind: "fs", absolutePath: leftPath },
+              new: { kind: "fs", absolutePath: rightPath },
+            }),
         },
       ),
     ],
@@ -233,7 +240,10 @@ async function loadVcsChangeset(
     result.title,
     result.sourceLabel,
     sidecar,
-    result.sourceFetcherBuilder ? { sourceFetcherBuilder: result.sourceFetcherBuilder } : undefined,
+    {
+      sourceFetcherBuilder: result.sourceFetcherBuilder,
+      byteFetcherBuilder: result.byteFetcherBuilder,
+    },
   );
   // Two published ways to review a file the patch does not contain, and both
   // land here: `untrackedPaths`, where an adapter names what its VCS considers
@@ -277,7 +287,22 @@ async function loadPatchChangeset(
       : await Bun.file(resolvePath(cwd, input.file)).text());
 
   const label = input.file && input.file !== "-" ? input.file : "stdin patch";
-  return changesetFromPatch(patchText, `Patch review: ${basename(label)}`, label, sidecar);
+  const changeset = changesetFromPatch(
+    patchText,
+    `Patch review: ${basename(label)}`,
+    label,
+    sidecar,
+  );
+
+  // Explicit patch input must not disguise an upstream error as a successful empty review.
+  // Empty input remains valid; binary and metadata-only patches have recognized files too.
+  if (patchText.trim() && changeset.files.length === 0) {
+    throw new HunkUserError(`No recognizable file changes in patch input (${label}).`, [
+      "Provide a unified diff, or check the command producing the patch.",
+    ]);
+  }
+
+  return changeset;
 }
 
 /** Resolve CLI input into the fully loaded app bootstrap state. */
@@ -370,6 +395,7 @@ export async function loadAppBootstrap(
     initialFileGap: input.options.fileGap ?? DEFAULT_FILE_GAP,
     initialHunkGap: input.options.hunkGap ?? DEFAULT_HUNK_GAP,
     initialWheelScrollLines: input.options.wheelScrollLines ?? DEFAULT_WHEEL_SCROLL_LINES,
+    initialScrollOff: input.options.scrollOff ?? DEFAULT_SCROLL_OFF,
     initialWrapLines: input.options.wrapLines ?? false,
     initialShowHunkHeaders: input.options.hunkHeaders ?? true,
     initialShowMenuBar: input.options.menuBar ?? true,

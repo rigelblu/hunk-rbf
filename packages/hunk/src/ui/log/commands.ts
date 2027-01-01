@@ -5,9 +5,9 @@ import {
   type HistoryCommandHelpSection,
   type HistoryCommandId,
 } from "../../core/run/historyCommandCatalog";
-import { matchesAnyKeyChord } from "../../lib/commandKeys";
+import { buildSurfaceCommands } from "../session/commands";
 import type { HelpSection } from "../lib/helpContent";
-import { formatKeyChord, type CommandKeyDefaults } from "../lib/keymap";
+import type { CommandKeyDefaults } from "../lib/keymap";
 import type { AppCommand, ResolvedCommandKeys } from "../lib/appCommands";
 import type { HistoryOperationSnapshot } from "./historyOperationTypes";
 import type { LogSnapshot } from "./controller";
@@ -228,11 +228,9 @@ export function buildHistoryCommands({
   getOperation,
   canSwitchRepository = false,
 }: BuildHistoryCommandsOptions): AppCommand[] {
-  return HISTORY_COMMAND_CATALOG.map((entry) => {
-    const keys = resolvedKeys?.get(entry.id) ?? entry.defaultKeys;
-    return {
-      id: entry.id,
-      aliases: entry.aliases,
+  return buildSurfaceCommands(
+    HISTORY_COMMAND_CATALOG.map((entry) => ({
+      ...entry,
       title:
         entry.id === "hunk.history.openSelection"
           ? getSnapshot().selectionAnchor !== null || getSnapshot().visualSelectionActive
@@ -254,20 +252,16 @@ export function buildHistoryCommands({
               : entry.id === "hunk.history.toggleUnicode" && getSnapshot().graphStyle === "native"
                 ? "Unicode lines (JJ config)"
                 : entry.title,
-      keys,
-      keyLabels: keys.map(formatKeyChord),
-      defaultKeys: entry.defaultKeys,
-      isEnabled: () =>
+    })),
+    {
+      resolvedKeys,
+      isEnabled: (entry) =>
         (entry.id !== "hunk.app.switchRepository" || canSwitchRepository) &&
         isHistoryCommandEnabled(entry.id as HistoryCommandId, getSnapshot()) &&
         historyOperationCommandAllowed(entry.id as HistoryCommandId, getOperation?.()),
-      publicToExtensions: entry.publicToExtensions,
-      verticalDirection: entry.verticalDirection,
-      closesMenu: entry.closesMenu,
-      match: matchesAnyKeyChord(keys),
-      run: (key) => handlers[entry.id as HistoryCommandId](key, entry),
-    };
-  });
+      run: (entry, key) => handlers[entry.id as HistoryCommandId](key, entry),
+    },
+  );
 }
 
 /** Find the canonical history definition used by menus and tests. */
