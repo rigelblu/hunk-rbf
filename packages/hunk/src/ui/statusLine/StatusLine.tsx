@@ -7,12 +7,14 @@
  * Placement comes from `layoutStatusLine`, so what is dropped or truncated on a narrow terminal is
  * deterministic and tested without a renderer.
  */
-import type { MouseEvent as TuiMouseEvent } from "@opentui/core";
+import type { InputRenderable, MouseEvent as TuiMouseEvent } from "@opentui/core";
+import { useRenderer } from "@opentui/react";
+import { useEffect, useRef } from "react";
 import { isEscapeKey } from "../lib/keyboard";
 import { symbolicTextAttributes, symbolicToneColor } from "../lib/symbolicSpans";
 import type { AppTheme } from "../themes";
 import { STATUS_LINE_PADDING, layoutStatusLine, type PlacedStatusItem } from "./layout";
-import type { StatusLineSnapshot } from "./types";
+import type { StatusLineSnapshot, StatusPromptRequest } from "./types";
 import { useSessionActivity } from "../session/useSessionActivity";
 
 /** Report whether the row has anything to show, so the host can drop it entirely when idle. */
@@ -61,8 +63,89 @@ function PlacedItems({
   ));
 }
 
+/**
+ * Edits the open prompt and keeps the keyboard while that prompt is on the row.
+ *
+ * The key router sends every key to an open prompt, so losing focus leaves both typing and Escape
+ * with nowhere to go. Clicking a pane's scroll box or closing a dialog drops focus that way; this
+ * input takes it back. It yields to another text editor and to a dialog that opened over it; a
+ * prompt opened while a dialog was already up keeps the keyboard, as the newest surface.
+ */
+function PromptInput({
+  covered,
+  prompt,
+  width,
+  onCancel,
+  onInput,
+  onSubmit,
+}: {
+  covered: boolean;
+  prompt: StatusPromptRequest;
+  width: number;
+  onCancel: (id: number) => void;
+  onInput: (id: number, value: string) => void;
+  onSubmit: (id: number) => void;
+}) {
+  const { activity } = useSessionActivity();
+  const renderer = useRenderer();
+  const inputRef = useRef<InputRenderable | null>(null);
+  const openedOverDialogRef = useRef(covered);
+  if (!covered) openedOverDialogRef.current = false;
+  const yieldsFocus = covered && !openedOverDialogRef.current;
+  // The covering dialog takes focus while committing, before an effect could report the change.
+  const yieldsFocusRef = useRef(yieldsFocus);
+  yieldsFocusRef.current = yieldsFocus;
+
+  useEffect(() => {
+    let live = true;
+    const reclaimFocus = () => {
+      // Focus settles after the event that moved it, and a submitted prompt unmounts by then.
+      queueMicrotask(() => {
+        const input = inputRef.current;
+        if (!activity.active || !live || !input || input.isDestroyed) return;
+        if (yieldsFocusRef.current || renderer.currentFocusedEditor) return;
+        input.focus();
+      });
+    };
+    renderer.on("focused_renderable", reclaimFocus);
+
+    return () => {
+      live = false;
+      renderer.off("focused_renderable", reclaimFocus);
+    };
+  }, [activity, renderer]);
+
+  return (
+    <input
+      ref={inputRef}
+      width={width}
+      value={prompt.value}
+      placeholder={prompt.placeholder}
+      focused={activity.active && !yieldsFocus}
+      onInput={(value) => {
+        if (activity.active) onInput(prompt.id, value);
+      }}
+      onSubmit={() => {
+        if (activity.active) onSubmit(prompt.id);
+      }}
+      onKeyDown={(key) => {
+        if (!activity.active || !isEscapeKey(key)) return;
+        key.preventDefault();
+        key.stopPropagation();
+        // Two-step Escape: clear a non-empty buffer first, then leave the prompt.
+        if (prompt.value.length > 0) {
+          onInput(prompt.id, "");
+          return;
+        }
+        onCancel(prompt.id);
+      }}
+    />
+  );
+}
+
 export function StatusLine({
   badge,
+  promptCovered = false,
   snapshot,
   terminalWidth,
   theme,
@@ -76,6 +159,8 @@ export function StatusLine({
 }: {
   /** Keyboard-mode badge text, or `null` when no mode is active. */
   badge: string | null;
+  /** Whether a dialog that scrolls with the keyboard is drawn over the open prompt. */
+  promptCovered?: boolean;
   snapshot: StatusLineSnapshot;
   terminalWidth: number;
   theme: AppTheme;
@@ -88,7 +173,6 @@ export function StatusLine({
   onPromptInput: (id: number, value: string) => void;
   onPromptSubmit: (id: number) => void;
 }) {
-  const { activity } = useSessionActivity();
   const prompt = snapshot.prompt;
   // Cheap enough to run per render: a handful of items and one row of cells.
   const layout = layoutStatusLine({
@@ -127,28 +211,14 @@ export function StatusLine({
             {layout.prompt.prefix ? (
               <text fg={theme.badgeNeutral}>{`${layout.prompt.prefix} `}</text>
             ) : null}
-            <input
+            <PromptInput
+              key={prompt.id}
+              covered={promptCovered}
+              prompt={prompt}
               width={layout.prompt.inputWidth}
-              value={prompt.value}
-              placeholder={prompt.placeholder}
-              focused={activity.active}
-              onInput={(value) => {
-                if (activity.active) onPromptInput(prompt.id, value);
-              }}
-              onSubmit={() => {
-                if (activity.active) onPromptSubmit(prompt.id);
-              }}
-              onKeyDown={(key) => {
-                if (!activity.active || !isEscapeKey(key)) return;
-                key.preventDefault();
-                key.stopPropagation();
-                // Two-step Escape: clear a non-empty buffer first, then leave the prompt.
-                if (prompt.value.length > 0) {
-                  onPromptInput(prompt.id, "");
-                  return;
-                }
-                onPromptCancel(prompt.id);
-              }}
+              onCancel={onPromptCancel}
+              onInput={onPromptInput}
+              onSubmit={onPromptSubmit}
             />
           </>
         ) : (

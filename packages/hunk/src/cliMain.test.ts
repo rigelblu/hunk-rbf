@@ -1,8 +1,24 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
+
+test("the program entrypoint runs discovery without launching the CLI", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hunk-worker-")));
+  const worker = new Worker(new URL("./main.tsx", import.meta.url), {
+    workerData: { hunkRepositoryDiscovery: true, root, directories: 1 },
+  });
+  try {
+    const [message] = await once(worker, "message");
+    expect(message).toMatchObject({ kind: "done", directories: 1 });
+  } finally {
+    await worker.terminate();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 for (const recovery of [false, true]) {
   test(`${recovery ? "recovery" : "initial"} selector setup failure exits once instead of retrying its broken surface`, async () => {
@@ -15,7 +31,7 @@ for (const recovery of [false, true]) {
     const controller = fileURLToPath(
       new URL("./app/repositoryDiscovery/controller.ts", import.meta.url),
     );
-    const main = new URL("./cliMain.tsx", import.meta.url).href;
+    const main = new URL("./main.tsx", import.meta.url).href;
     writeFileSync(
       childFile,
       `
@@ -32,7 +48,7 @@ mock.module(${JSON.stringify(selector)}, () => ({runRepositorySelector:async()=>
  throw new Error("selector renderer failed");
 }}));
 process.argv=[process.execPath,"hunk","diff"];
-await (await import(${JSON.stringify(main)})).runCli("unused-worker-entry");
+await import(${JSON.stringify(main)});
 `,
     );
     const child = Bun.spawn([process.execPath, childFile], {

@@ -53,6 +53,7 @@ export type DiffRow =
       // uses these to slice the file contents that fill the gap.
       oldRange: [number, number];
       newRange: [number, number];
+      expanded?: boolean;
     }
   | {
       type: "hunk-header";

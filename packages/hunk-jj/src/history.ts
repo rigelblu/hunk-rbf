@@ -933,6 +933,8 @@ export async function openJjHistory(
   input: ExtensionVcsHistoryInput,
   options: JjHistoryOptions & {
     graphStyle?: ExtensionVcsHistoryGraphStyle;
+    /** Keep relative filesets anchored when reopening a prepared graph from its root. */
+    logCwd?: string;
     /** Finds out which working copies are empty; without it none is called so. */
     emptiness?: WorkingCopyEmptiness;
   },
@@ -980,7 +982,7 @@ export async function openJjHistory(
     reopenerOptions.signal?.throwIfAborted();
     return openJjHistory(
       input,
-      { ...options, cwd: repoRoot, signal: reopenerOptions.signal },
+      { ...options, cwd: repoRoot, logCwd: options.logCwd ?? cwd, signal: reopenerOptions.signal },
       prepared,
       targetStyle,
     );
@@ -1014,7 +1016,7 @@ export async function openJjHistory(
           "--template",
           'commit_id ++ "\\n"',
         ],
-        { ...options, cwd: repoRoot },
+        { ...options, cwd: options.logCwd ?? cwd },
         true,
       );
     }
@@ -1048,7 +1050,7 @@ export async function openJjHistory(
 
   // Use the same explicit environment as preparation and configuration attestation.
   const child = spawn(jjExecutable, buildJjHistoryArgs(input, prepared, graphStyle), {
-    cwd: repoRoot,
+    cwd: options.logCwd ?? cwd,
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
     env: { ...process.env },

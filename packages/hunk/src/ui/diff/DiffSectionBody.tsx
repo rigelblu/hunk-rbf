@@ -13,7 +13,7 @@ import type { UserNoteLineTarget } from "../../core/liveComments";
 import { AgentInlineNote } from "../components/panes/AgentInlineNote";
 import type { VisibleAgentNote } from "../lib/agentAnnotations";
 import type { CopySelectedRowRange } from "../lib/diffSpatial";
-import type { DiffSectionGeometry } from "./diffSectionGeometry";
+import { EMPTY_DIFF_BODY_HEIGHT, type DiffSectionGeometry } from "./diffSectionGeometry";
 import { reviewRowId } from "../lib/ids";
 import type { AppTheme, ThemeRenderSurfaces } from "../themes";
 import { type FileSourceStatus } from "./expandCollapsedRows";
@@ -22,8 +22,13 @@ import type { ValidatedLineHighlight } from "../highlights/validate";
 import { spansForHighlightedSourceLine, type DiffRow } from "./diffRows";
 import { plannedReviewRowVisible } from "./reviewRowGeometry";
 import { buildDiffSectionRowPlan, type DiffSectionRowPlan } from "./diffSectionRowPlan";
-import { resolveVisiblePlannedRowWindow, type VisibleBodyBounds } from "./rowWindowing";
+import {
+  resolveVisiblePlannedRowWindow,
+  rowOverlapsVisibleRange,
+  type VisibleBodyBounds,
+} from "./rowWindowing";
 import { diffMessage, fitText } from "./plannedRowText";
+import { HeldRender } from "./HeldRender";
 import { DiffRowView } from "./DiffRowView";
 import { plannedRowMatchesCursor, type CursorHighlight } from "./cursorHighlight";
 import { resolveCodeRowNoteTarget } from "./codeRowAffordance";
@@ -87,6 +92,7 @@ export function DiffSectionBody({
   shouldLoadHighlight = true,
   scrollable = true,
   visibleBodyBounds,
+  redrawBodyBounds,
 }: {
   codeHorizontalOffset?: number;
   copySelectedRowRanges?: Map<string, CopySelectedRowRange>;
@@ -121,6 +127,8 @@ export function DiffSectionBody({
   shouldLoadHighlight?: boolean;
   scrollable?: boolean;
   visibleBodyBounds?: VisibleBodyBounds;
+  /** When set, code rows outside these file-local bounds keep what they last showed. */
+  redrawBodyBounds?: VisibleBodyBounds;
 }) {
   const [hoveredRowKey, setHoveredRowKey] = useState<string | null>(null);
   const hoverIdleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -339,9 +347,9 @@ export function DiffSectionBody({
       <box
         style={{
           width: "100%",
+          height: EMPTY_DIFF_BODY_HEIGHT,
           paddingLeft: 1,
           paddingRight: 1,
-          paddingBottom: 1,
         }}
       >
         <text fg={theme.muted}>{fitText(diffMessage(file), Math.max(1, width - 2))}</text>
@@ -422,33 +430,45 @@ export function DiffSectionBody({
 
         const isCursorRow = plannedRowMatchesCursor(plannedRow, cursorHighlight);
 
+        const rowBounds = sectionGeometry?.rowBoundsByKey.get(plannedRow.key);
+        const keepsLastRender =
+          redrawBodyBounds !== undefined &&
+          rowBounds !== undefined &&
+          !rowOverlapsVisibleRange(
+            rowBounds,
+            redrawBodyBounds.top,
+            redrawBodyBounds.top + redrawBodyBounds.height,
+          );
+
         return (
-          <box key={plannedRow.key} id={rowId} style={{ width: "100%", flexDirection: "column" }}>
-            <DiffRowView
-              plannedRow={plannedRow}
-              width={width}
-              lineNumberDigits={lineNumberDigits}
-              showLineNumbers={showLineNumbers}
-              showHunkHeaders={showHunkHeaders}
-              wrapLines={wrapLines}
-              codeHorizontalOffset={codeHorizontalOffset}
-              theme={theme}
-              themeSurfaces={themeSurfaces}
-              selected={plannedRow.row.hunkIndex === selectedHunkIndex}
-              copySelectedRowRange={copySelectedRowRanges?.get(plannedRow.key)}
-              copySelectedSide={copySelectedSide}
-              cursorHighlight={isCursorRow ? cursorHighlight : undefined}
-              lineHighlights={lineHighlightPaintIndex}
-              showAddNoteBadge={
-                startUserNoteAtHunkHandler !== undefined &&
-                hoveredRowKey === plannedRow.row.key &&
-                addNoteAffordanceByRowKey.has(plannedRow.row.key)
-              }
-              onHoverRow={handleHoverRow}
-              onStartUserNoteAtHunk={startUserNoteAtHunkHandler}
-              onToggleGap={gapToggleHandler}
-            />
-          </box>
+          <HeldRender key={plannedRow.key} held={keepsLastRender} height={rowBounds?.height}>
+            <box id={rowId} style={{ width: "100%", flexDirection: "column" }}>
+              <DiffRowView
+                plannedRow={plannedRow}
+                width={width}
+                lineNumberDigits={lineNumberDigits}
+                showLineNumbers={showLineNumbers}
+                showHunkHeaders={showHunkHeaders}
+                wrapLines={wrapLines}
+                codeHorizontalOffset={codeHorizontalOffset}
+                theme={theme}
+                themeSurfaces={themeSurfaces}
+                selected={plannedRow.row.hunkIndex === selectedHunkIndex}
+                copySelectedRowRange={copySelectedRowRanges?.get(plannedRow.key)}
+                copySelectedSide={copySelectedSide}
+                cursorHighlight={isCursorRow ? cursorHighlight : undefined}
+                lineHighlights={lineHighlightPaintIndex}
+                showAddNoteBadge={
+                  startUserNoteAtHunkHandler !== undefined &&
+                  hoveredRowKey === plannedRow.row.key &&
+                  addNoteAffordanceByRowKey.has(plannedRow.row.key)
+                }
+                onHoverRow={handleHoverRow}
+                onStartUserNoteAtHunk={startUserNoteAtHunkHandler}
+                onToggleGap={gapToggleHandler}
+              />
+            </box>
+          </HeldRender>
         );
       })}
       {visiblePlannedRowWindow.bottomSpacerHeight > 0 ? (

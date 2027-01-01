@@ -30,6 +30,22 @@ describe("review info presentation", () => {
     );
   });
 
+  test("the commit header tolerates clock skew under a minute", () => {
+    const content = reviewInfoContent(
+      {
+        kind: "commit",
+        provider: "GitHub",
+        title: "Fresh commit",
+        revision: "abc1234",
+        author: "Ada",
+        authoredAt: "2026-01-01T00:00:30Z",
+      },
+      200,
+      Date.parse("2026-01-01T00:00:00Z"),
+    );
+    expect(content.secondary).toBe("Ada · just now");
+  });
+
   test("formats commit identity and provider facts into two lines", () => {
     const content = reviewInfoContent(
       {

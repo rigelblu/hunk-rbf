@@ -23,6 +23,32 @@ afterEach(() => {
   harness.cleanup();
 });
 
+/** Wait for both lens content rows: its heading can render before the content mounts. */
+function waitForLensRows(
+  session: Parameters<typeof harness.waitForSnapshot>[0],
+  oldText: string,
+  newText: string,
+  timeoutMs: number,
+) {
+  return harness.waitForSnapshot(
+    session,
+    (text) => {
+      const lines = text.split("\n");
+      const heading = lines.findIndex((line) =>
+        line.includes("Current line · old above, new below"),
+      );
+      if (heading < 0) return false;
+
+      // Readiness doesn't depend on the order: the test asserts old above new.
+      const rows = lines.slice(heading + 1, heading + 3);
+      return (
+        rows.some((line) => line.includes(oldText)) && rows.some((line) => line.includes(newText))
+      );
+    },
+    timeoutMs,
+  );
+}
+
 describe("PTY current line", () => {
   test("stepping moves the current line before it moves the viewport", async () => {
     const fixture = harness.createPinnedHeaderRepoFixture();
@@ -112,28 +138,25 @@ describe("PTY current line", () => {
     });
 
     try {
-      // The heading can paint before both lens rows and their viewport geometry settle.
-      const beforeClick = await session.text({
-        waitFor: (text) => {
-          const lens = text.split("Current line · old above, new below")[1] ?? "";
-          return (
-            lens.includes("export const line01 = 1;") && lens.includes("export const line01 = 101;")
-          );
-        },
-        timeout: 15_000,
-      });
+      const beforeClick = await waitForLensRows(
+        session,
+        "export const line01 = 1;",
+        "export const line01 = 101;",
+        15_000,
+      );
       const clickedRow = lineIndexOf(beforeClick, "export const line05 = 5;") - 1;
       expect(clickedRow).toBeGreaterThan(0);
 
       await dragMouse(session, 30, clickedRow, 31, clickedRow);
       // Idle output does not acknowledge the drag's resulting current-line paint.
-      const clicked = await session.text({
-        waitFor: (text) => {
+      const clicked = await harness.waitForSnapshot(
+        session,
+        (text) => {
           const lens = text.split("Current line · old above, new below")[1] ?? "";
           return lens.includes("export const line05 = 5;");
         },
-        timeout: 15_000,
-      });
+        15_000,
+      );
       const clickedLens = clicked.split("Current line").at(-1) ?? "";
       expect(clickedLens).toContain("export const line05 = 5;");
       expect(clicked).not.toContain("Copied selection to clipboard");
@@ -155,13 +178,14 @@ describe("PTY current line", () => {
       expect(scrolledRow).toBeGreaterThan(0);
 
       await session.clickAt(30, scrolledRow);
-      const scrolledClick = await session.text({
-        waitFor: (text) => {
+      const scrolledClick = await harness.waitForSnapshot(
+        session,
+        (text) => {
           const lens = text.split("Current line · old above, new below")[1] ?? "";
           return lens.includes("export const line12 = 12;");
         },
-        timeout: 15_000,
-      });
+        15_000,
+      );
       const scrolledLens = scrolledClick.split("Current line").at(-1) ?? "";
       expect(scrolledLens).toContain("export const line12 = 12;");
     } finally {
@@ -233,17 +257,10 @@ describe("PTY current line", () => {
     });
 
     try {
-      const split = await harness.waitForSnapshot(
+      const split = await waitForLensRows(
         session,
-        (text) => {
-          const lines = text.split("\n");
-          const row = lineIndexOf(text, "Current line · old above, new below");
-          return (
-            row >= 0 &&
-            lines[row + 1]?.includes("export const message = 'short';") === true &&
-            lines[row + 2]?.includes("this is a very long wrapped line") === true
-          );
-        },
+        "export const message = 'short';",
+        "this is a very long wrapped line",
         15_000,
       );
       const splitLines = split.split("\n");
@@ -258,9 +275,13 @@ describe("PTY current line", () => {
         5_000,
       );
 
-      await harness.pressAndWaitForText(session, "2", /Current line · old above, new below/, {
-        timeout: 5_000,
-      });
+      await session.press("2");
+      await waitForLensRows(
+        session,
+        "export const message = 'short';",
+        "this is a very long wrapped line",
+        5_000,
+      );
     } finally {
       session.close();
     }
@@ -284,26 +305,14 @@ describe("PTY current line", () => {
     });
 
     try {
-      const initial = await harness.waitForSnapshot(
-        session,
-        (text) => {
-          const lines = text.split("\n");
-          const row = lineIndexOf(text, "Current line · old above, new below");
-          return (
-            row >= 0 &&
-            lines[row + 1]?.includes("日本語") === true &&
-            lines[row + 2]?.includes("한국어") === true
-          );
-        },
-        15_000,
-      );
+      const initial = await waitForLensRows(session, "日本語", "한국어", 15_000);
       const lensRow = lineIndexOf(initial, "Current line");
       expect(initial.split("\n")[lensRow + 1]).toContain("日本語");
       expect(initial.split("\n")[lensRow + 2]).toContain("한국어");
 
       await harness.ensureKeyboardIsLive(session);
       for (let step = 0; step < 4; step += 1) await session.press("j");
-      const moved = await session.waitForText(/plain = 'after'/, { timeout: 5_000 });
+      const moved = await waitForLensRows(session, "plain = 'before'", "plain = 'after'", 5_000);
       expect(lineIndexOf(moved, "Current line")).toBe(lensRow);
       expect(moved.split("\n")[lensRow + 1]).toContain("plain = 'before'");
       expect(moved.split("\n")[lensRow + 2]).toContain("plain = 'after'");
@@ -349,6 +358,69 @@ describe("PTY current line", () => {
 
       const after = (await session.text({ immediate: true })).split("\n");
       expect(anchorIndex - after.findIndex((line) => line.trim() === anchor)).toBe(5);
+    } finally {
+      session.close();
+    }
+  });
+
+  test("a step right after hunk navigation moves from the hunk it landed on", async () => {
+    const fixture = harness.createMultiHunkFilePair();
+    const session = await harness.launchHunk({
+      args: ["diff", "--files", fixture.before, fixture.after, "--mode", "split"],
+      cols: 104,
+      rows: 12,
+    });
+
+    try {
+      await session.waitForText(/View\s+Navigate\s+Agent\s+Help/, { timeout: 15_000 });
+      await session.waitIdle({ timeout: 300 });
+
+      // One chunk drains both presses before React commits the hunk move.
+      await session.writeRaw("]j");
+      await session.waitIdle({ timeout: 800 });
+
+      const after = await session.text({ immediate: true });
+      expect(after).toContain("line60 = 6000");
+      expect(after).not.toContain("line1 = 100");
+    } finally {
+      session.close();
+    }
+  });
+
+  test("a clamped hunk jump and step keep their current line after a resize", async () => {
+    const fixture = harness.createScrollableFilePair();
+    const session = await harness.launchHunk({
+      args: [
+        "diff",
+        "--files",
+        fixture.before,
+        fixture.after,
+        "--mode",
+        "split",
+        "--extension",
+        CURRENT_LINE_LENS_EXTENSION,
+      ],
+      cols: 120,
+      rows: 18,
+    });
+
+    try {
+      const initial = await waitForLensRows(session, "line01 = 1;", "line01 = 101;", 15_000);
+      const clickedRow = lineIndexOf(initial, "export const line05 = 5;") - 1;
+      expect(clickedRow).toBeGreaterThan(0);
+      await dragMouse(session, 30, clickedRow, 30, clickedRow);
+      session.resize({ cols: 112, rows: 18 });
+      await harness.waitForSnapshot(
+        session,
+        (text) => text.split("Current line").at(-1)?.includes("line05 = 5;") === true,
+      );
+
+      // There is only one hunk: the jump clamps to its current address, and two split-side
+      // steps should advance to line 6 rather than moving from the first row of the hunk.
+      await session.writeRaw("]jj");
+      await session.waitIdle({ timeout: 800 });
+      const lens = (await session.text({ immediate: true })).split("Current line").at(-1);
+      expect(lens).toContain("line06 = 6;");
     } finally {
       session.close();
     }

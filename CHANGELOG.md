@@ -1,5 +1,529 @@
 # Changelog
 
+## 0.27.0
+
+### Minor Changes
+
+- [#1422](https://github.com/modem-dev/hunk/pull/1422) [`bd20fa4`](https://github.com/modem-dev/hunk/commit/bd20fa45ab13b192e568f93b19febd580c07048b) - Add `hunk open <file> --web` to view a complete file in the browser and write notes on any of its lines.
+
+- [#1419](https://github.com/modem-dev/hunk/pull/1419) [`77591ee`](https://github.com/modem-dev/hunk/commit/77591ee5b5783e653c4d97c3bd4138c12e9e63b5) - Local tools can embed the browser review: set `HUNK_REVIEW_FRAME_ORIGINS` to the loopback origins allowed to show the page in a frame.
+
+- [#1487](https://github.com/modem-dev/hunk/pull/1487) [`6c695f2`](https://github.com/modem-dev/hunk/commit/6c695f22405cedf8f5ad8affdf2ce7216097fa25) - The browser review marks changed lines with `+` and `-`, as the terminal does, and keeps its switches, selections, and connection state visible in forced-colors (high contrast) modes.
+
+- [#1484](https://github.com/modem-dev/hunk/pull/1484) [`1fa531f`](https://github.com/modem-dev/hunk/commit/1fa531f044a95d082da221cf685a67330c5acf7e) - Copy the selected hunk's raw diff text from the browser review with `Y`, as in the terminal.
+
+- [#1505](https://github.com/modem-dev/hunk/pull/1505) [`4be775e`](https://github.com/modem-dev/hunk/commit/4be775ef3a4d8fc336766915bd71c43a307188c3) - In the browser review, a row of collapsed unchanged lines now names the function or section the next hunk is in, as the terminal's hunk headers do.
+
+- [#1466](https://github.com/modem-dev/hunk/pull/1466) [`15808a2`](https://github.com/modem-dev/hunk/commit/15808a267f93f3ca10d0ddc0424f5a334c0b341b) - Show the pull request, commit, or comparison under review at the top of the browser review page, as the terminal does.
+
+### Patch Changes
+
+- [#1450](https://github.com/modem-dev/hunk/pull/1450) [`88529ab`](https://github.com/modem-dev/hunk/commit/88529abb7f6cf8e9800c1c03e6c5ef7980db8c58) - Keep an extension pane that uses `available` active when you move to another file it accepts.
+
+- [#1494](https://github.com/modem-dev/hunk/pull/1494) [`6d5786b`](https://github.com/modem-dev/hunk/commit/6d5786b0ed8b1f1a8f2e75f231c600a604d46da4) - Review commits with `hunk show`, `hunk diff <from> <to>` and `hunk log` in a bare repository.
+
+- [#1474](https://github.com/modem-dev/hunk/pull/1474) [`02f1e26`](https://github.com/modem-dev/hunk/commit/02f1e26a01ef4b21e389d7b90a627394045ad24d) - Show files whose diff has blank unchanged lines when Git's `diff.suppressBlankEmpty` is on or a tool trimmed the patch's trailing spaces.
+
+- [#1536](https://github.com/modem-dev/hunk/pull/1536) [`ace376e`](https://github.com/modem-dev/hunk/commit/ace376e24b238a0b35cd32421cd3b260191a25aa) - Keep unwrapped rows aligned when a changed character is part of an emoji, and stop drawing hidden text in the last cell when a wide character does not fit.
+
+- [#1489](https://github.com/modem-dev/hunk/pull/1489) [`8c52c8a`](https://github.com/modem-dev/hunk/commit/8c52c8a7706f2c1e0c538ec91dd6966c6c4b9b23) - List a renamed file's comments when `hunk session comment list --file` names its previous path.
+
+- [#1533](https://github.com/modem-dev/hunk/pull/1533) [`7610b65`](https://github.com/modem-dev/hunk/commit/7610b65d0cc5c5cb43ee81ff472220a472508ad1) - Reject review event frames whose event ID names a different generation or revision than the frame's own fields.
+
+- [#1523](https://github.com/modem-dev/hunk/pull/1523) [`90ebedc`](https://github.com/modem-dev/hunk/commit/90ebedccba61eda113b437833f828aa21590faff) - Keep config files valid when Hunk saves view preferences next to quoted keys, multi-line arrays, or multi-line strings.
+
+- [#1472](https://github.com/modem-dev/hunk/pull/1472) [`35a46c9`](https://github.com/modem-dev/hunk/commit/35a46c9cab4b2c1b4e23f8bc9e156120a1dce885) - Copy the text that long lines hide past the edges of the unwrapped view when you copy a keyboard selection, a triple-clicked line, or the lines inside a multi-line drag.
+
+- [#1500](https://github.com/modem-dev/hunk/pull/1500) [`68b5904`](https://github.com/modem-dev/hunk/commit/68b5904279e250716cf2dc484b354e32687f3b13) - Make `ctrl+j` key bindings work in terminals without the Kitty keyboard protocol and `cmd` bindings work in terminals that report the Command key, and stop Command shortcuts such as Cmd+C from running single-letter commands.
+
+- [#1429](https://github.com/modem-dev/hunk/pull/1429) [`9397241`](https://github.com/modem-dev/hunk/commit/9397241ccd1462783236a180184c59db3ba6cc13) - Keep session comments, navigation and agent notes on the requested file when the diff also contains a copy of it.
+
+- [#1420](https://github.com/modem-dev/hunk/pull/1420) [`25aa843`](https://github.com/modem-dev/hunk/commit/25aa84324123172bb9aea1eb71ef2ecc510a6789) - Keep an open note draft editable, with its cursor in place, when the terminal is resized.
+
+- [#1501](https://github.com/modem-dev/hunk/pull/1501) [`e526d2c`](https://github.com/modem-dev/hunk/commit/e526d2cbdcd3e0ec57d2dfaea13fa0a3d95d6c8c) - Treat `return` and `enter` as the same key in `[keybindings]`, so a command you bind to `return` takes the key from the command that held `enter`.
+
+- [#1502](https://github.com/modem-dev/hunk/pull/1502) [`e426930`](https://github.com/modem-dev/hunk/commit/e426930f2fa5c7b54a91220e5263989b03011ad1) - Deliver arrays, maps, dates, and class instances sent with `events.emit` to other extensions intact instead of as plain objects.
+
+- [#1470](https://github.com/modem-dev/hunk/pull/1470) [`6735e87`](https://github.com/modem-dev/hunk/commit/6735e8750e03eebe19b2045ad45163cb47013da8) - Keep `hunk extension install` and `hunk extension update` from changing your own repository's branch or index when they run from a Git hook or alias.
+
+- [#1503](https://github.com/modem-dev/hunk/pull/1503) [`5821073`](https://github.com/modem-dev/hunk/commit/5821073643728cbe8bcf37e6144526f63208310c) - Keep updating the remaining extensions when `hunk extension update` cannot reach one install's source, then report the failure and exit with status 1.
+
+- [#1437](https://github.com/modem-dev/hunk/pull/1437) [`e9501b1`](https://github.com/modem-dev/hunk/commit/e9501b17e9b3540272e93582451bb4181c3c1c87) - Start every command in the prebuilt binary faster: `hunk pager`, `hunk session` commands, and `--help` return in a fraction of the time, and reviews paint their first frame sooner.
+
+- [#1436](https://github.com/modem-dev/hunk/pull/1436) [`0dc2f73`](https://github.com/modem-dev/hunk/commit/0dc2f734daec76d78ec5369a478e796d9a49590c) - Open direct file comparisons with many changed lines much faster, and load large patches faster.
+
+- [#1455](https://github.com/modem-dev/hunk/pull/1455) [`45a0fb5`](https://github.com/modem-dev/hunk/commit/45a0fb529ff59977126343ad51b109e45341c366) - Add comments to a review that already holds many without a growing delay.
+
+- [#1459](https://github.com/modem-dev/hunk/pull/1459) [`00f72db`](https://github.com/modem-dev/hunk/commit/00f72db6a340610180bd0d9fabf8a0154df700bc) - Step between search matches and toggle notes faster in reviews with many files.
+
+- [#1478](https://github.com/modem-dev/hunk/pull/1478) [`dcf934b`](https://github.com/modem-dev/hunk/commit/dcf934b3dd0506f8132dbf7bb7be0f43b5299d56) - Show changes between two files that are not UTF-8, such as Latin-1 text, and changes that only add or remove a byte order mark, instead of an empty diff.
+
+- [#1488](https://github.com/modem-dev/hunk/pull/1488) [`7785044`](https://github.com/modem-dev/hunk/commit/7785044c4f1f9b9de39823a6b817d5f1189fda66) - Scroll to the new note, not just the top of its hunk, when an agent runs `hunk session comment add --focus` or `comment apply --focus`.
+
+- [#1476](https://github.com/modem-dev/hunk/pull/1476) [`2ce351f`](https://github.com/modem-dev/hunk/commit/2ce351faf5001db270596621f9974737809559f2) - Keep every file in Git reviews opened from a subdirectory when `diff.relative` is set, stop showing large files twice there, and stop marking every changed line as moved when your Git diff colors are cyan or magenta.
+
+- [#1443](https://github.com/modem-dev/hunk/pull/1443) [`e0bf667`](https://github.com/modem-dev/hunk/commit/e0bf6671e2ca026c720a319ccb54cb484511e865) - Keep an extension pane from rendering for a file its `available` turned down, so it returns when you go back to one it accepts.
+
+- [#1537](https://github.com/modem-dev/hunk/pull/1537) [`6bbd07a`](https://github.com/modem-dev/hunk/commit/6bbd07abb1c07494b06aaa8d2e261116d90db451) - Keep the split view aligned on lines that contain halfwidth kana with sound marks, such as `ｶﾞ`.
+
+- [#1446](https://github.com/modem-dev/hunk/pull/1446) [`f46eefd`](https://github.com/modem-dev/hunk/commit/f46eefd46e922de5b29b8221beb3e69583104922) - Color the files on screen before ones already scrolled past, and have colors ready sooner after jumping to either end or previewing the next theme.
+
+- [#1493](https://github.com/modem-dev/hunk/pull/1493) [`a57dfa7`](https://github.com/modem-dev/hunk/commit/a57dfa722279381c76413210325adc2078b25512) - Show commit messages and authors correctly in `hunk log` and commit reviews when Git's `i18n.logOutputEncoding` is not UTF-8.
+
+- [#1498](https://github.com/modem-dev/hunk/pull/1498) [`1bc21b0`](https://github.com/modem-dev/hunk/commit/1bc21b0a162ae54215df636e4d3525bd4594da38) - Keep the blank lines at the end of a file's last hunk when copying it, so the copied hunk still applies.
+
+- [#1499](https://github.com/modem-dev/hunk/pull/1499) [`86587b2`](https://github.com/modem-dev/hunk/commit/86587b2ae2a0951639fecf7a28d9a1fa1eddfb0a) - Show the function name in a hunk header once instead of twice.
+
+- [#1562](https://github.com/modem-dev/hunk/pull/1562) [`33fa3ae`](https://github.com/modem-dev/hunk/commit/33fa3ae1ec0bf9edf2f755e2f607aa41d3480271) - Stop loading `.env` and `bunfig.toml` files from the directory Hunk is started in.
+
+- [#1442](https://github.com/modem-dev/hunk/pull/1442) [`d24401f`](https://github.com/modem-dev/hunk/commit/d24401ff5e6c140535c22113b061c146824384b8) - Open the theme selector, agent skill, and feedback dialogs immediately instead of a third of a second after the key.
+
+- [#1441](https://github.com/modem-dev/hunk/pull/1441) [`e913f99`](https://github.com/modem-dev/hunk/commit/e913f99c05b5124cdc592ae0e94aaa150115c969) - Switch layouts, wrap lines, toggle line numbers, preview themes, and resize large reviews much faster, using a fraction of the memory.
+
+- [#1477](https://github.com/modem-dev/hunk/pull/1477) [`1b0d992`](https://github.com/modem-dev/hunk/commit/1b0d992f2f37c07d65d6c0f0bb6aac9063edbd5e) - Show renamed files in Jujutsu reviews as renames, with their previous path and expandable original source.
+
+- [#1377](https://github.com/modem-dev/hunk/pull/1377) [`85bfd7f`](https://github.com/modem-dev/hunk/commit/85bfd7fc95f92f1a5cf5c6d3dd0ec79de4bbc152) - Keep the note editor responsive when the working tree changes and refresh the diff after the draft is saved or canceled.
+
+- [#1449](https://github.com/modem-dev/hunk/pull/1449) [`127a01f`](https://github.com/modem-dev/hunk/commit/127a01f4653ca723e6ac95a66315af7d51aa1269) - Keep an open note draft on screen when a live reply lands above it.
+
+- [#1492](https://github.com/modem-dev/hunk/pull/1492) [`8af04a1`](https://github.com/modem-dev/hunk/commit/8af04a1472750949da2ac156f966f84f00906974) - Resolve `hunk log -- <path>` against the current directory, so running it from a subdirectory shows that path's history instead of a same-named path at the repository root.
+
+- [#1486](https://github.com/modem-dev/hunk/pull/1486) [`ac870e2`](https://github.com/modem-dev/hunk/commit/ac870e224c5499aefc9e0686eb3e482feb0d8c43) - Accept `hunk session` comments longer than 4,096 characters, up to the size any other review note may have.
+
+  The terminal shows the first 500 rows of a very long note and says how many more there are.
+
+- [#1532](https://github.com/modem-dev/hunk/pull/1532) [`c613c24`](https://github.com/modem-dev/hunk/commit/c613c249af2b2b65a449d03c2075ba16695c191f) - Accept the full safe-integer revision range when resuming browser review event streams.
+
+- [#1560](https://github.com/modem-dev/hunk/pull/1560) [`31158ce`](https://github.com/modem-dev/hunk/commit/31158ce1114ebf5af6ad5e6168bce6085891cb73) - Reduce work on the first terminal frame by waiting for the measured viewport before mounting offscreen rows and skipping empty highlight updates.
+
+- [#1434](https://github.com/modem-dev/hunk/pull/1434) [`3038150`](https://github.com/modem-dev/hunk/commit/3038150e90779d7ff30e4d95bfdd6a986b9ac98d) - Keep moved-line colors on the right file when the diff also contains several files with merge conflicts.
+
+- [#1508](https://github.com/modem-dev/hunk/pull/1508) [`07faeee`](https://github.com/modem-dev/hunk/commit/07faeee81948c3abb178ac6369e4af29f070b185) - Name the temporary directory and the fix when Hunk cannot load its terminal UI because that directory is missing, not writable, full, or mounted `noexec`.
+
+- [#1456](https://github.com/modem-dev/hunk/pull/1456) [`9610688`](https://github.com/modem-dev/hunk/commit/9610688a5a9bd475b68578695e2a5947883d5fb0) - Keep review notes beside their code after a reload when edits elsewhere only shift the lines they are on.
+
+- [#1440](https://github.com/modem-dev/hunk/pull/1440) [`0a9abcf`](https://github.com/modem-dev/hunk/commit/0a9abcf73b4092c2bbc3ae8ecf52c591b583fe5e) - Stop Hunk itself, not only its launcher, when another program ends an npm-installed `hunk`.
+
+- [#1438](https://github.com/modem-dev/hunk/pull/1438) [`1714242`](https://github.com/modem-dev/hunk/commit/1714242ec58b5b96be534c631041e810885023a7) - Show the right file name and changes when a rename adds or removes accented or other non-ASCII characters.
+
+- [#1546](https://github.com/modem-dev/hunk/pull/1546) [`ffebdbe`](https://github.com/modem-dev/hunk/commit/ffebdbef229e0a81922c17733cf5c39777acf001) - Step between lines and hunks faster in large reviews.
+
+- [#1447](https://github.com/modem-dev/hunk/pull/1447) [`7db74b2`](https://github.com/modem-dev/hunk/commit/7db74b207472c50618de5cd6f4835a6f94faa998) - Open reviews sooner by loading the interface while Git is still producing the diff.
+
+- [#1447](https://github.com/modem-dev/hunk/pull/1447) [`7db74b2`](https://github.com/modem-dev/hunk/commit/7db74b207472c50618de5cd6f4835a6f94faa998) - Open Git reviews sooner by collecting the patch and the diff stats at the same time.
+
+- [#1560](https://github.com/modem-dev/hunk/pull/1560) [`31158ce`](https://github.com/modem-dev/hunk/commit/31158ce1114ebf5af6ad5e6168bce6085891cb73) - Open small working-tree reviews faster by loading only the patch parser and language helpers while Git runs.
+
+- [#1448](https://github.com/modem-dev/hunk/pull/1448) [`e03c4fc`](https://github.com/modem-dev/hunk/commit/e03c4fc2f5876ace958bb8c1f5cb69c3d9992e0a) - Open large patches faster by no longer splitting unchanged patch text into lines and joining it again.
+
+- [#1549](https://github.com/modem-dev/hunk/pull/1549) [`4abb06a`](https://github.com/modem-dev/hunk/commit/4abb06a164988295b9ca522044615daafd3fd22e) - Use the host's `COLUMNS` value to size static diffs when a pipe gives Hunk no terminal width, so split rows fit the LazyGit panel.
+
+- [`6df59b5`](https://github.com/modem-dev/hunk/commit/6df59b504515a4dc6ce57b801a4924c0d8eecaf9) - Preserve review selection when deleting a note: deleting a reply selects its parent note and deleting a top-level note selects the line directly above it.
+
+- [#1471](https://github.com/modem-dev/hunk/pull/1471) [`44153d0`](https://github.com/modem-dev/hunk/commit/44153d0fc54efd1dd208d21d7b2bb351e1061c47) - Keep the search and filter prompts accepting keys after help closes over them or empty space in a pane is clicked.
+
+- [#1413](https://github.com/modem-dev/hunk/pull/1413) [`cd47c07`](https://github.com/modem-dev/hunk/commit/cd47c0766e71abed5a4dafce99f27cdc970d33b4) - Name the browser tab after the review in `--web`, so several open previews can be told apart.
+
+- [#867](https://github.com/modem-dev/hunk/pull/867) [`b5b25da`](https://github.com/modem-dev/hunk/commit/b5b25dad270a567eb37ecd98687af66fb0deae8d) - Keep moved-line classification aligned when a diff hunk adds or removes a line whose content begins with `++` or `--`.
+
+- [#1528](https://github.com/modem-dev/hunk/pull/1528) [`35a369d`](https://github.com/modem-dev/hunk/commit/35a369d260cf5c42f0420a56b328837a6ce752ce) - Render requested patch bodies in human-readable `hunk session review --include-patch` output and omit the empty `Notes:` section when a review has no notes.
+
+- [#1543](https://github.com/modem-dev/hunk/pull/1543) [`7ba9011`](https://github.com/modem-dev/hunk/commit/7ba9011bf3d5c1e7b6008b62ff697ec035bec348) - Preview themes faster in large reviews by recoloring the visible rows first.
+
+- [#1381](https://github.com/modem-dev/hunk/pull/1381) [`2122557`](https://github.com/modem-dev/hunk/commit/2122557a0def2ceb0ef9dab8ae4559d91bd4162a) - Keep inline notes and keyboard navigation aligned when a note moves to a different line or hunk without changing its text.
+
+- [#1524](https://github.com/modem-dev/hunk/pull/1524) [`1568eb4`](https://github.com/modem-dev/hunk/commit/1568eb4acbe4b6f0c9b864b9fad7610f331002ff) - Reject malformed configured and extension key chords instead of silently rebinding them after empty `+` segments.
+
+- [#1483](https://github.com/modem-dev/hunk/pull/1483) [`6589705`](https://github.com/modem-dev/hunk/commit/6589705f761685a48c1c4e3632c1d1d05d9db426) - Keep comments and the selected hunk visible to `hunk session` commands while a review reloads, and report the kept selection from `hunk session reload`.
+
+- [#1543](https://github.com/modem-dev/hunk/pull/1543) [`7ba9011`](https://github.com/modem-dev/hunk/commit/7ba9011bf3d5c1e7b6008b62ff697ec035bec348) - Resize the terminal and toggle line numbers or hunk headers faster by redrawing the visible rows first.
+
+- [#1497](https://github.com/modem-dev/hunk/pull/1497) [`8cba453`](https://github.com/modem-dev/hunk/commit/8cba4531d288c5c1e7731e41ba2cefee5a48a8b8) - Show the right file names in patches made with `git diff -R`.
+
+- [#1469](https://github.com/modem-dev/hunk/pull/1469) [`a1d6ffe`](https://github.com/modem-dev/hunk/commit/a1d6ffe4243e340549ef66f3b780fcee394e279f) - Remove terminal control sequences from error messages and from `hunk session` comment and note listings. Long text full of unfinished sequences no longer freezes Hunk.
+
+- [#1480](https://github.com/modem-dev/hunk/pull/1480) [`98c8319`](https://github.com/modem-dev/hunk/commit/98c83190b20f313a9f01e1b0bc1af8ef18edac55) - Save only the view preferences listed in the quit prompt, so one-off flags and personal settings no longer end up in your config or a repository's `.hunk/config.toml`.
+
+- [#1485](https://github.com/modem-dev/hunk/pull/1485) [`48286da`](https://github.com/modem-dev/hunk/commit/48286da1a5872321aebc84be73ba2fae53094cd0) - Wait for slow `hunk session` commands, such as reloading a large review, instead of reporting a timeout after five seconds while they still succeed.
+
+- [#1491](https://github.com/modem-dev/hunk/pull/1491) [`3f7c355`](https://github.com/modem-dev/hunk/commit/3f7c3554e2ba68aa22bd671c0f7ca2a8ec2a872c) - Find the live session when `hunk session reload --session-path` goes through a symlink.
+
+- [#1551](https://github.com/modem-dev/hunk/pull/1551) [`31b921a`](https://github.com/modem-dev/hunk/commit/31b921a8c88a3a175e2206afb56a93fa7f5285b1) - Keep the review open when `hunk session reload` would discard a draft comment so you can save or cancel it first.
+
+- [#1444](https://github.com/modem-dev/hunk/pull/1444) [`5555999`](https://github.com/modem-dev/hunk/commit/55559991e0c35779176f8e83cd9a0d221633ebcf) - Draw the first frame of large reviews sooner by preparing the review once instead of twice.
+
+- [#1446](https://github.com/modem-dev/hunk/pull/1446) [`f46eefd`](https://github.com/modem-dev/hunk/commit/f46eefd46e922de5b29b8221beb3e69583104922) - Color syntax sooner after jumping, reloading, or previewing a theme by reusing each line's parsed tokens across both sides of a diff and across themes.
+
+- [#1384](https://github.com/modem-dev/hunk/pull/1384) [`f2332f0`](https://github.com/modem-dev/hunk/commit/f2332f0ae3f72b88fefdc3966321044ca63a0641) - Keep filenames readable in the Files sidebar when the folder tree is nested deeper than the sidebar is wide, instead of showing only `…`.
+
+- [#1392](https://github.com/modem-dev/hunk/pull/1392) [`045b7e9`](https://github.com/modem-dev/hunk/commit/045b7e9e4df09bee70afdeed4f06559a107a7ee2) - Keep the sidebar's selected file following the review stream when scrolling moves a selected note out of view.
+
+- [#1441](https://github.com/modem-dev/hunk/pull/1441) [`e913f99`](https://github.com/modem-dev/hunk/commit/e913f99c05b5124cdc592ae0e94aaa150115c969) - Keep the current line highlighted when showing or hiding the sidebar near the end of a wrapped review.
+
+- [#1531](https://github.com/modem-dev/hunk/pull/1531) [`5e6cec8`](https://github.com/modem-dev/hunk/commit/5e6cec842aa0e6ae391850e9ed7159c12d07defc) - Show small Git diffs in large tracked files while keeping oversized patches collapsed.
+
+- [#1496](https://github.com/modem-dev/hunk/pull/1496) [`fc01a43`](https://github.com/modem-dev/hunk/commit/fc01a43dec398d312d4c600a62fa1da4b55c72f0) - Accept a stash number in `hunk stash show`, such as `hunk stash show 1`.
+
+- [#1529](https://github.com/modem-dev/hunk/pull/1529) [`63eac97`](https://github.com/modem-dev/hunk/commit/63eac97ce04aa1325d750603a53b06b69f9e4af5) - `hunk status` no longer fails after `git rm --cached` when the file is still on disk. The file is listed once, as deleted (staged) and untracked (unstaged).
+
+- [#1393](https://github.com/modem-dev/hunk/pull/1393) [`d047c77`](https://github.com/modem-dev/hunk/commit/d047c77eabc8af6da1498b7ff0817c3dc6877a71) - A line step (`↓`/`j` or `↑`/`k`) pressed right after hunk or file navigation now moves from where that navigation landed, instead of snapping the current line and viewport back to the previous hunk.
+
+- [#1546](https://github.com/modem-dev/hunk/pull/1546) [`ffebdbe`](https://github.com/modem-dev/hunk/commit/ffebdbef229e0a81922c17733cf5c39777acf001) - Step through a review without redrawing side panes whose content did not change. An extension pane that shows state of its own has to subscribe to it, as the extension guide describes.
+
+- [#1475](https://github.com/modem-dev/hunk/pull/1475) [`d9ff380`](https://github.com/modem-dev/hunk/commit/d9ff380bdab8d1d2e963e243ed0971f2487c6383) - Show submodule updates in Git reviews when `diff.submodule` is set to `log` instead of leaving them out.
+
+- [#1495](https://github.com/modem-dev/hunk/pull/1495) [`cf42bb5`](https://github.com/modem-dev/hunk/commit/cf42bb5c52499315e3c7b8a83edf0643c612a30a) - Stop printing "failed to read Git source" errors when a diff includes a submodule or a conflicted file.
+
+- [#1504](https://github.com/modem-dev/hunk/pull/1504) [`4ce7678`](https://github.com/modem-dev/hunk/commit/4ce76786aacbe94591c4eac9ca33692aa47cb976) - Load extension folders that are symlinked into an extensions directory instead of silently ignoring them.
+
+- [#1530](https://github.com/modem-dev/hunk/pull/1530) [`ca112d4`](https://github.com/modem-dev/hunk/commit/ca112d4b167cedf8a67e6f048dae6dbc4df3aa1b) - Reject ambiguous `hunk session navigate` requests instead of silently ignoring the extra target.
+
+- [#787](https://github.com/modem-dev/hunk/pull/787) [`21a529e`](https://github.com/modem-dev/hunk/commit/21a529e8721322d271ea589447663228eb19d925) - Keep overcommitted STML rows within their requested width without dropping inline content.
+
+- [#1479](https://github.com/modem-dev/hunk/pull/1479) [`be99782`](https://github.com/modem-dev/hunk/commit/be9978291c1d17131e81afb76e2d0996dcd8ae4a) - Keep the full review when an extension's changeset transform fails after editing the changeset in place, instead of dropping files or crashing.
+
+- [#1396](https://github.com/modem-dev/hunk/pull/1396) [`4cc8ba6`](https://github.com/modem-dev/hunk/commit/4cc8ba6c7e67c340cc24c69955eff248d7b7a42b) - Point the chevron on unchanged-lines rows by state: `▸` while the lines are hidden, `▾` once they are shown, loading, or failed to load.
+
+- [#1411](https://github.com/modem-dev/hunk/pull/1411) [`8e39926`](https://github.com/modem-dev/hunk/commit/8e39926a488d081f0152a5077c8521a876bfb08f) - Show renamed and copied files correctly when a patch uses `--no-prefix` or mnemonic prefixes and a path contains spaces.
+
+- [#1473](https://github.com/modem-dev/hunk/pull/1473) [`52ff440`](https://github.com/modem-dev/hunk/commit/52ff440fab6d236eef1c868564cbd34fc4bb0700) - Open a working-tree review when an untracked file cannot be read, listing that file as one that could not be read instead of exiting with an error.
+
+- [#1543](https://github.com/modem-dev/hunk/pull/1543) [`7ba9011`](https://github.com/modem-dev/hunk/commit/7ba9011bf3d5c1e7b6008b62ff697ec035bec348) - Page, jump, and change views faster in large reviews by drawing the visible rows first.
+
+- [#1401](https://github.com/modem-dev/hunk/pull/1401) [`e442760`](https://github.com/modem-dev/hunk/commit/e4427606a35f33869b3e4299aa7bc029bdc8aafc) - Pressing Ctrl+C while a selection is held now runs the same copy as `y` and clears the selection instead of quitting, so VTE terminals such as GNOME Terminal and Ptyxis, which send Ctrl+Shift+C as Ctrl+C, no longer end the review when text is selected.
+
+- [#1453](https://github.com/modem-dev/hunk/pull/1453) [`d7a4688`](https://github.com/modem-dev/hunk/commit/d7a4688bbc79ca932fbcac062753061122831feb) - Stop re-scanning the whole repository after every reload in watch mode.
+
+- [#1482](https://github.com/modem-dev/hunk/pull/1482) [`6a87801`](https://github.com/modem-dev/hunk/commit/6a87801b67b16f5d3ab43de9306bda4e9568d6ce) - In the browser review, pressing `c` in a hunk taller than the window now writes the note on a line you can see, instead of opening the note off screen at the top of the hunk.
+
+- [#1522](https://github.com/modem-dev/hunk/pull/1522) [`9dd35fa`](https://github.com/modem-dev/hunk/commit/9dd35fa0f2a5a20236602f6584de42c2764580d7) - Keep hidden Unicode characters when copying code from the browser review.
+
+- [#1433](https://github.com/modem-dev/hunk/pull/1433) [`a236375`](https://github.com/modem-dev/hunk/commit/a236375bae3333376c6e0b27d30debc11df72251) - Resizing an embedded browser review no longer takes keyboard focus from the page around it, and refreshing from the narrow View menu keeps the keyboard in the menu.
+
+- [#1455](https://github.com/modem-dev/hunk/pull/1455) [`45a0fb5`](https://github.com/modem-dev/hunk/commit/45a0fb529ff59977126343ad51b109e45341c366) - Keep files drawn in the browser review after a fast scroll. A busy page could leave the files on screen blank until you scrolled away and back.
+
+- [#1421](https://github.com/modem-dev/hunk/pull/1421) [`a0bd5ff`](https://github.com/modem-dev/hunk/commit/a0bd5ffa5ced6c6386bdd2b9140ee833999d9427) - The browser review keeps its title readable in windows 680 to 900 pixels wide, and names the next unviewed file in narrow ones.
+
+- [#1452](https://github.com/modem-dev/hunk/pull/1452) [`5ee9943`](https://github.com/modem-dev/hunk/commit/5ee9943a26f2759de9345249f426b2b237000c5e) - Keep the browser review on the file you or an agent jumped to while a slow page finishes drawing the files around it.
+
+- [#1553](https://github.com/modem-dev/hunk/pull/1553) [`e1a3682`](https://github.com/modem-dev/hunk/commit/e1a368241930201e21b3e3917f1ee98dc4528b0d) - Keep browser note shortcuts on the focused note after saving an edit.
+
+- [#1338](https://github.com/modem-dev/hunk/pull/1338) [`ea96762`](https://github.com/modem-dev/hunk/commit/ea967629986859e98ef78b9b04cf8da25dd88756) - Honor browser page-command keybinding remaps and unbinds in keyboard actions, hints, palette, and help, including slash remaps that take the browser filter's default without changing terminal bindings.
+
+- [#1490](https://github.com/modem-dev/hunk/pull/1490) [`fa62bdd`](https://github.com/modem-dev/hunk/commit/fa62bdd37bdcd2099d1d29370045a5d4757efba0) - The browser review now works better from the keyboard and with screen readers: a skip link, headings and landmarks, a keyboard-resizable files sidebar, spoken navigation and note results, and focus that stays in place after saving a note or closing a pane.
+
+- [#1368](https://github.com/modem-dev/hunk/pull/1368) [`186e55e`](https://github.com/modem-dev/hunk/commit/186e55e0e0870ab19fd562f314b4fbde85d04239) - Keep the web review toolbar and review bar controls within reach on phone-width screens.
+
+- [#1521](https://github.com/modem-dev/hunk/pull/1521) [`a5268c6`](https://github.com/modem-dev/hunk/commit/a5268c6ac8b0b7b6b859aa2e9849b1bd3d314f26) - Keep the browser review connected while a slow refresh runs, instead of reporting that it failed after about ten seconds.
+
+- [#1460](https://github.com/modem-dev/hunk/pull/1460) [`d41b082`](https://github.com/modem-dev/hunk/commit/d41b08272a6e22c52406f148802648fefca59ed8) - Keep folders you collapse in the browser review's file tree closed while files load and after a reload of the same files.
+
+- [#1423](https://github.com/modem-dev/hunk/pull/1423) [`928af60`](https://github.com/modem-dev/hunk/commit/928af6031f4d55a949b695efbf1a88d8251a2437) - In narrow windows, the browser review's View menu keeps keyboard focus when the window is resized, shows shortcuts for the actions moved into it, and spins while a refresh runs.
+
+- [#1441](https://github.com/modem-dev/hunk/pull/1441) [`e913f99`](https://github.com/modem-dev/hunk/commit/e913f99c05b5124cdc592ae0e94aaa150115c969) - Reach the last line with `G` in wrapped reviews, and stop the view shifting when line wrapping is toggled, when a review contains files renamed without changes.
+
+## 0.27.0-beta.1
+
+### Minor Changes
+
+- [#1487](https://github.com/modem-dev/hunk/pull/1487) [`6c695f2`](https://github.com/modem-dev/hunk/commit/6c695f22405cedf8f5ad8affdf2ce7216097fa25) - The browser review marks changed lines with `+` and `-`, as the terminal does, and keeps its switches, selections, and connection state visible in forced-colors (high contrast) modes.
+
+- [#1484](https://github.com/modem-dev/hunk/pull/1484) [`1fa531f`](https://github.com/modem-dev/hunk/commit/1fa531f044a95d082da221cf685a67330c5acf7e) - Copy the selected hunk's raw diff text from the browser review with `Y`, as in the terminal.
+
+- [#1505](https://github.com/modem-dev/hunk/pull/1505) [`4be775e`](https://github.com/modem-dev/hunk/commit/4be775ef3a4d8fc336766915bd71c43a307188c3) - In the browser review, a row of collapsed unchanged lines now names the function or section the next hunk is in, as the terminal's hunk headers do.
+
+- [#1466](https://github.com/modem-dev/hunk/pull/1466) [`15808a2`](https://github.com/modem-dev/hunk/commit/15808a267f93f3ca10d0ddc0424f5a334c0b341b) - Show the pull request, commit, or comparison under review at the top of the browser review page, as the terminal does.
+
+### Patch Changes
+
+- [#1450](https://github.com/modem-dev/hunk/pull/1450) [`88529ab`](https://github.com/modem-dev/hunk/commit/88529abb7f6cf8e9800c1c03e6c5ef7980db8c58) - Keep an extension pane that uses `available` active when you move to another file it accepts.
+
+- [#1494](https://github.com/modem-dev/hunk/pull/1494) [`6d5786b`](https://github.com/modem-dev/hunk/commit/6d5786b0ed8b1f1a8f2e75f231c600a604d46da4) - Review commits with `hunk show`, `hunk diff <from> <to>` and `hunk log` in a bare repository.
+
+- [#1474](https://github.com/modem-dev/hunk/pull/1474) [`02f1e26`](https://github.com/modem-dev/hunk/commit/02f1e26a01ef4b21e389d7b90a627394045ad24d) - Show files whose diff has blank unchanged lines when Git's `diff.suppressBlankEmpty` is on or a tool trimmed the patch's trailing spaces.
+
+- [#1536](https://github.com/modem-dev/hunk/pull/1536) [`ace376e`](https://github.com/modem-dev/hunk/commit/ace376e24b238a0b35cd32421cd3b260191a25aa) - Keep unwrapped rows aligned when a changed character is part of an emoji, and stop drawing hidden text in the last cell when a wide character does not fit.
+
+- [#1489](https://github.com/modem-dev/hunk/pull/1489) [`8c52c8a`](https://github.com/modem-dev/hunk/commit/8c52c8a7706f2c1e0c538ec91dd6966c6c4b9b23) - List a renamed file's comments when `hunk session comment list --file` names its previous path.
+
+- [#1533](https://github.com/modem-dev/hunk/pull/1533) [`7610b65`](https://github.com/modem-dev/hunk/commit/7610b65d0cc5c5cb43ee81ff472220a472508ad1) - Reject review event frames whose event ID names a different generation or revision than the frame's own fields.
+
+- [#1523](https://github.com/modem-dev/hunk/pull/1523) [`90ebedc`](https://github.com/modem-dev/hunk/commit/90ebedccba61eda113b437833f828aa21590faff) - Keep config files valid when Hunk saves view preferences next to quoted keys, multi-line arrays, or multi-line strings.
+
+- [#1472](https://github.com/modem-dev/hunk/pull/1472) [`35a46c9`](https://github.com/modem-dev/hunk/commit/35a46c9cab4b2c1b4e23f8bc9e156120a1dce885) - Copy the text that long lines hide past the edges of the unwrapped view when you copy a keyboard selection, a triple-clicked line, or the lines inside a multi-line drag.
+
+- [#1500](https://github.com/modem-dev/hunk/pull/1500) [`68b5904`](https://github.com/modem-dev/hunk/commit/68b5904279e250716cf2dc484b354e32687f3b13) - Make `ctrl+j` key bindings work in terminals without the Kitty keyboard protocol and `cmd` bindings work in terminals that report the Command key, and stop Command shortcuts such as Cmd+C from running single-letter commands.
+
+- [#1501](https://github.com/modem-dev/hunk/pull/1501) [`e526d2c`](https://github.com/modem-dev/hunk/commit/e526d2cbdcd3e0ec57d2dfaea13fa0a3d95d6c8c) - Treat `return` and `enter` as the same key in `[keybindings]`, so a command you bind to `return` takes the key from the command that held `enter`.
+
+- [#1502](https://github.com/modem-dev/hunk/pull/1502) [`e426930`](https://github.com/modem-dev/hunk/commit/e426930f2fa5c7b54a91220e5263989b03011ad1) - Deliver arrays, maps, dates, and class instances sent with `events.emit` to other extensions intact instead of as plain objects.
+
+- [#1470](https://github.com/modem-dev/hunk/pull/1470) [`6735e87`](https://github.com/modem-dev/hunk/commit/6735e8750e03eebe19b2045ad45163cb47013da8) - Keep `hunk extension install` and `hunk extension update` from changing your own repository's branch or index when they run from a Git hook or alias.
+
+- [#1503](https://github.com/modem-dev/hunk/pull/1503) [`5821073`](https://github.com/modem-dev/hunk/commit/5821073643728cbe8bcf37e6144526f63208310c) - Keep updating the remaining extensions when `hunk extension update` cannot reach one install's source, then report the failure and exit with status 1.
+
+- [#1437](https://github.com/modem-dev/hunk/pull/1437) [`e9501b1`](https://github.com/modem-dev/hunk/commit/e9501b17e9b3540272e93582451bb4181c3c1c87) - Start every command in the prebuilt binary faster: `hunk pager`, `hunk session` commands, and `--help` return in a fraction of the time, and reviews paint their first frame sooner.
+
+- [#1436](https://github.com/modem-dev/hunk/pull/1436) [`0dc2f73`](https://github.com/modem-dev/hunk/commit/0dc2f734daec76d78ec5369a478e796d9a49590c) - Open direct file comparisons with many changed lines much faster, and load large patches faster.
+
+- [#1455](https://github.com/modem-dev/hunk/pull/1455) [`45a0fb5`](https://github.com/modem-dev/hunk/commit/45a0fb529ff59977126343ad51b109e45341c366) - Add comments to a review that already holds many without a growing delay.
+
+- [#1459](https://github.com/modem-dev/hunk/pull/1459) [`00f72db`](https://github.com/modem-dev/hunk/commit/00f72db6a340610180bd0d9fabf8a0154df700bc) - Step between search matches and toggle notes faster in reviews with many files.
+
+- [#1478](https://github.com/modem-dev/hunk/pull/1478) [`dcf934b`](https://github.com/modem-dev/hunk/commit/dcf934b3dd0506f8132dbf7bb7be0f43b5299d56) - Show changes between two files that are not UTF-8, such as Latin-1 text, and changes that only add or remove a byte order mark, instead of an empty diff.
+
+- [#1488](https://github.com/modem-dev/hunk/pull/1488) [`7785044`](https://github.com/modem-dev/hunk/commit/7785044c4f1f9b9de39823a6b817d5f1189fda66) - Scroll to the new note, not just the top of its hunk, when an agent runs `hunk session comment add --focus` or `comment apply --focus`.
+
+- [#1476](https://github.com/modem-dev/hunk/pull/1476) [`2ce351f`](https://github.com/modem-dev/hunk/commit/2ce351faf5001db270596621f9974737809559f2) - Keep every file in Git reviews opened from a subdirectory when `diff.relative` is set, stop showing large files twice there, and stop marking every changed line as moved when your Git diff colors are cyan or magenta.
+
+- [#1443](https://github.com/modem-dev/hunk/pull/1443) [`e0bf667`](https://github.com/modem-dev/hunk/commit/e0bf6671e2ca026c720a319ccb54cb484511e865) - Keep an extension pane from rendering for a file its `available` turned down, so it returns when you go back to one it accepts.
+
+- [#1537](https://github.com/modem-dev/hunk/pull/1537) [`6bbd07a`](https://github.com/modem-dev/hunk/commit/6bbd07abb1c07494b06aaa8d2e261116d90db451) - Keep the split view aligned on lines that contain halfwidth kana with sound marks, such as `ｶﾞ`.
+
+- [#1446](https://github.com/modem-dev/hunk/pull/1446) [`f46eefd`](https://github.com/modem-dev/hunk/commit/f46eefd46e922de5b29b8221beb3e69583104922) - Color the files on screen before ones already scrolled past, and have colors ready sooner after jumping to either end or previewing the next theme.
+
+- [#1493](https://github.com/modem-dev/hunk/pull/1493) [`a57dfa7`](https://github.com/modem-dev/hunk/commit/a57dfa722279381c76413210325adc2078b25512) - Show commit messages and authors correctly in `hunk log` and commit reviews when Git's `i18n.logOutputEncoding` is not UTF-8.
+
+- [#1498](https://github.com/modem-dev/hunk/pull/1498) [`1bc21b0`](https://github.com/modem-dev/hunk/commit/1bc21b0a162ae54215df636e4d3525bd4594da38) - Keep the blank lines at the end of a file's last hunk when copying it, so the copied hunk still applies.
+
+- [#1499](https://github.com/modem-dev/hunk/pull/1499) [`86587b2`](https://github.com/modem-dev/hunk/commit/86587b2ae2a0951639fecf7a28d9a1fa1eddfb0a) - Show the function name in a hunk header once instead of twice.
+
+- [#1562](https://github.com/modem-dev/hunk/pull/1562) [`33fa3ae`](https://github.com/modem-dev/hunk/commit/33fa3ae1ec0bf9edf2f755e2f607aa41d3480271) - Stop loading `.env` and `bunfig.toml` files from the directory Hunk is started in.
+
+- [#1442](https://github.com/modem-dev/hunk/pull/1442) [`d24401f`](https://github.com/modem-dev/hunk/commit/d24401ff5e6c140535c22113b061c146824384b8) - Open the theme selector, agent skill, and feedback dialogs immediately instead of a third of a second after the key.
+
+- [#1441](https://github.com/modem-dev/hunk/pull/1441) [`e913f99`](https://github.com/modem-dev/hunk/commit/e913f99c05b5124cdc592ae0e94aaa150115c969) - Switch layouts, wrap lines, toggle line numbers, preview themes, and resize large reviews much faster, using a fraction of the memory.
+
+- [#1477](https://github.com/modem-dev/hunk/pull/1477) [`1b0d992`](https://github.com/modem-dev/hunk/commit/1b0d992f2f37c07d65d6c0f0bb6aac9063edbd5e) - Show renamed files in Jujutsu reviews as renames, with their previous path and expandable original source.
+
+- [#1449](https://github.com/modem-dev/hunk/pull/1449) [`127a01f`](https://github.com/modem-dev/hunk/commit/127a01f4653ca723e6ac95a66315af7d51aa1269) - Keep an open note draft on screen when a live reply lands above it.
+
+- [#1492](https://github.com/modem-dev/hunk/pull/1492) [`8af04a1`](https://github.com/modem-dev/hunk/commit/8af04a1472750949da2ac156f966f84f00906974) - Resolve `hunk log -- <path>` against the current directory, so running it from a subdirectory shows that path's history instead of a same-named path at the repository root.
+
+- [#1486](https://github.com/modem-dev/hunk/pull/1486) [`ac870e2`](https://github.com/modem-dev/hunk/commit/ac870e224c5499aefc9e0686eb3e482feb0d8c43) - Accept `hunk session` comments longer than 4,096 characters, up to the size any other review note may have.
+
+  The terminal shows the first 500 rows of a very long note and says how many more there are.
+
+- [#1532](https://github.com/modem-dev/hunk/pull/1532) [`c613c24`](https://github.com/modem-dev/hunk/commit/c613c249af2b2b65a449d03c2075ba16695c191f) - Accept the full safe-integer revision range when resuming browser review event streams.
+
+- [#1560](https://github.com/modem-dev/hunk/pull/1560) [`31158ce`](https://github.com/modem-dev/hunk/commit/31158ce1114ebf5af6ad5e6168bce6085891cb73) - Reduce work on the first terminal frame by waiting for the measured viewport before mounting offscreen rows and skipping empty highlight updates.
+
+- [#1434](https://github.com/modem-dev/hunk/pull/1434) [`3038150`](https://github.com/modem-dev/hunk/commit/3038150e90779d7ff30e4d95bfdd6a986b9ac98d) - Keep moved-line colors on the right file when the diff also contains several files with merge conflicts.
+
+- [#1508](https://github.com/modem-dev/hunk/pull/1508) [`07faeee`](https://github.com/modem-dev/hunk/commit/07faeee81948c3abb178ac6369e4af29f070b185) - Name the temporary directory and the fix when Hunk cannot load its terminal UI because that directory is missing, not writable, full, or mounted `noexec`.
+
+- [#1456](https://github.com/modem-dev/hunk/pull/1456) [`9610688`](https://github.com/modem-dev/hunk/commit/9610688a5a9bd475b68578695e2a5947883d5fb0) - Keep review notes beside their code after a reload when edits elsewhere only shift the lines they are on.
+
+- [#1440](https://github.com/modem-dev/hunk/pull/1440) [`0a9abcf`](https://github.com/modem-dev/hunk/commit/0a9abcf73b4092c2bbc3ae8ecf52c591b583fe5e) - Stop Hunk itself, not only its launcher, when another program ends an npm-installed `hunk`.
+
+- [#1438](https://github.com/modem-dev/hunk/pull/1438) [`1714242`](https://github.com/modem-dev/hunk/commit/1714242ec58b5b96be534c631041e810885023a7) - Show the right file name and changes when a rename adds or removes accented or other non-ASCII characters.
+
+- [#1546](https://github.com/modem-dev/hunk/pull/1546) [`ffebdbe`](https://github.com/modem-dev/hunk/commit/ffebdbef229e0a81922c17733cf5c39777acf001) - Step between lines and hunks faster in large reviews.
+
+- [#1447](https://github.com/modem-dev/hunk/pull/1447) [`7db74b2`](https://github.com/modem-dev/hunk/commit/7db74b207472c50618de5cd6f4835a6f94faa998) - Open reviews sooner by loading the interface while Git is still producing the diff.
+
+- [#1447](https://github.com/modem-dev/hunk/pull/1447) [`7db74b2`](https://github.com/modem-dev/hunk/commit/7db74b207472c50618de5cd6f4835a6f94faa998) - Open Git reviews sooner by collecting the patch and the diff stats at the same time.
+
+- [#1560](https://github.com/modem-dev/hunk/pull/1560) [`31158ce`](https://github.com/modem-dev/hunk/commit/31158ce1114ebf5af6ad5e6168bce6085891cb73) - Open small working-tree reviews faster by loading only the patch parser and language helpers while Git runs.
+
+- [#1448](https://github.com/modem-dev/hunk/pull/1448) [`e03c4fc`](https://github.com/modem-dev/hunk/commit/e03c4fc2f5876ace958bb8c1f5cb69c3d9992e0a) - Open large patches faster by no longer splitting unchanged patch text into lines and joining it again.
+
+- [#1549](https://github.com/modem-dev/hunk/pull/1549) [`4abb06a`](https://github.com/modem-dev/hunk/commit/4abb06a164988295b9ca522044615daafd3fd22e) - Use the host's `COLUMNS` value to size static diffs when a pipe gives Hunk no terminal width, so split rows fit the LazyGit panel.
+
+- [#1471](https://github.com/modem-dev/hunk/pull/1471) [`44153d0`](https://github.com/modem-dev/hunk/commit/44153d0fc54efd1dd208d21d7b2bb351e1061c47) - Keep the search and filter prompts accepting keys after help closes over them or empty space in a pane is clicked.
+
+- [#867](https://github.com/modem-dev/hunk/pull/867) [`b5b25da`](https://github.com/modem-dev/hunk/commit/b5b25dad270a567eb37ecd98687af66fb0deae8d) - Keep moved-line classification aligned when a diff hunk adds or removes a line whose content begins with `++` or `--`.
+
+- [#1528](https://github.com/modem-dev/hunk/pull/1528) [`35a369d`](https://github.com/modem-dev/hunk/commit/35a369d260cf5c42f0420a56b328837a6ce752ce) - Render requested patch bodies in human-readable `hunk session review --include-patch` output and omit the empty `Notes:` section when a review has no notes.
+
+- [#1543](https://github.com/modem-dev/hunk/pull/1543) [`7ba9011`](https://github.com/modem-dev/hunk/commit/7ba9011bf3d5c1e7b6008b62ff697ec035bec348) - Preview themes faster in large reviews by recoloring the visible rows first.
+
+- [#1524](https://github.com/modem-dev/hunk/pull/1524) [`1568eb4`](https://github.com/modem-dev/hunk/commit/1568eb4acbe4b6f0c9b864b9fad7610f331002ff) - Reject malformed configured and extension key chords instead of silently rebinding them after empty `+` segments.
+
+- [#1483](https://github.com/modem-dev/hunk/pull/1483) [`6589705`](https://github.com/modem-dev/hunk/commit/6589705f761685a48c1c4e3632c1d1d05d9db426) - Keep comments and the selected hunk visible to `hunk session` commands while a review reloads, and report the kept selection from `hunk session reload`.
+
+- [#1543](https://github.com/modem-dev/hunk/pull/1543) [`7ba9011`](https://github.com/modem-dev/hunk/commit/7ba9011bf3d5c1e7b6008b62ff697ec035bec348) - Resize the terminal and toggle line numbers or hunk headers faster by redrawing the visible rows first.
+
+- [#1497](https://github.com/modem-dev/hunk/pull/1497) [`8cba453`](https://github.com/modem-dev/hunk/commit/8cba4531d288c5c1e7731e41ba2cefee5a48a8b8) - Show the right file names in patches made with `git diff -R`.
+
+- [#1469](https://github.com/modem-dev/hunk/pull/1469) [`a1d6ffe`](https://github.com/modem-dev/hunk/commit/a1d6ffe4243e340549ef66f3b780fcee394e279f) - Remove terminal control sequences from error messages and from `hunk session` comment and note listings. Long text full of unfinished sequences no longer freezes Hunk.
+
+- [#1480](https://github.com/modem-dev/hunk/pull/1480) [`98c8319`](https://github.com/modem-dev/hunk/commit/98c83190b20f313a9f01e1b0bc1af8ef18edac55) - Save only the view preferences listed in the quit prompt, so one-off flags and personal settings no longer end up in your config or a repository's `.hunk/config.toml`.
+
+- [#1485](https://github.com/modem-dev/hunk/pull/1485) [`48286da`](https://github.com/modem-dev/hunk/commit/48286da1a5872321aebc84be73ba2fae53094cd0) - Wait for slow `hunk session` commands, such as reloading a large review, instead of reporting a timeout after five seconds while they still succeed.
+
+- [#1491](https://github.com/modem-dev/hunk/pull/1491) [`3f7c355`](https://github.com/modem-dev/hunk/commit/3f7c3554e2ba68aa22bd671c0f7ca2a8ec2a872c) - Find the live session when `hunk session reload --session-path` goes through a symlink.
+
+- [#1551](https://github.com/modem-dev/hunk/pull/1551) [`31b921a`](https://github.com/modem-dev/hunk/commit/31b921a8c88a3a175e2206afb56a93fa7f5285b1) - Keep the review open when `hunk session reload` would discard a draft comment so you can save or cancel it first.
+
+- [#1444](https://github.com/modem-dev/hunk/pull/1444) [`5555999`](https://github.com/modem-dev/hunk/commit/55559991e0c35779176f8e83cd9a0d221633ebcf) - Draw the first frame of large reviews sooner by preparing the review once instead of twice.
+
+- [#1446](https://github.com/modem-dev/hunk/pull/1446) [`f46eefd`](https://github.com/modem-dev/hunk/commit/f46eefd46e922de5b29b8221beb3e69583104922) - Color syntax sooner after jumping, reloading, or previewing a theme by reusing each line's parsed tokens across both sides of a diff and across themes.
+
+- [#1441](https://github.com/modem-dev/hunk/pull/1441) [`e913f99`](https://github.com/modem-dev/hunk/commit/e913f99c05b5124cdc592ae0e94aaa150115c969) - Keep the current line highlighted when showing or hiding the sidebar near the end of a wrapped review.
+
+- [#1531](https://github.com/modem-dev/hunk/pull/1531) [`5e6cec8`](https://github.com/modem-dev/hunk/commit/5e6cec842aa0e6ae391850e9ed7159c12d07defc) - Show small Git diffs in large tracked files while keeping oversized patches collapsed.
+
+- [#1496](https://github.com/modem-dev/hunk/pull/1496) [`fc01a43`](https://github.com/modem-dev/hunk/commit/fc01a43dec398d312d4c600a62fa1da4b55c72f0) - Accept a stash number in `hunk stash show`, such as `hunk stash show 1`.
+
+- [#1529](https://github.com/modem-dev/hunk/pull/1529) [`63eac97`](https://github.com/modem-dev/hunk/commit/63eac97ce04aa1325d750603a53b06b69f9e4af5) - `hunk status` no longer fails after `git rm --cached` when the file is still on disk. The file is listed once, as deleted (staged) and untracked (unstaged).
+
+- [#1546](https://github.com/modem-dev/hunk/pull/1546) [`ffebdbe`](https://github.com/modem-dev/hunk/commit/ffebdbef229e0a81922c17733cf5c39777acf001) - Step through a review without redrawing side panes whose content did not change. An extension pane that shows state of its own has to subscribe to it, as the extension guide describes.
+
+- [#1475](https://github.com/modem-dev/hunk/pull/1475) [`d9ff380`](https://github.com/modem-dev/hunk/commit/d9ff380bdab8d1d2e963e243ed0971f2487c6383) - Show submodule updates in Git reviews when `diff.submodule` is set to `log` instead of leaving them out.
+
+- [#1495](https://github.com/modem-dev/hunk/pull/1495) [`cf42bb5`](https://github.com/modem-dev/hunk/commit/cf42bb5c52499315e3c7b8a83edf0643c612a30a) - Stop printing "failed to read Git source" errors when a diff includes a submodule or a conflicted file.
+
+- [#1504](https://github.com/modem-dev/hunk/pull/1504) [`4ce7678`](https://github.com/modem-dev/hunk/commit/4ce76786aacbe94591c4eac9ca33692aa47cb976) - Load extension folders that are symlinked into an extensions directory instead of silently ignoring them.
+
+- [#1530](https://github.com/modem-dev/hunk/pull/1530) [`ca112d4`](https://github.com/modem-dev/hunk/commit/ca112d4b167cedf8a67e6f048dae6dbc4df3aa1b) - Reject ambiguous `hunk session navigate` requests instead of silently ignoring the extra target.
+
+- [#787](https://github.com/modem-dev/hunk/pull/787) [`21a529e`](https://github.com/modem-dev/hunk/commit/21a529e8721322d271ea589447663228eb19d925) - Keep overcommitted STML rows within their requested width without dropping inline content.
+
+- [#1479](https://github.com/modem-dev/hunk/pull/1479) [`be99782`](https://github.com/modem-dev/hunk/commit/be9978291c1d17131e81afb76e2d0996dcd8ae4a) - Keep the full review when an extension's changeset transform fails after editing the changeset in place, instead of dropping files or crashing.
+
+- [#1473](https://github.com/modem-dev/hunk/pull/1473) [`52ff440`](https://github.com/modem-dev/hunk/commit/52ff440fab6d236eef1c868564cbd34fc4bb0700) - Open a working-tree review when an untracked file cannot be read, listing that file as one that could not be read instead of exiting with an error.
+
+- [#1543](https://github.com/modem-dev/hunk/pull/1543) [`7ba9011`](https://github.com/modem-dev/hunk/commit/7ba9011bf3d5c1e7b6008b62ff697ec035bec348) - Page, jump, and change views faster in large reviews by drawing the visible rows first.
+
+- [#1401](https://github.com/modem-dev/hunk/pull/1401) [`e442760`](https://github.com/modem-dev/hunk/commit/e4427606a35f33869b3e4299aa7bc029bdc8aafc) - Pressing Ctrl+C while a selection is held now runs the same copy as `y` and clears the selection instead of quitting, so VTE terminals such as GNOME Terminal and Ptyxis, which send Ctrl+Shift+C as Ctrl+C, no longer end the review when text is selected.
+
+- [#1453](https://github.com/modem-dev/hunk/pull/1453) [`d7a4688`](https://github.com/modem-dev/hunk/commit/d7a4688bbc79ca932fbcac062753061122831feb) - Stop re-scanning the whole repository after every reload in watch mode.
+
+- [#1482](https://github.com/modem-dev/hunk/pull/1482) [`6a87801`](https://github.com/modem-dev/hunk/commit/6a87801b67b16f5d3ab43de9306bda4e9568d6ce) - In the browser review, pressing `c` in a hunk taller than the window now writes the note on a line you can see, instead of opening the note off screen at the top of the hunk.
+
+- [#1522](https://github.com/modem-dev/hunk/pull/1522) [`9dd35fa`](https://github.com/modem-dev/hunk/commit/9dd35fa0f2a5a20236602f6584de42c2764580d7) - Keep hidden Unicode characters when copying code from the browser review.
+
+- [#1455](https://github.com/modem-dev/hunk/pull/1455) [`45a0fb5`](https://github.com/modem-dev/hunk/commit/45a0fb529ff59977126343ad51b109e45341c366) - Keep files drawn in the browser review after a fast scroll. A busy page could leave the files on screen blank until you scrolled away and back.
+
+- [#1452](https://github.com/modem-dev/hunk/pull/1452) [`5ee9943`](https://github.com/modem-dev/hunk/commit/5ee9943a26f2759de9345249f426b2b237000c5e) - Keep the browser review on the file you or an agent jumped to while a slow page finishes drawing the files around it.
+
+- [#1553](https://github.com/modem-dev/hunk/pull/1553) [`e1a3682`](https://github.com/modem-dev/hunk/commit/e1a368241930201e21b3e3917f1ee98dc4528b0d) - Keep browser note shortcuts on the focused note after saving an edit.
+
+- [#1338](https://github.com/modem-dev/hunk/pull/1338) [`ea96762`](https://github.com/modem-dev/hunk/commit/ea967629986859e98ef78b9b04cf8da25dd88756) - Honor browser page-command keybinding remaps and unbinds in keyboard actions, hints, palette, and help, including slash remaps that take the browser filter's default without changing terminal bindings.
+
+- [#1490](https://github.com/modem-dev/hunk/pull/1490) [`fa62bdd`](https://github.com/modem-dev/hunk/commit/fa62bdd37bdcd2099d1d29370045a5d4757efba0) - The browser review now works better from the keyboard and with screen readers: a skip link, headings and landmarks, a keyboard-resizable files sidebar, spoken navigation and note results, and focus that stays in place after saving a note or closing a pane.
+
+- [#1521](https://github.com/modem-dev/hunk/pull/1521) [`a5268c6`](https://github.com/modem-dev/hunk/commit/a5268c6ac8b0b7b6b859aa2e9849b1bd3d314f26) - Keep the browser review connected while a slow refresh runs, instead of reporting that it failed after about ten seconds.
+
+- [#1460](https://github.com/modem-dev/hunk/pull/1460) [`d41b082`](https://github.com/modem-dev/hunk/commit/d41b08272a6e22c52406f148802648fefca59ed8) - Keep folders you collapse in the browser review's file tree closed while files load and after a reload of the same files.
+
+- [#1441](https://github.com/modem-dev/hunk/pull/1441) [`e913f99`](https://github.com/modem-dev/hunk/commit/e913f99c05b5124cdc592ae0e94aaa150115c969) - Reach the last line with `G` in wrapped reviews, and stop the view shifting when line wrapping is toggled, when a review contains files renamed without changes.
+
+## 0.27.0-beta.0
+
+### Minor Changes
+
+- [#1422](https://github.com/modem-dev/hunk/pull/1422) [`bd20fa4`](https://github.com/modem-dev/hunk/commit/bd20fa45ab13b192e568f93b19febd580c07048b) - Add `hunk open <file> --web` to view a complete file in the browser and write notes on any of its lines.
+
+- [#1419](https://github.com/modem-dev/hunk/pull/1419) [`77591ee`](https://github.com/modem-dev/hunk/commit/77591ee5b5783e653c4d97c3bd4138c12e9e63b5) - Local tools can embed the browser review: set `HUNK_REVIEW_FRAME_ORIGINS` to the loopback origins allowed to show the page in a frame.
+
+### Patch Changes
+
+- [#1429](https://github.com/modem-dev/hunk/pull/1429) [`9397241`](https://github.com/modem-dev/hunk/commit/9397241ccd1462783236a180184c59db3ba6cc13) - Keep session comments, navigation and agent notes on the requested file when the diff also contains a copy of it.
+
+- [#1420](https://github.com/modem-dev/hunk/pull/1420) [`25aa843`](https://github.com/modem-dev/hunk/commit/25aa84324123172bb9aea1eb71ef2ecc510a6789) - Keep an open note draft editable, with its cursor in place, when the terminal is resized.
+
+- [#1377](https://github.com/modem-dev/hunk/pull/1377) [`85bfd7f`](https://github.com/modem-dev/hunk/commit/85bfd7fc95f92f1a5cf5c6d3dd0ec79de4bbc152) - Keep the note editor responsive when the working tree changes and refresh the diff after the draft is saved or canceled.
+
+- [#1412](https://github.com/modem-dev/hunk/pull/1412) [`6df59b5`](https://github.com/modem-dev/hunk/commit/6df59b504515a4dc6ce57b801a4924c0d8eecaf9) - Preserve review selection when deleting a note: deleting a reply selects its parent note and deleting a top-level note selects the line directly above it.
+
+- [#1413](https://github.com/modem-dev/hunk/pull/1413) [`cd47c07`](https://github.com/modem-dev/hunk/commit/cd47c0766e71abed5a4dafce99f27cdc970d33b4) - Name the browser tab after the review in `--web`, so several open previews can be told apart.
+
+- [#1381](https://github.com/modem-dev/hunk/pull/1381) [`2122557`](https://github.com/modem-dev/hunk/commit/2122557a0def2ceb0ef9dab8ae4559d91bd4162a) - Keep inline notes and keyboard navigation aligned when a note moves to a different line or hunk without changing its text.
+
+- [#1384](https://github.com/modem-dev/hunk/pull/1384) [`f2332f0`](https://github.com/modem-dev/hunk/commit/f2332f0ae3f72b88fefdc3966321044ca63a0641) - Keep filenames readable in the Files sidebar when the folder tree is nested deeper than the sidebar is wide, instead of showing only `…`.
+
+- [#1392](https://github.com/modem-dev/hunk/pull/1392) [`045b7e9`](https://github.com/modem-dev/hunk/commit/045b7e9e4df09bee70afdeed4f06559a107a7ee2) - Keep the sidebar's selected file following the review stream when scrolling moves a selected note out of view.
+
+- [#1393](https://github.com/modem-dev/hunk/pull/1393) [`d047c77`](https://github.com/modem-dev/hunk/commit/d047c77eabc8af6da1498b7ff0817c3dc6877a71) - A line step (`↓`/`j` or `↑`/`k`) pressed right after hunk or file navigation now moves from where that navigation landed, instead of snapping the current line and viewport back to the previous hunk.
+
+- [#1396](https://github.com/modem-dev/hunk/pull/1396) [`4cc8ba6`](https://github.com/modem-dev/hunk/commit/4cc8ba6c7e67c340cc24c69955eff248d7b7a42b) - Point the chevron on unchanged-lines rows by state: `▸` while the lines are hidden, `▾` once they are shown, loading, or failed to load.
+
+- [#1411](https://github.com/modem-dev/hunk/pull/1411) [`8e39926`](https://github.com/modem-dev/hunk/commit/8e39926a488d081f0152a5077c8521a876bfb08f) - Show renamed and copied files correctly when a patch uses `--no-prefix` or mnemonic prefixes and a path contains spaces.
+
+- [#1433](https://github.com/modem-dev/hunk/pull/1433) [`a236375`](https://github.com/modem-dev/hunk/commit/a236375bae3333376c6e0b27d30debc11df72251) - Resizing an embedded browser review no longer takes keyboard focus from the page around it, and refreshing from the narrow View menu keeps the keyboard in the menu.
+
+- [#1421](https://github.com/modem-dev/hunk/pull/1421) [`a0bd5ff`](https://github.com/modem-dev/hunk/commit/a0bd5ffa5ced6c6386bdd2b9140ee833999d9427) - The browser review keeps its title readable in windows 680 to 900 pixels wide, and names the next unviewed file in narrow ones.
+
+- [#1368](https://github.com/modem-dev/hunk/pull/1368) [`186e55e`](https://github.com/modem-dev/hunk/commit/186e55e0e0870ab19fd562f314b4fbde85d04239) - Keep the web review toolbar and review bar controls within reach on phone-width screens.
+
+- [#1423](https://github.com/modem-dev/hunk/pull/1423) [`928af60`](https://github.com/modem-dev/hunk/commit/928af6031f4d55a949b695efbf1a88d8251a2437) - In narrow windows, the browser review's View menu keeps keyboard focus when the window is resized, shows shortcuts for the actions moved into it, and spins while a refresh runs.
+
+## 0.26.0
+
+### Minor Changes
+
+- [#1309](https://github.com/modem-dev/hunk/pull/1309) [`97e667f`](https://github.com/modem-dev/hunk/commit/97e667f8472af2bee3f5b13a875bf58d769af39b) - Review in your browser: `hunk diff --web` (also `show`, `stash show`, `patch`, and `difftool`) opens the review in a local page with the terminal's stream, keys, and themes, and `hunk session open` or **File → Open in browser** opens a running terminal review there. The page adds mouse line-range notes, a command palette, go to file, viewed files with progress, an overview and notes panel, a minimap, image comparisons, and rendered Markdown, and it is served only on your machine's loopback address, so nothing leaves it.
+
+- [#1293](https://github.com/modem-dev/hunk/pull/1293) [`3a9e016`](https://github.com/modem-dev/hunk/commit/3a9e01614d1a006beb75b364a85a3943249a7678) - Add `Y` (`hunk.review.copySelectedHunk`, also under File → Copy selected hunk) to copy the selected hunk's raw diff text to the clipboard.
+
+  `Y` is now a built-in key, so an extension command that binds `Y` has that chord refused at load; its other chords and menu entry keep working. Rebind the extension command, or move `hunk.review.copySelectedHunk` off `Y` in your keybindings to free the key.
+
+- [#1394](https://github.com/modem-dev/hunk/pull/1394) [`c6bfe5a`](https://github.com/modem-dev/hunk/commit/c6bfe5a4298fa0e2645d19b6fb2cb33b30a05b4f) - Come back after a terminal restart: in a terminal that supports the Program Resume Protocol (OSC 7577), such as Rex, Hunk reports `hunk resume <session-id>` for each terminal review it can reopen, so the terminal can start the review again in the same pane with the same session id, view options, selected hunk, and notes.
+
+  `resume` is now a built-in command name, so an extension can no longer register a CLI command called `resume`. Hunk also removes `OSC7577_TOKEN` from its environment at startup, so the processes it starts no longer inherit it.
+
+- [#1341](https://github.com/modem-dev/hunk/pull/1341) [`89f8cb7`](https://github.com/modem-dev/hunk/commit/89f8cb791e611f08702a151d4e12465a0427de0c) - `hunk pager` now tags its static output with [OSC 1717 diff line metadata](https://github.com/stefanhaller/diff-line-metadata-spec) when the host asks for it through the `OSC1717` environment variable, so LazyGit 0.66+ keeps Hunk's rendering while you stage hunks and lines from its diff panel instead of falling back to Git's plain diff. Output without that variable is unchanged.
+
+- [#1192](https://github.com/modem-dev/hunk/pull/1192) [`e10445d`](https://github.com/modem-dev/hunk/commit/e10445def39e2680c23788a6ca524c8cc25c2fca) - Add `HUNK_RUNTIME_DIR` as an override for session runtime state and credentials, ahead of `XDG_RUNTIME_DIR`.
+
+### Patch Changes
+
+- [#1357](https://github.com/modem-dev/hunk/pull/1357) [`659f331`](https://github.com/modem-dev/hunk/commit/659f33129d0724a871f5411313206cf168ab9eb7) - `hunk gh pr`, `hunk gh commit`, and `hunk gh compare` accept `--web`, `--no-open`, and `--no-watch`, so a GitHub pull request, commit, or comparison opens in the browser review like a local diff.
+
+- [#1311](https://github.com/modem-dev/hunk/pull/1311) [`f394a00`](https://github.com/modem-dev/hunk/commit/f394a0094733706783b0803530a5e39cd0b56553) - Short non-diff output such as `jj status` now prints and exits when Hunk is jj's pager, instead of holding the screen in `less`. When Hunk falls back to `less` for plain text and `LESS` is unset, it now sets `LESS=FRX`, the same default Git uses.
+
+- [#1351](https://github.com/modem-dev/hunk/pull/1351) [`6eea614`](https://github.com/modem-dev/hunk/commit/6eea614ae537a3f6592c3ada5695d78afebaa65b) - A review too large for the session daemon now shows "Session daemon rejected this review" in the terminal instead of silently resending it, and a browser review exits with its file count and a `-- <pathspec>` hint instead of printing a link that never loads.
+
+- [#1314](https://github.com/modem-dev/hunk/pull/1314) [`60e7b3f`](https://github.com/modem-dev/hunk/commit/60e7b3fac429b2ad420b2c9862a88ec063da34c1) - Keep each file's patch text intact in plain unified diffs (without `diff --git` headers) when a hunk removes a line starting with `--` next to an added line starting with `++`, so in-diff search and per-file patch exports no longer lose or misattribute lines.
+
+- [#1395](https://github.com/modem-dev/hunk/pull/1395) [`46e25a5`](https://github.com/modem-dev/hunk/commit/46e25a579a2c27a2a296d74a9179d786b058636c) - `hunk diff --watch` and other long-running reviews no longer use more memory with every reload; Hunk now ships React's production build.
+
+- [#1388](https://github.com/modem-dev/hunk/pull/1388) [`924f95a`](https://github.com/modem-dev/hunk/commit/924f95a1fec4d554ce61abae61e3a75333820809) - Update the Hunk review skill to fall back to reviewing the diff without live controls when the agent cannot reach the local daemon, rather than asking for broader permissions.
+
+- [#1387](https://github.com/modem-dev/hunk/pull/1387) [`56ed087`](https://github.com/modem-dev/hunk/commit/56ed087e0d9ea3ea98860b5121cbe0c268d4186e) - Restore terminal syntax highlighting in compiled Hunk binaries while keeping browser review available from the same executable.
+
+- [#1328](https://github.com/modem-dev/hunk/pull/1328) [`995af56`](https://github.com/modem-dev/hunk/commit/995af56a22c5199e120022418a21ee446f9b0023) - Restore the breathing row above the commit and PR summary pane and draw a single divider between it and the diff, instead of two.
+
+- [#1309](https://github.com/modem-dev/hunk/pull/1309) [`97e667f`](https://github.com/modem-dev/hunk/commit/97e667f8472af2bee3f5b13a875bf58d769af39b) - Fix review reloads and hunk navigation: a watched review with `--agent-context` outside the repository keeps updating, a review keeps following file edits after `hunk session reload`, and next/previous hunk from a file with no hunks moves to the nearest hunk instead of jumping to the edge of the review.
+
+- [#1353](https://github.com/modem-dev/hunk/pull/1353) [`555be5a`](https://github.com/modem-dev/hunk/commit/555be5a18d1bd3e6fb54cc21d2a77be6de658be0) - `hunk diff --web` now also stops on SIGQUIT (Ctrl+\), as the terminal review does.
+
+- [#1350](https://github.com/modem-dev/hunk/pull/1350) [`1882b7b`](https://github.com/modem-dev/hunk/commit/1882b7b6e8630ed71cd41a6a7d022d45a1617c66) - Read a symlink in the working tree as its link target text, as Git records it, so rendered Markdown, image previews, and expanded context never show the contents of the file a symlink points to.
+
+- [#1329](https://github.com/modem-dev/hunk/pull/1329) [`1a6af60`](https://github.com/modem-dev/hunk/commit/1a6af60ee56048c0ccec67222d5cb8ed5864e302) - The browser review page now reserves its accent color for your position and focus, so pressed toggles, checked segments, resting note cards, and the minimap viewport use a neutral "on" style instead.
+
+- [#1334](https://github.com/modem-dev/hunk/pull/1334) [`9bc163a`](https://github.com/modem-dev/hunk/commit/9bc163a83cf97593d1846a3d736fe1ad111c0dc2) - The browser review page's file headers dim the directory so the file name reads first, say what kind of change a file is in a quiet chip ("new", "renamed, no content changes", "binary", "too large") instead of a body sentence, hide `+0 −0`, fold any file from a chevron (viewed files start folded, with no extra row), copy the file's path from a button shown on hover, and draw the Viewed checkbox as a bordered control that turns green when checked.
+
+- [#1356](https://github.com/modem-dev/hunk/pull/1356) [`9698058`](https://github.com/modem-dev/hunk/commit/969805846e7a2b95eb4b0162a1c76bf996ab36e5) - The browser review's empty states now match the terminal: a filter that matches nothing says "No files match the current filter." and offers a **Clear filter** button, and a review with no files says "No changes to review."
+
+- [#1347](https://github.com/modem-dev/hunk/pull/1347) [`2a34420`](https://github.com/modem-dev/hunk/commit/2a344203ec5b41806dd335e9872f5ba718207f34) - The browser review page's "unchanged lines" rows now span the diff instead of widening the line-number gutter to fit their label.
+
+- [#1358](https://github.com/modem-dev/hunk/pull/1358) [`015d39b`](https://github.com/modem-dev/hunk/commit/015d39bf325cdaece3074a357785bb242e15b4c2) - The browser review now shows bidirectional control and invisible Unicode characters as visible code-point markers in code, file names, notes, and Markdown, and warns on files that contain them, so a "Trojan Source" line or a file named to fake its extension can no longer look like something it is not.
+
+- [#1354](https://github.com/modem-dev/hunk/pull/1354) [`70c505a`](https://github.com/modem-dev/hunk/commit/70c505a4c8de5990a0b09826609e4467d85c3ad6) - Load the files a browser review is showing, or was just asked to jump to, before the rest of a large review, and keep a jumped-to file in place while the others arrive.
+
+- [#1349](https://github.com/modem-dev/hunk/pull/1349) [`eb84f74`](https://github.com/modem-dev/hunk/commit/eb84f749c02b0666311fa2077f38ae50a6bc508e) - Make `{` and `}` in the browser review activate the hunk's first note, so `E`, `R`, and `D` work from the keyboard without clicking the note card.
+
+- [#1333](https://github.com/modem-dev/hunk/pull/1333) [`d7b2857`](https://github.com/modem-dev/hunk/commit/d7b2857bd26dffbadb728a91f65d87a692ceeea1) - The browser review page draws each note thread as one card with an avatar, author, and role per message, names lines in words ("line 13", "lines 14–16"), turns Reply, Edit, and Delete into icon buttons with a "Reply…" row at the foot of each thread, and rings the active note in the accent color.
+
+- [#1352](https://github.com/modem-dev/hunk/pull/1352) [`f60e5be`](https://github.com/modem-dev/hunk/commit/f60e5be5bb430ec54419b08f7747981e476c53a8) - `hunk --web` now honors `--sidebar`/`--no-sidebar`, `theme = "auto"` (following the browser's light or dark scheme), and a config `watch = false`, and the top-level help lists `--web` and `--no-open`.
+
+- [#1332](https://github.com/modem-dev/hunk/pull/1332) [`55611fc`](https://github.com/modem-dev/hunk/commit/55611fc94b1f9b8b9b1c3e34c5701cd52f9721b5) - The browser review minimap is now a slim strip of faint file blocks with thin change ticks, and viewed files fade back.
+
+- [#1355](https://github.com/modem-dev/hunk/pull/1355) [`f5de530`](https://github.com/modem-dev/hunk/commit/f5de5300a3a9447dde77d75075be02b428a7bc93) - Fix the browser review losing or misapplying keys pressed in quick succession: `]`, `.`, and the other navigation keys pressed right after `g`, Space, or another hunk jump now land exactly where the same keys pressed slowly do.
+
+- [#1331](https://github.com/modem-dev/hunk/pull/1331) [`efaaea5`](https://github.com/modem-dev/hunk/commit/efaaea521e71498f7fed38629aff78ec79be4d8f) - The browser review page now groups digits in line counts, sorts the empty command palette into category sections with key-cap shortcuts, draws one "unchanged lines" row in split view, and uses icons instead of text glyphs for its close buttons and disclosure arrows.
+
+- [#1337](https://github.com/modem-dev/hunk/pull/1337) [`57a90b4`](https://github.com/modem-dev/hunk/commit/57a90b47ca3a581af1f0b88cf9ebae46144e91fd) - The browser review page now has a review bar along the bottom with viewed progress, a "Next unviewed" button, key hints that follow your `[keybindings]`, the note count, and a button that copies every visible note as Markdown for an agent or issue.
+
+- [#1335](https://github.com/modem-dev/hunk/pull/1335) [`4ad8d40`](https://github.com/modem-dev/hunk/commit/4ad8d400fb3746c6cb0492db512f001e9ede31e6) - The browser review page's files sidebar now shows review state at a glance: note counts as a comment icon, viewed files dimmed with a check, a refresh mark on files changed since they were viewed, viewed counts on folders, and the file count and an icon Tree / Flat switch in its header.
+
+- [#1336](https://github.com/modem-dev/hunk/pull/1336) [`de281ef`](https://github.com/modem-dev/hunk/commit/de281ef3b370330cd9f5e78146e6d99a84b52044) - The browser review page now opens with a one-line summary above the review (size, what most of the changes are, and file roles) and its side panel starts closed until you open it, on Notes when the review has notes; the Overview tab also drops empty rows and says what "Meaningful" leaves out.
+
+- [#1330](https://github.com/modem-dev/hunk/pull/1330) [`673bb93`](https://github.com/modem-dev/hunk/commit/673bb933d33cc13bc084dedf603fd244507f64fd) - The browser review page's toolbar is now one compact row of icon controls that stays on one line in narrow windows, with wrapping, line numbers, agent notes, hidden viewed files, and the theme moved into a new View menu and a Commands button that opens the command palette.
+
 ## 0.26.0-beta.1
 
 ### Minor Changes

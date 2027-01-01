@@ -9,11 +9,12 @@
  * Moved-line capture has to run before sanitizing: Git marks moved lines only through SGR
  * color, which `sanitizePatch` strips on its way to parser-safe text.
  */
-import { parsePatchFiles, type FileDiffMetadata } from "@pierre/diffs";
+import { parsePatchFiles } from "#pierre/parsePatchFiles";
+import type { FileDiffMetadata } from "@pierre/diffs";
 import { buildDiffFile, type BuildDiffFileOptions } from "./diffFile";
 import { splitPatchIntoFileChunks, findPatchChunk } from "../patch/chunks";
 import { sanitizePatch, stripTerminalControl } from "../patch/sanitize";
-import type { SanitizedGitPatch } from "../patch/gitFormat";
+import { applySanitizedGitFilePaths, type SanitizedGitPatch } from "../patch/gitFormat";
 import type {
   Changeset,
   DiffFile,
@@ -62,6 +63,11 @@ function movedLineKindFromAnsi(
 
 /** Capture Git's color-moved ANSI classes before the normal patch parser strips colors. */
 function collectLineMoveKinds(patchText: string): DiffLineMoveKinds[] {
+  // Moved lines exist only as color, so plain patches (the default) skip the per-line scan.
+  if (!patchText.includes("\x1b")) {
+    return [];
+  }
+
   const files: DiffLineMoveKinds[] = [];
   let current: DiffLineMoveKinds | null = null;
   let inHunk = false;
@@ -80,7 +86,9 @@ function collectLineMoveKinds(patchText: string): DiffLineMoveKinds[] {
   for (const rawLine of patchText.replaceAll("\r\n", "\n").split("\n")) {
     const plainLine = stripTerminalControl(rawLine);
 
-    if (plainLine.startsWith("diff --git ")) {
+    // Conflicted files start with a combined header and need a slot of their own too, or the
+    // marks of every later file land on the file before it.
+    if (/^diff --(?:git|cc|combined) /.test(plainLine)) {
       current = createFileMoveKinds();
       continue;
     }
@@ -103,19 +111,22 @@ function collectLineMoveKinds(patchText: string): DiffLineMoveKinds[] {
       continue;
     }
 
-    if (plainLine.startsWith("+") && !plainLine.startsWith("+++")) {
+    // File headers never appear inside a hunk, so `+++` and `---` here are changed lines whose own
+    // text starts with `++` or `--`.
+    if (plainLine.startsWith("+")) {
       activeMoveKinds.additionLines[additionLineIndex] = movedLineKindFromAnsi(rawLine, "addition");
       additionLineIndex += 1;
       continue;
     }
 
-    if (plainLine.startsWith("-") && !plainLine.startsWith("---")) {
+    if (plainLine.startsWith("-")) {
       activeMoveKinds.deletionLines[deletionLineIndex] = movedLineKindFromAnsi(rawLine, "deletion");
       deletionLineIndex += 1;
       continue;
     }
 
-    if (plainLine.startsWith(" ")) {
+    // Git writes a blank context line without its space under `diff.suppressBlankEmpty`.
+    if (plainLine.startsWith(" ") || plainLine === "") {
       additionLineIndex += 1;
       deletionLineIndex += 1;
     }
@@ -172,9 +183,7 @@ export function changesetFromPatch(
     agentSummary: sidecar?.summary,
     files: metadataFiles.map((metadata, index) => {
       const decodedPaths = sanitizedPatch.filePaths[index];
-      const normalizedMetadata = decodedPaths
-        ? { ...metadata, name: decodedPaths.path, prevName: decodedPaths.previousPath }
-        : metadata;
+      const normalizedMetadata = applySanitizedGitFilePaths(metadata, decodedPaths);
 
       return buildDiffFile(
         normalizedMetadata,
@@ -265,9 +274,7 @@ function changesetFromPatchChunks(
   /** Preserve exact paths and fetchers when recovering one parsed file. */
   const pushParsedFile = (metadata: FileDiffMetadata) => {
     const decodedPaths = sanitizedPatch.filePaths[index];
-    const normalizedMetadata = decodedPaths
-      ? { ...metadata, name: decodedPaths.path, prevName: decodedPaths.previousPath }
-      : metadata;
+    const normalizedMetadata = applySanitizedGitFilePaths(metadata, decodedPaths);
     files.push(
       buildDiffFile(
         normalizedMetadata,

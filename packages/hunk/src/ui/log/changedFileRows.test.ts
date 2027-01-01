@@ -141,3 +141,16 @@ describe("a path in the width it gets", () => {
       }
   });
 });
+
+test("JJ rename rows keep both names and escape controls in each path", () => {
+  const [row] = plan(
+    {
+      revisionId: "a",
+      total: 1,
+      files: [{ path: "new\tname", previousPath: "old\nname", changeType: "rename-changed" }],
+    },
+    2,
+  );
+  if (!row || row.kind === "note") throw new Error("Expected a changed file");
+  expect(fitChangedFilePath(row, 60)).toBe("old\\nname -> new\\tname");
+});

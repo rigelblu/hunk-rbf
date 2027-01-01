@@ -697,6 +697,66 @@ describe("history bootstrap query replacement", () => {
 describe("bundled providers and query replacement", () => {
   const jjTest = Bun.which("jj") ? test : test.skip;
 
+  jjTest(
+    "a nested JJ path survives graph switches, a revset edit and a summary refresh",
+    async () => {
+      const repo = mkdtempSync(join(tmpdir(), "hunk-jj-path-"));
+      const configHome = mkdtempSync(join(tmpdir(), "hunk-jj-config-"));
+      const jj = (...args: string[]) => {
+        const result = Bun.spawnSync(["jj", ...args], { cwd: repo });
+        if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+      };
+
+      try {
+        jj("git", "init", "--no-colocate");
+        mkdirSync(join(repo, "nested"));
+        writeFileSync(join(repo, "nested", "README.md"), "nested\n");
+        jj("commit", "-m", "Nested");
+        writeFileSync(join(repo, "README.md"), "root\n");
+        jj("commit", "-m", "Root");
+        const bootstrap = await loadHistoryBootstrap({
+          input: { ...input, vcs: "jj", pathspecs: ["README.md"] },
+          cwd: join(repo, "nested"),
+          env: { ...process.env, XDG_CONFIG_HOME: configHome },
+          baseVcsCatalog: getBundledVcsCatalog(),
+        });
+        const subjects = async (source: VcsHistorySource) =>
+          (await source.read({ limit: 10 })).commits.map((commit) => commit.subject);
+
+        try {
+          expect(await subjects(bootstrap.source)).toEqual(["Nested"]);
+          const graph = await bootstrap.source.openGraph!("native");
+          expect(await subjects(graph)).toEqual(["Nested"]);
+          await graph.close();
+
+          const query = bootstrap.queryReplacement!;
+          const target = {
+            kind: "expression",
+            expression: `(${bootstrap.source.expression}) & all()`,
+          } as const;
+          const edited = await query.open(target);
+          expect(await subjects(edited)).toEqual(["Nested"]);
+          await query.accept(target, edited);
+          jj("describe", "-r", "@--", "-m", "Edited");
+          expect(await subjects(await bootstrap.reopenSource())).toEqual(["Edited"]);
+          const restored = await query.open({ kind: "launch" });
+          expect(await subjects(restored)).toEqual(["Edited"]);
+          await restored.close();
+
+          rmSync(join(repo, "nested"), { recursive: true, force: true });
+          expect(await subjects(await bootstrap.reopenSource())).toContain("Edited");
+        } finally {
+          await bootstrap.close();
+          await bootstrap.extensionSession.shutdown();
+        }
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+        rmSync(configHome, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
   jjTest("the bundled Jujutsu provider takes part in query replacement", async () => {
     const repo = mkdtempSync(join(tmpdir(), "hunk-history-jj-"));
     const configHome = mkdtempSync(join(tmpdir(), "hunk-history-jj-config-"));
@@ -1240,6 +1300,185 @@ describe("history bootstrap auto-refresh probe and Apply", () => {
       }
     },
   );
+});
+
+/** Commit one change to each file named, using an identity independent of the machine's config. */
+function commitTestFiles(repo: string, subject: string, paths: readonly string[]) {
+  const identity = [
+    "user.name=Test",
+    "user.email=test@example.com",
+    "commit.gpgsign=false",
+  ].flatMap((setting) => ["-c", setting]);
+
+  for (const path of paths) writeFileSync(join(repo, path), `${subject}\n`);
+  for (const args of [
+    ["add", "."],
+    ["commit", "--quiet", "-m", subject],
+  ]) {
+    const result = Bun.spawnSync(["git", ...identity, ...args], {
+      cwd: repo,
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  }
+}
+
+describe("history pathspecs", () => {
+  for (const [vcs, folder] of [
+    ["git", "nested/[id]"],
+    ["jj", "nested/[id]"],
+    ["jj", "nested/(g)"],
+    ["jj", "a&b"],
+    ["jj", "my dir"],
+    // A name with a backslash in it, where that isn't the separator.
+    ...(process.platform === "win32" ? [] : ([["git", "back\\slash"]] as const)),
+  ] as const) {
+    test.skipIf(vcs === "jj" && !Bun.which("jj"))(
+      `${vcs} keeps the literal launch folder ${folder}`,
+      async () => {
+        const repo = mkdtempSync(join(tmpdir(), "hunk-literal-path-"));
+        const configHome = mkdtempSync(join(tmpdir(), "hunk-history-config-"));
+        try {
+          Bun.spawnSync(["git", "init", "--quiet"], { cwd: repo });
+          mkdirSync(join(repo, folder), { recursive: true });
+          mkdirSync(join(repo, "nested", "i"), { recursive: true });
+          commitTestFiles(repo, "literal", [join(folder, "a.txt")]);
+          commitTestFiles(repo, "other", [join("nested", "i", "a.txt")]);
+          if (vcs === "jj") {
+            const result = Bun.spawnSync(["jj", "git", "init", "--colocate"], { cwd: repo });
+            if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+          }
+
+          const bootstrap = await loadHistoryBootstrap({
+            input: { ...input, vcs, pathspecs: ["a.txt"] },
+            cwd: join(repo, folder),
+            env: { ...process.env, XDG_CONFIG_HOME: configHome },
+            baseVcsCatalog: getBundledVcsCatalog(),
+          });
+          try {
+            if (folder === "my dir")
+              expect(bootstrap.source.expression).toContain('files("a.txt")');
+            const page = await bootstrap.source.read({ limit: 10 });
+            expect(page.commits.map((commit) => commit.subject)).toEqual(["literal"]);
+          } finally {
+            await bootstrap.close();
+            await bootstrap.extensionSession.shutdown();
+          }
+        } finally {
+          rmSync(repo, { recursive: true, force: true });
+          rmSync(configHome, { recursive: true, force: true });
+        }
+      },
+    );
+  }
+
+  for (const [pathspec, changed] of [
+    ["a.txt", "nested/a.txt"],
+    ["../root.txt", "root.txt"],
+    ["*.txt", "nested/a.txt"],
+  ] as const) {
+    test(`watches Git history from a subdirectory for ${pathspec}`, async () => {
+      const repo = mkdtempSync(join(tmpdir(), "hunk-history-watch-"));
+      const configHome = mkdtempSync(join(tmpdir(), "hunk-history-config-"));
+      try {
+        Bun.spawnSync(["git", "init", "--quiet"], { cwd: repo });
+        mkdirSync(join(repo, "nested"));
+        commitTestFiles(repo, "first", ["root.txt", "nested/a.txt"]);
+        const bootstrap = await loadHistoryBootstrap({
+          input: { ...input, vcs: "git", pathspecs: [pathspec] },
+          cwd: join(repo, "nested"),
+          env: { ...process.env, XDG_CONFIG_HOME: configHome },
+          baseVcsCatalog: getBundledVcsCatalog(),
+        });
+        try {
+          const before = await bootstrap.historyWatchSignature!();
+          commitTestFiles(repo, "second", [changed]);
+          const after = await bootstrap.historyWatchSignature!();
+          expect(after).not.toEqual(before);
+          if (pathspec === "*.txt") {
+            // Move the HEAD decoration off the last matching commit before comparing.
+            commitTestFiles(repo, "move head", ["other.md"]);
+            const withoutHead = await bootstrap.historyWatchSignature!();
+            commitTestFiles(repo, "outside", ["root.txt"]);
+            expect(await bootstrap.historyWatchSignature!()).toEqual(withoutHead);
+          }
+        } finally {
+          await bootstrap.close();
+          await bootstrap.extensionSession.shutdown();
+        }
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+        rmSync(configHome, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test("resolves a relative pathspec against the launch directory, as `git log` does", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "hunk-history-pathspec-"));
+    const configHome = mkdtempSync(join(tmpdir(), "hunk-history-config-"));
+
+    try {
+      Bun.spawnSync(["git", "init", "--quiet"], { cwd: repo });
+      mkdirSync(join(repo, "nested"));
+      commitTestFiles(repo, "both", ["README.md", "nested/README.md"]);
+      commitTestFiles(repo, "nested only", ["nested/README.md"]);
+      commitTestFiles(repo, "root only", ["README.md"]);
+
+      const bootstrap = await loadHistoryBootstrap({
+        input: { ...input, vcs: "git", pathspecs: ["README.md"] },
+        cwd: join(repo, "nested"),
+        env: { ...process.env, XDG_CONFIG_HOME: configHome },
+        baseVcsCatalog: getBundledVcsCatalog(),
+      });
+      const page = await bootstrap.source.read({ limit: 10 });
+      rmSync(join(repo, "nested"), { recursive: true, force: true });
+      const reopened = await bootstrap.reopenSource();
+      expect((await reopened.read({ limit: 10 })).commits.map((commit) => commit.subject)).toEqual([
+        "nested only",
+        "both",
+      ]);
+      await bootstrap.close();
+      await bootstrap.extensionSession.shutdown();
+
+      expect(page.commits.map((commit) => commit.subject)).toEqual(["nested only", "both"]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(configHome, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("history launch directory", () => {
+  test("reads a branch that shares its name with a local file, and outlives that directory", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "hunk-history-directory-"));
+    const configHome = mkdtempSync(join(tmpdir(), "hunk-history-config-"));
+
+    try {
+      Bun.spawnSync(["git", "init", "--quiet"], { cwd: repo });
+      mkdirSync(join(repo, "nested"));
+      commitTestFiles(repo, "first", ["topic", "nested/topic"]);
+      Bun.spawnSync(["git", "branch", "topic"], { cwd: repo });
+
+      const bootstrap = await loadHistoryBootstrap({
+        input: { ...input, vcs: "git", revision: "topic" },
+        cwd: join(repo, "nested"),
+        env: { ...process.env, XDG_CONFIG_HOME: configHome },
+        baseVcsCatalog: getBundledVcsCatalog(),
+      });
+      rmSync(join(repo, "nested"), { recursive: true, force: true });
+      const source = await bootstrap.reopenSource();
+      const page = await source.read({ limit: 10 });
+      await bootstrap.close();
+      await bootstrap.extensionSession.shutdown();
+
+      expect(page.commits.map((commit) => commit.subject)).toEqual(["first"]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(configHome, { recursive: true, force: true });
+    }
+  });
 });
 
 /** Exercise cursor lifetime through both public bootstrap workflows, without a terminal. */

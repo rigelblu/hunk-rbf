@@ -50,7 +50,11 @@ import { ReviewProducer } from "../review/producer";
 import { loadConfiguredSessionBootstrap } from "../sessionBootstrap";
 import { getBundledVcsCatalog } from "../vcsCatalog";
 import { createSessionReloadBounds, validateSessionReloadWithinBounds } from "./reloadBounds";
-import { createInitialSessionSnapshot, updateSessionRegistration } from "./registration";
+import {
+  createInitialSessionSnapshot,
+  createReloadedSessionSnapshot,
+  updateSessionRegistration,
+} from "./registration";
 
 export type { ReviewRefreshRequest };
 
@@ -579,6 +583,7 @@ export class ReviewReloadCoordinator {
     let nextSnapshot!: ReturnType<typeof createInitialSessionSnapshot>;
     let sessionId = "local-session";
     try {
+      if (options?.reason === "watch") options.beforeWatchCommit?.();
       const { applied, bootstrap, input: reloadInput, sessionVcs } = loaded;
       nextBootstrap = bootstrap;
       if (this.options.currentTheme)
@@ -617,7 +622,16 @@ export class ReviewReloadCoordinator {
         files: nextBootstrap.changeset.files,
         sourceLabel: nextBootstrap.changeset.sourceLabel,
       });
-      nextSnapshot = createInitialSessionSnapshot(nextBootstrap, preparedPublication.publication);
+      // A soft reload keeps the mounted review state, so its snapshot carries that state too.
+      const retainedState =
+        options?.resetApp === false ? this.producer.getReviewState() : undefined;
+      nextSnapshot = retainedState
+        ? createReloadedSessionSnapshot(
+            nextBootstrap,
+            preparedPublication.publication,
+            retainedState,
+          )
+        : createInitialSessionSnapshot(nextBootstrap, preparedPublication.publication);
       const publicationReservation = this.producer.reservePublication(preparedPublication);
       try {
         if (hostClient) {

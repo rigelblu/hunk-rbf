@@ -467,6 +467,44 @@ describe("user keybindings", () => {
     });
   });
 
+  test("Ctrl+J invokes an extension while a draft retains Ctrl+S", async () => {
+    const repo = createTestRepo("hunk-keybindings-extension-save-");
+    const bootstrap = await launchWithConfig(
+      repo,
+      '[keybindings]\n"coach.go" = ["ctrl+j", "ctrl+s"]\n',
+    );
+    const extensions = createEmptyExtensionLoadResult(repo);
+    let runs = 0;
+    extensions.registry.commands.push({
+      extensionId: "coach",
+      command: { id: "go", title: "Go" },
+      handler: () => {
+        runs += 1;
+      },
+    });
+    bootstrap.extensions = extensions;
+
+    await withAppHost(bootstrap, async (setup) => {
+      await act(async () => setup.mockInput.pressKey("\n"));
+      await flush(setup);
+      expect(runs).toBe(1);
+
+      await act(async () => setup.mockInput.pressKey("c"));
+      await flush(setup);
+      expect(setup.captureCharFrame()).toContain("Draft note");
+      await act(async () => setup.mockInput.typeText("Check this"));
+      await flush(setup);
+      await act(async () => setup.mockInput.pressKey("s", { ctrl: true }));
+      await flush(setup);
+
+      const saved = setup.captureCharFrame();
+      expect(saved).toContain("Your note");
+      expect(saved).toContain("Check this");
+      expect(saved).not.toContain("Draft note");
+      expect(runs).toBe(1);
+    });
+  });
+
   test("Ctrl+S runs an extension outside a draft and saves a focused draft", async () => {
     const repo = createTestRepo("hunk-keybindings-extension-save-");
     const bootstrap = await launchWithConfig(repo, '[keybindings]\n"coach.go" = "ctrl+s"\n');

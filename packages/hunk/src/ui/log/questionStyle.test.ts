@@ -149,14 +149,40 @@ test("a truncation mark takes no role even where the line had the same character
 });
 
 test("a character wrapping drops does not shift the roles after it", () => {
-  // Cutting an over-wide word that starts with a zero-width space loses that space.
+  // A cluster wider than the row uses the cell slicer, which drops the leading space.
+  const narrow = "Redo \u200Bxxxxxxxxxxxx界 zskonqns";
+  const lines = wrapText(narrow, 1);
+  expect(lines.join("")).not.toContain("\u200B");
+  const roles = questionLineRoles(
+    {
+      headline: narrow,
+      changeIds: [{ start: narrow.indexOf("zskonqns"), length: 8, uniqueLength: 2 }],
+    },
+    lines,
+  );
+  expect(roles.slice(-8).map((row) => row[0])).toEqual([
+    "idUnique",
+    "idUnique",
+    ...Array(6).fill("idRest"),
+  ]);
+
+  // The single-pass wrapper retains the same zero-width space when every cluster fits.
   const headline = "Redo \u200Bxxxxxxxxxxxx zskonqns";
-  expect(wrapText(headline, 8).join("")).not.toContain("\u200B");
+  expect(wrapText(headline, 8).join("")).toContain("\u200B");
   expect(
     drawTestEntries(
       headline,
       [{ start: headline.indexOf("zskonqns"), length: 8, uniqueLength: 2 }],
       8,
     ),
+  ).toEqual(["verb:Redo", "idUnique:zs", "idRest:konqns"]);
+});
+
+test("a JJ operation question keeps the unique letters after mixed terminal controls", () => {
+  const headline = "Redo \x1b]0;hidden\x07\x90hidden\x9c\x9b31mzskonqns";
+  expect(
+    drawTestEntries(headline, [
+      { start: headline.indexOf("zskonqns"), length: 8, uniqueLength: 2 },
+    ]),
   ).toEqual(["verb:Redo", "idUnique:zs", "idRest:konqns"]);
 });

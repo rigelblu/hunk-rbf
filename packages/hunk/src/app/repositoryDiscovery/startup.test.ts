@@ -65,7 +65,9 @@ for (const command of ["log", "diff", "show"] as const) {
   test(`${command} selects before loading; continuation reads the selected checkout`, async () => {
     const { parent, repo, home } = createStartupTestFixture();
     const argv = ["bun", "hunk", command, "--no-extensions"];
+    let preloads = 0;
     const deps = {
+      onInteractiveReviewLoading: () => preloads++,
       cwd: parent,
       env: { HOME: home, XDG_CONFIG_HOME: join(home, "config") },
       stdinIsTTY: true,
@@ -75,6 +77,7 @@ for (const command of ["log", "diff", "show"] as const) {
     };
     const plan = await prepareStartupPlan(argv, deps);
     expect(plan.kind).toBe("repository-selection");
+    expect(preloads).toBe(0);
     if (plan.kind !== "repository-selection") throw new Error("No selection plan");
     const selected = await prepareStartupPlan(argv, {
       ...deps,
@@ -83,6 +86,7 @@ for (const command of ["log", "diff", "show"] as const) {
       parseCliImpl: async () => anchorRepositorySelectionInput(plan.input, parent),
     });
     try {
+      expect(preloads).toBe(command === "log" ? 0 : 1);
       if (command === "log") {
         expect(selected.kind).toBe("history-interactive");
         if (selected.kind !== "history-interactive") throw new Error("No history");
@@ -403,4 +407,39 @@ test("one selected startup keeps repository pathspecs, original CLI files, and s
     if (selected.kind === "app") await retireExtensionLoadResult(selected.bootstrap.extensions);
   }
   expect(readFileSync(log, "utf8")).toBe("factory\nshutdown\nfactory\nshutdown\n");
+});
+
+test("a bare repository opens its commits, and only a plain diff offers another repository", async () => {
+  const { repo, root, home } = createStartupTestFixture();
+  const bare = join(root, "bare.git");
+  const clone = Bun.spawnSync(["git", "clone", "--quiet", "--bare", repo, bare]);
+  if (clone.exitCode) throw new Error(clone.stderr.toString());
+  // Three names alone don't make a repository: `objects` and `refs` have to be folders.
+  const lookalike = join(root, "lookalike");
+  mkdirSync(lookalike);
+  for (const name of ["HEAD", "objects", "refs"]) writeFileSync(join(lookalike, name), "");
+
+  const plan = async (cwd: string, ...args: string[]) =>
+    (
+      await prepareStartupPlan(["bun", "hunk", ...args, "--no-extensions"], {
+        cwd,
+        env: { HOME: home, XDG_CONFIG_HOME: join(home, "config") },
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        terminalThemeMode: "dark",
+        loadAppBootstrapImpl: (input, options) => loadAppBootstrap(input, { ...options, cwd }),
+        allowRepositoryDiscovery: true,
+      })
+    ).kind;
+
+  for (const cwd of [bare, join(bare, "refs", "heads")]) {
+    expect(await plan(cwd, "log")).toBe("history-interactive");
+  }
+  expect(await plan(bare, "show", "HEAD")).toBe("app");
+  expect(await plan(bare, "diff", "HEAD", "HEAD")).toBe("app");
+  expect(await plan(bare, "diff")).toBe("repository-selection");
+  expect(await plan(bare, "log", "--vcs", "jj")).toBe("repository-selection");
+  for (const args of [["log"], ["show", "HEAD"], ["diff"]]) {
+    expect(await plan(lookalike, ...args)).toBe("repository-selection");
+  }
 });

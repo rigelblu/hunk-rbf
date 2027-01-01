@@ -112,8 +112,8 @@ describe("watched input lifecycle", () => {
       expect(setup.captureCharFrame()).toContain("observed");
       expect(setup.captureCharFrame()).toContain("filter:");
       expect(setup.captureCharFrame()).toContain("after");
-      expect(watch.sources).toHaveLength(2);
-      expect(watch.sources[0]?.closeCount).toBe(1);
+      expect(watch.sources).toHaveLength(1);
+      expect(watch.sources[0]?.closeCount).toBe(0);
 
       const lightTheme = resolveTheme("auto", "light");
       const renderedBackgrounds = setup
@@ -216,11 +216,19 @@ describe("watched input lifecycle", () => {
 
     try {
       await flush(setup);
+      // A reload whose plan differs needs an observer of its own.
+      watch.setPlan({
+        coverage: "hybrid",
+        targets: [
+          { kind: "directory-entries", directory: dir, entries: [right], sources: ["content"] },
+        ],
+      });
       const oldSource = watch.sources[0]!;
       writeFileSync(right, "second\n");
       watch.setSignature("signature:replacement");
       watch.emit(0);
       await advanceWatch(setup, watch, 200);
+      // The reload reads real files, so its replacement observer can take more passes than that.
       await flushUntil(
         setup,
         () => watch.sources.length === 2,
@@ -419,6 +427,7 @@ describe("live review opened from history", () => {
     await flush(setup);
     const live = {
       broker,
+      watch,
       setup,
       frame: () => setup.captureCharFrame(),
       status: () => setup.captureCharFrame().trimEnd().split("\n").at(-1)!.trimEnd(),
@@ -463,13 +472,44 @@ describe("live review opened from history", () => {
     return live;
   }
 
+  for (const returnToHistory of [true, false]) {
+    test(`browser refresh returns refresh-in-use for a late draft from ${returnToHistory ? "history" : "the CLI"}`, async () => {
+      const live = await openLiveTestReview({ "a.ts": ["first"] }, { returnToHistory });
+      const release = live.holdLoads();
+      try {
+        live.change({ "b.ts": ["second"] });
+        const refresh = live.broker.dispatchCommand({
+          type: "command",
+          requestId: "late-draft",
+          command: "refresh_review",
+          input: { sessionId: "session-1" },
+        });
+        await flushUntil(live.setup, () => live.loads() === 2, "the browser reload");
+        await live.press("c");
+        await live.press("still writing");
+        release();
+        await expect(refresh).resolves.toMatchObject({ ok: false, code: "refresh-in-use" });
+        expect(live.frame()).toContain("still writing");
+        expect(live.frame()).not.toContain("b.ts");
+      } finally {
+        release();
+        await live.close();
+      }
+    });
+  }
+
   test("browser refresh preserves an unfinished terminal note in a live review", async () => {
     const live = await openLiveTestReview({ "a.ts": ["first"], "b.ts": ["x"] });
+    const published = spyOn(live.broker.hostClient, "replaceSession");
     try {
       await live.press("c");
       await live.press("half a thought");
       expect(live.frame()).toContain("half a thought");
       live.change({ "b.ts": ["x"] });
+
+      await live.check();
+      expect(live.loads()).toBe(1);
+      expect(live.frame()).toContain("update waiting");
 
       const loads = live.loads();
       let result: unknown;
@@ -489,6 +529,14 @@ describe("live review opened from history", () => {
         code: "refresh-in-use",
         message: "The review is in use in the terminal.",
       });
+
+      expect(published).not.toHaveBeenCalled();
+      await live.press("escape");
+      await flushUntil(live.setup, () => !live.frame().includes("a.ts"), "the deferred update");
+      expect(live.loads()).toBe(2);
+      expect(published).toHaveBeenCalledTimes(1);
+      expect(live.watch.sources).toHaveLength(1);
+      expect(live.watch.sources[0]?.closeCount).toBe(0);
     } finally {
       await live.close();
     }
@@ -594,6 +642,22 @@ describe("live review opened from history", () => {
     }
   });
 
+  test("a deferred failure shows its reason after the draft closes", async () => {
+    const live = await openLiveTestReview({ "a.ts": ["first"] });
+    try {
+      await live.press("c");
+      live.change({ "a.ts": ["second"] });
+      await live.check();
+      expect(live.frame()).toContain("update waiting");
+      live.failWith(new Error("Revision disappeared"));
+      await live.press("escape");
+      await flushUntil(live.setup, () => live.status().includes("○ live"), "the deferred failure");
+      expect(live.status()).toEndWith("○ live · can't update: Revision disappeared");
+    } finally {
+      await live.close();
+    }
+  });
+
   test("a failure gives its reason until the screen is current again, however often it repeats", async () => {
     const live = await openLiveTestReview({ "a.ts": ["first"] });
     const logged = spyOn(console, "error").mockImplementation(() => undefined);
@@ -651,7 +715,11 @@ describe("live review opened from history", () => {
       await act(async () => {
         for (let step = 0; step < 15; step += 1) await live.setup.mockMouse.scroll(40, 7, "down");
       });
-      await flush(live.setup);
+      await flushUntil(
+        live.setup,
+        () => top() !== undefined && top() !== "mine 1",
+        "the scrolled rows",
+      );
       const before = top();
       expect(before).not.toBe("mine 1");
       live.change({ "a.ts": numbered("early", 24), "b.ts": ["new", ...numbered("mine", 40)] });
@@ -676,7 +744,11 @@ describe("live review opened from history", () => {
       await act(async () => {
         for (let step = 0; step < 15; step += 1) await live.setup.mockMouse.scroll(40, 7, "down");
       });
-      await flush(live.setup);
+      await flushUntil(
+        live.setup,
+        () => top() !== undefined && top() !== "page 1",
+        "the scrolled rows",
+      );
       const before = top();
       expect(before).not.toBe("page 1");
       const settle = async () => {
